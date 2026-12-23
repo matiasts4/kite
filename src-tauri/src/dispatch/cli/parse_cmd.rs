@@ -740,7 +740,13 @@ pub(super) fn parse_swarm_rest<'a>(
             }
             SwarmCommand::Analytics { min_count, json }
         }
-        _ => return Err(DispatchError::BadArgs),
+        other => {
+            if let Some(res) = super::parse_peer::parse_swarm_peer_command(other, items) {
+                res?
+            } else {
+                return Err(DispatchError::BadArgs);
+            }
+        }
     };
     Ok(Command::Swarm(cmd))
 }

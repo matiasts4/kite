@@ -159,7 +159,7 @@ const SKILL_MAP: Record<string, BundledSkillSummary> = {
     description: 'Audit merged or abandoned worktrees safely before proposing removal.',
     contextMode: 'inline',
     defaultEnabled: true,
-    version: 2,
+    version: 3,
   },
 };
 

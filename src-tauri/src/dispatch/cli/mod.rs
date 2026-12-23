@@ -6,6 +6,7 @@ mod docs;
 mod execute;
 mod install;
 mod parse_cmd;
+mod parse_peer;
 mod parse_routine;
 mod parse_run;
 mod types;

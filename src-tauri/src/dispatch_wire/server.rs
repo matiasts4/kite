@@ -3506,6 +3506,18 @@ fn build_correlation_query_from_argv(
                 cli::SwarmCommand::Analytics { .. } => {
                     query.swarm_action = Some("analytics".to_string());
                 }
+                cli::SwarmCommand::Radar { .. } => {
+                    query.swarm_action = Some("radar".to_string());
+                }
+                cli::SwarmCommand::Claim { .. } => {
+                    query.swarm_action = Some("claim".to_string());
+                }
+                cli::SwarmCommand::InspectPeer { .. } => {
+                    query.swarm_action = Some("inspect_peer".to_string());
+                }
+                cli::SwarmCommand::CheckOverlap { .. } => {
+                    query.swarm_action = Some("check_overlap".to_string());
+                }
             }
             Some(query)
         }

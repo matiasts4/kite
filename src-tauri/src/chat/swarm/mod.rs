@@ -1,4 +1,5 @@
 mod actions;
+mod merge_and_peer;
 mod state;
 pub mod telemetry;
 mod wait;

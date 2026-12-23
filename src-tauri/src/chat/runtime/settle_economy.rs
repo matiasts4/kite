@@ -72,7 +72,9 @@ pub(crate) fn fold_kite_thread_tool_prune_with_store(
         .map(|call| call.name.clone())
         .filter(|name| !name.trim().is_empty())
         .collect();
-    kite_ctx::tool_prune::ToolPruneStore::new(store.clone())
+    let now = kite_ctx::now_unix_secs();
+    let prune = kite_ctx::tool_prune::ToolPruneStore::new(store.clone());
+    let res = prune
         .record_session_usage(
             &repo_key,
             "kite-dispatch",
@@ -81,9 +83,20 @@ pub(crate) fn fold_kite_thread_tool_prune_with_store(
             trace.prompts,
             false,
             &cfg,
-            kite_ctx::now_unix_secs(),
+            now,
         )
-        .ok()
+        .ok();
+    if cfg.tool_prune == kite_ctx::economy_config::ToolPruneMode::Auto && !cfg.shadow {
+        let _ = kite_ctx::tool_prune::apply_ready_quiet_window_prunes(
+            &prune,
+            &repo_key,
+            "kite-dispatch",
+            "default",
+            &cfg,
+            now,
+        );
+    }
+    res
 }
 
 #[cfg(test)]
@@ -158,6 +171,74 @@ mod tests {
         let unused = rows.iter().find(|r| r.tool_name == "rare_unused_mcp").unwrap();
         assert_eq!(unused.unused_sessions, 1);
         assert_eq!(unused.unused_prompts, 1);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn settle_applies_ready_quiet_window_prune_after_usage_fold() {
+        let tmp = std::env::temp_dir().join(format!(
+            "kite-settle-tp-apply-test-{}-{}",
+            std::process::id(),
+            kite_ctx::now_unix_secs()
+        ));
+        let ws = tmp.join("repo");
+        std::fs::create_dir_all(&ws).unwrap();
+        let store = kite_ctx::store::ContextStore::open_in_memory().unwrap();
+        let repo_key = kite_ctx::economy_config::derive_canonical_repo_key(&ws);
+        let cfg_store = kite_ctx::economy_config::EconomyConfigStore::new(store.clone());
+        let scope = kite_ctx::economy_config::ConfigScope::Repo(repo_key.clone());
+        cfg_store.set_key(&scope, "enabled", "true").unwrap();
+        cfg_store.set_key(&scope, "shadow", "false").unwrap();
+        cfg_store.set_key(&scope, "tool_prune", "auto").unwrap();
+        cfg_store.set_key(&scope, "tool_prune_min_sessions", "1").unwrap();
+        cfg_store.set_key(&scope, "tool_prune_evidence", "1").unwrap();
+        cfg_store.set_key(&scope, "tool_prune_sessions", "1").unwrap();
+
+        let old_ts = kite_ctx::now_unix_secs() - kite_ctx::tool_prune::PENDING_MAX_SECS - 60;
+        let items = vec![kite_ctx::tool_prune::PruneProposalItem {
+            tool_name: "stale_kite_mcp".to_string(),
+            unused_sessions: 4,
+            unused_prompts: 16,
+            live_unused_sessions: 4,
+            live_unused_prompts: 16,
+            high_risk: false,
+            auto_eligible: true,
+        }];
+        store
+            .with_conn(|conn| {
+                conn.execute(
+                    "INSERT INTO tool_prune_evidence (
+                        repo_key, scope_target, role, tool_name, tool_desc,
+                        ever_used, used_count, unused_sessions, unused_prompts,
+                        live_unused_sessions, live_unused_prompts, high_risk, last_seen_at
+                     ) VALUES (?1, 'kite-dispatch', 'default', 'stale_kite_mcp', 'stale', 0, 0, 4, 16, 4, 16, 0, ?2)",
+                    rusqlite::params![repo_key, old_ts],
+                )?;
+                conn.execute(
+                    "INSERT INTO tool_prune_pending (
+                        repo_key, scope_target, role, items_json, target_root,
+                        proposed_at, refused_reason, updated_at
+                     ) VALUES (?1, 'kite-dispatch', 'default', ?2, 'mcp', ?3, NULL, ?3)",
+                    rusqlite::params![repo_key, serde_json::to_string(&items).unwrap(), old_ts],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        let thread = json!({
+            "id": "tp-settle-1",
+            "provider": "antigravity",
+            "items": [
+                { "id": "u1", "kind": "user", "text": "Check status" },
+                { "id": "t1", "kind": "tool", "toolName": "read_file", "status": "completed", "text": "ok" }
+            ]
+        });
+        assert!(fold_kite_thread_tool_prune_with_store(&store, &thread, "antigravity", &ws).is_some());
+        let prune = kite_ctx::tool_prune::ToolPruneStore::new(store);
+        assert!(prune.list_pending(&repo_key, "kite-dispatch", "default").unwrap().is_none());
+        let applied = prune.list_applied(&repo_key, "kite-dispatch", "default").unwrap();
+        assert_eq!(applied.len(), 1);
+        assert_eq!(applied[0].item_name, "stale_kite_mcp");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

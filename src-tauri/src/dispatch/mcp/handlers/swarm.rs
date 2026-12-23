@@ -657,9 +657,186 @@ pub(crate) fn handle_swarm(
             let (code, out) = runner(&argv);
             tool_result(extract_text_from_cli_output(&out), code != 0)
         }
+        "radar" => {
+            let mut argv = vec![
+                "kite".to_string(),
+                "dispatch".to_string(),
+                "swarm".to_string(),
+                "radar".to_string(),
+            ];
+            if let Some(since_seq) = args
+                .get("since")
+                .or_else(|| args.get("since_seq"))
+                .and_then(Value::as_i64)
+            {
+                argv.push("--since-seq".to_string());
+                argv.push(since_seq.to_string());
+            }
+            if let Some(max_tokens) = args
+                .get("max_tokens")
+                .or_else(|| args.get("maxTokens"))
+                .and_then(Value::as_u64)
+            {
+                argv.push("--max-tokens".to_string());
+                argv.push(max_tokens.to_string());
+            }
+            if args.get("json").and_then(Value::as_bool).unwrap_or(false) {
+                argv.push("--json".to_string());
+            }
+            let (code, out) = runner(&argv);
+            tool_result(extract_text_from_cli_output(&out), code != 0)
+        }
+        "claim" => {
+            let target = args
+                .get("target")
+                .or_else(|| args.get("file"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if target.is_empty() {
+                return tool_result("kite_swarm action='claim' requires 'target'.", true);
+            }
+            let mut argv = vec![
+                "kite".to_string(),
+                "dispatch".to_string(),
+                "swarm".to_string(),
+                "claim".to_string(),
+                "--target".to_string(),
+                target.to_string(),
+            ];
+            if let Some(kind) = args
+                .get("claim_kind")
+                .or_else(|| args.get("claimKind"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                argv.push("--kind".to_string());
+                argv.push(kind.to_string());
+            }
+            if let Some(mode) = args
+                .get("claim_mode")
+                .or_else(|| args.get("claimMode"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                argv.push("--mode".to_string());
+                argv.push(mode.to_string());
+            }
+            if let Some(note) = args
+                .get("message")
+                .or_else(|| args.get("note"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                argv.push("--note".to_string());
+                argv.push(note.to_string());
+            }
+            if let Some(tx_id) = args
+                .get("tx_id")
+                .or_else(|| args.get("txId"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                argv.push("--tx-id".to_string());
+                argv.push(tx_id.to_string());
+            }
+            let (code, out) = runner(&argv);
+            tool_result(extract_text_from_cli_output(&out), code != 0)
+        }
+        "inspect_peer" => {
+            let tx_id = args
+                .get("tx_id")
+                .or_else(|| args.get("txId"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if tx_id.is_empty() {
+                return tool_result("kite_swarm action='inspect_peer' requires 'tx_id'.", true);
+            }
+            let mut argv = vec![
+                "kite".to_string(),
+                "dispatch".to_string(),
+                "swarm".to_string(),
+                "inspect-peer".to_string(),
+                "--tx-id".to_string(),
+                tx_id.to_string(),
+            ];
+            if let Some(mode) = args
+                .get("inspect_mode")
+                .or_else(|| args.get("inspectMode"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                argv.push("--mode".to_string());
+                argv.push(mode.to_string());
+            }
+            if let Some(file) = args
+                .get("file")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                argv.push("--file".to_string());
+                argv.push(file.to_string());
+            }
+            if let Some(s) = args.get("start_line").and_then(Value::as_u64) {
+                argv.push("--start-line".to_string());
+                argv.push(s.to_string());
+            }
+            if let Some(e) = args.get("end_line").and_then(Value::as_u64) {
+                argv.push("--end-line".to_string());
+                argv.push(e.to_string());
+            }
+            if let Some(b) = args.get("max_bytes").and_then(Value::as_u64) {
+                argv.push("--max-bytes".to_string());
+                argv.push(b.to_string());
+            }
+            let (code, out) = runner(&argv);
+            tool_result(extract_text_from_cli_output(&out), code != 0)
+        }
+        "check_overlap" => {
+            let mut argv = vec![
+                "kite".to_string(),
+                "dispatch".to_string(),
+                "swarm".to_string(),
+                "check-overlap".to_string(),
+            ];
+            if let Some(tx_id) = args
+                .get("tx_id")
+                .or_else(|| args.get("txId"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                argv.push("--tx-id".to_string());
+                argv.push(tx_id.to_string());
+            }
+            if let Some(paths) = args.get("paths").and_then(Value::as_array) {
+                let joined: Vec<&str> = paths
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if !joined.is_empty() {
+                    argv.push("--paths".to_string());
+                    argv.push(joined.join(","));
+                }
+            }
+            if args.get("pre_land").and_then(Value::as_bool).unwrap_or(false) {
+                argv.push("--pre-land".to_string());
+            }
+            let (code, out) = runner(&argv);
+            tool_result(extract_text_from_cli_output(&out), code != 0)
+        }
         other => tool_result(
             format!(
-                "Unknown kite_swarm action '{other}'. Expected: title, add, post, read, wait, status, model, kill, channel, view, merge, analytics."
+                "Unknown kite_swarm action '{other}'. Expected: title, add, post, read, wait, status, model, kill, channel, view, merge, analytics, radar, claim, inspect_peer, check_overlap."
             ),
             true,
         ),

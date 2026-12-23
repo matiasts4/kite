@@ -47,7 +47,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// v20: Compiles the runtime reliability contract into every agent prompt, wires Re-Add Guard owner
 /// edits and first-run `setup-notes.json` creation, stamps `AGENT_CONTRACT_VERSION` on template
 /// install, and adds GitHub event suggestions to 5 delivery/review/triage/CI templates.
-pub const AGENT_CONTRACT_VERSION: u32 = 20;
+/// v21: Integrates pluggable `WorkspaceBackend` (`NativeGitBackend` + `KiteSpaceWorkspaceBackend`),
+/// adds `kite_swarm` Peer Awareness actions (`radar`, `claim`, `inspect_peer`, `check_overlap`),
+/// and bumps `workspace-hygiene` bundled skill to v3.
+pub const AGENT_CONTRACT_VERSION: u32 = 21;
 pub const APP_STATE_RECONCILED_CONTRACT_KEY: &str = "last_reconciled_contract_version";
 pub const APP_STATE_RECONCILED_APP_VERSION_KEY: &str = "last_reconciled_app_version";
 

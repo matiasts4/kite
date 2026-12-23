@@ -33,8 +33,11 @@ struct ActiveCompactionRun {
     divider_item_id: String,
     tokens_before: Option<u64>,
     observed_post_tokens: Option<u64>,
+    observed_summary_output_tokens: Option<u64>,
+    started_at_ms: i64,
     trigger: CompactionTrigger,
     native_boundary_finalized: bool,
+    finalized_tokens_after: Option<u64>,
 }
 
 fn active_compaction_runs() -> &'static Mutex<HashMap<String, ActiveCompactionRun>> {
@@ -119,8 +122,11 @@ pub(crate) fn begin_compaction_run(
                 divider_item_id: divider_item_id.clone(),
                 tokens_before,
                 observed_post_tokens: None,
+                observed_summary_output_tokens: None,
+                started_at_ms: now,
                 trigger,
                 native_boundary_finalized: false,
+                finalized_tokens_after: None,
             },
         );
     }
@@ -249,27 +255,34 @@ pub fn record_usage_event(thread_id: &str, run_id: &str, usage: &UsageReport) {
             super::pipeline::set_thread_field(thread_id, "usage", value);
         }
     }
-    if compaction_active && !usage.billing_only {
-        if let Some(used) = usage
-            .context_usage
-            .as_ref()
-            .and_then(ContextUsageFacts::active_used_tokens)
-            .filter(|&n| n > 0)
-        {
-            if let Ok(mut runs) = active_compaction_runs().lock() {
-                let entry = if runs.contains_key(run_id) {
-                    runs.get_mut(run_id)
-                } else {
-                    runs.values_mut().find(|r| r.thread_id == thread_id)
-                };
-                if let Some(active) = entry {
-                    // Reject stale pre-compaction usage_update frames (>= 90% of pre-compaction
-                    // occupancy) while capturing genuine shrunk post-compaction readings.
-                    let is_shrunk = active
-                        .tokens_before
-                        .map_or(true, |before| used < before.saturating_mul(9) / 10);
-                    if is_shrunk {
-                        active.observed_post_tokens = Some(used);
+    if compaction_active {
+        if let Ok(mut runs) = active_compaction_runs().lock() {
+            let entry = if runs.contains_key(run_id) {
+                runs.get_mut(run_id)
+            } else {
+                runs.values_mut().find(|r| r.thread_id == thread_id)
+            };
+            if let Some(active) = entry {
+                // Capture generated summary output_tokens even on `billing_only` result frames
+                // so providers that omit a post-compaction usage_update still resolve an estimate.
+                if usage.output_tokens > 0 {
+                    active.observed_summary_output_tokens = Some(usage.output_tokens as u64);
+                }
+                if !usage.billing_only {
+                    if let Some(used) = usage
+                        .context_usage
+                        .as_ref()
+                        .and_then(ContextUsageFacts::active_used_tokens)
+                        .filter(|&n| n > 0)
+                    {
+                        // Reject stale pre-compaction usage_update frames (>= 90% of pre-compaction
+                        // occupancy) while capturing genuine shrunk post-compaction readings.
+                        let is_shrunk = active
+                            .tokens_before
+                            .map_or(true, |before| used < before.saturating_mul(9) / 10);
+                        if is_shrunk {
+                            active.observed_post_tokens = Some(used);
+                        }
                     }
                 }
             }
@@ -535,6 +548,44 @@ fn upsert_compaction_divider_item(
     persist();
 }
 
+fn resolve_post_tokens_for_thread(
+    thread_id: &str,
+    tokens_before: Option<u64>,
+    observed_post_tokens: Option<u64>,
+    observed_summary_output_tokens: Option<u64>,
+    started_at_ms: i64,
+) -> Option<u64> {
+    let (provider, provider_session_id) = threads()
+        .lock()
+        .ok()
+        .and_then(|store| {
+            store
+                .iter()
+                .find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id))
+                .map(|t| {
+                    let provider = t
+                        .get("provider")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let sid = t
+                        .get("providerSessionId")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string);
+                    (provider, sid)
+                })
+        })
+        .unwrap_or_default();
+    super::compaction_post_tokens::resolve_native_post_compaction_tokens(
+        &provider,
+        provider_session_id.as_deref(),
+        tokens_before,
+        observed_post_tokens,
+        observed_summary_output_tokens,
+        started_at_ms,
+    )
+}
+
 fn finalize_active_native_boundary(
     thread_id: &str,
     run_id: &str,
@@ -551,11 +602,36 @@ fn finalize_active_native_boundary(
                     entry.divider_item_id.clone(),
                     tokens_before.or(entry.tokens_before),
                     tokens_after.or(entry.observed_post_tokens),
+                    entry.observed_summary_output_tokens,
+                    entry.started_at_ms,
                     entry.trigger,
                 )
             })
         });
-    let resolved_after = if let Some((item_id, resolved_before, effective_after, trigger)) = matched {
+    let resolved_after = if let Some((
+        item_id,
+        resolved_before,
+        wire_after,
+        summary_out,
+        started_at_ms,
+        trigger,
+    )) = matched
+    {
+        let effective_after = resolve_post_tokens_for_thread(
+            thread_id,
+            resolved_before,
+            wire_after,
+            summary_out,
+            started_at_ms,
+        );
+        if let Ok(mut runs) = active_compaction_runs().lock() {
+            if let Some(entry) = runs.get_mut(run_id) {
+                entry.finalized_tokens_after = effective_after;
+            }
+        }
+        // Update contextUsage BEFORE upsert_compaction_divider_item so touch/invalidate/persist
+        // commit both the new occupancy and the compacted divider atomically.
+        set_thread_context_after_compaction(thread_id, Some(run_id), effective_after, true);
         upsert_compaction_divider_item(
             thread_id,
             Some(run_id),
@@ -568,6 +644,7 @@ fn finalize_active_native_boundary(
         );
         effective_after
     } else {
+        set_thread_context_after_compaction(thread_id, Some(run_id), tokens_after, true);
         upsert_compaction_divider_item(
             thread_id,
             Some(run_id),
@@ -580,7 +657,6 @@ fn finalize_active_native_boundary(
         );
         tokens_after
     };
-    set_thread_context_after_compaction(thread_id, Some(run_id), resolved_after, true);
     idle_compaction_registry().record_compaction_completed(thread_id, resolved_after, now_ms());
 }
 
@@ -617,12 +693,51 @@ pub fn observe_provider_frame(thread_id: &str, run_id: &str, frame: &Value) {
         }
     }
     if let Some(report) = parse_claude_context_report(frame, now) {
+        let mut backfill_divider: Option<(String, Option<u64>, u64, CompactionTrigger)> = None;
         if let Some(ContextUsageUsed::Report(ref r)) = report.used {
             idle_compaction_registry()
                 .set_auto_compact_disabled(thread_id, r.auto_compact_at_tokens.is_none());
+            if r.used_tokens > 0 {
+                if let Ok(mut runs) = active_compaction_runs().lock() {
+                    let entry = if runs.contains_key(run_id) {
+                        runs.get_mut(run_id)
+                    } else {
+                        runs.values_mut().find(|a| a.thread_id == thread_id)
+                    };
+                    if let Some(active) = entry {
+                        active.observed_post_tokens = Some(r.used_tokens);
+                        if active.native_boundary_finalized && active.finalized_tokens_after.is_none() {
+                            active.finalized_tokens_after = Some(r.used_tokens);
+                            backfill_divider = Some((
+                                active.divider_item_id.clone(),
+                                active.tokens_before,
+                                r.used_tokens,
+                                active.trigger,
+                            ));
+                        }
+                    }
+                }
+            }
         }
         if let Some(merged) = merge_and_persist_thread_context(thread_id, &report, false) {
             emit_live_context_usage(run_id, &merged);
+        }
+        if let Some((item_id, tokens_before, post_tokens, trigger)) = backfill_divider {
+            upsert_compaction_divider_item(
+                thread_id,
+                Some(run_id),
+                Some(&item_id),
+                tokens_before,
+                Some(post_tokens),
+                trigger,
+                "compacted",
+                None,
+            );
+            idle_compaction_registry().record_compaction_completed(
+                thread_id,
+                Some(post_tokens),
+                now,
+            );
         }
         return;
     }
@@ -687,8 +802,21 @@ pub fn on_turn_settled(
             pending.remove(thread_id);
         }
         if succeeded {
-            if !active.native_boundary_finalized {
-                let post_tokens = active.observed_post_tokens;
+            let post_tokens = resolve_post_tokens_for_thread(
+                thread_id,
+                active.tokens_before,
+                active.observed_post_tokens,
+                active.observed_summary_output_tokens,
+                active.started_at_ms,
+            );
+            let should_backfill_finalized = active.native_boundary_finalized
+                && active.finalized_tokens_after.is_none()
+                && post_tokens.is_some();
+            if !active.native_boundary_finalized || should_backfill_finalized {
+                // Update contextUsage BEFORE upsert_compaction_divider_item so touch/invalidate/persist
+                // write both the fresh post-compaction estimate and the divider atomically before
+                // `chat-thread-repaired` triggers frontend reconciliation.
+                set_thread_context_after_compaction(thread_id, Some(run_id), post_tokens, true);
                 upsert_compaction_divider_item(
                     thread_id,
                     Some(run_id),
@@ -699,7 +827,6 @@ pub fn on_turn_settled(
                     "compacted",
                     None,
                 );
-                set_thread_context_after_compaction(thread_id, Some(run_id), post_tokens, true);
                 idle_compaction_registry()
                     .record_compaction_completed(thread_id, post_tokens, now_ms());
             }
@@ -820,115 +947,5 @@ pub fn claude_background_compaction_request() -> Option<Value> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn begin_compaction_run_tracks_active_thread_and_builds_running_divider() {
-        let thread = json!({
-            "id": "t-cmp-unit",
-            "contextUsage": {
-                "window": { "tokens": 1_048_576, "capturedAt": 100 },
-                "used": {
-                    "kind": "estimate",
-                    "usage": { "inputTokens": 215_000, "cacheCreationInputTokens": 0, "cacheReadInputTokens": 0, "outputTokens": 0 },
-                    "capturedAt": 100
-                }
-            }
-        });
-        let item = begin_compaction_run("t-cmp-unit", "run-cmp-1", CompactionTrigger::Auto, &thread);
-        assert_eq!(item["kind"], "compaction");
-        assert_eq!(item["streaming"], true);
-        assert_eq!(item["compaction"]["state"], "running");
-        assert_eq!(item["compaction"]["auto"], true);
-        assert_eq!(item["compaction"]["tokensBefore"], 215_000);
-        assert!(is_compaction_active_for_thread("t-cmp-unit"));
-
-        // Settling removes active lock and returns was_compaction_run = true.
-        let was_cmp = on_turn_settled("t-cmp-unit", "run-cmp-1", true, None);
-        assert!(was_cmp);
-        assert!(!is_compaction_active_for_thread("t-cmp-unit"));
-    }
-
-    #[test]
-    fn native_compaction_captures_shrunk_post_usage_and_ignores_stale_pre_usage() {
-        let tid = format!("t-cmp-post-{}", Uuid::new_v4().simple());
-        let rid = format!("run-cmp-post-{}", Uuid::new_v4().simple());
-        let initial_thread = json!({
-            "id": tid,
-            "items": [],
-            "usage": { "inputTokens": 215_000, "contextUsedTokens": 215_000, "contextWindowTokens": 1_048_576 },
-            "contextUsage": {
-                "window": { "tokens": 1_048_576, "capturedAt": 100 },
-                "used": {
-                    "kind": "estimate",
-                    "usage": { "inputTokens": 215_000, "cacheCreationInputTokens": 0, "cacheReadInputTokens": 0, "outputTokens": 0 },
-                    "capturedAt": 100
-                }
-            }
-        });
-        {
-            threads().lock().unwrap().push(initial_thread.clone());
-        }
-
-        let _running_divider = begin_compaction_run(&tid, &rid, CompactionTrigger::Auto, &initial_thread);
-
-        // Stale pre-compaction reading (>= 90% of 215k) must be ignored.
-        let stale_usage = UsageReport {
-            input_tokens: 210_000,
-            output_tokens: 0,
-            cached_input_tokens: None,
-            context_window_tokens: Some(1_048_576),
-            duration_seconds: None,
-            context_usage: Some(ContextUsageFacts {
-                window: Some(ContextUsageWindow { tokens: 1_048_576, captured_at: 200 }),
-                used: Some(ContextUsageUsed::Estimate {
-                    usage: ContextTokenEstimate { input_tokens: 210_000, ..Default::default() },
-                    captured_at: 200,
-                }),
-            }),
-            billing_only: false,
-        };
-        record_usage_event(&tid, &rid, &stale_usage);
-
-        // Genuine shrunk post-compaction usage_update (< 90% of 215k) is captured.
-        let shrunk_usage = UsageReport {
-            input_tokens: 36_000,
-            output_tokens: 0,
-            cached_input_tokens: None,
-            context_window_tokens: Some(1_048_576),
-            duration_seconds: None,
-            context_usage: Some(ContextUsageFacts {
-                window: Some(ContextUsageWindow { tokens: 1_048_576, captured_at: 300 }),
-                used: Some(ContextUsageUsed::Estimate {
-                    usage: ContextTokenEstimate { input_tokens: 36_000, ..Default::default() },
-                    captured_at: 300,
-                }),
-            }),
-            billing_only: false,
-        };
-        record_usage_event(&tid, &rid, &shrunk_usage);
-
-        let was_cmp = on_turn_settled(&tid, &rid, true, None);
-        assert!(was_cmp);
-
-        let stored = {
-            let mut store = threads().lock().unwrap();
-            let pos = store
-                .iter()
-                .position(|t| t.get("id").and_then(Value::as_str) == Some(tid.as_str()))
-                .expect("test thread present");
-            store.remove(pos)
-        };
-        assert_eq!(stored["contextUsage"]["used"]["kind"], "estimate");
-        assert_eq!(stored["contextUsage"]["used"]["usage"]["inputTokens"], 36_000);
-        assert_eq!(stored["contextUsage"]["window"]["tokens"], 1_048_576);
-        assert_eq!(stored["usage"]["contextUsedTokens"], 36_000);
-        let divider = stored["items"]
-            .as_array()
-            .and_then(|arr| arr.iter().find(|it| it["kind"] == "compaction"))
-            .expect("compaction divider emitted");
-        assert_eq!(divider["compaction"]["tokensBefore"], 215_000);
-        assert_eq!(divider["compaction"]["tokensAfter"], 36_000);
-    }
-}
+#[path = "context_pipeline_tests.rs"]
+mod tests;

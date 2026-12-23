@@ -132,6 +132,16 @@ export const RemoteHubBanner: React.FC<RemoteHubBannerProps> = ({
       ? `${status.sharedNodeCount} shared nodes`
       : null;
 
+  const peerNodes = (snapshot?.nodes ?? []).filter(
+    (node) => node.nodeId !== 'self' && node.nodeId !== 'local'
+  );
+  const peerSummary =
+    peerNodes.length > 0
+      ? peerNodes
+          .map((peer) => `${peer.name} (${peer.reachable ? 'online' : 'offline'})`)
+          .join(', ')
+      : null;
+
   if (unsupported) {
     return null;
   }
@@ -146,6 +156,11 @@ export const RemoteHubBanner: React.FC<RemoteHubBannerProps> = ({
         {connectedSummary && (
           <span className="remote-ws__reconnecting-meta" data-testid="hub-connected-count">
             {connectedSummary}
+          </span>
+        )}
+        {peerSummary && (
+          <span className="remote-ws__reconnecting-meta" data-testid="hub-peer-summary">
+            Peers: {peerSummary}
           </span>
         )}
         {status?.hostMovedTo && !status.isHub && (

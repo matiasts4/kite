@@ -60,6 +60,7 @@ kite-templates = { path = "crates/kite-templates" }
 kite-native-agent = { path = "crates/kite-native-agent" }
 kite-browser-core = { path = "crates/kite-browser-core" }
 kite-cli-core = { path = "crates/kite-cli-core" }
+kite-space-core = { path = "../../kite-space/crates/kite-space-core" }
 cpal = "0.15"
 tokio-tungstenite = { version = "0.24", features = ["native-tls"] }
 futures-util = "0.3"
@@ -154,6 +155,10 @@ opt-level = 2
 overflow-checks = false
 
 [profile.release.package.kite-ctx-cli]
+opt-level = 2
+overflow-checks = false
+
+[profile.release.package.kite-space-core]
 opt-level = 2
 overflow-checks = false
 

@@ -8,6 +8,12 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
+pub const PEER_STALE_AFTER_MS: i64 = 120_000;
+const MAX_CHECKED_IN_PEERS: usize = 32;
+const MAX_PEER_CANDIDATE_URLS: usize = 8;
+const MAX_PEER_THREADS: usize = 20;
+const MAX_PEER_APPROVALS: usize = 20;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SharedNodeEntry {
@@ -24,7 +30,35 @@ pub struct SharedNodeEntry {
     pub removed: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerCheckinRecord {
+    pub node_id: String,
+    pub name: String,
+    pub base_url: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub candidate_urls: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_os: Option<String>,
+    #[serde(default)]
+    pub online: bool,
+    #[serde(default)]
+    pub last_seen_unix_ms: i64,
+    #[serde(default)]
+    pub live_run_count: usize,
+    #[serde(default)]
+    pub pending_approval_count: usize,
+    #[serde(default)]
+    pub error_count: usize,
+    #[serde(default)]
+    pub workspace_count: usize,
+    #[serde(default)]
+    pub threads: Vec<Value>,
+    #[serde(default)]
+    pub approvals: Vec<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct HubRoleState {
     pub is_hub: bool,
@@ -35,6 +69,8 @@ pub struct HubRoleState {
     pub host_moved_to: Option<String>,
     #[serde(default)]
     pub nodes: Vec<SharedNodeEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checked_in_peers: Vec<PeerCheckinRecord>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -43,6 +79,8 @@ pub struct HubNodeDigest {
     pub node_id: String,
     pub name: String,
     pub base_url: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub candidate_urls: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_os: Option<String>,
     pub reachable: bool,
@@ -213,7 +251,97 @@ impl HubStore {
             "promotedAtMs": guard.promoted_at_ms,
             "hostMovedTo": guard.host_moved_to,
             "sharedNodeCount": guard.nodes.iter().filter(|n| !n.removed).count(),
+            "checkedInPeerCount": guard.checked_in_peers.len(),
         })
+    }
+
+    pub fn record_peer_checkin(
+        &self,
+        mut record: PeerCheckinRecord,
+        now_ms: i64,
+    ) -> Result<HubNodeDigest, RpcError> {
+        let node_id = record.node_id.trim().to_string();
+        if node_id.is_empty()
+            || node_id.eq_ignore_ascii_case("self")
+            || node_id.eq_ignore_ascii_case("local")
+            || node_id.len() > 128
+        {
+            return Err(RpcError::invalid_params(
+                "Invalid peer nodeId for hub.peer_checkin.",
+            ));
+        }
+        record.node_id = node_id;
+        record.name = record.name.trim().chars().take(120).collect();
+        if record.name.is_empty() {
+            record.name = record.node_id.clone();
+        }
+        record.candidate_urls = sanitize_peer_urls(&record.candidate_urls);
+        let clean_base = sanitize_single_peer_url(&record.base_url)
+            .or_else(|| record.candidate_urls.first().cloned())
+            .unwrap_or_default();
+        if !clean_base.is_empty()
+            && !record
+                .candidate_urls
+                .iter()
+                .any(|u| u.eq_ignore_ascii_case(&clean_base))
+        {
+            record.candidate_urls.insert(0, clean_base.clone());
+            record.candidate_urls.truncate(MAX_PEER_CANDIDATE_URLS);
+        }
+        record.base_url = clean_base;
+        record.threads.truncate(MAX_PEER_THREADS);
+        record.approvals.truncate(MAX_PEER_APPROVALS);
+        record.last_seen_unix_ms = now_ms;
+
+        let digest = peer_record_to_digest(&record, now_ms);
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = guard
+            .checked_in_peers
+            .iter_mut()
+            .find(|p| p.node_id == record.node_id)
+        {
+            *existing = record;
+        } else {
+            guard.checked_in_peers.push(record);
+            if guard.checked_in_peers.len() > MAX_CHECKED_IN_PEERS {
+                guard
+                    .checked_in_peers
+                    .sort_by_key(|p| std::cmp::Reverse(p.last_seen_unix_ms));
+                guard.checked_in_peers.truncate(MAX_CHECKED_IN_PEERS);
+            }
+        }
+        save_hub_state_atomic(&self.path, &guard)?;
+        Ok(digest)
+    }
+
+    pub fn mark_peer_offline(&self, node_id: &str, now_ms: i64) -> Result<bool, RpcError> {
+        let trimmed = node_id.trim();
+        if trimmed.is_empty() {
+            return Err(RpcError::invalid_params("nodeId is required."));
+        }
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(existing) = guard
+            .checked_in_peers
+            .iter_mut()
+            .find(|p| p.node_id == trimmed)
+        else {
+            return Ok(false);
+        };
+        existing.online = false;
+        if existing.last_seen_unix_ms <= 0 {
+            existing.last_seen_unix_ms = now_ms;
+        }
+        save_hub_state_atomic(&self.path, &guard)?;
+        Ok(true)
+    }
+
+    pub fn peer_digests_at(&self, now_ms: i64) -> Vec<HubNodeDigest> {
+        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .checked_in_peers
+            .iter()
+            .map(|peer| peer_record_to_digest(peer, now_ms))
+            .collect()
     }
 
     pub fn promote(
@@ -313,6 +441,112 @@ impl HubStore {
     }
 }
 
+fn sanitize_single_peer_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() || trimmed.len() > 256 {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+        return None;
+    }
+    // Reject embedded credentials or whitespace/control chars in peer URLs.
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+    let after_scheme = trimmed.split_once("://")?.1;
+    let authority = after_scheme.split('/').next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+fn sanitize_peer_urls(raw_urls: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in raw_urls {
+        if out.len() >= MAX_PEER_CANDIDATE_URLS {
+            break;
+        }
+        if let Some(clean) = sanitize_single_peer_url(raw) {
+            if !out.iter().any(|u: &String| u.eq_ignore_ascii_case(&clean)) {
+                out.push(clean);
+            }
+        }
+    }
+    out
+}
+
+fn peer_record_to_digest(peer: &PeerCheckinRecord, now_ms: i64) -> HubNodeDigest {
+    let age_ms = now_ms.saturating_sub(peer.last_seen_unix_ms);
+    let reachable = peer.online && peer.last_seen_unix_ms > 0 && age_ms <= PEER_STALE_AFTER_MS;
+    normalize_digest(HubNodeDigest {
+        node_id: peer.node_id.clone(),
+        name: peer.name.clone(),
+        base_url: peer.base_url.clone(),
+        candidate_urls: peer.candidate_urls.clone(),
+        host_os: peer.host_os.clone(),
+        reachable,
+        last_seen_unix_ms: (peer.last_seen_unix_ms > 0).then_some(peer.last_seen_unix_ms),
+        live_run_count: if reachable { peer.live_run_count } else { 0 },
+        pending_approval_count: peer.pending_approval_count,
+        error_count: peer.error_count,
+        workspace_count: peer.workspace_count,
+        threads: peer.threads.clone(),
+        approvals: peer.approvals.clone(),
+    })
+}
+
+pub fn stable_local_peer_node_id() -> String {
+    let raw = host_name();
+    let slug: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string();
+    if slug.is_empty() {
+        format!("peer-{}", std::env::consts::OS)
+    } else {
+        format!("peer-{slug}")
+    }
+}
+
+pub async fn build_local_peer_checkin_params(online: bool) -> Value {
+    let now = now_unix_ms();
+    let digest = crate::remote::watch_digest::collect_local_hub_digest(now).await;
+    let candidate_urls = sanitize_peer_urls(&crate::remote::current_candidate_urls());
+    let preferred_base_url = candidate_urls
+        .iter()
+        .find(|u| {
+            let l = u.to_ascii_lowercase();
+            !l.starts_with("http://127.0.0.1") && !l.starts_with("http://localhost")
+        })
+        .or_else(|| candidate_urls.first())
+        .cloned()
+        .unwrap_or_default();
+    json!({
+        "nodeId": stable_local_peer_node_id(),
+        "name": digest.name,
+        "baseUrl": preferred_base_url,
+        "candidateUrls": candidate_urls,
+        "hostOs": std::env::consts::OS,
+        "online": online,
+        "liveRunCount": digest.live_run_count,
+        "pendingApprovalCount": digest.pending_approval_count,
+        "errorCount": digest.error_count,
+        "workspaceCount": digest.workspace_count,
+        "threads": digest.threads,
+        "approvals": digest.approvals,
+    })
+}
+
 fn normalize_digest(mut digest: HubNodeDigest) -> HubNodeDigest {
     if !digest.reachable {
         digest.live_run_count = 0;
@@ -383,6 +617,16 @@ pub const HUB_RPC_REGISTRY: &[RpcMethodSpec] = &[
         desktop_policy: RpcDesktopPolicy::DesktopAllowed,
         required_scope: RpcScopeRequirement::Steer,
     },
+    RpcMethodSpec {
+        method: "hub.peer_checkin",
+        desktop_policy: RpcDesktopPolicy::DesktopAllowed,
+        required_scope: RpcScopeRequirement::Steer,
+    },
+    RpcMethodSpec {
+        method: "hub.peer_offline",
+        desktop_policy: RpcDesktopPolicy::DesktopAllowed,
+        required_scope: RpcScopeRequirement::Steer,
+    },
 ];
 
 pub fn find_hub_rpc_spec(method: &str) -> Option<&'static RpcMethodSpec> {
@@ -444,33 +688,42 @@ pub async fn handle_hub_rpc(
         "hub.snapshot" => {
             let now = now_unix_ms();
             let local_digest = crate::remote::watch_digest::collect_local_hub_digest(now).await;
+            let mut peer_digests = global_hub_store().peer_digests_at(now);
             let peer_nodes = crate::remote::client::remote_node_list()
                 .await
                 .unwrap_or_default();
-            let peer_digests = peer_nodes
-                .into_iter()
-                .map(|node| {
-                    let reachable = node.status.eq_ignore_ascii_case("connected");
-                    HubNodeDigest {
-                        node_id: node.id,
-                        name: node.name,
-                        base_url: node.base_url,
-                        host_os: node.host_profile.map(|p| p.os),
-                        reachable,
-                        last_seen_unix_ms: node.last_connected_at_unix_ms.map(|v| v as i64),
-                        live_run_count: if reachable {
-                            node.live_run_count.unwrap_or(0)
-                        } else {
-                            0
-                        },
-                        pending_approval_count: node.pending_approval_count.unwrap_or(0),
-                        error_count: usize::from(node.last_error.is_some()),
-                        workspace_count: node.workspace_count.unwrap_or(0),
-                        threads: Vec::new(),
-                        approvals: Vec::new(),
-                    }
-                })
-                .collect();
+            for node in peer_nodes {
+                let norm_url = node.base_url.trim().trim_end_matches('/').to_ascii_lowercase();
+                let already_present = peer_digests.iter().any(|p| {
+                    p.node_id == node.id
+                        || (!norm_url.is_empty()
+                            && p.base_url.trim().trim_end_matches('/').to_ascii_lowercase()
+                                == norm_url)
+                });
+                if already_present {
+                    continue;
+                }
+                let reachable = node.status.eq_ignore_ascii_case("connected");
+                peer_digests.push(HubNodeDigest {
+                    node_id: node.id,
+                    name: node.name,
+                    base_url: node.base_url.clone(),
+                    candidate_urls: sanitize_peer_urls(&[node.base_url]),
+                    host_os: node.host_profile.map(|p| p.os),
+                    reachable,
+                    last_seen_unix_ms: node.last_connected_at_unix_ms.map(|v| v as i64),
+                    live_run_count: if reachable {
+                        node.live_run_count.unwrap_or(0)
+                    } else {
+                        0
+                    },
+                    pending_approval_count: node.pending_approval_count.unwrap_or(0),
+                    error_count: usize::from(node.last_error.is_some()),
+                    workspace_count: node.workspace_count.unwrap_or(0),
+                    threads: Vec::new(),
+                    approvals: Vec::new(),
+                });
+            }
             let hub_state = global_hub_store().state_snapshot();
             let mut snapshot = HubStore::build_snapshot(local_digest, peer_digests, now);
             if let Some(obj) = snapshot.as_object_mut() {
@@ -478,6 +731,77 @@ pub async fn handle_hub_rpc(
                 obj.insert("revision".to_string(), json!(hub_state.revision));
             }
             Ok(snapshot)
+        }
+        "hub.peer_checkin" => {
+            let node_id = req_str(&params, "nodeId")?;
+            let name = opt_str(&params, "name").unwrap_or_else(|| node_id.clone());
+            let base_url = opt_str(&params, "baseUrl").unwrap_or_default();
+            let candidate_urls: Vec<String> = params
+                .get("candidateUrls")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let host_os = opt_str(&params, "hostOs");
+            let online = params
+                .get("online")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let live_run_count = params
+                .get("liveRunCount")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as usize;
+            let pending_approval_count = params
+                .get("pendingApprovalCount")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as usize;
+            let error_count = params
+                .get("errorCount")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as usize;
+            let workspace_count = params
+                .get("workspaceCount")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as usize;
+            let threads = params
+                .get("threads")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let approvals = params
+                .get("approvals")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let now = now_unix_ms();
+            let digest = global_hub_store().record_peer_checkin(
+                PeerCheckinRecord {
+                    node_id,
+                    name,
+                    base_url,
+                    candidate_urls,
+                    host_os,
+                    online,
+                    last_seen_unix_ms: now,
+                    live_run_count,
+                    pending_approval_count,
+                    error_count,
+                    workspace_count,
+                    threads,
+                    approvals,
+                },
+                now,
+            )?;
+            serde_json::to_value(digest).map_err(|e| RpcError::internal(e.to_string()))
+        }
+        "hub.peer_offline" => {
+            let node_id = req_str(&params, "nodeId")?;
+            let found = global_hub_store().mark_peer_offline(&node_id, now_unix_ms())?;
+            Ok(json!({ "ok": true, "nodeId": node_id, "updated": found }))
         }
         "hub.route" => {
             let target_node_id = req_str(&params, "targetNodeId")?;

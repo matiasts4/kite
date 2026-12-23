@@ -144,4 +144,60 @@ describe('RemoteHubBanner', () => {
     expect(alert).toHaveTextContent('Hub action failed');
     expect(alert).toHaveTextContent('windows_cannot_host_hub');
   });
+
+  it('displays checked-in peer reachability summary when snapshot includes peer nodes', async () => {
+    const activeStatus: HubStatusResult = {
+      isHub: true,
+      revision: 5,
+      hostOs: 'linux',
+      canHostHub: true,
+      promotedAtMs: 1_700_000_000_000,
+      hostMovedTo: null,
+      sharedNodeCount: 1,
+      checkedInPeerCount: 1,
+    };
+    mockRemoteHubStatus.mockResolvedValue(activeStatus);
+    mockRemoteHubSnapshot.mockResolvedValue({
+      ...BASE_SNAPSHOT,
+      totalNodes: 2,
+      reachableNodes: 1,
+      nodes: [
+        {
+          nodeId: 'self',
+          name: 'Ubuntu VPS',
+          baseUrl: 'local',
+          hostOs: 'linux',
+          reachable: true,
+          lastSeenUnixMs: 1_700_000_000_000,
+          liveRunCount: 0,
+          pendingApprovalCount: 0,
+          errorCount: 0,
+          workspaceCount: 2,
+          threads: [],
+          approvals: [],
+        },
+        {
+          nodeId: 'peer-desktop',
+          name: 'Desktop PC',
+          baseUrl: 'https://pc.tail.ts.net',
+          candidateUrls: ['http://192.168.1.40:17420', 'https://pc.tail.ts.net'],
+          hostOs: 'windows',
+          reachable: false,
+          lastSeenUnixMs: 1_699_990_000_000,
+          liveRunCount: 0,
+          pendingApprovalCount: 0,
+          errorCount: 0,
+          workspaceCount: 3,
+          threads: [],
+          approvals: [],
+        },
+      ],
+    });
+
+    render(<RemoteHubBanner nodeId="vps-1" />);
+
+    expect(await screen.findByTestId('hub-peer-summary')).toHaveTextContent(
+      'Peers: Desktop PC (offline)'
+    );
+  });
 });

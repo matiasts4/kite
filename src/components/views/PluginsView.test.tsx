@@ -106,6 +106,7 @@ describe('PluginsView Component', () => {
     expect(within(coreSection).getByText('Kite Context Engine')).toBeInTheDocument();
     expect(within(coreSection).getByText('Kite Browser')).toBeInTheDocument();
     expect(within(coreSection).getByText('Kite Android')).toBeInTheDocument();
+    expect(within(coreSection).getByText('KiteSpace')).toBeInTheDocument();
 
     const installedSection = screen.getByTestId('installed-plugins-section');
     expect(within(installedSection).getByTestId('plugins-empty-state')).toBeInTheDocument();
@@ -116,12 +117,12 @@ describe('PluginsView Component', () => {
     expect(screen.queryByText('Stripe')).not.toBeInTheDocument();
     expect(screen.queryByTestId('legacy-connectors-section')).not.toBeInTheDocument();
 
-    expect(screen.getByText('0 installed · 4 core')).toBeInTheDocument();
+    expect(screen.getByText('0 installed · 5 core')).toBeInTheDocument();
 
     act(() => {
       setAppLocale('es');
     });
-    expect(screen.getByText('0 instalados · 4 nativos')).toBeInTheDocument();
+    expect(screen.getByText('0 instalados · 5 nativos')).toBeInTheDocument();
     expect(screen.getByText('Kite Core (Nativo)')).toBeInTheDocument();
   });
 

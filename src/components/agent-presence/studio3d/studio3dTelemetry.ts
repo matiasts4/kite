@@ -247,6 +247,10 @@ export function resetStudio3DMetricsForTests(): void {
   publish();
 }
 
+export function hasActiveLiveStudio3DCanvas(): boolean {
+  return state.liveCanvases > state.pausedCanvases;
+}
+
 if (typeof window !== 'undefined') {
   (window as unknown as Record<string, unknown>).__KITE_BOT3D_METRICS__ = cachedSnapshot;
 }

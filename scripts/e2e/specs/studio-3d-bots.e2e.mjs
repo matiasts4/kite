@@ -9,7 +9,10 @@ import {
   waitForBootCoverCleared,
 } from '../assertions.mjs';
 import { prepareFakeDriverSandbox } from '../fake-driver/setup.mjs';
-import { switchWorkModeViaCommandPalette } from '../helpers/thread-helpers.mjs';
+import {
+  openSubagentsRightDockTab,
+  switchWorkModeViaCommandPalette,
+} from '../helpers/thread-helpers.mjs';
 
 export const meta = {
   id: 'STUDIO-3D-BOTS-01',
@@ -186,6 +189,59 @@ function buildSeededStudioState(workspaceDir) {
         subagentRuns: [],
         availableCommands: [],
         plans: [],
+        swarmState: {
+          swarmId: 'e2e-swarm-studio3d',
+          title: 'Kite Studio 3D Swarm Verification',
+          coordinatorModel: 'gemini-2.5-pro',
+          channels: [{ name: 'main' }],
+          members: [
+            {
+              name: 'image-pipeline',
+              role: 'Explore and optimize media pipeline',
+              provider: 'antigravity',
+              model: 'gemini-2.5-flash',
+              state: 'waiting',
+              currentActivity: 'Standing by for asset audit',
+              channels: ['main'],
+            },
+            {
+              name: 'scroll-loader',
+              role: 'Implement smooth scroll loader',
+              provider: 'antigravity',
+              model: 'gemini-2.5-pro',
+              state: 'working',
+              currentActivity: 'Fixed chat loading and scroll jumps',
+              channels: ['main'],
+            },
+            {
+              name: 'sentinel-qa',
+              role: 'Review visual layout and security',
+              provider: 'antigravity',
+              model: 'gemini-2.5-pro',
+              state: 'waiting',
+              currentActivity: 'Verifying responsive toolbar bounds',
+              channels: ['main'],
+            },
+          ],
+          posts: [
+            {
+              seq: 1,
+              author: 'coordinator',
+              channel: 'main',
+              text: '@image-pipeline @scroll-loader @sentinel-qa audit Studio 3D Swarm layout',
+              mentions: ['image-pipeline', 'scroll-loader', 'sentinel-qa'],
+              createdAtUnixMs: nowMs - 240_000,
+            },
+            {
+              seq: 2,
+              author: 'scroll-loader',
+              channel: 'main',
+              text: '[done] Fixed chat loading and scroll jumps cleanly',
+              mentions: ['coordinator'],
+              createdAtUnixMs: nowMs - 120_000,
+            },
+          ],
+        },
         items: [
           {
             id: 'e2e-u1',
@@ -573,6 +629,161 @@ export async function run(ctx) {
     await captureArtifactScreenshot(page, artifactsDir, '09-agents-hub-hero-light-1366x840');
     await setThemeByName(page, /Kite Dark/i);
   }
+
+  // 6. Settings -> Appearance: verify Studio 3D is global default + live hero + Browse Marketplace CTA
+  const settingsBtn = page.locator('.sidebar__footer button[aria-label="Settings"]');
+  await assertVisibleAndClickableRect(settingsBtn, 'Sidebar Settings button');
+  await settingsBtn.click();
+  const settingsDialog = page.locator('div[role="dialog"][aria-labelledby="settings-heading"]');
+  await settingsDialog.waitFor({ state: 'visible', timeout: 8_000 });
+  await settingsDialog.locator('button[data-settings-nav="appearance"]').click();
+  const appearancePane = settingsDialog.locator(
+    'section.application-settings-pane[data-settings-tab="appearance"]'
+  );
+  await appearancePane.waitFor({ state: 'visible', timeout: 8_000 });
+  const studioPresetBtn = appearancePane.locator('[data-testid="customizations-pixel-preset-studio3d"]');
+  await studioPresetBtn.scrollIntoViewIfNeeded();
+  await studioPresetBtn.waitFor({ state: 'visible', timeout: 8_000 });
+  const studioPressed = await studioPresetBtn.getAttribute('aria-pressed');
+  if (studioPressed !== 'true') {
+    throw new Error(`Expected Studio 3D preset to be default active in Appearance, got aria-pressed=${studioPressed}`);
+  }
+  await page.waitForTimeout(450);
+  benchmark.stages.appearanceStudio3D = await readMetrics(page);
+  if ((benchmark.stages.appearanceStudio3D.activeWebGLContexts ?? 0) > 2) {
+    throw new Error(
+      `Appearance exceeded WebGL context budget (<=2): ${JSON.stringify(benchmark.stages.appearanceStudio3D)}`
+    );
+  }
+  await captureArtifactScreenshot(page, artifactsDir, '10-appearance-studio3d-dark-1366x840');
+
+  // 7. Marketplace -> Characters (launched directly from Appearance): verify Studio 3D built-in + installable collections
+  const browseMktBtn = appearancePane.locator('[data-testid="customizations-browse-character-marketplace"]');
+  await assertVisibleAndClickableRect(browseMktBtn, 'Appearance Browse Character Marketplace button');
+  await browseMktBtn.click();
+  const mktView = page.locator('[data-testid="marketplace-view"]');
+  await mktView.waitFor({ state: 'visible', timeout: 10_000 });
+  const charsGrid = mktView.locator('[data-testid="marketplace-characters-grid"]');
+  await charsGrid.waitFor({ state: 'visible', timeout: 10_000 });
+  const studioTile = charsGrid.locator('[data-testid="marketplace-character-tile-studio3d"]');
+  const plushTile = charsGrid.locator('[data-testid="marketplace-character-tile-studio3d-plush"]');
+  await studioTile.waitFor({ state: 'visible', timeout: 8_000 });
+  await plushTile.waitFor({ state: 'visible', timeout: 8_000 });
+  await page.waitForFunction(
+    () => {
+      const snaps = document.querySelectorAll(
+        '[data-testid="marketplace-characters-grid"] img.studio3d-bot__snapshot'
+      );
+      return snaps.length >= 21;
+    },
+    null,
+    { timeout: 15_000 }
+  );
+  // Install & activate Plush Crew offline, capture, then uninstall back to studio3d
+  await plushTile.locator('[data-testid="marketplace-char-install-studio3d-plush"]').click();
+  await page.waitForTimeout(350);
+  benchmark.stages.marketplaceStudio3D = await readMetrics(page);
+  if ((benchmark.stages.marketplaceStudio3D.activeWebGLContexts ?? 0) > 2) {
+    throw new Error(
+      `Marketplace Characters exceeded WebGL context budget (<=2): ${JSON.stringify(benchmark.stages.marketplaceStudio3D)}`
+    );
+  }
+  await captureArtifactScreenshot(page, artifactsDir, '11-marketplace-characters-studio3d-dark-1366x840');
+  await plushTile.locator('[data-testid="marketplace-char-uninstall-studio3d-plush"]').click();
+  await page.waitForTimeout(220);
+  // Close Marketplace back to workspace
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(200);
+  const backBtn = mktView.locator('button.mkt-back-btn, button[aria-label*="Back"], button[aria-label*="Volver"]').first();
+  if (await mktView.isVisible().catch(() => false)) {
+    if (await backBtn.isVisible().catch(() => false)) {
+      await backBtn.click();
+    } else {
+      await orionRow.click();
+    }
+  }
+  await mktView.waitFor({ state: 'hidden', timeout: 8_000 }).catch(() => {});
+
+  // 8. RightDock Swarm Territory Map: verify Studio 3D bots + single-row non-overlapping toolbar (Alpha never clipped)
+  await orionRow.click();
+  await page.waitForTimeout(250);
+  await openSubagentsRightDockTab(page);
+  const swarmScopeBtn = page.locator('[data-testid="agents-scope-swarm"]');
+  await assertVisibleAndClickableRect(swarmScopeBtn, 'RightDock Agents Swarm scope button');
+  await swarmScopeBtn.click();
+
+  const territoryMap = page.locator('[data-testid="swarm-territory-map"]');
+  await territoryMap.waitFor({ state: 'visible', timeout: 10_000 });
+  const territoryPreset = await territoryMap.getAttribute('data-pixel-preset');
+  if (territoryPreset !== 'studio3d') {
+    throw new Error(`Expected Swarm Territory Map default preset=studio3d, got ${territoryPreset}`);
+  }
+  await page.waitForFunction(
+    () => {
+      const snaps = document.querySelectorAll(
+        '[data-testid="swarm-territory-map"] img.studio3d-bot__snapshot'
+      );
+      return snaps.length >= 2;
+    },
+    null,
+    { timeout: 15_000 }
+  );
+
+  const checkSwarmToolbarGeometry = async (label) => {
+    const geom = await page.evaluate(() => {
+      const toolbar = document.querySelector('[data-testid="swarm-territory-toolbar"]');
+      const viewport = document.querySelector('[data-testid="swarm-territory-map"] .swarm-territory__viewport');
+      const alpha = document.querySelector('[data-testid="swarm-territory-member-coordinator"]');
+      if (!toolbar || !viewport || !alpha) return null;
+      const tRect = toolbar.getBoundingClientRect();
+      const vRect = viewport.getBoundingClientRect();
+      const aRect = alpha.getBoundingClientRect();
+      const overlapsAlpha =
+        tRect.left < aRect.right &&
+        tRect.right > aRect.left &&
+        tRect.top < aRect.bottom &&
+        tRect.bottom > aRect.top;
+      return {
+        toolbarHeight: Math.round(tRect.height),
+        toolbarWidth: Math.round(tRect.width),
+        toolbarScrollWidth: toolbar.scrollWidth,
+        toolbarClientWidth: toolbar.clientWidth,
+        toolbarInsideViewport: viewport.contains(toolbar),
+        overlapsAlpha,
+        toolbarBottom: Math.round(tRect.bottom),
+        viewportTop: Math.round(vRect.top),
+        alphaTop: Math.round(aRect.top),
+      };
+    });
+    if (!geom) {
+      throw new Error(`Missing Swarm territory elements during ${label}`);
+    }
+    if (geom.toolbarInsideViewport) {
+      throw new Error(`Swarm toolbar must sit outside viewport (${label}): ${JSON.stringify(geom)}`);
+    }
+    if (geom.toolbarHeight > 42) {
+      throw new Error(`Swarm toolbar wrapped past 1 row (${label}): ${JSON.stringify(geom)}`);
+    }
+    if (geom.overlapsAlpha) {
+      throw new Error(`Swarm toolbar overlapped Alpha (${label}): ${JSON.stringify(geom)}`);
+    }
+    return geom;
+  };
+
+  benchmark.swarmToolbar1366 = await checkSwarmToolbarGeometry('1366x840');
+  benchmark.stages.swarmTerritoryStudio3D = await readMetrics(page);
+  if ((benchmark.stages.swarmTerritoryStudio3D.activeWebGLContexts ?? 0) > 2) {
+    throw new Error(
+      `Swarm Territory exceeded WebGL context budget (<=2): ${JSON.stringify(benchmark.stages.swarmTerritoryStudio3D)}`
+    );
+  }
+  await captureArtifactScreenshot(page, artifactsDir, '12-swarm-territory-studio3d-dark-1366x840');
+
+  await page.setViewportSize({ width: 960, height: 680 });
+  await page.waitForTimeout(260);
+  benchmark.swarmToolbar960 = await checkSwarmToolbarGeometry('960x680');
+  await captureArtifactScreenshot(page, artifactsDir, '13-swarm-territory-studio3d-dark-960x680');
+  await page.setViewportSize({ width: 1366, height: 840 });
 
   benchmark.finalMetrics = await readMetrics(page);
   benchmark.pageErrors = [...pageErrors];

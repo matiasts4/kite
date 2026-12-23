@@ -44,6 +44,7 @@ export interface ThemeHeroFigureProps {
   mood?: FigureMood;
   triggerKey?: string | number;
   interactive?: boolean;
+  live3D?: boolean;
   className?: string;
 }
 
@@ -63,6 +64,7 @@ export const ThemeHeroFigure: React.FC<ThemeHeroFigureProps> = ({
   mood = 'idle',
   triggerKey,
   interactive,
+  live3D = false,
   className = '',
 }) => {
   const { t } = useMessages(rightDockChromeMessages);
@@ -225,6 +227,7 @@ export const ThemeHeroFigure: React.FC<ThemeHeroFigureProps> = ({
         <ArgosHeroSvg
           character={resolvedCharacter}
           customColor={resolvedColor}
+          live3D={live3D}
           mood={effectiveMood}
           reaction={reaction}
           status={status}

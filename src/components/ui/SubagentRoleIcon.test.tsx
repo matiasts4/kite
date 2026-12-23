@@ -132,7 +132,8 @@ describe('SubagentRoleIcon', () => {
     let icon = screen.getByTestId('subagent-role-icon');
     expect(icon).toHaveAttribute('data-visual-scope', 'swarm');
     expect(icon).toHaveAttribute('data-visual-mode', 'pack');
-    expect(icon).toHaveAttribute('data-pack-render', 'pixel');
+    expect(icon).toHaveAttribute('data-pack-render', 'studio3d');
+    expect(icon).toHaveAttribute('data-pack-preset', 'studio3d');
 
     rerender(
       <SubagentRoleIcon
@@ -147,7 +148,7 @@ describe('SubagentRoleIcon', () => {
     icon = screen.getByTestId('subagent-role-icon');
     expect(icon).toHaveAttribute('data-visual-scope', 'autonomous-agent');
     expect(icon).toHaveAttribute('data-visual-mode', 'pack');
-    expect(icon).toHaveAttribute('data-pack-render', 'pixel');
+    expect(icon).toHaveAttribute('data-pack-render', 'studio3d');
 
     rerender(
       <SubagentRoleIcon
@@ -174,6 +175,6 @@ describe('SubagentRoleIcon', () => {
     );
     icon = screen.getByTestId('subagent-role-icon');
     expect(icon).toHaveAttribute('data-visual-mode', 'pack');
-    expect(icon).toHaveAttribute('data-pack-render', 'pixel');
+    expect(icon).toHaveAttribute('data-pack-render', 'studio3d');
   });
 });

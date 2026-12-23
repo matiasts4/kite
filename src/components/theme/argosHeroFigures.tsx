@@ -5,6 +5,7 @@ import type { PackPixelArchetype } from '../../lib/pack/packPixelPack';
 import { PackCharacterAvatar, PackPoseFigure, usePackPixelPreset } from '../ui/PackCharacterAvatar';
 import { isBakedPixelCharacterPreset } from '../pixelfx/PixelFxCharacterStage';
 import { useCharacterPackRegistryVersion } from '../../lib/pack/characterPackRegistry';
+import { isStudio3DCharacterPack } from '../../lib/pack/studio3dCharacterPacks';
 import { usePixelFxBudget } from '../../lib/pixelfx/pixelFxPrefs';
 import { useMessages } from '../../lib/i18n';
 import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
@@ -59,6 +60,7 @@ export interface ArgosHeroSvgProps {
   voiceState?: FigureVoiceState;
   reaction?: FigureReaction;
   mood?: FigureMood;
+  live3D?: boolean;
   variant?: 'hero' | 'miniature' | 'watermark' | 'card' | 'assistant';
 }
 
@@ -285,6 +287,7 @@ export const ArgosHeroSvg: React.FC<ArgosHeroSvgProps> = ({
   voiceState = 'idle',
   reaction = 'idle',
   mood = 'idle',
+  live3D = false,
   variant = 'hero',
 }) => {
   const { t } = useMessages(rightDockChromeMessages);
@@ -311,11 +314,14 @@ export const ArgosHeroSvg: React.FC<ArgosHeroSvgProps> = ({
       : variant === 'card'
         ? 72
         : 132;
+  const isStudio3D = isStudio3DCharacterPack(pixelPreset);
+  const renderAttr = isStudio3D ? 'studio3d' : 'pixel';
   const hasPackV2PixelFx =
-    isBakedPixelCharacterPreset(pixelPreset) && pixelFxBudget !== 'off';
+    !isStudio3D && isBakedPixelCharacterPreset(pixelPreset) && pixelFxBudget !== 'off';
   const shouldAnimate =
     variant === 'hero' &&
-    (hasPackV2PixelFx ||
+    (isStudio3D ||
+      hasPackV2PixelFx ||
       flags.isListening ||
       flags.isSpeaking ||
       flags.isThinking ||
@@ -328,7 +334,7 @@ export const ArgosHeroSvg: React.FC<ArgosHeroSvgProps> = ({
     <div
       className={`kite-hc kite-hc--argos kite-hc--sculpture kite-hc--${character}`}
       data-argos-variation={spec.kind}
-      data-pack-render="pixel"
+      data-pack-render={renderAttr}
       data-pack-pixel-archetype={spec.pixelArchetype}
     >
       <div className="kite-hc__sentinel-stage">
@@ -342,7 +348,7 @@ export const ArgosHeroSvg: React.FC<ArgosHeroSvgProps> = ({
           <div
             className="kite-hc__sculpture-img kite-hc__pixel-stage"
             data-pack-pixel-archetype={spec.pixelArchetype}
-            data-pack-render="pixel"
+            data-pack-render={renderAttr}
           >
             {variant === 'miniature' ? (
               <PackCharacterAvatar
@@ -361,6 +367,7 @@ export const ArgosHeroSvg: React.FC<ArgosHeroSvgProps> = ({
                 name={spec.pixelArchetype}
                 pixelArchetype={spec.pixelArchetype}
                 pixelState={pixelState}
+                preferLiveStudio3D={live3D && variant === 'hero'}
                 rigSize={poseRigSize}
                 size={poseSize}
                 variant="floating"

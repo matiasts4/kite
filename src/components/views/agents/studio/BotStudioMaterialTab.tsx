@@ -25,6 +25,7 @@ export interface BotStudioMaterialTabProps {
   config: StudioBot3DConfig;
   emotion: StudioBotEmotion;
   saving?: boolean;
+  stageReady?: boolean;
   onChange: (next: StudioBot3DConfig) => void;
   onLiveColorChange?: (nextHex: string | null) => void;
 }
@@ -33,6 +34,7 @@ export const BotStudioMaterialTab: React.FC<BotStudioMaterialTabProps> = ({
   config,
   emotion,
   saving = false,
+  stageReady = true,
   onChange,
   onLiveColorChange,
 }) => {
@@ -65,7 +67,7 @@ export const BotStudioMaterialTab: React.FC<BotStudioMaterialTabProps> = ({
   });
 
   // Stream 8 dynamic material thumbnails progressively via the single shared offscreen pool
-  // (frame-yielded, cancellable on color/tab change, and paused during active drag for locked 60 fps)
+  // (gated until the live stage completes its first paint so two WebGL contexts never race cold start)
   useEffect(() => {
     if (draggingColor) return;
     const cached = readCachedMap();
@@ -80,7 +82,8 @@ export const BotStudioMaterialTab: React.FC<BotStudioMaterialTabProps> = ({
       }));
     }
     const controller = new AbortController();
-    const delay = thumbState.key === '' ? 16 : 90;
+    // Wait for the live stage to finish painting (or a bounded 360ms fallback) before warming the offscreen pool
+    const delay = !stageReady ? 360 : thumbState.key === '' ? 48 : 110;
     const timer = window.setTimeout(() => {
       void renderMaterialPreviewSnapshots(config, emotion, {
         signal: controller.signal,
@@ -102,7 +105,7 @@ export const BotStudioMaterialTab: React.FC<BotStudioMaterialTabProps> = ({
       window.clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [previewBaseKey, draggingColor]);
+  }, [previewBaseKey, draggingColor, stageReady]);
 
   const thumbs = thumbState.map;
   const thumbsReady = thumbState.key === previewBaseKey;

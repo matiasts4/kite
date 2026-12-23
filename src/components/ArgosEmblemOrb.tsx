@@ -18,6 +18,8 @@ import {
 import { PixelFxAuraSprite, PixelFxSprite } from './pixelfx/PixelFxSprite';
 import { usePackPixelPreset } from './ui/PackCharacterAvatar';
 import { useCharacterPackRegistryVersion } from '../lib/pack/characterPackRegistry';
+import { isStudio3DCharacterPack } from '../lib/pack/studio3dCharacterPacks';
+import { Studio3DPackActor } from './ui/Studio3DPackActor';
 
 export interface ArgosEmblemOrbProps {
   state?: string;
@@ -104,7 +106,8 @@ export const ArgosEmblemOrb: React.FC<ArgosEmblemOrbProps> = ({
   const fxState = resolveArgosPixelFxState(state);
   const { fxId } = mapArgosStateToPixelFx(fxState);
 
-  const useBakedStrip = isBakedPixelCharacterPreset(pixelPreset);
+  const isStudio3D = isStudio3DCharacterPack(pixelPreset);
+  const useBakedStrip = !isStudio3D && isBakedPixelCharacterPreset(pixelPreset);
   const bakedPreset: BakedCharacterPreset | null = useBakedStrip ? pixelPreset : null;
   const auraPhase = mapArgosStateToAuraPhase(fxState);
   const customAura = bakedPreset
@@ -124,10 +127,11 @@ export const ArgosEmblemOrb: React.FC<ArgosEmblemOrbProps> = ({
       if (castTrigger > 0) castPower();
     }
   }, [castPower, castTrigger, thumbnail]);
-  const showPixelFx = pixelFxBudget !== 'off' && state !== 'muted';
+  const showPixelFx = !isStudio3D && pixelFxBudget !== 'off' && state !== 'muted';
   const fxSize = Math.round(size * 0.96);
-  const actorWidth =
-    bakedPreset === 'prowl'
+  const actorWidth = isStudio3D
+    ? Math.round(size * 0.72)
+    : bakedPreset === 'prowl'
       ? Math.round(size * 0.86)
       : useBakedStrip
         ? size === 72
@@ -138,15 +142,18 @@ export const ArgosEmblemOrb: React.FC<ArgosEmblemOrbProps> = ({
     bakedPreset === 'prowl'
       ? Math.round(actorWidth * (48 / 64))
       : actorWidth;
-  const legacySpriteUri = useBakedStrip
-    ? ''
-    : getPackPixelSpriteDataUri('coordinator', pixelState, pixelPreset);
-  const engineAttr =
-    bakedPreset === 'prowl'
+  const legacySpriteUri =
+    isStudio3D || useBakedStrip
+      ? ''
+      : getPackPixelSpriteDataUri('coordinator', pixelState, pixelPreset);
+  const engineAttr = isStudio3D
+    ? 'studio3d'
+    : bakedPreset === 'prowl'
       ? 'pixelfx-prowl'
       : useBakedStrip
         ? 'v2-sculpted'
         : 'preset-svg';
+  const renderAttr = isStudio3D ? 'studio3d' : 'pixel';
 
   return (
     <span
@@ -154,6 +161,7 @@ export const ArgosEmblemOrb: React.FC<ArgosEmblemOrbProps> = ({
         'argos-emblem',
         `argos-emblem--${state}`,
         thumbnail ? 'argos-emblem--thumbnail' : '',
+        isStudio3D ? 'argos-emblem--studio3d' : '',
         useBakedStrip ? 'argos-emblem--v2' : '',
         bakedPreset === 'prowl' ? 'argos-emblem--prowl' : '',
       ]
@@ -161,7 +169,7 @@ export const ArgosEmblemOrb: React.FC<ArgosEmblemOrbProps> = ({
         .join(' ')}
       style={{ '--argos-emblem-tone': effectiveTone } as React.CSSProperties}
       data-emblem-state={state}
-      data-pack-render="pixel"
+      data-pack-render={renderAttr}
       data-pack-preset={pixelPreset}
       data-pack-engine={engineAttr}
       data-pixelfx-budget={pixelFxBudget}
@@ -194,7 +202,17 @@ export const ArgosEmblemOrb: React.FC<ArgosEmblemOrbProps> = ({
           ))}
 
         <span className="argos-emblem__actor">
-          {bakedPreset ? (
+          {isStudio3D ? (
+            <Studio3DPackActor
+              presetId={pixelPreset}
+              archetype="coordinator"
+              pixelState={pixelState}
+              size={actorWidth}
+              mode="snapshot"
+              triggerKey={castTrigger}
+              className="argos-emblem__studio3d"
+            />
+          ) : bakedPreset ? (
             <PixelCharacterV2Sprite
               archetype="coordinator"
               state={pixelState}

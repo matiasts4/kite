@@ -96,6 +96,7 @@ export interface AgentAvatarProps {
   interactive?: boolean;
   allowOrbit?: boolean;
   studioRenderMode?: 'live' | 'snapshot';
+  onStudioReady?: () => void;
   triggerKey?: string | number;
   label?: string;
   className?: string;

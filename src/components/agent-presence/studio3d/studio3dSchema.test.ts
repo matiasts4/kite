@@ -38,8 +38,15 @@ import {
   requestStudio3DSnapshot,
   resolveSnapshotBucket,
   STUDIO3D_SNAPSHOT_MAX_ENTRIES,
+  STUDIO3D_POOL_IDLE_DISPOSE_MS,
   MATERIAL_PREVIEW_THUMB_SIZE,
 } from './studio3dSnapshotPool';
+import {
+  disposeCachedProceduralTextures,
+  getOrCreateProceduralTextures,
+  getProceduralTextureCpuBuildCountForTests,
+  resetProceduralTextureCacheForTests,
+} from './studioProceduralTextures';
 import { STUDIO3D_TARGET_FPS } from './studio3dRenderer';
 import { PLUSH_FUR_SHELL_COUNT } from './studioFur';
 import { JELLY_BUBBLE_SPECS } from './studioJelly';
@@ -274,5 +281,70 @@ describe('studio3d schema, defaults, and serialization', () => {
       const implicit = Math.pow(radialNorm, meridianP) + Math.pow(zNorm, meridianP);
       expect(implicit).toBeLessThan(0.88);
     }
+  });
+
+  it('caches immutable procedural texture CPU buffers globally and builds each slot lazily per renderer', () => {
+    resetProceduralTextureCacheForTests();
+
+    const disposedTextures: unknown[] = [];
+    class FakeDataTexture {
+      data: Uint8Array;
+      width: number;
+      height: number;
+      wrapS = 0;
+      wrapT = 0;
+      magFilter = 0;
+      minFilter = 0;
+      generateMipmaps = true;
+      needsUpdate = false;
+      repeat = { set: () => {} };
+      constructor(data: Uint8Array, width: number, height: number) {
+        this.data = data;
+        this.width = width;
+        this.height = height;
+      }
+      dispose() {
+        disposedTextures.push(this);
+      }
+    }
+
+    const fakeThree = {
+      DataTexture: FakeDataTexture,
+      RGBAFormat: 1,
+      RepeatWrapping: 2,
+      LinearFilter: 3,
+    } as never;
+
+    const rendererA = {} as never;
+    const rendererB = {} as never;
+
+    const packA = getOrCreateProceduralTextures(fakeThree, rendererA);
+    // Merely creating the pack should not eagerly build any CPU texture buffers
+    expect(getProceduralTextureCpuBuildCountForTests('microGrain')).toBe(0);
+    expect(getProceduralTextureCpuBuildCountForTests('furStrand')).toBe(0);
+
+    // Accessing microGrainBump builds only microGrain, leaving heavy Voronoi fur untouched
+    const grainA = packA.microGrainBump as unknown as FakeDataTexture;
+    expect(grainA.width).toBe(128);
+    expect(getProceduralTextureCpuBuildCountForTests('microGrain')).toBe(1);
+    expect(getProceduralTextureCpuBuildCountForTests('furStrand')).toBe(0);
+    expect(getProceduralTextureCpuBuildCountForTests('knit')).toBe(0);
+
+    // Second renderer reuses the cached immutable CPU buffer with zero recomputation
+    const packB = getOrCreateProceduralTextures(fakeThree, rendererB);
+    const grainB = packB.microGrainBump as unknown as FakeDataTexture;
+    expect(grainB).not.toBe(grainA);
+    expect(grainB.data).toBe(grainA.data);
+    expect(getProceduralTextureCpuBuildCountForTests('microGrain')).toBe(1);
+
+    // Disposing rendererA disposes only the textures actually materialized on rendererA
+    disposeCachedProceduralTextures(rendererA);
+    expect(disposedTextures).toEqual([grainA]);
+    disposeCachedProceduralTextures(rendererB);
+    expect(disposedTextures).toEqual([grainA, grainB]);
+
+    // Tuned warm snapshot pool capacity & idle retention
+    expect(STUDIO3D_SNAPSHOT_MAX_ENTRIES).toBeGreaterThanOrEqual(160);
+    expect(STUDIO3D_POOL_IDLE_DISPOSE_MS).toBeGreaterThanOrEqual(45_000);
   });
 });

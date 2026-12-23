@@ -17,6 +17,7 @@ import type {
 } from '../pixelfx/kiteCharactersManifest.generated';
 import {
   BUILT_IN_PACK_PIXEL_PRESETS,
+  DEFAULT_PACK_PIXEL_PRESET,
   PACK_PIXEL_PRESET_CHANGE_EVENT,
   PACK_PIXEL_PRESET_STORAGE_KEY,
   readStoredPackPixelPreset,
@@ -26,6 +27,13 @@ import {
   type PackPixelArchetype,
   type PackPixelPreset,
 } from './packPixelPack';
+import {
+  BUILTIN_STUDIO3D_PACK_ID,
+  STUDIO3D_BUILT_IN_PACK,
+  getStudio3DCharacterPackById,
+  isStudio3DCharacterPack,
+  useInstalledStudio3DPacks,
+} from './studio3dCharacterPacks';
 
 export interface KiteCharacterAuraEntry {
   backSrc: string | null;
@@ -51,6 +59,7 @@ export interface AvailableCharacterPresetItem {
   id: PackPixelPreset;
   name: string;
   builtIn: boolean;
+  engine: 'studio3d' | 'pixel';
   version?: string;
   category?: string;
 }
@@ -162,6 +171,10 @@ export function getInstalledCharacterPackRuntime(
 
 export function isInstalledCharacterPack(id: string): boolean {
   return installedPacksMap.has(id);
+}
+
+export function hasCustomArchetypeLabels(id: string): boolean {
+  return isStudio3DCharacterPack(id) || installedPacksMap.has(id);
 }
 
 function buildRuntimeEntries(
@@ -288,7 +301,7 @@ export function unregisterInstalledCharacterPackRuntime(id: string): void {
     if (typeof window !== 'undefined') {
       const active = readStoredPackPixelPreset();
       if (active === id) {
-        writeStoredPackPixelPreset('pack');
+        writeStoredPackPixelPreset(DEFAULT_PACK_PIXEL_PRESET);
       }
     }
     emitChange();
@@ -408,6 +421,10 @@ export function getCharacterPackArchetypeMeta(
   preset: string,
   archetype: PackPixelArchetype,
 ): CharacterArchetypeMetaDto {
+  const studio3dPack = getStudio3DCharacterPackById(preset);
+  if (studio3dPack?.archetypes?.[archetype]) {
+    return studio3dPack.archetypes[archetype];
+  }
   const runtime = installedPacksMap.get(preset);
   if (runtime?.manifest.archetypes?.[archetype]) {
     return runtime.manifest.archetypes[archetype];
@@ -433,22 +450,56 @@ export function useCharacterPackRegistryVersion(): number {
   );
 }
 
-export function useAvailableCharacterPresets(labels: {
-  pack: string;
-  prowl: string;
-}): readonly AvailableCharacterPresetItem[] {
-  const installed = useInstalledCharacterPacks();
-  const builtins: AvailableCharacterPresetItem[] = BUILT_IN_PACK_PIXEL_PRESETS.map((id) => ({
+export function useAvailableCharacterPresets(
+  labels: {
+    studio3d?: string;
+    pack: string;
+    prowl: string;
+  },
+  options?: { includeStudio3D?: boolean },
+): readonly AvailableCharacterPresetItem[] {
+  const includeStudio3D = options?.includeStudio3D ?? true;
+  const installedPixel = useInstalledCharacterPacks();
+  const installedStudio3D = useInstalledStudio3DPacks();
+
+  const studio3dItems: AvailableCharacterPresetItem[] = includeStudio3D
+    ? [
+        {
+          id: BUILTIN_STUDIO3D_PACK_ID,
+          name: labels.studio3d ?? STUDIO3D_BUILT_IN_PACK.name,
+          builtIn: true,
+          engine: 'studio3d',
+          version: STUDIO3D_BUILT_IN_PACK.version,
+          category: STUDIO3D_BUILT_IN_PACK.category,
+        },
+        ...installedStudio3D.map((pack) => ({
+          id: pack.id as PackPixelPreset,
+          name: pack.name,
+          builtIn: false,
+          engine: 'studio3d' as const,
+          version: pack.version,
+          category: pack.category,
+        })),
+      ]
+    : [];
+
+  const pixelBuiltins: AvailableCharacterPresetItem[] = BUILT_IN_PACK_PIXEL_PRESETS.filter(
+    (id) => !isStudio3DCharacterPack(id),
+  ).map((id) => ({
     id,
     name: id === 'prowl' ? labels.prowl : labels.pack,
     builtIn: true,
+    engine: 'pixel',
   }));
-  const dynamic: AvailableCharacterPresetItem[] = installed.map((item) => ({
+
+  const pixelDynamic: AvailableCharacterPresetItem[] = installedPixel.map((item) => ({
     id: item.dto.id,
     name: item.dto.name,
     builtIn: false,
+    engine: 'pixel',
     version: item.dto.version,
     category: item.dto.category,
   }));
-  return [...builtins, ...dynamic];
+
+  return [...studio3dItems, ...pixelBuiltins, ...pixelDynamic];
 }

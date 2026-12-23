@@ -82,10 +82,13 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
   const { t } = useMessages(agentConfigSkillsMessages);
   const { t: tStudio } = useMessages(agentBotStudioMessages);
   const [pixelFxBudget] = usePixelFxBudget();
-  const availablePacks = useAvailableCharacterPresets({
-    pack: t('avatarPackBuiltinPack'),
-    prowl: t('avatarPackBuiltinProwl'),
-  });
+  const availablePacks = useAvailableCharacterPresets(
+    {
+      pack: t('avatarPackBuiltinPack'),
+      prowl: t('avatarPackBuiltinProwl'),
+    },
+    { includeStudio3D: false }
+  );
 
   const [uncontrolledExpanded, setUncontrolledExpanded] = useState<boolean>(defaultExpanded);
   useEffect(() => {

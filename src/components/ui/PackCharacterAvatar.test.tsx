@@ -80,7 +80,7 @@ describe('PackCharacterAvatar & PackPoseFigure', () => {
     clearInstalledCharacterPacksForTest();
   });
 
-  it('renders built-in Pack V4 frame-0 medallion, dynamic installed Marketplace packs, and SVG fallback when uninstalled', async () => {
+  it('defaults to Studio 3D CLOVER-POD bots with zero extra WebGL contexts, and preserves Pack V4, installed Marketplace packs, and SVG fallback', async () => {
     await ensureAllPixelPacksLoaded();
     const { rerender } = render(
       <PackCharacterAvatar
@@ -92,15 +92,34 @@ describe('PackCharacterAvatar & PackPoseFigure', () => {
         showStateDot
       />,
     );
+    const defaultAvatar = screen.getByTestId('pack-character-avatar');
+    expect(defaultAvatar).toHaveAttribute('data-pack-archetype', 'sentinel');
+    expect(defaultAvatar).toHaveAttribute('data-pack-pixel-archetype', 'sentinel');
+    expect(defaultAvatar).toHaveAttribute('data-pack-state', 'working');
+    expect(defaultAvatar).toHaveAttribute('data-pack-pixel-state', 'working');
+    expect(defaultAvatar).toHaveAttribute('data-pack-render', 'studio3d');
+    expect(defaultAvatar).toHaveAttribute('data-pack-preset', 'studio3d');
+    expect(defaultAvatar).toHaveAttribute('data-pack-engine', 'studio3d');
+    expect(defaultAvatar.querySelector('[data-testid="studio3d-pack-actor-sentinel"]')).not.toBeNull();
+    expect(defaultAvatar.querySelector('canvas')).toBeNull();
+    expect(screen.getByTestId('pack-archetype-pill')).toHaveTextContent('Sentinel');
+
+    // Explicit Pixel pack preset remains fully supported
+    rerender(
+      <PackCharacterAvatar
+        name="reviewer"
+        role="Security Reviewer"
+        state="working"
+        size="md"
+        pixelPreset="pack"
+        showArchetypePill
+        showStateDot
+      />,
+    );
     const avatar = screen.getByTestId('pack-character-avatar');
-    expect(avatar).toHaveAttribute('data-pack-archetype', 'sentinel');
-    expect(avatar).toHaveAttribute('data-pack-pixel-archetype', 'sentinel');
-    expect(avatar).toHaveAttribute('data-pack-state', 'working');
-    expect(avatar).toHaveAttribute('data-pack-pixel-state', 'working');
     expect(avatar).toHaveAttribute('data-pack-render', 'pixel');
     expect(avatar).toHaveAttribute('data-pack-preset', 'pack');
     expect(avatar).toHaveAttribute('data-pack-engine', 'v2-sculpted');
-    expect(screen.getByTestId('pack-archetype-pill')).toHaveTextContent('Sentinel');
 
     const v2Img = avatar.querySelector('img.pack-avatar__v2-strip');
     expect(v2Img).not.toBeNull();
@@ -142,10 +161,21 @@ describe('PackCharacterAvatar & PackPoseFigure', () => {
     }
   });
 
-  it('renders Pack V2 40x40 3/4 PackPoseFigure with depth-layered PixelFX, respects budget prefs, and preserves alternate SVG presets', async () => {
+  it('renders Studio 3D default PackPoseFigure (snapshot mode) and preserves Pack V2 PixelFX, budget prefs, and alternate presets', async () => {
     await ensureAllPixelPacksLoaded();
     const { rerender } = render(
       <PackPoseFigure name="tracker" state="working" animated size="sm" showCaption />,
+    );
+    const studioFig = screen.getByTestId('pack-pose-figure');
+    expect(studioFig).toHaveAttribute('data-pack-render', 'studio3d');
+    expect(studioFig).toHaveAttribute('data-pack-preset', 'studio3d');
+    expect(studioFig).toHaveAttribute('data-pack-engine', 'studio3d');
+    expect(studioFig.querySelector('[data-testid="studio3d-pack-actor-tracker"]')).not.toBeNull();
+    expect(studioFig.querySelector('canvas')).toBeNull();
+
+    // Switching to Pixel pack preserves Pack V2 40x40 3/4 + depth-layered PixelFX
+    rerender(
+      <PackPoseFigure name="tracker" state="working" animated pixelPreset="pack" size="sm" showCaption />,
     );
     const fig = screen.getByTestId('pack-pose-figure');
     expect(fig).toHaveAttribute('data-pack-archetype', 'tracker');
@@ -177,14 +207,14 @@ describe('PackCharacterAvatar & PackPoseFigure', () => {
     }
 
     // Done state renders pack-complete PixelFX + done V2 strip
-    rerender(<PackPoseFigure name="tracker" state="done" size="md" showCaption />);
+    rerender(<PackPoseFigure name="tracker" state="done" pixelPreset="pack" size="md" showCaption />);
     const doneFig = screen.getByTestId('pack-pose-figure');
     expect(doneFig).toHaveAttribute('data-pack-pixel-state', 'done');
     expect(doneFig.querySelector('[data-testid="pixelfx-char-v2-tracker"]')).toHaveAttribute('data-char-state', 'done');
     expect(doneFig.querySelector('[data-testid="pixelfx-pack-complete-front"]')).not.toBeNull();
 
     // Needs-you state renders pack-alert PixelFX + arctic V2 strip
-    rerender(<PackPoseFigure name="scout" state="needs_you" animated size="stage" />);
+    rerender(<PackPoseFigure name="scout" state="needs_you" animated pixelPreset="pack" size="stage" />);
     const needsFig = screen.getByTestId('pack-pose-figure');
     expect(needsFig).toHaveAttribute('data-pack-pixel-archetype', 'arctic');
     expect(needsFig).toHaveAttribute('data-pack-pixel-state', 'needs_you');
@@ -197,6 +227,7 @@ describe('PackCharacterAvatar & PackPoseFigure', () => {
         name="docs"
         state="stopped"
         failureKind="quota"
+        pixelPreset="pack"
         size="md"
         variant="framed"
         showCaption

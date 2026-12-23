@@ -10,6 +10,7 @@ import {
   type ThreeModule,
 } from './studio3dSceneBuilder';
 import {
+  hasActiveLiveStudio3DCanvas,
   recordStudio3DContextCreated,
   recordStudio3DContextDisposed,
   recordStudio3DSnapshotCacheState,
@@ -22,8 +23,8 @@ import {
   type StudioBotMaterial,
 } from './types';
 
-export const STUDIO3D_SNAPSHOT_MAX_ENTRIES = 96;
-const POOL_IDLE_DISPOSE_MS = 15_000;
+export const STUDIO3D_SNAPSHOT_MAX_ENTRIES = 160;
+export const STUDIO3D_POOL_IDLE_DISPOSE_MS = 45_000;
 
 interface CacheEntry {
   dataUrl: string;
@@ -88,6 +89,7 @@ let poolCanvas: HTMLCanvasElement | null = null;
 let downsampleCanvas: HTMLCanvasElement | null = null;
 let poolIdleTimer: number | null = null;
 let renderQueue: Promise<void> = Promise.resolve();
+const inFlightRequests = new Map<string, Promise<string | null>>();
 let preferredSnapshotMime: 'image/webp' | 'image/png' | null = null;
 
 function encodeSnapshotCanvas(canvas: HTMLCanvasElement): string {
@@ -116,7 +118,15 @@ function yieldSnapshotFrame(): Promise<void> {
       !document.hidden &&
       typeof window.requestAnimationFrame === 'function'
     ) {
-      window.requestAnimationFrame(() => resolve());
+      if (hasActiveLiveStudio3DCanvas()) {
+        // Leave breathing room for live 60fps UI frames while Bot Studio stage is animating
+        window.requestAnimationFrame(() => {
+          window.setTimeout(resolve, 20);
+        });
+      } else {
+        // No active live 3D canvas (e.g. Marketplace or Swarm): yield a single macrotask so grids hydrate fast
+        window.setTimeout(resolve, 0);
+      }
     } else {
       setTimeout(resolve, 0);
     }
@@ -131,7 +141,7 @@ function schedulePoolIdleDispose(): void {
   poolIdleTimer = window.setTimeout(() => {
     poolIdleTimer = null;
     disposeSnapshotPool();
-  }, POOL_IDLE_DISPOSE_MS);
+  }, STUDIO3D_POOL_IDLE_DISPOSE_MS);
 }
 
 export function disposeSnapshotPool(): void {
@@ -280,34 +290,71 @@ export function requestStudio3DSnapshot(
     return Promise.resolve(null);
   }
 
+  let sharedPromise = inFlightRequests.get(key);
+  if (!sharedPromise) {
+    const waiters = new Set<AbortSignal>();
+    if (options?.signal) waiters.add(options.signal);
+
+    sharedPromise = new Promise<string | null>((resolve) => {
+      renderQueue = renderQueue
+        .then(async () => {
+          const allAborted =
+            waiters.size > 0 && Array.from(waiters).every((sig) => sig.aborted);
+          if (allAborted) {
+            resolve(null);
+            return;
+          }
+          const hitAgain = getCachedStudio3DSnapshot(key);
+          if (hitAgain) {
+            resolve(hitAgain);
+            return;
+          }
+          const THREE = await loadThreeModule();
+          const allAbortedAfterLoad =
+            waiters.size > 0 && Array.from(waiters).every((sig) => sig.aborted);
+          if (allAbortedAfterLoad) {
+            resolve(null);
+            return;
+          }
+          const url = renderOneInternal(THREE, config, bucket, emotion);
+          if (url) {
+            touchAndSetCache(key, url);
+          }
+          resolve(url);
+          // Yield one animation frame + macrotask between offscreen GPU renders so UI interactions stay 60 FPS smooth
+          await yieldSnapshotFrame();
+        })
+        .catch(() => {
+          resolve(null);
+        })
+        .finally(() => {
+          inFlightRequests.delete(key);
+        });
+    });
+
+    (sharedPromise as Promise<string | null> & { _waiters?: Set<AbortSignal> })._waiters = waiters;
+    inFlightRequests.set(key, sharedPromise);
+  } else if (options?.signal) {
+    const waiters = (sharedPromise as Promise<string | null> & { _waiters?: Set<AbortSignal> })
+      ._waiters;
+    waiters?.add(options.signal);
+  }
+
+  const signal = options?.signal;
+  if (!signal) {
+    return sharedPromise;
+  }
   return new Promise<string | null>((resolve) => {
-    renderQueue = renderQueue
-      .then(async () => {
-        if (options?.signal?.aborted) {
-          resolve(null);
-          return;
-        }
-        const hitAgain = getCachedStudio3DSnapshot(key);
-        if (hitAgain) {
-          resolve(hitAgain);
-          return;
-        }
-        const THREE = await loadThreeModule();
-        if (options?.signal?.aborted) {
-          resolve(null);
-          return;
-        }
-        const url = renderOneInternal(THREE, config, bucket, emotion);
-        if (url) {
-          touchAndSetCache(key, url);
-        }
-        resolve(url);
-        // Yield one animation frame between offscreen GPU renders so UI interactions stay 60 FPS smooth
-        await yieldSnapshotFrame();
-      })
-      .catch(() => {
-        resolve(null);
-      });
+    if (signal.aborted) {
+      resolve(null);
+      return;
+    }
+    const onAbort = () => resolve(null);
+    signal.addEventListener('abort', onAbort, { once: true });
+    void sharedPromise!.then((url) => {
+      signal.removeEventListener('abort', onAbort);
+      resolve(signal.aborted ? null : url);
+    });
   });
 }
 
@@ -359,6 +406,7 @@ export async function renderMaterialPreviewSnapshots(
 // Test utilities
 export function clearStudio3DSnapshotCacheForTests(): void {
   snapshotCache.clear();
+  inFlightRequests.clear();
   totalCacheBytes = 0;
   disposeSnapshotPool();
   recordStudio3DSnapshotCacheState(0, 0);

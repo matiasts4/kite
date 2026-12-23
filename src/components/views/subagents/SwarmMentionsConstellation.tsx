@@ -1,12 +1,26 @@
-import React, { useId, useMemo, useState } from 'react';
+import React, { useEffect, useId, useMemo, useState } from 'react';
 import {
   resolvePackCharacter,
   resolvePackPixelState,
+  type PackPixelState,
 } from '../../../lib/packCharacters';
 import {
   getPackPixelSpriteDataUri,
   mapKiteArchetypeToPixel,
+  type PackPixelArchetype,
 } from '../../../lib/pack/packPixelPack';
+import {
+  isStudio3DCharacterPack,
+  mapPackPixelStateToStudioEmotion,
+  resolveStudio3DPackBot,
+} from '../../../lib/pack/studio3dCharacterPacks';
+import {
+  buildSnapshotCacheKey,
+  getCachedStudio3DSnapshot,
+  requestStudio3DSnapshot,
+  resolveSnapshotBucket,
+} from '../../agent-presence/studio3d/studio3dSnapshotPool';
+import { resolveFeatureInkColor, type StudioBot3DConfig } from '../../agent-presence/studio3d/types';
 import { useMessages } from '../../../lib/i18n';
 import { subagentsCampaignsMessages } from '../../../lib/i18n/messages/subagentsCampaigns';
 import { usePackPixelPreset } from '../../ui/PackCharacterAvatar';
@@ -235,6 +249,12 @@ function computeOrbitalEdgeCurve(
   };
 }
 
+function buildStudio3DFallbackDataUri(config: StudioBot3DConfig): string {
+  const ink = resolveFeatureInkColor(config.color, config.featureInk);
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="M50 16 C72 16 84 26 84 48 C84 72 72 84 50 84 C28 84 16 72 16 48 C16 26 28 16 50 16 Z" fill="${config.color}"/><ellipse cx="38" cy="48" rx="5.2" ry="7.2" fill="${ink}"/><ellipse cx="62" cy="48" rx="5.2" ry="7.2" fill="${ink}"/><path d="M42 62 Q50 68 58 62" fill="none" stroke="${ink}" stroke-width="3.2" stroke-linecap="round"/></svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
 export const SVG_CONSTELLATION_WIDTH = SVG_WIDTH;
 
 export const SwarmMentionsConstellation: React.FC<SwarmMentionsConstellationProps> = ({
@@ -253,13 +273,84 @@ export const SwarmMentionsConstellation: React.FC<SwarmMentionsConstellationProp
 }) => {
   const { locale, t } = useMessages(subagentsCampaignsMessages);
   const [pixelPreset] = usePackPixelPreset();
+  const isStudio3D = isStudio3DCharacterPack(pixelPreset);
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const markerDefaultId = `${uid}-arrow-default`;
   const markerActiveId = `${uid}-arrow-active`;
   const markerStallId = `${uid}-arrow-stall`;
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+  const [studio3dSnapshots, setStudio3dSnapshots] = useState<Record<string, string>>({});
 
   const layout = useMemo(() => computeConstellationLayout(visibleMembers), [visibleMembers]);
+
+  const coordPixelState: PackPixelState = visibleMembers.some(
+    (m) => (m.state ?? '').trim().toLowerCase() === 'working',
+  )
+    ? 'working'
+    : 'waiting';
+
+  const studioPortraitRequests = useMemo(() => {
+    if (!isStudio3D) return [];
+    const seen = new Set<string>();
+    const items: Array<{ key: string; archetype: PackPixelArchetype; state: PackPixelState }> = [];
+    const add = (archetype: PackPixelArchetype, state: PackPixelState) => {
+      const k = `${pixelPreset}:${archetype}:${state}`;
+      if (seen.has(k)) return;
+      seen.add(k);
+      items.push({ key: k, archetype, state });
+    };
+    add('coordinator', coordPixelState);
+    for (const { member } of layout.workerNodes) {
+      const packChar = resolvePackCharacter({
+        name: member.name,
+        role: member.role,
+        systemRole: member.systemRole,
+      });
+      const hasStall = isMemberInvolvedInStall(member.name, effectiveGraphData.stallPosts);
+      add(
+        mapKiteArchetypeToPixel(packChar.id),
+        resolvePackPixelState(member.state, member.failureKind, hasStall),
+      );
+    }
+    return items;
+  }, [coordPixelState, effectiveGraphData.stallPosts, isStudio3D, layout.workerNodes, pixelPreset]);
+
+  useEffect(() => {
+    if (!isStudio3D || studioPortraitRequests.length === 0) return undefined;
+    const controller = new AbortController();
+    for (const req of studioPortraitRequests) {
+      const cfg = resolveStudio3DPackBot(pixelPreset, req.archetype);
+      if (!cfg) continue;
+      const emotion = mapPackPixelStateToStudioEmotion(req.state);
+      const bucket = resolveSnapshotBucket(96);
+      const cached = getCachedStudio3DSnapshot(buildSnapshotCacheKey(cfg, bucket, emotion));
+      if (cached) {
+        setStudio3dSnapshots((prev) => (prev[req.key] === cached ? prev : { ...prev, [req.key]: cached }));
+        continue;
+      }
+      void requestStudio3DSnapshot(cfg, 96, emotion, { signal: controller.signal }).then((url) => {
+        if (!controller.signal.aborted && url) {
+          setStudio3dSnapshots((prev) => (prev[req.key] === url ? prev : { ...prev, [req.key]: url }));
+        }
+      });
+    }
+    return () => controller.abort();
+  }, [isStudio3D, pixelPreset, studioPortraitRequests]);
+
+  const resolvePortraitHref = (archetype: PackPixelArchetype, state: PackPixelState): string => {
+    if (!isStudio3D) {
+      return getPackPixelSpriteDataUri(archetype, state, pixelPreset);
+    }
+    const key = `${pixelPreset}:${archetype}:${state}`;
+    const ready = studio3dSnapshots[key];
+    if (ready) return ready;
+    const cfg = resolveStudio3DPackBot(pixelPreset, archetype);
+    if (!cfg) return getPackPixelSpriteDataUri(archetype, state, 'pack');
+    const cached = getCachedStudio3DSnapshot(
+      buildSnapshotCacheKey(cfg, resolveSnapshotBucket(96), mapPackPixelStateToStudioEmotion(state)),
+    );
+    return cached ?? buildStudio3DFallbackDataUri(cfg);
+  };
 
   const computedEdges = useMemo(() => {
     const known = new Set<string>(layout.nodeById.keys());
@@ -423,22 +514,16 @@ export const SwarmMentionsConstellation: React.FC<SwarmMentionsConstellationProp
               className="swarm-constellation__glow"
             />
             <image
-              href={getPackPixelSpriteDataUri(
-                'coordinator',
-                visibleMembers.some((m) => (m.state ?? '').trim().toLowerCase() === 'working')
-                  ? 'working'
-                  : 'waiting',
-                pixelPreset,
-              )}
+              href={resolvePortraitHref('coordinator', coordPixelState)}
               x={layout.coordNode.cx - COORD_HALF}
               y={layout.coordNode.cy - COORD_HALF - 4}
               width={COORD_HALF * 2}
               height={COORD_HALF * 2}
               preserveAspectRatio="xMidYMid meet"
-              data-pack-render="pixel"
+              data-pack-render={isStudio3D ? 'studio3d' : 'pixel'}
               data-pack-preset={pixelPreset}
               data-pack-pixel-archetype="coordinator"
-              className="swarm-constellation__portrait swarm-constellation__portrait--pixel"
+              className={`swarm-constellation__portrait ${isStudio3D ? 'swarm-constellation__portrait--studio3d' : 'swarm-constellation__portrait--pixel'}`}
             />
             <rect
               x={layout.coordNode.cx - 66}
@@ -561,21 +646,20 @@ export const SwarmMentionsConstellation: React.FC<SwarmMentionsConstellationProp
                   className="swarm-constellation__glow"
                 />
                 <image
-                  href={getPackPixelSpriteDataUri(
+                  href={resolvePortraitHref(
                     mapKiteArchetypeToPixel(packChar.id),
                     resolvePackPixelState(member.state, member.failureKind, hasStall),
-                    pixelPreset,
                   )}
                   x={node.cx - WORKER_HALF}
                   y={node.cy - WORKER_HALF - 4}
                   width={WORKER_HALF * 2}
                   height={WORKER_HALF * 2}
                   preserveAspectRatio="xMidYMid meet"
-                  data-pack-render="pixel"
+                  data-pack-render={isStudio3D ? 'studio3d' : 'pixel'}
                   data-pack-preset={pixelPreset}
                   data-pack-pixel-archetype={mapKiteArchetypeToPixel(packChar.id)}
                   data-pack-pixel-state={resolvePackPixelState(member.state, member.failureKind, hasStall)}
-                  className="swarm-constellation__portrait swarm-constellation__portrait--pixel"
+                  className={`swarm-constellation__portrait ${isStudio3D ? 'swarm-constellation__portrait--studio3d' : 'swarm-constellation__portrait--pixel'}`}
                 />
                 <rect x={node.cx - 64} y={node.cy + WORKER_HALF - 6} width={128} height={32} rx={8} className="swarm-constellation__plate" />
                 <rect

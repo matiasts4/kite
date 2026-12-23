@@ -23,6 +23,7 @@ const SKIP_DIRS: &[&str] = &[
     ".cargo",
     ".cache",
     ".kite",
+    ".kite-space",
     ".codegraph",
     ".atl",
     ".turbo",

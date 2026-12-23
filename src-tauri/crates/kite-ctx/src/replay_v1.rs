@@ -353,6 +353,7 @@ fn run_multi_worker_topology(
             role: if idx == 1 && !singleflight_dedup { "coordinator".into() } else { "backend".into() },
             assignment: format!("Implement isolated slice #{idx} with unit tests."),
             extra_metadata: extra,
+            ambient_peer_radar: None,
         };
         let compiled = compile_swarm_worker_prefix(&spec, &worker);
         last_compiled_prefix = compiled.shared_prefix_text.clone();

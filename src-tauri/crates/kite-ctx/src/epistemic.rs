@@ -15,6 +15,18 @@ use crate::tokens::estimate_tokens;
 /// Maximum number of epistemic entries kept in the hot in-memory write-through cache.
 pub const MAX_EPISTEMIC_CACHE_ENTRIES: usize = 4096;
 
+/// Derive the canonical logical `repo_key` for epistemic deduplication from `cwd`.
+///
+/// Uses the shared git common-dir workspace root (`--git-common-dir`) so the main
+/// repository and parallel isolated slots/worktrees share one logical namespace while
+/// per-symbol `body_blake3` hashes differentiate locally edited symbols.
+pub fn logical_repo_key_for(cwd: &std::path::Path) -> String {
+    let canonical = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+    crate::shared_ctx::canonical_git_workspace_root(&canonical)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
 /// Hierarchical lookup scope for epistemic deduplication.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct EpistemicScope {

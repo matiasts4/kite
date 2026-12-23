@@ -6,7 +6,10 @@
 pub mod ipc;
 mod kite_space;
 mod native_git;
+mod semantic_bridge;
 
+#[cfg(test)]
+mod semantic_bridge_tests;
 #[cfg(test)]
 mod tests;
 

@@ -39,6 +39,7 @@ pub struct ParsedCheckTarget {
 pub struct HermeticClosure {
     pub fingerprint: String, pub ecosystem: CheckEcosystem,
     pub file_count: usize, pub canonical_command: String, pub closure_files: Vec<String>,
+    pub cache_scope_root: String, pub eval_root: String,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HermeticCacheEntry {
@@ -228,29 +229,56 @@ pub fn fast_workspace_root(cwd: &Path) -> Option<PathBuf> {
     }
 }
 
+/// Resolve the active worktree/slot root (`git rev-parse --show-toplevel`),
+/// falling back to the canonicalized workspace root or `cwd`.
+pub fn resolve_eval_root(cwd: &Path) -> PathBuf {
+    let work_dir = if cwd.is_file() { cwd.parent().unwrap_or(cwd) } else { cwd };
+    if let Ok(out) = crate::hidden_command("git")
+        .args(["rev-parse", "--show-toplevel"]).current_dir(work_dir)
+        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null())
+        .output()
+    {
+        if out.status.success() {
+            let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !raw.is_empty() {
+                return PathBuf::from(crate::shared_ctx::canonical_workspace_root(Path::new(&raw)));
+            }
+        }
+    }
+    let fallback = fast_workspace_root(work_dir).unwrap_or_else(|| work_dir.to_path_buf());
+    PathBuf::from(crate::shared_ctx::canonical_workspace_root(&fallback))
+}
+
 /// Compute the deterministic dependency-closure fingerprint for `command` in `cwd`.
+/// File bytes are always read from `eval_root` (`--show-toplevel`) while `cache_scope_root`
+/// (`--git-common-dir`) provides the shared cache namespace across isolated slots/worktrees.
 pub fn compute_hermetic_closure(pool: &GraphPool, cwd: &Path, command: &str) -> Option<HermeticClosure> {
     let target = parse_hermetic_check_target(cwd, command)?;
-    let ws_root = fast_workspace_root(cwd)?;
-    let graph_arc = pool.get_or_open(&ws_root).ok()?;
+    if !cwd.exists() { return None; }
+    let eval_root = resolve_eval_root(cwd);
+    let cache_scope_root = crate::shared_ctx::canonical_workspace_root(
+        &crate::shared_ctx::canonical_git_workspace_root(&eval_root),
+    );
+    let eval_root_str = crate::shared_ctx::canonical_workspace_root(&eval_root);
+    let graph_arc = pool.get_or_open(&eval_root).ok()?;
     let graph = graph_arc.read();
     let mut files = match target.ecosystem {
-        CheckEcosystem::RustCargo => collect_rust_closure(&ws_root, cwd, &target),
+        CheckEcosystem::RustCargo => collect_rust_closure(&eval_root, cwd, &target),
         CheckEcosystem::Vitest => collect_graph_closure(
-            &ws_root, cwd, &graph, &target.target_paths, JS_EXTS,
+            &eval_root, cwd, &graph, &target.target_paths, JS_EXTS,
             &["package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock",
               "vitest.config.ts", "vitest.config.js", "vitest.config.mts",
               "vitest.config.mjs", "vite.config.ts", "vite.config.js", "vite.config.mts"],
             true,
         ),
-        CheckEcosystem::TypeScriptTsc => collect_tsc_closure(&ws_root, cwd, &graph, &target),
+        CheckEcosystem::TypeScriptTsc => collect_tsc_closure(&eval_root, cwd, &graph, &target),
         CheckEcosystem::Pytest => collect_graph_closure(
-            &ws_root, cwd, &graph, &target.target_paths, &["py"],
+            &eval_root, cwd, &graph, &target.target_paths, &["py"],
             &["pyproject.toml", "pytest.ini", "setup.cfg", "setup.py",
               "requirements.txt", "uv.lock", "poetry.lock", "conftest.py"],
             false,
         ),
-        CheckEcosystem::GoTest => collect_go_closure(&ws_root, cwd, &graph, &target),
+        CheckEcosystem::GoTest => collect_go_closure(&eval_root, cwd, &graph, &target),
     };
     drop(graph);
 
@@ -269,7 +297,7 @@ pub fn compute_hermetic_closure(pool: &GraphPool, cwd: &Path, command: &str) -> 
         hasher.update(b"\0");
     }
     for rel in &closure_files {
-        let bytes = read_bytes_cached(&ws_root.join(rel)).unwrap_or_default();
+        let bytes = read_bytes_cached(&eval_root.join(rel)).unwrap_or_default();
         hasher.update(rel.as_bytes());
         hasher.update(b"\0");
         hasher.update(&(bytes.len() as u64).to_le_bytes());
@@ -281,6 +309,8 @@ pub fn compute_hermetic_closure(pool: &GraphPool, cwd: &Path, command: &str) -> 
         file_count: closure_files.len(),
         canonical_command: target.canonical_command,
         closure_files,
+        cache_scope_root,
+        eval_root: eval_root_str,
     })
 }
 
@@ -775,6 +805,10 @@ fn read_bytes_cached(abs: &Path) -> Option<Vec<u8>> {
 }
 
 fn read_text_cached(abs: &Path) -> Option<String> { String::from_utf8(read_bytes_cached(abs)?).ok() }
+
+#[cfg(test)]
+#[path = "hermetic_slot_tests.rs"]
+mod hermetic_slot_tests;
 
 #[cfg(test)]
 mod tests {

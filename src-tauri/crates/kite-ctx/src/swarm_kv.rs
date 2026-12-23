@@ -18,6 +18,8 @@ use crate::shared_ctx::canonical_json_string;
 use crate::tokens::estimate_tokens;
 
 const VOLATILE_PLACEHOLDER: &str = "<volatile_relocated>";
+const AMBIENT_PEER_RADAR_HEADER: &str = "## Active Peer Radar (KiteSpace Level 0)";
+const AMBIENT_PEER_RADAR_PREFIX: &str = "## active peer radar";
 
 /// Provider serialization target for KV-cache breakpoint placement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -67,6 +69,24 @@ pub struct WorkerTailSpec {
     pub assignment: String,
     #[serde(default)]
     pub extra_metadata: BTreeMap<String, String>,
+    /// Optional dynamic KiteSpace Level 0 Ambient Peer Radar block, always
+    /// emitted strictly after the provider KV-cache breakpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ambient_peer_radar: Option<String>,
+}
+
+impl WorkerTailSpec {
+    /// Attach a KiteSpace Level 0 Ambient Peer Radar block to the post-breakpoint tail.
+    pub fn with_ambient_peer_radar(mut self, radar: impl Into<String>) -> Self {
+        let trimmed = radar.into();
+        let trimmed = trimmed.trim();
+        self.ambient_peer_radar = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
+        self
+    }
 }
 
 /// Compiled provider payload with deterministic pre-breakpoint prefix digest.
@@ -201,10 +221,23 @@ pub fn compile_swarm_worker_prefix(
     worker: &WorkerTailSpec,
 ) -> CompiledSwarmPrefix {
     let mut relocated_volatiles = Vec::new();
+    let mut relocated_radar = Vec::new();
     let sections = [
-        sanitize_shared_section(&spec.base_instructions, &mut relocated_volatiles),
-        sanitize_shared_section(&spec.repo_capsule, &mut relocated_volatiles),
-        sanitize_shared_section(&spec.active_odd_excerpt, &mut relocated_volatiles),
+        sanitize_shared_section(
+            &spec.base_instructions,
+            &mut relocated_volatiles,
+            &mut relocated_radar,
+        ),
+        sanitize_shared_section(
+            &spec.repo_capsule,
+            &mut relocated_volatiles,
+            &mut relocated_radar,
+        ),
+        sanitize_shared_section(
+            &spec.active_odd_excerpt,
+            &mut relocated_volatiles,
+            &mut relocated_radar,
+        ),
     ];
 
     let shared_prefix_text = sections
@@ -220,7 +253,8 @@ pub fn compile_swarm_worker_prefix(
     let prefix_blake3 = blake3::hash(&shared_prefix_bytes).to_hex().to_string();
     let prompt_cache_key = format!("kite-swarm-{}-{}", spec.swarm_id, &prefix_blake3[..16]);
 
-    let worker_tail_text = build_worker_tail_text(worker, &relocated_volatiles);
+    let worker_tail_text =
+        build_worker_tail_text(worker, &relocated_volatiles, &relocated_radar);
 
     let provider_payload = match spec.provider {
         KvProvider::Anthropic => json!({
@@ -389,8 +423,17 @@ fn normalize_line_endings(input: &str) -> String {
         .to_string()
 }
 
-fn sanitize_shared_section(raw: &str, relocated: &mut Vec<String>) -> String {
+fn sanitize_shared_section(
+    raw: &str,
+    relocated: &mut Vec<String>,
+    relocated_radar: &mut Vec<String>,
+) -> String {
     let normalized = normalize_line_endings(raw);
+    if normalized.is_empty() {
+        return String::new();
+    }
+
+    let normalized = strip_ambient_peer_radar_sections(&normalized, relocated_radar);
     if normalized.is_empty() {
         return String::new();
     }
@@ -414,6 +457,50 @@ fn sanitize_shared_section(raw: &str, relocated: &mut Vec<String>) -> String {
     }
     out.push_str(&normalized[cursor..]);
     out
+}
+
+/// Remove any `## Active Peer Radar` (KiteSpace Level 0) sections from shared
+/// pre-breakpoint text and collect their bodies for relocation after the cache breakpoint.
+fn strip_ambient_peer_radar_sections(normalized: &str, relocated_radar: &mut Vec<String>) -> String {
+    let mut kept_lines = Vec::new();
+    let mut current_radar: Option<Vec<&str>> = None;
+
+    for line in normalized.lines() {
+        let trimmed = line.trim_start();
+        if let Some(radar_lines) = current_radar.as_mut() {
+            if is_top_or_section_heading(trimmed) {
+                flush_radar_section(current_radar.take(), relocated_radar);
+                kept_lines.push(line);
+            } else {
+                radar_lines.push(line);
+            }
+            continue;
+        }
+        if trimmed
+            .to_ascii_lowercase()
+            .starts_with(AMBIENT_PEER_RADAR_PREFIX)
+        {
+            current_radar = Some(Vec::new());
+            continue;
+        }
+        kept_lines.push(line);
+    }
+    flush_radar_section(current_radar, relocated_radar);
+
+    kept_lines.join("\n").trim_end().to_string()
+}
+
+fn is_top_or_section_heading(trimmed: &str) -> bool {
+    trimmed.starts_with("# ") || trimmed.starts_with("## ")
+}
+
+fn flush_radar_section(section: Option<Vec<&str>>, relocated_radar: &mut Vec<String>) {
+    if let Some(lines) = section {
+        let body = lines.join("\n").trim().to_string();
+        if !body.is_empty() {
+            relocated_radar.push(body);
+        }
+    }
 }
 
 fn canonicalize_tool_schemas(tools: &[Value]) -> Vec<Value> {
@@ -463,7 +550,11 @@ fn build_pre_breakpoint_fragment(
     }
 }
 
-fn build_worker_tail_text(worker: &WorkerTailSpec, relocated_volatiles: &[String]) -> String {
+fn build_worker_tail_text(
+    worker: &WorkerTailSpec,
+    relocated_volatiles: &[String],
+    relocated_radar: &[String],
+) -> String {
     let mut lines = Vec::new();
     lines.push(format!("Worker: {} ({})", worker.worker_id, worker.role));
 
@@ -476,6 +567,27 @@ fn build_worker_tail_text(worker: &WorkerTailSpec, relocated_volatiles: &[String
 
     lines.push(String::new());
     lines.push(worker.assignment.trim().to_string());
+
+    let mut radar_blocks = Vec::new();
+    if let Some(radar) = worker
+        .ambient_peer_radar
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        radar_blocks.push(radar);
+    }
+    for relocated in relocated_radar {
+        let trimmed = relocated.trim();
+        if !trimmed.is_empty() {
+            radar_blocks.push(trimmed);
+        }
+    }
+    if !radar_blocks.is_empty() {
+        lines.push(String::new());
+        lines.push(AMBIENT_PEER_RADAR_HEADER.to_string());
+        lines.push(radar_blocks.join("\n\n"));
+    }
 
     if !relocated_volatiles.is_empty() {
         lines.push(String::new());
@@ -544,6 +656,7 @@ mod tests {
             role: "backend".to_string(),
             assignment: assignment.to_string(),
             extra_metadata: BTreeMap::new(),
+            ambient_peer_radar: None,
         }
     }
 
@@ -688,5 +801,58 @@ mod tests {
             .starts_with(&format!("kite-swarm-s2-{}", &d_oai[..16])));
         assert_eq!(openai_body["tools"][0]["function"]["name"], "beta");
         assert_eq!(openai_body["tools"][1]["function"]["name"], "zeta");
+    }
+
+    #[test]
+    fn ambient_peer_radar_stays_post_breakpoint_and_preserves_prefix_byte_identity() {
+        let ledger = SwarmPrefixLedger::new();
+        let base_spec = realistic_shared_spec(KvProvider::Anthropic, shuffled_tools(0));
+        let mut baseline: Option<CompiledSwarmPrefix> = None;
+
+        for i in 1..=6 {
+            let tx_id = format!("tx-kitespace-{i:04}");
+            let radar = format!(
+                "peer=worker-peer-{i} tx={tx_id} seq={} claims=[src/mod_{i}.rs, src/lib_{i}.rs]",
+                100 + i
+            );
+            let mut spec = base_spec.clone();
+            // Worker 4 simulates an accidental radar leak inside shared instructions.
+            if i == 4 {
+                spec.active_odd_excerpt.push_str(&format!(
+                    "\n\n{AMBIENT_PEER_RADAR_HEADER}\nleaked_tx={tx_id} leaked_seq={}",
+                    200 + i
+                ));
+            }
+            let w = worker(&format!("w-{i}"), &format!("Implement slice #{i}."))
+                .with_ambient_peer_radar(radar.clone());
+            let compiled = compile_swarm_worker_prefix(&spec, &w);
+            let reg = ledger.register_worker(&compiled, &w.worker_id);
+
+            assert!(
+                !compiled.shared_prefix_text.contains(&tx_id),
+                "radar tx_id leaked into shared pre-breakpoint prefix for worker {i}"
+            );
+            assert!(
+                !compiled.shared_prefix_text.contains("Active Peer Radar"),
+                "radar header leaked into shared pre-breakpoint prefix for worker {i}"
+            );
+            assert!(compiled.worker_tail_text.contains(AMBIENT_PEER_RADAR_HEADER));
+            assert!(compiled.worker_tail_text.contains(&radar));
+            if i == 4 {
+                assert!(compiled.worker_tail_text.contains(&format!("leaked_tx={tx_id}")));
+            }
+            if let Some(ref first) = baseline {
+                assert_eq!(compiled.shared_prefix_bytes, first.shared_prefix_bytes);
+                assert_eq!(compiled.prefix_blake3, first.prefix_blake3);
+                assert!(reg.is_cache_warm && reg.prefix_matched);
+            } else {
+                assert!(!reg.is_cache_warm && !reg.prefix_matched);
+                baseline = Some(compiled);
+            }
+        }
+
+        let snap = ledger.snapshot("swarm-alpha").expect("record exists");
+        assert_eq!((snap.workers_registered.len(), snap.turn1_hits, snap.turn1_misses), (6, 5, 0));
+        assert!(snap.avg_turn1_hit_pct >= 80.0);
     }
 }

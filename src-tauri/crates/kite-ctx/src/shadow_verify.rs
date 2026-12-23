@@ -69,6 +69,8 @@ impl Default for ShadowConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ShadowPlan {
     pub workspace_root: String,
+    #[serde(default)]
+    pub eval_root: String,
     pub changed_rel_path: String,
     pub command: String,
     pub closure_fingerprint: String,
@@ -189,7 +191,8 @@ impl ShadowVerifier {
     /// Drain pending failure diagnostics for `ws_root`, dropping stale entries whose
     /// current closure fingerprint no longer matches disk (already fixed).
     pub fn drain_diagnostics(&self, ws_root: &Path) -> Vec<ShadowDiagnostic> {
-        let canonical = resolve_workspace_path(ws_root);
+        let eval_root = crate::hermetic::resolve_eval_root(ws_root);
+        let canonical = resolve_workspace_path(&eval_root);
         let ws_key = canonical_workspace_root(&canonical);
         let drained: Vec<ShadowDiagnostic> = {
             let mut q = self.inner.diagnostics.lock();
@@ -203,7 +206,7 @@ impl ShadowVerifier {
         let surviving: Vec<ShadowDiagnostic> = drained
             .into_iter()
             .filter(|diag| {
-                compute_hermetic_closure(&self.inner.pool, &canonical, &diag.command)
+                compute_hermetic_closure(&self.inner.pool, &eval_root, &diag.command)
                     .map(|c| c.fingerprint == diag.closure_fingerprint)
                     .unwrap_or(false)
             })
@@ -228,8 +231,13 @@ impl ShadowVerifier {
         }
     }
 
+    fn inflight_key(plan: &ShadowPlan) -> (String, String) {
+        let scope = if plan.eval_root.is_empty() { &plan.workspace_root } else { &plan.eval_root };
+        (scope.clone(), plan.command.clone())
+    }
+
     fn register_inflight(&self, plan: &ShadowPlan) -> (u64, Arc<AtomicBool>) {
-        let key = (plan.workspace_root.clone(), plan.command.clone());
+        let key = Self::inflight_key(plan);
         let new_cancel = Arc::new(AtomicBool::new(false));
         let mut inflight = self.inner.inflight.lock();
         let next_gen = if let Some(prev) = inflight.get(&key) {
@@ -245,7 +253,7 @@ impl ShadowVerifier {
     }
 
     fn clear_inflight_if_current(&self, plan: &ShadowPlan, generation: u64) {
-        let key = (plan.workspace_root.clone(), plan.command.clone());
+        let key = Self::inflight_key(plan);
         let mut inflight = self.inner.inflight.lock();
         if inflight.get(&key).map(|s| s.generation == generation).unwrap_or(false) {
             inflight.remove(&key);
@@ -275,9 +283,13 @@ impl ShadowVerifier {
         {
             return ShadowRunOutcome::AlreadyCached;
         }
-        let ws_path = PathBuf::from(&plan.workspace_root);
+        let eval_path = if plan.eval_root.is_empty() {
+            PathBuf::from(&plan.workspace_root)
+        } else {
+            PathBuf::from(&plan.eval_root)
+        };
         let lock_wait = Duration::from_millis(self.inner.config.lock_wait_ms);
-        let _heavy_guard = match acquire_workspace_heavy_check_lock(&ws_path, &plan.command, lock_wait) {
+        let _heavy_guard = match acquire_workspace_heavy_check_lock(&eval_path, &plan.command, lock_wait) {
             Some(guard) if guard.lock_path().is_none() => {
                 self.inner.lock_deferred.fetch_add(1, Ordering::Relaxed);
                 return ShadowRunOutcome::LockDeferred;
@@ -287,14 +299,14 @@ impl ShadowVerifier {
         if cancel.load(Ordering::Acquire) { return ShadowRunOutcome::Cancelled; }
 
         let timeout = Duration::from_secs(self.inner.config.command_timeout_secs.max(1));
-        let Some(run) = runner(&ws_path, &plan.command, cancel, timeout) else {
+        let Some(run) = runner(&eval_path, &plan.command, cancel, timeout) else {
             return ShadowRunOutcome::FailedToSpawn;
         };
         if run.cancelled || cancel.load(Ordering::Acquire) { return ShadowRunOutcome::Cancelled; }
         if run.timed_out { return ShadowRunOutcome::TimedOut; }
 
         // Re-verify closure fingerprint on disk before caching or emitting diagnostics.
-        let Some(fresh) = compute_hermetic_closure(&self.inner.pool, &ws_path, &plan.command) else {
+        let Some(fresh) = compute_hermetic_closure(&self.inner.pool, &eval_path, &plan.command) else {
             return ShadowRunOutcome::StaleClosure;
         };
         if fresh.fingerprint != plan.closure_fingerprint {
@@ -348,18 +360,20 @@ pub fn plan_minimal_shadow_check(
 ) -> Option<ShadowPlan> {
     let norm_rel = normalize_rel_path(changed_rel_path);
     if norm_rel.is_empty() { return None; }
-    let canonical = resolve_workspace_path(ws_root);
+    let eval_root = crate::hermetic::resolve_eval_root(ws_root);
+    let cache_root = resolve_workspace_path(&eval_root);
     let ext = Path::new(&norm_rel).extension().and_then(|e| e.to_str())?.to_ascii_lowercase();
     let command = match ext.as_str() {
-        "rs" => plan_rust_check(&canonical, &norm_rel)?,
-        "ts" | "tsx" | "js" | "jsx" => plan_js_ts_check(pool, &canonical, &norm_rel)?,
-        "py" => plan_python_check(pool, &canonical, &norm_rel)?,
+        "rs" => plan_rust_check(&eval_root, &norm_rel)?,
+        "ts" | "tsx" | "js" | "jsx" => plan_js_ts_check(pool, &eval_root, &norm_rel)?,
+        "py" => plan_python_check(pool, &eval_root, &norm_rel)?,
         "go" => plan_go_check(&norm_rel),
         _ => return None,
     };
-    let closure = compute_hermetic_closure(pool, &canonical, &command)?;
+    let closure = compute_hermetic_closure(pool, &eval_root, &command)?;
     Some(ShadowPlan {
-        workspace_root: canonical_workspace_root(&canonical),
+        workspace_root: canonical_workspace_root(&cache_root),
+        eval_root: canonical_workspace_root(&eval_root),
         changed_rel_path: norm_rel,
         command,
         closure_fingerprint: closure.fingerprint,

@@ -1,6 +1,6 @@
 use super::{
-    PeerInspectView, PeerRadarView, ProvisionScope, ProvisionedWorkspace, WorkspaceBackend,
-    WorkspaceBackendKind,
+    semantic_bridge, PeerInspectView, PeerRadarView, ProvisionScope, ProvisionedWorkspace,
+    WorkspaceBackend, WorkspaceBackendKind,
 };
 use crate::chat::subagents::{
     auto_merge_ready_mandate_into_integration, ConflictingMandateInfo, IntegrationMergeResult,
@@ -301,8 +301,31 @@ impl WorkspaceBackend for KiteSpaceWorkspaceBackend {
         deltas: &[String],
     ) -> Result<Value, String> {
         let engine = KiteSpaceEngine::open(repo_root).map_err(|e| e.to_string())?;
-        let res = engine.sync(tx_id, deltas).map_err(|e| e.to_string())?;
-        serde_json::to_value(res).map_err(|e| e.to_string())
+        let auto_deltas = semantic_bridge::compute_public_deltas(&engine, tx_id);
+        let merged_deltas = semantic_bridge::merge_deltas_dedup(deltas, &auto_deltas);
+        let res = engine.sync(tx_id, &merged_deltas).map_err(|e| e.to_string())?;
+        let symbol_conflicts =
+            semantic_bridge::detect_semantic_symbol_conflicts(&engine, tx_id, &[]);
+        let mut val = serde_json::to_value(res).map_err(|e| e.to_string())?;
+        if let Some(obj) = val.as_object_mut() {
+            let existing: Vec<String> = obj
+                .get("publicDeltas")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let combined_deltas = semantic_bridge::merge_deltas_dedup(&existing, &auto_deltas);
+            obj.insert("publicDeltas".to_string(), serde_json::json!(combined_deltas));
+            obj.insert(
+                "symbolConflicts".to_string(),
+                serde_json::json!(symbol_conflicts),
+            );
+        }
+        Ok(val)
     }
 
     fn radar(
@@ -358,12 +381,30 @@ impl WorkspaceBackend for KiteSpaceWorkspaceBackend {
             }
             _ => InspectMode::Summary,
         };
+        let file_inspect_params = match &inspect_mode {
+            InspectMode::File {
+                path,
+                start_line,
+                end_line,
+            } => Some((path.clone(), *start_line, *end_line)),
+            _ => None,
+        };
         let res = engine
             .inspect(tx_id, inspect_mode, max_bytes)
             .map_err(|e| e.to_string())?;
         let mut content = res.content;
         let mut compressed = false;
-        if compress && content.len() > 2048 {
+        if compress {
+            if let Some((rel_path, s_line, e_line)) = file_inspect_params {
+                if let Some(epistemic_view) = semantic_bridge::try_epistemic_inspect_file(
+                    &engine, tx_id, &rel_path, s_line, e_line,
+                ) {
+                    content = epistemic_view;
+                    compressed = true;
+                }
+            }
+        }
+        if compress && !compressed && content.len() > 2048 {
             let kind = kite_ctx::pipeline::detect_content_kind(&content);
             let compacted = kite_ctx::lossless::compact_lossless(&content, kind);
             if compacted.len() < content.len() {
@@ -393,6 +434,26 @@ impl WorkspaceBackend for KiteSpaceWorkspaceBackend {
         let rep = engine
             .check_overlap(tx_id, paths, pre_land)
             .map_err(|e| e.to_string())?;
-        serde_json::to_value(rep).map_err(|e| e.to_string())
+        let symbol_conflicts =
+            semantic_bridge::detect_semantic_symbol_conflicts(&engine, tx_id, paths);
+        let mut val = serde_json::to_value(rep).map_err(|e| e.to_string())?;
+        if let Some(obj) = val.as_object_mut() {
+            let existing: Vec<String> = obj
+                .get("symbolConflicts")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let merged = semantic_bridge::merge_deltas_dedup(&existing, &symbol_conflicts);
+            if !merged.is_empty() {
+                obj.insert("severity".to_string(), serde_json::json!("conflict_likely"));
+            }
+            obj.insert("symbolConflicts".to_string(), serde_json::json!(merged));
+        }
+        Ok(val)
     }
 }

@@ -448,6 +448,7 @@ fn bench_odd3_kv_plane_and_wire_proxy() {
                 role: "backend".into(),
                 assignment: format!("Implement independent slice #{i} and write unit tests."),
                 extra_metadata: Default::default(),
+                ambient_peer_radar: None,
             },
         );
         let reg = ledger.register_worker(&compiled, &format!("worker-{i}"));

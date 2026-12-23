@@ -5,8 +5,11 @@
 //! Keeps `kite-space-core` 100% standalone. All operations are fail-open so missing
 //! DBs, unparseable files, or transient git errors never break sync/overlap/inspect.
 
+use super::PeerInspectViewerScope;
 use crate::hidden_exec::hidden_command;
-use kite_ctx::epistemic::{EpistemicDelivery, EpistemicScope, EpistemicStore};
+use kite_ctx::epistemic::{
+    logical_repo_key_for, EpistemicDelivery, EpistemicScope, EpistemicStore,
+};
 use kite_ctx::graph_pool::global_graph_pool;
 use kite_ctx::store::{ContextStore, ENV_DB_PATH};
 use kite_graph::{parse_source, LanguageKind};
@@ -183,6 +186,36 @@ fn push_direction_conflicts(
     }
 }
 
+/// Convert caller viewer scope metadata into a hierarchical `EpistemicScope`.
+/// Returns `None` when no caller session ID is present so anonymous callers never
+/// cross-contaminate another worker's epistemic ledger.
+pub(crate) fn viewer_scope_to_epistemic(
+    viewer_scope: Option<&PeerInspectViewerScope>,
+) -> Option<EpistemicScope> {
+    let viewer = viewer_scope?;
+    let sid = viewer.session_id.as_deref()?.trim();
+    if sid.is_empty() {
+        return None;
+    }
+    let parent = viewer
+        .parent_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && *p != sid)
+        .map(str::to_string);
+    let swarm = viewer
+        .swarm_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    Some(
+        EpistemicScope::session(sid)
+            .with_parent(parent)
+            .with_swarm(swarm),
+    )
+}
+
 /// Fail-open epistemic inspection for peer file reads during `KiteSpaceWorkspaceBackend::inspect_peer`.
 pub(crate) fn try_epistemic_inspect_file(
     engine: &KiteSpaceEngine,
@@ -190,7 +223,9 @@ pub(crate) fn try_epistemic_inspect_file(
     rel_path: &str,
     start_line: Option<usize>,
     end_line: Option<usize>,
+    viewer_scope: Option<&PeerInspectViewerScope>,
 ) -> Option<String> {
+    let scope = viewer_scope_to_epistemic(viewer_scope)?;
     let store = open_epistemic_store_fail_open()?;
     let tx = engine.get_transaction(tx_id).ok()?;
     let slot_path = Path::new(tx.workspace_path.as_deref()?);
@@ -199,9 +234,16 @@ pub(crate) fn try_epistemic_inspect_file(
         return None;
     }
     let bytes = std::fs::read(slot_path.join(&norm_rel)).ok()?;
-    let scope = EpistemicScope::session(format!("peer-inspect:{tx_id}"));
-    let repo_key = logical_repo_key(engine.repo_root());
-    inspect_file_with_epistemic(&store, &scope, &repo_key, &norm_rel, &bytes, start_line, end_line)
+    let repo_key = logical_repo_key_for(engine.repo_root());
+    inspect_file_with_epistemic(
+        &store,
+        &scope,
+        &repo_key,
+        &norm_rel,
+        &bytes,
+        start_line,
+        end_line,
+    )
 }
 
 /// Render a source file through `EpistemicStore` + `kite-graph::parse_source`, emitting
@@ -275,15 +317,6 @@ fn open_epistemic_store_fail_open() -> Option<EpistemicStore> {
         return None;
     }
     Some(EpistemicStore::new(ContextStore::open_default().ok()?))
-}
-
-fn logical_repo_key(repo_root: &Path) -> String {
-    let norm = repo_root
-        .canonicalize()
-        .unwrap_or_else(|_| repo_root.to_path_buf())
-        .to_string_lossy()
-        .replace('\\', "/");
-    format!("repo:{norm}")
 }
 
 fn extract_exported_sigs(rel_path: &str, bytes: &[u8]) -> BTreeMap<String, ExportedSig> {

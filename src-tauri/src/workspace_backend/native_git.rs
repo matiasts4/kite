@@ -1,6 +1,6 @@
 use super::{
-    PeerInspectView, PeerRadarView, ProvisionScope, ProvisionedWorkspace, WorkspaceBackend,
-    WorkspaceBackendKind,
+    PeerInspectView, PeerInspectViewerScope, PeerRadarView, ProvisionScope, ProvisionedWorkspace,
+    WorkspaceBackend, WorkspaceBackendKind,
 };
 use crate::chat::subagents::{
     auto_merge_ready_mandate_into_integration, merge_subagent_worktree_into_current,
@@ -201,6 +201,7 @@ impl WorkspaceBackend for NativeGitBackend {
         _end_line: Option<usize>,
         _max_bytes: Option<usize>,
         _compress: bool,
+        _viewer_scope: Option<&PeerInspectViewerScope>,
     ) -> Result<PeerInspectView, String> {
         Err("Peer inspection requires the `kite_space` workspace backend.".to_string())
     }

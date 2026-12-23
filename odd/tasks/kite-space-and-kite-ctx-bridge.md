@@ -1,8 +1,8 @@
 # KiteSpace <-> `kite-ctx` v1.0 Integration Bridge
 
 - **Slug**: `kite-space-and-kite-ctx-bridge`
-- **Status**: `done`
-- **Module**: `src-tauri/crates/kite-ctx/src/{hermetic.rs,graph_pool.rs,capsule.rs,epistemic.rs,swarm_kv.rs,tools/run_checks.rs}`, `src-tauri/crates/kite-graph/src/resolver.rs`, `src-tauri/src/workspace_backend/kite_space.rs`
+- **Status**: `in_progress`
+- **Module**: `src-tauri/crates/kite-ctx/src/{hermetic.rs,graph_pool.rs,capsule.rs,epistemic.rs,swarm_kv.rs,tools/run_checks.rs}`, `src-tauri/crates/kite-graph/src/resolver.rs`, `src-tauri/src/workspace_backend/{mod.rs,kite_space.rs,native_git.rs,semantic_bridge.rs,ipc.rs}`, `src-tauri/src/chat/swarm/merge_and_peer.rs`, `src-tauri/src/plugin_runtime/commands.rs`, `src/lib/ipc/pluginRuntime.ts`, `src/components/views/subagents/SwarmPeerRadarPanel.tsx`
 - **Scope Tier**: Tier 3 (Cross-crate soundness fixes and Layer-2 semantic enrichment connecting `kite-space` isolated workspace slots with `kite-ctx` v1.0 `kite-graph`, `EpistemicStore`, `HermeticCheckCache`, `Singleflight`, and `SwarmPrefixCompiler`)
 - **Branch**: `feat/linux-port-and-remote-nodes`
 - **Agent Impact**: `none — internal soundness fixes, GraphPool overlay storage, prompt-tail ordering invariant, and backend semantic enrichment without adding/renaming MCP tools, policies, or bundled skills.`
@@ -74,6 +74,30 @@
 - Checks:
   - Integration test where Worker A alters an exported function signature in `file_a.rs` and Worker B edits a caller in `file_b.rs`, verifying `publicDeltas` populates automatically and `check_overlap` flags a semantic contract overlap without adding any dependency to `kite-space-core`.
 
+### S6 — Caller-Scoped Epistemic Reuse & Desktop Peer Radar Semantic Surfacing (`semantic_bridge.rs`, `merge_and_peer.rs`, `ipc.rs`, `SwarmPeerRadarPanel.tsx`)
+- Verbatim:
+  > "Okey, acabo de realizar la actualización. Eh la verdad es que sí quiero que arranquemos con el puente. No había visto este... que me habías respondido, pero sí quiero que comencemos con el puente. Para... no lo sé, aplicar mejoras en cuanto a comprensión de contexto y, bueno, optimizaciones también con respecto a lo que hicimos de el space."
+- Audit findings against `1d7020b`:
+  1. `semantic_bridge.rs` previously formatted `repo_key` as `"repo:{norm}"`, mismatching `kite_ctx::epistemic::logical_repo_key_for` (no `"repo:"` prefix), preventing epistemic reuse between `kite-ctx` capsules and `inspect_peer`.
+  2. `semantic_bridge.rs` previously keyed `EpistemicScope` by target `"peer-inspect:{tx_id}"` instead of the requesting caller's session/parent/swarm scope, causing cross-worker epistemic collision (Worker C receiving `[Seen, unchanged]` for symbols only Worker B viewed) and missing caller/parent inheritance.
+  3. `workspace_backend/ipc.rs::get_workspace_peer_radar_core` queried `engine.check_overlap` directly without `semantic_bridge`, and `SwarmPeerRadarPanel.tsx` omitted rendering `symbolConflicts` and `publicDeltas`.
+- Behavior:
+  - Pass caller `PeerInspectViewerScope` (`session_id`, `parent_session_id`, `swarm_id`) through `WorkspaceBackend::inspect_peer` and `exec_inspect_peer`, reuse `kite_ctx::epistemic::logical_repo_key_for(engine.repo_root())`, and skip epistemic writes when no caller `session_id` is available.
+  - Enrich `get_workspace_peer_radar_core` with `semantic_bridge::compute_public_deltas` and `detect_semantic_symbol_conflicts` (promoting severity to `conflict_likely` and setting `overlapWarning: true` when semantic conflicts exist).
+  - Render `symbolConflicts` inside the Swarm Peer Radar overlap alert and `publicDeltas` chips on each peer row in `SwarmPeerRadarPanel.tsx`.
+- Checks:
+  - Rust tests proving: (a) two distinct callers inspecting the same peer never collide in `EpistemicStore`, while a caller who already read the file in its own/parent session inherits `[Seen, unchanged]` / `[Diff:]` via matching `logical_repo_key_for`; (b) `get_workspace_peer_radar_core` surfaces `publicDeltas` and cross-file `symbolConflicts` with `conflict_likely`.
+  - Vitest test proving `SwarmPeerRadarPanel` renders `symbolConflicts` and `publicDeltas`.
+
+### S7 — Surface KiteSpace in Kite Core (Built-in) Modules (`plugin_runtime/commands.rs`, `pluginRuntime.ts`, `PluginsView`)
+- Verbatim:
+  > "Y bueno, también me di cuenta de otras cositas que podríamos ir mejorando. p.ej.. ahora me doy cuenta que tenemos una parte de kit core, que dice como todas las herramientas que tiene kit en sí, p.ej. tiene kit dispatch, kit context engine. kit browser, kite android. Eh, podríamos agregar esto ahí. Este nuevo kite de space. Para que se entienda que, bueno, tenemos otras herramientas o cosas conectadas."
+- Behavior:
+  - Add `kite-space` (`KiteSpace`, category `workspaces` / `Workspaces`, `alwaysActive: true`) to `plugin_runtime_list_core_modules()` in `src-tauri/src/plugin_runtime/commands.rs` and `DEFAULT_KITE_CORE_MODULES` in `src/lib/ipc/pluginRuntime.ts`.
+  - Keep `PluginsView` rendering all 5 built-in Kite Core modules cleanly across `1366x840` and `960x680` with zero overflow.
+- Checks:
+  - Updated `PluginsView.test.tsx` (`KiteSpace` + `0 installed · 5 core` / `0 instalados · 5 nativos`) and `scripts/e2e/specs/settings-tasks.e2e.mjs` (`>= 5` core cards + `KiteSpace` visible + visual PNG inspection).
+
 ---
 
 ## Tasks
@@ -83,6 +107,8 @@
 - [x] **B3** (`S3`, Risk: `item 4 (cross-slot lock & singleflight concurrency)`, route: `subagent:backend`): Scope `HeavyCheckLockGuard` by tool isolation class (`cargo`/`rustc` common-dir vs isolated slot runners) and verify cross-slot `Singleflight` key semantics.
 - [x] **B4** (`S4`, Risk: `item 3, item 6 (KV-prefix byte identity)`, route: `subagent:backend`): Wire `kite-space` Ambient Peer Radar strictly into the post-breakpoint worker tail of `SwarmPrefixCompiler` (`P3`) with byte-identity regression tests.
 - [x] **B5** (`S5`, Risk: `item 3, item 6 (semantic deltas & overlap detection)`, route: `subagent:backend`): Enrich `KiteSpaceWorkspaceBackend` (`sync_peer`, `check_overlap`, `inspect_peer`) using `kite-graph` + `EpistemicStore` while keeping `kite-space-core` 100% standalone.
+- [ ] **B6** (`S6`, Risk: `item 1, item 3, item 6 (epistemic scope isolation & live radar semantic surfacing)`): Fix `semantic_bridge.rs` to use caller `PeerInspectViewerScope` + `kite_ctx::epistemic::logical_repo_key_for`, enrich `get_workspace_peer_radar_core` with `semantic_bridge`, and render `symbolConflicts`/`publicDeltas` in `SwarmPeerRadarPanel.tsx` with Rust + Vitest coverage.
+- [ ] **B7** (`S7`, Risk: `item 3, item 6 (Kite Core module list parity & UI verification)`): Add `KiteSpace` (`kite-space`) to `plugin_runtime_list_core_modules` and `DEFAULT_KITE_CORE_MODULES`, update `PluginsView.test.tsx` + `settings-tasks.e2e.mjs`, and verify visually over Desktop CDP E2E.
 
 ---
 
@@ -94,3 +120,6 @@
 - **L2 (2026-12-23 — B1–B5 Implementation & Verification Closeout)**:
   - Implemented `B1` (`hermetic.rs`, `hermetic_slot_tests.rs`), `B2` (`kite-graph/src/resolver.rs`, `epistemic.rs`, `graph_pool.rs`, `capsule.rs`, `capsule_slot_tests.rs`), `B3` (`tools/run_checks.rs`, `run_checks_slot_tests.rs`, `singleflight.rs`, `shadow_verify.rs`), `B4` (`swarm_kv.rs`, `chat/swarm/actions.rs`, `replay_v1.rs`, `wire_proxy/tests.rs`), and `B5` (`workspace_backend/{mod.rs,kite_space.rs,semantic_bridge.rs,semantic_bridge_tests.rs}`), keeping `kite-space-core` 100% standalone.
   - Verified: `cargo test -p kite-graph -- --test-threads=1` (`11/11` passed), `cargo test -p kite-ctx -- --test-threads=1 hermetic:: graph_pool:: capsule:: epistemic:: singleflight:: shadow_verify:: swarm_kv:: tools::run_checks::` (`51/51` passed, `0` warnings), `cargo test --bin kite-code -- --test-threads=1 workspace_backend::` (`8/8` passed), `verify:ipc` PASS, `verify:design` `0` errors, `verify:agent-contracts` PASS, `audit-references.mjs --check` `[AUDIT CLEAN]`.
+- **L3 (2026-12-23 — Post-Release Bridge Audit & Kite Core Built-in Request)**:
+  - User requested proceeding with the bridge optimizations and adding KiteSpace to Kite Core (Built-in) alongside Kite Dispatch, Kite Context Engine, Kite Browser, and Kite Android.
+  - Audited `1d7020b` and opened `B6` (epistemic caller scope isolation + `logical_repo_key_for` parity + live semantic conflict/delta surfacing in `ipc.rs` & `SwarmPeerRadarPanel.tsx`) and `B7` (`KiteSpace` built-in Kite Core module across Rust/TS/tests/E2E).

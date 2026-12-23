@@ -194,6 +194,15 @@ export const SwarmPeerRadarPanel: React.FC<SwarmPeerRadarPanelProps> = ({
                       contract:{co.target} ↔ @{co.peerAgentId}
                     </span>
                   ))}
+                  {alert.symbolConflicts.map((sc, idx) => (
+                    <span
+                      key={`sym-${idx}`}
+                      className="swarm-radar__mono"
+                      data-testid="swarm-peer-radar-symbol-conflict"
+                    >
+                      {sc}
+                    </span>
+                  ))}
                 </div>
               ))}
             </div>
@@ -241,11 +250,22 @@ export const SwarmPeerRadarPanel: React.FC<SwarmPeerRadarPanelProps> = ({
 
                     {peer.intent && <div className="swarm-radar__intent">{peer.intent}</div>}
 
-                    {(peer.claims.length > 0 || peer.topPaths.length > 0) && (
+                    {(peer.claims.length > 0 ||
+                      peer.publicDeltas.length > 0 ||
+                      peer.topPaths.length > 0) && (
                       <div className="swarm-radar__chips">
                         {peer.claims.map((claim) => (
                           <span key={claim} className="swarm-radar__pill swarm-radar__pill--accent">
                             claim: {claim}
+                          </span>
+                        ))}
+                        {peer.publicDeltas.slice(0, 3).map((delta) => (
+                          <span
+                            key={delta}
+                            className="swarm-radar__pill swarm-radar__pill--warn"
+                            data-testid="swarm-peer-radar-public-delta"
+                          >
+                            {delta}
                           </span>
                         ))}
                         {peer.topPaths.slice(0, 4).map((p) => (

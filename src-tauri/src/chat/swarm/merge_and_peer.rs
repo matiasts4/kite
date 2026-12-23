@@ -146,6 +146,7 @@ pub(super) fn try_execute_swarm_peer_command(
             max_bytes,
         } => Some(exec_inspect_peer(
             coord_tid,
+            from_address,
             cwd,
             tx_id,
             mode,
@@ -237,6 +238,7 @@ fn exec_claim(
 #[allow(clippy::too_many_arguments)]
 fn exec_inspect_peer(
     coord_tid: &str,
+    from_address: &str,
     cwd: Option<&str>,
     tx_id: &str,
     mode: &str,
@@ -246,6 +248,37 @@ fn exec_inspect_peer(
     max_bytes: Option<usize>,
 ) -> Result<String, DispatchError> {
     let repo_root = resolve_repo(coord_tid, cwd)?;
+    let caller_tid = from_address
+        .trim()
+        .strip_prefix("thread:")
+        .unwrap_or(from_address.trim())
+        .trim();
+    let session_id = if !caller_tid.is_empty() {
+        Some(caller_tid.to_string())
+    } else if !coord_tid.trim().is_empty() {
+        Some(coord_tid.trim().to_string())
+    } else {
+        None
+    };
+    let parent_session_id = {
+        let trimmed = coord_tid.trim();
+        if !trimmed.is_empty() && session_id.as_deref() != Some(trimmed) {
+            Some(trimmed.to_string())
+        } else {
+            None
+        }
+    };
+    let swarm_id = {
+        let _guard = swarm_state_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let (state, _) = load_swarm_state(coord_tid, cwd);
+        let sid = state.swarm_id.trim();
+        (!sid.is_empty()).then(|| sid.to_string())
+    };
+    let viewer_scope = crate::workspace_backend::PeerInspectViewerScope {
+        session_id,
+        parent_session_id,
+        swarm_id,
+    };
     let backend = crate::workspace_backend::backend_for_kind(
         crate::workspace_backend::WorkspaceBackendKind::KiteSpace,
     );
@@ -259,6 +292,7 @@ fn exec_inspect_peer(
             end_line,
             max_bytes,
             true,
+            Some(&viewer_scope),
         )
         .map_err(|_| DispatchError::PathRejected)?;
     serde_json::to_string_pretty(&view).map_err(|_| DispatchError::BadArgs)

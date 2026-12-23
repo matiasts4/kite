@@ -117,6 +117,13 @@ pub struct PeerInspectView {
     pub content: String,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PeerInspectViewerScope {
+    pub session_id: Option<String>,
+    pub parent_session_id: Option<String>,
+    pub swarm_id: Option<String>,
+}
+
 pub trait WorkspaceBackend: Send + Sync {
     fn kind(&self) -> WorkspaceBackendKind;
 
@@ -191,6 +198,7 @@ pub trait WorkspaceBackend: Send + Sync {
         end_line: Option<usize>,
         max_bytes: Option<usize>,
         compress: bool,
+        viewer_scope: Option<&PeerInspectViewerScope>,
     ) -> Result<PeerInspectView, String>;
 
     fn check_overlap(

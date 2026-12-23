@@ -1,7 +1,7 @@
 # KiteSpace <-> `kite-ctx` v1.0 Integration Bridge
 
 - **Slug**: `kite-space-and-kite-ctx-bridge`
-- **Status**: `in_progress`
+- **Status**: `done`
 - **Module**: `src-tauri/crates/kite-ctx/src/{hermetic.rs,graph_pool.rs,capsule.rs,epistemic.rs,swarm_kv.rs,tools/run_checks.rs}`, `src-tauri/crates/kite-graph/src/resolver.rs`, `src-tauri/src/workspace_backend/{mod.rs,kite_space.rs,native_git.rs,semantic_bridge.rs,ipc.rs}`, `src-tauri/src/chat/swarm/merge_and_peer.rs`, `src-tauri/src/plugin_runtime/commands.rs`, `src/lib/ipc/pluginRuntime.ts`, `src/components/views/subagents/SwarmPeerRadarPanel.tsx`
 - **Scope Tier**: Tier 3 (Cross-crate soundness fixes and Layer-2 semantic enrichment connecting `kite-space` isolated workspace slots with `kite-ctx` v1.0 `kite-graph`, `EpistemicStore`, `HermeticCheckCache`, `Singleflight`, and `SwarmPrefixCompiler`)
 - **Branch**: `feat/linux-port-and-remote-nodes`
@@ -107,8 +107,8 @@
 - [x] **B3** (`S3`, Risk: `item 4 (cross-slot lock & singleflight concurrency)`, route: `subagent:backend`): Scope `HeavyCheckLockGuard` by tool isolation class (`cargo`/`rustc` common-dir vs isolated slot runners) and verify cross-slot `Singleflight` key semantics.
 - [x] **B4** (`S4`, Risk: `item 3, item 6 (KV-prefix byte identity)`, route: `subagent:backend`): Wire `kite-space` Ambient Peer Radar strictly into the post-breakpoint worker tail of `SwarmPrefixCompiler` (`P3`) with byte-identity regression tests.
 - [x] **B5** (`S5`, Risk: `item 3, item 6 (semantic deltas & overlap detection)`, route: `subagent:backend`): Enrich `KiteSpaceWorkspaceBackend` (`sync_peer`, `check_overlap`, `inspect_peer`) using `kite-graph` + `EpistemicStore` while keeping `kite-space-core` 100% standalone.
-- [ ] **B6** (`S6`, Risk: `item 1, item 3, item 6 (epistemic scope isolation & live radar semantic surfacing)`): Fix `semantic_bridge.rs` to use caller `PeerInspectViewerScope` + `kite_ctx::epistemic::logical_repo_key_for`, enrich `get_workspace_peer_radar_core` with `semantic_bridge`, and render `symbolConflicts`/`publicDeltas` in `SwarmPeerRadarPanel.tsx` with Rust + Vitest coverage.
-- [ ] **B7** (`S7`, Risk: `item 3, item 6 (Kite Core module list parity & UI verification)`): Add `KiteSpace` (`kite-space`) to `plugin_runtime_list_core_modules` and `DEFAULT_KITE_CORE_MODULES`, update `PluginsView.test.tsx` + `settings-tasks.e2e.mjs`, and verify visually over Desktop CDP E2E.
+- [x] **B6** (`S6`, Risk: `item 1, item 3, item 6 (epistemic scope isolation & live radar semantic surfacing)`): Fix `semantic_bridge.rs` to use caller `PeerInspectViewerScope` + `kite_ctx::epistemic::logical_repo_key_for`, enrich `get_workspace_peer_radar_core` with `semantic_bridge`, and render `symbolConflicts`/`publicDeltas` in `SwarmPeerRadarPanel.tsx` with Rust + Vitest coverage.
+- [x] **B7** (`S7`, Risk: `item 3, item 6 (Kite Core module list parity & UI verification)`): Add `KiteSpace` (`kite-space`) to `plugin_runtime_list_core_modules` and `DEFAULT_KITE_CORE_MODULES`, update `PluginsView.test.tsx` + `settings-tasks.e2e.mjs`, and verify visually over Desktop CDP E2E.
 
 ---
 
@@ -123,3 +123,6 @@
 - **L3 (2026-12-23 — Post-Release Bridge Audit & Kite Core Built-in Request)**:
   - User requested proceeding with the bridge optimizations and adding KiteSpace to Kite Core (Built-in) alongside Kite Dispatch, Kite Context Engine, Kite Browser, and Kite Android.
   - Audited `1d7020b` and opened `B6` (epistemic caller scope isolation + `logical_repo_key_for` parity + live semantic conflict/delta surfacing in `ipc.rs` & `SwarmPeerRadarPanel.tsx`) and `B7` (`KiteSpace` built-in Kite Core module across Rust/TS/tests/E2E).
+- **L4 (2026-12-23 — B6–B7 Verification & Closeout)**:
+  - Landed `B6` (`90c67b8`) and `B7` (`66ac4ae`).
+  - Verified: `npx tsc --noEmit` PASS, `npm run verify:ipc` PASS, `npm run verify:design` `0` errors, `npm run verify:agent-contracts` PASS, `npx vite build` PASS, `npx vitest run src/components/views/PluginsView.test.tsx src/components/views/subagents/SwarmPeerRadarPanel.test.tsx src/components/views/subagents/SwarmBoardInspector.test.tsx src/components/views/settings/WorkspaceBackendSection.test.tsx` (`4/4` files, `25/25` tests PASS), `cargo test --manifest-path src-tauri/Cargo.toml --bin kite-code -- --test-threads=1 workspace_backend::` (`10/10` tests PASS), `cargo build --manifest-path src-tauri/Cargo.toml --bin kite-code` PASS, live Desktop CDP verification of `Settings -> Plugins -> Kite Core` (`plugin_runtime_list_core_modules` returned 5 modules including `kite-space`/`KiteSpace`, `0` console/page errors, `0` horizontal overflow, visually inspected `1366x840` and `960x680` PNGs), and `node .kite/sanitizer/audit-references.mjs --check` `[AUDIT CLEAN]`.

@@ -64,16 +64,20 @@ pub(crate) fn insert_or_dedup_notification(
     notice: Value,
     dedup_window_ms: i64,
 ) -> bool {
+    let incoming_id = notif_str(&notice, "/id");
     let incoming_run = notif_str(&notice, "/runId");
     let incoming_kind = notif_str(&notice, "/kind/kind");
+    let incoming_request_kind = notif_str(&notice, "/kind/requestKind");
     let incoming_outcome = notif_str(&notice, "/kind/outcome");
     let incoming_target = notif_str(&notice, "/target/id");
     let incoming_routine = notif_str(&notice, "/routineId");
     let incoming_ts = notice.get("createdAtUnixMs").and_then(Value::as_i64).unwrap_or(0);
 
     if let Some(existing) = items.iter_mut().find(|item| {
+        let ex_id = notif_str(item, "/id");
         let ex_run = notif_str(item, "/runId");
         let ex_kind = notif_str(item, "/kind/kind");
+        let ex_request_kind = notif_str(item, "/kind/requestKind");
         let ex_outcome = notif_str(item, "/kind/outcome");
         let ex_target = notif_str(item, "/target/id");
         let ex_routine = notif_str(item, "/routineId");
@@ -84,6 +88,10 @@ pub(crate) fn insert_or_dedup_notification(
             && incoming_kind == ex_kind
             && incoming_target == ex_target
         {
+            if incoming_kind == Some("needsInput") {
+                return incoming_request_kind == ex_request_kind
+                    && (incoming_id.is_none() || ex_id.is_none() || incoming_id == ex_id);
+            }
             return true;
         }
         if incoming_kind == Some("settled")
@@ -505,5 +513,56 @@ mod tests {
         assert_eq!(rec["workspaceId"], ws_id);
         assert_eq!(rec["kind"]["kind"], "settled");
         assert_eq!(rec["kind"]["outcome"], "completed");
+    }
+
+    #[test]
+    fn test_distinct_tool_approval_notifications_in_same_run_do_not_collapse() {
+        let mut items: Vec<Value> = Vec::new();
+        let n1 = json!({
+            "id": "138",
+            "runId": "run-parallel-1",
+            "target": { "source": "codeThread", "id": "thread-1" },
+            "kind": { "kind": "needsInput", "requestKind": "toolApproval" },
+            "resolution": Value::Null,
+            "createdAtUnixMs": 1_000,
+            "isRead": false,
+            "isWaitingForInput": true
+        });
+        let n2 = json!({
+            "id": "139",
+            "runId": "run-parallel-1",
+            "target": { "source": "codeThread", "id": "thread-1" },
+            "kind": { "kind": "needsInput", "requestKind": "toolApproval" },
+            "resolution": Value::Null,
+            "createdAtUnixMs": 1_005,
+            "isRead": false,
+            "isWaitingForInput": true
+        });
+        let n1_dup = json!({
+            "id": "138",
+            "runId": "run-parallel-1",
+            "target": { "source": "codeThread", "id": "thread-1" },
+            "kind": { "kind": "needsInput", "requestKind": "toolApproval" },
+            "title": "Updated copy",
+            "resolution": Value::Null,
+            "createdAtUnixMs": 1_010,
+            "isRead": false,
+            "isWaitingForInput": true
+        });
+
+        assert!(super::insert_or_dedup_notification(&mut items, n1, super::SETTLED_DEDUP_WINDOW_MS));
+        assert!(
+            super::insert_or_dedup_notification(&mut items, n2, super::SETTLED_DEDUP_WINDOW_MS),
+            "distinct toolApproval request_id in the same runId must insert its own record"
+        );
+        assert_eq!(items.len(), 2);
+        assert!(items.iter().any(|n| n["id"] == "138"));
+        assert!(items.iter().any(|n| n["id"] == "139"));
+
+        assert!(
+            !super::insert_or_dedup_notification(&mut items, n1_dup, super::SETTLED_DEDUP_WINDOW_MS),
+            "identical request_id must still deduplicate in place"
+        );
+        assert_eq!(items.len(), 2);
     }
 }

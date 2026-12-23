@@ -1233,9 +1233,50 @@ fn settle_host_approval_thread_state(
     restore_running: bool,
     resolution: &str,
 ) {
+    let tid = clean_thread_id(thread_id);
+    let has_active_run = live_turns().lock().ok().is_some_and(|live| {
+        live.by_thread
+            .get(tid)
+            .or_else(|| live.by_thread.get(thread_id))
+            .and_then(|rid| live.runs.get(rid))
+            .is_some_and(|run| !run.finished && !run.closing)
+    });
+
+    let remaining = {
+        let mut items = threads().lock().unwrap();
+        if let Some(thread) = items.iter_mut().find(|t| {
+            t.get("id")
+                .and_then(Value::as_str)
+                .map(clean_thread_id)
+                == Some(tid)
+        }) {
+            let outcome = super::approval_queue::resolve_pending_approval(thread, request_id);
+            if outcome.matched {
+                if outcome.remaining > 0 {
+                    if restore_running {
+                        thread["status"] = json!("waiting");
+                    }
+                } else if restore_running {
+                    let target_status = if has_active_run { "running" } else { "idle" };
+                    if thread.get("status").and_then(Value::as_str) == Some("waiting") {
+                        thread["status"] = json!(target_status);
+                    }
+                }
+                touch(thread);
+            }
+            outcome.remaining
+        } else {
+            0
+        }
+    };
+
     {
         let mut live = live_turns().lock().unwrap();
-        let run_id = live.by_thread.get(thread_id).cloned();
+        let run_id = live
+            .by_thread
+            .get(tid)
+            .or_else(|| live.by_thread.get(thread_id))
+            .cloned();
         if let Some(ref rid) = run_id {
             if let Some(run) = live.runs.get_mut(rid) {
                 push_event(
@@ -1246,7 +1287,7 @@ fn settle_host_approval_thread_state(
                         "decision": decision_str
                     }),
                 );
-                if restore_running && !run.finished && !run.closing {
+                if restore_running && remaining == 0 && !run.finished && !run.closing {
                     push_event(run, json!({ "kind": "status", "status": "running" }));
                 }
             }
@@ -1254,38 +1295,6 @@ fn settle_host_approval_thread_state(
     }
     live_cv().notify_all();
 
-    let has_active_run = live_turns()
-        .lock()
-        .ok()
-        .is_some_and(|live| {
-            live.by_thread
-                .get(thread_id)
-                .and_then(|rid| live.runs.get(rid))
-                .is_some_and(|run| !run.finished && !run.closing)
-        });
-
-    {
-        let mut items = threads().lock().unwrap();
-        if let Some(thread) = items
-            .iter_mut()
-            .find(|t| t.get("id").and_then(|v| v.as_str()) == Some(thread_id))
-        {
-            let matches_pending = thread
-                .pointer("/pendingApproval/id")
-                .and_then(Value::as_str)
-                .is_none_or(|id| id == request_id);
-            if matches_pending {
-                thread["pendingApproval"] = Value::Null;
-                if restore_running {
-                    let target_status = if has_active_run { "running" } else { "idle" };
-                    if thread.get("status").and_then(Value::as_str) == Some("waiting") {
-                        thread["status"] = json!(target_status);
-                    }
-                }
-                touch(thread);
-            }
-        }
-    }
     {
         let mut notifs = notifications().lock().unwrap();
         if let Some(item) = notifs
@@ -1300,7 +1309,7 @@ fn settle_host_approval_thread_state(
     crate::chat::subagents::sync_child_thread_to_parent(thread_id);
     persist_async();
     crate::notifications::emit_notifications_updated();
-    crate::background_tasks::on_thread_state_changed(thread_id);
+    crate::background_tasks::on_thread_state_changed(tid);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1448,7 +1457,7 @@ pub fn request_host_tool_approval_with_resolution(
             .iter_mut()
             .find(|t| t.get("id").and_then(|v| v.as_str()) == Some(tid))
         {
-            thread["pendingApproval"] = approval_val;
+            super::approval_queue::enqueue_pending_approval(thread, approval_val);
             thread["status"] = json!("waiting");
             touch(thread);
             thread
@@ -1548,10 +1557,123 @@ fn json_rpc_id_from_request(request_id: &str, wire_id_is_string: Option<bool>) -
     }
 }
 
-fn settle_prompt_ui_state(thread_id: &str, request_id: &str, decision: &str) {
+fn settle_approval_ui_state(
+    thread_id: &str,
+    request_id: &str,
+    decision: &str,
+) -> (super::approval_queue::ResolveApprovalOutcome, String) {
+    let tid = clean_thread_id(thread_id);
+    let outcome = {
+        let mut items = threads().lock().unwrap();
+        if let Some(thread) = items.iter_mut().find(|t| {
+            t.get("id")
+                .and_then(Value::as_str)
+                .map(clean_thread_id)
+                == Some(tid)
+        }) {
+            let res = super::approval_queue::resolve_pending_approval(thread, request_id);
+            if res.matched {
+                if decision != "denyAndStop" {
+                    thread["status"] = json!(if res.remaining > 0 { "waiting" } else { "running" });
+                }
+                touch(thread);
+            }
+            res
+        } else {
+            super::approval_queue::ResolveApprovalOutcome {
+                matched: false,
+                removed: None,
+                remaining: 0,
+                next_head: None,
+            }
+        }
+    };
+
+    let effective_req_id = if !request_id.trim().is_empty() {
+        request_id.trim().to_string()
+    } else {
+        outcome
+            .removed
+            .as_ref()
+            .and_then(super::approval_queue::approval_id)
+            .unwrap_or("")
+            .to_string()
+    };
+
+    if !outcome.matched && outcome.remaining > 0 {
+        return (outcome, effective_req_id);
+    }
+
     {
         let mut live = live_turns().lock().unwrap();
-        let run_id = live.by_thread.get(thread_id).cloned();
+        let run_id = live
+            .by_thread
+            .get(tid)
+            .or_else(|| live.by_thread.get(thread_id))
+            .cloned();
+        if let Some(ref rid) = run_id {
+            if let Some(run) = live.runs.get_mut(rid) {
+                if outcome.matched {
+                    push_event(
+                        run,
+                        json!({
+                            "kind": "approvalResolved",
+                            "requestId": effective_req_id,
+                            "decision": decision
+                        }),
+                    );
+                    if decision != "denyAndStop" && outcome.remaining == 0 {
+                        push_event(run, json!({ "kind": "status", "status": "running" }));
+                    }
+                }
+            }
+        }
+    }
+    live_cv().notify_all();
+
+    if !effective_req_id.is_empty() {
+        let mut notifs = notifications().lock().unwrap();
+        if let Some(item) = notifs
+            .iter_mut()
+            .find(|n| n.get("id").and_then(|v| v.as_str()) == Some(effective_req_id.as_str()))
+        {
+            item["isWaitingForInput"] = json!(false);
+            item["resolution"] = json!("attended");
+            item["isRead"] = json!(true);
+        }
+    }
+    persist_async();
+    crate::notifications::emit_notifications_updated();
+    crate::background_tasks::on_thread_state_changed(tid);
+    (outcome, effective_req_id)
+}
+
+fn settle_user_input_ui_state(thread_id: &str, request_id: &str) {
+    let tid = clean_thread_id(thread_id);
+    let still_waiting_approvals = {
+        let mut items = threads().lock().unwrap();
+        if let Some(thread) = items.iter_mut().find(|t| {
+            t.get("id")
+                .and_then(Value::as_str)
+                .map(clean_thread_id)
+                == Some(tid)
+        }) {
+            thread["pendingUserInput"] = Value::Null;
+            let waiting = super::approval_queue::has_pending_approvals(thread);
+            thread["status"] = json!(if waiting { "waiting" } else { "running" });
+            touch(thread);
+            waiting
+        } else {
+            false
+        }
+    };
+    {
+        let mut live = live_turns().lock().unwrap();
+        let run_id = live
+            .by_thread
+            .get(tid)
+            .or_else(|| live.by_thread.get(thread_id))
+            .cloned();
         if let Some(ref rid) = run_id {
             if let Some(run) = live.runs.get_mut(rid) {
                 push_event(
@@ -1559,30 +1681,16 @@ fn settle_prompt_ui_state(thread_id: &str, request_id: &str, decision: &str) {
                     json!({
                         "kind": "approvalResolved",
                         "requestId": request_id,
-                        "decision": decision
+                        "decision": "allowOnce"
                     }),
                 );
-                if decision != "denyAndStop" {
+                if !still_waiting_approvals {
                     push_event(run, json!({ "kind": "status", "status": "running" }));
                 }
             }
         }
     }
     live_cv().notify_all();
-
-    {
-        let mut items = threads().lock().unwrap();
-        if let Some(thread) = items
-            .iter_mut()
-            .find(|t| t.get("id").and_then(|v| v.as_str()) == Some(thread_id))
-        {
-            thread["pendingApproval"] = Value::Null;
-            if decision != "denyAndStop" {
-                thread["status"] = json!("running");
-            }
-            touch(thread);
-        }
-    }
     {
         let mut notifs = notifications().lock().unwrap();
         if let Some(item) = notifs
@@ -1596,7 +1704,135 @@ fn settle_prompt_ui_state(thread_id: &str, request_id: &str, decision: &str) {
     }
     persist_async();
     crate::notifications::emit_notifications_updated();
-    crate::background_tasks::on_thread_state_changed(thread_id);
+    crate::background_tasks::on_thread_state_changed(tid);
+}
+
+pub(crate) fn drain_pending_approvals_on_stop(thread_id: &str) {
+    let tid = clean_thread_id(thread_id);
+    if tid.is_empty() {
+        return;
+    }
+    let (drained, profile_id) = {
+        let mut items = threads().lock().unwrap();
+        if let Some(thread) = items.iter_mut().find(|t| {
+            t.get("id")
+                .and_then(Value::as_str)
+                .map(clean_thread_id)
+                == Some(tid)
+        }) {
+            let drained = super::approval_queue::clear_all_pending_approvals(thread);
+            if !drained.is_empty() {
+                touch(thread);
+            }
+            let pid = thread
+                .get("profileId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            (drained, pid)
+        } else {
+            (Vec::new(), None)
+        }
+    };
+
+    let drained_ids: Vec<String> = drained
+        .iter()
+        .filter_map(super::approval_queue::approval_id)
+        .map(str::to_string)
+        .collect();
+
+    if !drained_ids.is_empty() {
+        let mut live = live_turns().lock().unwrap();
+        let run_id = live
+            .by_thread
+            .get(tid)
+            .or_else(|| live.by_thread.get(thread_id))
+            .cloned();
+        if let Some(ref rid) = run_id {
+            if let Some(run) = live.runs.get_mut(rid) {
+                for req_id in &drained_ids {
+                    push_event(
+                        run,
+                        json!({
+                            "kind": "approvalResolved",
+                            "requestId": req_id,
+                            "decision": "denyAndStop"
+                        }),
+                    );
+                }
+            }
+        }
+        drop(live);
+        live_cv().notify_all();
+
+        let driver = active_session_driver(thread_id);
+        for req_id in &drained_ids {
+            let wire_meta = pending_acp_approval_wire().lock().ok().and_then(|mut wire| {
+                wire.remove(&(tid.to_string(), req_id.clone()))
+                    .or_else(|| wire.remove(&(thread_id.to_string(), req_id.clone())))
+            });
+            let claude_subtype = pending_claude_control_subtype()
+                .lock()
+                .ok()
+                .and_then(|mut subtypes| {
+                    subtypes
+                        .remove(&(tid.to_string(), req_id.clone()))
+                        .or_else(|| subtypes.remove(&(thread_id.to_string(), req_id.clone())))
+                });
+            if let Some((is_str, wire_options)) = wire_meta {
+                let line = format_approval_reply_line(
+                    driver.as_deref(),
+                    claude_subtype.as_deref(),
+                    req_id,
+                    "denyAndStop",
+                    Some(is_str),
+                    &wire_options,
+                );
+                let _ = write_session_frame(thread_id, &line);
+            }
+            if !cfg!(test) {
+                if let Some(ref pid) = profile_id {
+                    let _ = crate::agent_items::cancel_orphaned_approval_items(
+                        pid,
+                        tid,
+                        Some(req_id.as_str()),
+                    );
+                }
+            }
+        }
+    }
+
+    let mut resolved_any = false;
+    {
+        let mut notifs = notifications().lock().unwrap();
+        for item in notifs.iter_mut() {
+            if item.get("isWaitingForInput").and_then(Value::as_bool) != Some(true) {
+                continue;
+            }
+            let matches_thread = item
+                .pointer("/target/id")
+                .and_then(Value::as_str)
+                .map(clean_thread_id)
+                == Some(tid);
+            let matches_id = item
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| drained_ids.iter().any(|d| d == id));
+            if matches_thread || matches_id {
+                item["isWaitingForInput"] = json!(false);
+                item["resolution"] = json!("abandoned");
+                item["isRead"] = json!(true);
+                resolved_any = true;
+            }
+        }
+    }
+
+    if !drained_ids.is_empty() || resolved_any {
+        persist_async();
+        crate::notifications::emit_notifications_updated();
+        crate::background_tasks::on_thread_state_changed(tid);
+    }
 }
 
 pub(crate) fn format_user_input_reply_line(
@@ -1716,10 +1952,8 @@ pub fn write_user_input_to_run(thread_id: &str, request_id: &str, answers: &Valu
         wire_id_is_string,
         answers,
     );
-    settle_prompt_ui_state(thread_id, request_id, "allowOnce");
+    settle_user_input_ui_state(thread_id, request_id);
     let _ = write_session_frame(thread_id, &line);
-    set_thread_field(thread_id, "pendingUserInput", Value::Null);
-    crate::background_tasks::on_thread_state_changed(thread_id);
 }
 
 pub fn respond_approval(thread_id: &str, request_id: &str, decision: ApprovalDecision) {
@@ -1727,36 +1961,41 @@ pub fn respond_approval(thread_id: &str, request_id: &str, decision: ApprovalDec
     write_approval_to_run(thread_id, request_id, decision_str);
     if decision == ApprovalDecision::DenyAndStop {
         clear_thread_risky_commands_approval(thread_id);
+        drain_pending_approvals_on_stop(thread_id);
         cancel_host_approvals_for_thread(thread_id);
         super::turn::cancel_turn(thread_id);
     }
-    let mut touched = false;
-    {
-        let mut items = threads().lock().unwrap();
-        if let Some(thread) = items
-            .iter_mut()
-            .find(|t| t.get("id").and_then(|v| v.as_str()) == Some(thread_id))
-        {
-            let matches_pending = thread
-                .pointer("/pendingApproval/id")
-                .and_then(Value::as_str)
-                .is_none_or(|id| request_id.trim().is_empty() || id == request_id.trim());
-            if matches_pending && thread.get("pendingApproval").is_some_and(|v| !v.is_null()) {
-                thread["pendingApproval"] = Value::Null;
-                if decision != ApprovalDecision::DenyAndStop
-                    && thread.get("status").and_then(Value::as_str) == Some("waiting")
-                {
-                    thread["status"] = json!("running");
-                }
-                touch(thread);
-                touched = true;
-            }
-        }
-    }
-    if touched {
-        persist_async();
-    }
     crate::background_tasks::on_thread_state_changed(thread_id);
+}
+
+fn send_provider_approval_wire_reply(thread_id: &str, request_id: &str, wire_decision: &str) {
+    let tid = clean_thread_id(thread_id);
+    let wire_meta = pending_acp_approval_wire().lock().ok().and_then(|mut wire| {
+        wire.remove(&(tid.to_string(), request_id.to_string()))
+            .or_else(|| wire.remove(&(thread_id.to_string(), request_id.to_string())))
+    });
+    let (wire_id_is_string, wire_options) = match wire_meta {
+        Some((is_str, opts)) => (Some(is_str), opts),
+        None => (None, Vec::new()),
+    };
+    let claude_subtype = pending_claude_control_subtype()
+        .lock()
+        .ok()
+        .and_then(|mut subtypes| {
+            subtypes
+                .remove(&(tid.to_string(), request_id.to_string()))
+                .or_else(|| subtypes.remove(&(thread_id.to_string(), request_id.to_string())))
+        });
+    let driver = active_session_driver(thread_id);
+    let line = format_approval_reply_line(
+        driver.as_deref(),
+        claude_subtype.as_deref(),
+        request_id,
+        wire_decision,
+        wire_id_is_string,
+        &wire_options,
+    );
+    let _ = write_session_frame(thread_id, &line);
 }
 
 pub fn write_approval_to_run(thread_id: &str, request_id: &str, decision: &str) {
@@ -1810,8 +2049,7 @@ pub fn write_approval_to_run(thread_id: &str, request_id: &str, decision: &str) 
                     .map(clean_thread_id)
                     == Some(tid)
             })
-            .and_then(|t| t.get("pendingApproval"))
-            .filter(|v| !v.is_null())
+            .and_then(|t| super::approval_queue::find_pending_approval(t, request_id))
             .and_then(|pending| {
                 pending
                     .get("toolFamily")
@@ -1828,39 +2066,32 @@ pub fn write_approval_to_run(thread_id: &str, request_id: &str, decision: &str) 
             })
     });
 
-    settle_prompt_ui_state(thread_id, request_id, decision);
+    let (outcome, effective_req_id) = settle_approval_ui_state(thread_id, request_id, decision);
+    if !outcome.matched && outcome.remaining > 0 {
+        return;
+    }
+    let wire_req_id = if !effective_req_id.is_empty() {
+        effective_req_id.as_str()
+    } else {
+        request_id
+    };
 
     let is_risky_commands_session = is_risky_commands_session_decision(decision);
-    if is_risky_commands_session {
-        let _ = grant_thread_risky_commands_approval(tid);
-    } else if is_session_auto_approve_decision(decision) {
-        if let Some(ref family) = pending_family {
-            if let Ok(mut approved) = session_auto_approved_tool_families().lock() {
-                approved.insert((tid.to_string(), family.clone()));
+    let granted_risky_commands = if is_risky_commands_session {
+        grant_thread_risky_commands_approval(tid)
+    } else {
+        if is_session_auto_approve_decision(decision) {
+            if let Some(ref family) = pending_family {
+                if let Ok(mut approved) = session_auto_approved_tool_families().lock() {
+                    approved.insert((tid.to_string(), family.clone()));
+                }
             }
+        } else if parse_decision(decision) == Some(ApprovalDecision::DenyAndStop) {
+            clear_thread_risky_commands_approval(tid);
         }
-    } else if parse_decision(decision) == Some(ApprovalDecision::DenyAndStop) {
-        clear_thread_risky_commands_approval(tid);
-    }
-
-    let wire_meta = pending_acp_approval_wire().lock().ok().and_then(|mut wire| {
-        wire.remove(&(tid.to_string(), request_id.to_string()))
-            .or_else(|| wire.remove(&(thread_id.to_string(), request_id.to_string())))
-    });
-    let (wire_id_is_string, wire_options) = match wire_meta {
-        Some((is_str, opts)) => (Some(is_str), opts),
-        None => (None, Vec::new()),
+        false
     };
-    let claude_subtype = pending_claude_control_subtype()
-        .lock()
-        .ok()
-        .and_then(|mut subtypes| {
-            subtypes
-                .remove(&(tid.to_string(), request_id.to_string()))
-                .or_else(|| subtypes.remove(&(thread_id.to_string(), request_id.to_string())))
-        });
 
-    let driver = active_session_driver(thread_id);
     // Keep provider wire replies single-request (`allowOnce`) for chat-scoped risky-command
     // grants so multiplexed provider servers never widen other threads.
     let wire_decision = if is_risky_commands_session {
@@ -1868,21 +2099,18 @@ pub fn write_approval_to_run(thread_id: &str, request_id: &str, decision: &str) 
     } else {
         decision
     };
-    let line = format_approval_reply_line(
-        driver.as_deref(),
-        claude_subtype.as_deref(),
-        request_id,
-        wire_decision,
-        wire_id_is_string,
-        &wire_options,
-    );
-    let _ = write_session_frame(thread_id, &line);
+    send_provider_approval_wire_reply(thread_id, wire_req_id, wire_decision);
 
     if !cfg!(test) {
         let profile_id = threads().lock().ok().and_then(|items| {
             items
                 .iter()
-                .find(|t| t.get("id").and_then(|v| v.as_str()) == Some(thread_id))
+                .find(|t| {
+                    t.get("id")
+                        .and_then(Value::as_str)
+                        .map(clean_thread_id)
+                        == Some(tid)
+                })
                 .and_then(|t| t.get("profileId").and_then(Value::as_str))
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
@@ -1892,8 +2120,48 @@ pub fn write_approval_to_run(thread_id: &str, request_id: &str, decision: &str) 
             let _ = crate::agent_items::cancel_orphaned_approval_items(
                 &pid,
                 tid,
-                Some(request_id),
+                Some(wire_req_id),
             );
+        }
+    }
+
+    if granted_risky_commands {
+        let host_ids: HashSet<String> = host_approval_waiters()
+            .lock()
+            .ok()
+            .map(|waiters| waiters.keys().cloned().collect())
+            .unwrap_or_default();
+        let eligible_siblings: Vec<String> = threads()
+            .lock()
+            .ok()
+            .and_then(|items| {
+                items
+                    .iter()
+                    .find(|t| {
+                        t.get("id")
+                            .and_then(Value::as_str)
+                            .map(clean_thread_id)
+                            == Some(tid)
+                    })
+                    .map(|t| {
+                        super::approval_queue::pending_approvals_for_thread(t)
+                            .into_iter()
+                            .filter(|entry| {
+                                entry
+                                    .pointer("/sensitiveGate/allowRiskyCommandsForSession")
+                                    .and_then(Value::as_bool)
+                                    == Some(true)
+                            })
+                            .filter_map(|entry| {
+                                super::approval_queue::approval_id(&entry).map(str::to_string)
+                            })
+                            .filter(|id| !host_ids.contains(id))
+                            .collect()
+                    })
+            })
+            .unwrap_or_default();
+        for sibling_id in eligible_siblings {
+            write_approval_to_run(thread_id, &sibling_id, "allowOnce");
         }
     }
 }
@@ -3083,7 +3351,7 @@ pub fn project_approval_with_meta(
             .lock()
             .unwrap()
             .respond_approval(thread_id, request_id, automatic_approval_decision());
-        write_approval_to_run(thread_id, request_id, decision);
+        send_provider_approval_wire_reply(thread_id, request_id, decision);
         return;
     }
 
@@ -3138,7 +3406,7 @@ pub fn project_approval_with_meta(
                     == Some(tid)
             })
         {
-            thread["pendingApproval"] = approval_val;
+            super::approval_queue::enqueue_pending_approval(thread, approval_val);
             thread["status"] = json!("waiting");
             touch(thread);
             thread

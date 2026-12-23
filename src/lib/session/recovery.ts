@@ -257,21 +257,37 @@ function parsePlan(thread: Record<string, unknown>): SessionPlan | null {
   };
 }
 
-function parsePendingApprovals(value: unknown): SessionApproval[] {
-  if (!isRecord(value)) return [];
-  const id = readString(value, 'id');
-  if (!id) return [];
+function parseSinglePendingApproval(value: unknown): SessionApproval | null {
+  if (!isRecord(value)) return null;
+  const id = readString(value, 'id', 'requestId');
+  if (!id) return null;
   const toolName = readString(value, 'toolName', 'tool_name', 'kind') ?? 'approval';
-  return [
-    {
-      id,
-      toolName,
-      title: readString(value, 'title') ?? toolName,
-      detail: readString(value, 'detail'),
-      risk: readString(value, 'risk') ?? 'Not reported',
-      impact: readString(value, 'impact') ?? 'Not reported',
-    },
-  ];
+  return {
+    id,
+    toolName,
+    title: readString(value, 'title') ?? toolName,
+    detail: readString(value, 'detail'),
+    risk: readString(value, 'risk') ?? 'Not reported',
+    impact: readString(value, 'impact') ?? 'Not reported',
+  };
+}
+
+function parsePendingApprovals(listValue: unknown, singleValue: unknown): SessionApproval[] {
+  const result: SessionApproval[] = [];
+  const seen = new Set<string>();
+  if (Array.isArray(listValue)) {
+    for (const entry of listValue) {
+      const parsed = parseSinglePendingApproval(entry);
+      if (!parsed || seen.has(parsed.id)) continue;
+      seen.add(parsed.id);
+      result.push(parsed);
+    }
+  }
+  const single = parseSinglePendingApproval(singleValue);
+  if (single && !seen.has(single.id)) {
+    result.unshift(single);
+  }
+  return result;
 }
 
 function parseUsage(value: unknown): SessionUsage | null {
@@ -298,7 +314,7 @@ function parseThread(value: unknown): RecoveredThreadRecord | null {
       ? value.items.map(parseItem).filter((item): item is ChatItem => item !== null)
       : [],
     plan: parsePlan(value),
-    pendingApprovals: parsePendingApprovals(value.pendingApproval),
+    pendingApprovals: parsePendingApprovals(value.pendingApprovals, value.pendingApproval),
     usage: parseUsage(value.usage),
   };
 }

@@ -1110,4 +1110,97 @@ describe('pollTurnUpdates synchronization & settlement', () => {
     expect(vi.mocked(invokeCommand)).toHaveBeenCalledTimes(2);
     expect(activePollRunsRef.current.has('run-empty-1')).toBe(false);
   });
+
+  it('queues concurrent approvalOpened events in FIFO order and promotes the next approval on approvalResolved', async () => {
+    let threadsMap: Record<string, ExtendedChatThread> = {
+      'thread-fifo': { ...makeRunningThread(), id: 'thread-fifo' },
+    };
+    const setThreadsMap = vi.fn((updater) => {
+      threadsMap = typeof updater === 'function' ? updater(threadsMap) : updater;
+    });
+    const activePollRunsRef = { current: new Set<string>(['run-fifo-1']) };
+
+    vi.mocked(invokeCommand)
+      .mockResolvedValueOnce({
+        schemaVersion: 1,
+        runId: 'run-fifo-1',
+        nextSequence: 2,
+        finished: false,
+        hasMore: false,
+        resyncRequired: false,
+        events: [
+          {
+            sequence: 1,
+            kind: 'approvalOpened',
+            approval: { id: 'req-1', title: 'First SCP', toolName: 'run_command' },
+          },
+          {
+            sequence: 2,
+            kind: 'approvalOpened',
+            approval: { id: 'req-2', title: 'Second SCP', toolName: 'run_command' },
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        schemaVersion: 1,
+        runId: 'run-fifo-1',
+        nextSequence: 3,
+        finished: false,
+        hasMore: false,
+        resyncRequired: false,
+        events: [
+          {
+            sequence: 3,
+            kind: 'approvalResolved',
+            requestId: 'req-1',
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        schemaVersion: 1,
+        runId: 'run-fifo-1',
+        nextSequence: 5,
+        finished: true,
+        hasMore: false,
+        resyncRequired: false,
+        events: [
+          {
+            sequence: 4,
+            kind: 'approvalResolved',
+            requestId: 'req-2',
+          },
+          {
+            sequence: 5,
+            kind: 'status',
+            status: 'running',
+          },
+        ],
+      });
+
+    await pollTurnUpdates({
+      runId: 'run-fifo-1',
+      threadId: 'thread-fifo',
+      afterSeq: 0,
+      agentId: null,
+      isMountedRef: { current: true },
+      activePollRunsRef,
+      setThreadsMap,
+      setIsRunning: vi.fn(),
+      notifyThreadsChanged: vi.fn(),
+      isThreadVisible: () => true,
+    });
+
+    expect(threadsMap['thread-fifo'].status).toBe('waiting');
+    expect(threadsMap['thread-fifo'].pendingApproval?.id).toBe('req-1');
+    expect(threadsMap['thread-fifo'].pendingApprovals?.map((a) => a.id)).toEqual(['req-1', 'req-2']);
+
+    await vi.advanceTimersByTimeAsync(25);
+    expect(threadsMap['thread-fifo'].status).toBe('waiting');
+    expect(threadsMap['thread-fifo'].pendingApproval?.id).toBe('req-2');
+    expect(threadsMap['thread-fifo'].pendingApprovals?.map((a) => a.id)).toEqual(['req-2']);
+
+    await vi.advanceTimersByTimeAsync(25);
+    expect(threadsMap['thread-fifo'].pendingApproval).toBeNull();
+    expect(threadsMap['thread-fifo'].pendingApprovals).toBeUndefined();
+  });
 });

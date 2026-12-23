@@ -1785,7 +1785,7 @@ pub fn rewind_thread_transcript(thread_id: &str, message_id: &str) -> Result<Str
     thread["providerSessionId"] = Value::Null;
     thread["status"] = json!("idle");
     thread["stoppedByBuilder"] = json!(false);
-    thread["pendingApproval"] = Value::Null;
+    crate::chat::runtime::approval_queue::clear_all_pending_approvals(thread);
     thread["pendingUserInput"] = Value::Null;
     if let Some(reset_count) = thread.get("contextResetItemCount").and_then(|v| v.as_u64()) {
         if (reset_count as usize) > truncated_len {

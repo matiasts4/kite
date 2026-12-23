@@ -694,16 +694,34 @@ fn check_native_exec_and_cache(workspace: &Path) -> DoctorCheck {
 
     let ram_kb = st.content_bytes / 1024;
     let max_mb = st.max_content_bytes / (1024 * 1024);
+    let daemon_part = if crate::daemon::is_daemon_disabled() {
+        "daemon=disabled".to_string()
+    } else {
+        let ep = crate::daemon::resolve_endpoint();
+        let t_ping = Instant::now();
+        let to = std::time::Duration::from_millis(50);
+        match crate::daemon::ping(&ep, to) {
+            Ok(r) if r.ok => format!("daemon=running({}ms, watched={})", t_ping.elapsed().as_millis(), crate::daemon::status(&ep, to).map(|s| s.watched_roots).unwrap_or(0)),
+            _ => "daemon=stopped".to_string(),
+        }
+    };
+    let (h_hits, h_misses, sf_coalesced) = if crate::daemon::is_daemon_disabled() {
+        let hs = crate::hermetic::global_hermetic_cache().stats();
+        let sf = crate::singleflight::global_singleflight_hub().combined_stats();
+        (hs.hits, hs.misses, sf.total_coalesced_followers)
+    } else {
+        crate::daemon::speculative_ext::probe_exec_telemetry(
+            &crate::daemon::resolve_endpoint(),
+            std::time::Duration::from_millis(50),
+        )
+    };
+    let snap_kb = workspace.canonicalize().ok().and_then(|c| std::fs::metadata(kite_graph::default_graph_cache_path(&c)).ok()).map(|m| m.len() / 1024);
+    let pool_n = crate::graph_pool::global_graph_pool().pool_stats().len();
+    let graph_part = match snap_kb { Some(kb) => format!("graph=cached({kb} KB, pool={pool_n})"), None => format!("graph=unbuilt(pool={pool_n})") };
+    let cold_comp = crate::free_ride::global_ttl_clock().stats().cold_boundary_compactions;
     let detail = format!(
-        "fs={fs_name}, ram_cache={}, watched_roots={}, trees={} (hits={} misses={}), files={} ({ram_kb} KB/{max_mb} MB, hits={} misses={}), probe={probe_us}us",
-        if st.enabled { "enabled" } else { "disabled" },
-        st.watched_roots,
-        st.cached_trees,
-        st.tree_hits,
-        st.tree_misses,
-        st.cached_files,
-        st.content_hits,
-        st.content_misses,
+        "fs={fs_name}, ram_cache={}, watched_roots={}, trees={} (hits={} misses={}), files={} ({ram_kb} KB/{max_mb} MB, hits={} misses={}), probe={probe_us}us, {daemon_part}, {graph_part}, hermetic={h_hits}/{h_misses}, sf={sf_coalesced}, kv_plane=ready(swarm_kv+free_ride+wire_proxy, cold_comp={cold_comp})",
+        if st.enabled { "enabled" } else { "disabled" }, st.watched_roots, st.cached_trees, st.tree_hits, st.tree_misses, st.cached_files, st.content_hits, st.content_misses,
     );
 
     DoctorCheck {

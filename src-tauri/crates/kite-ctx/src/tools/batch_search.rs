@@ -260,7 +260,7 @@ pub fn execute_batch_search(
     let workers = total.min(MAX_BATCH_CONCURRENCY);
 
     if workers <= 1 {
-        let out = run_single_query_tracked(&base_cwd, &req.queries[0]);
+        let out = run_single_query_tracked(&base_cwd, &req.queries[0], engine);
         *results[0].lock().unwrap() = Some(out);
     } else {
         std::thread::scope(|scope| {
@@ -270,7 +270,7 @@ pub fn execute_batch_search(
                     if idx >= total {
                         break;
                     }
-                    let out = run_single_query_tracked(&base_cwd, &req.queries[idx]);
+                    let out = run_single_query_tracked(&base_cwd, &req.queries[idx], engine);
                     if let Ok(mut slot) = results[idx].lock() {
                         *slot = Some(out);
                     }
@@ -494,7 +494,11 @@ fn resolve_target_path(base_cwd: &Path, query_path: Option<&str>) -> PathBuf {
     }
 }
 
-fn run_single_query_tracked(base_cwd: &Path, item: &SearchQueryItem) -> (String, bool) {
+fn run_single_query_tracked(
+    base_cwd: &Path,
+    item: &SearchQueryItem,
+    engine: Option<&ContextEngine>,
+) -> (String, bool) {
     #[cfg(test)]
     BATCH_SEARCH_EXEC_COUNT.with(|c| c.set(c.get() + 1));
 
@@ -509,9 +513,13 @@ fn run_single_query_tracked(base_cwd: &Path, item: &SearchQueryItem) -> (String,
         "glob" => (execute_glob_query(&target, item), false),
         "fuzzy" => (execute_fuzzy_query(&target, item), false),
         "git" => execute_git_query(&target, item),
-        "codegraph" => execute_codegraph_query(&target, item),
+        "codegraph" | "graph" | "explore" => {
+            crate::tools::graph_query::execute_native_graph_query(&target, item, engine)
+        }
         other => (
-            format!("Unsupported query type '{other}' (expected text|regex|glob|fuzzy|git|codegraph)"),
+            format!(
+                "Unsupported query type '{other}' (expected text|regex|glob|fuzzy|git|codegraph|graph|explore)"
+            ),
             false,
         ),
     }
@@ -1517,63 +1525,6 @@ fn split_shell_words(input: &str) -> Result<Vec<String>, String> {
         out.push(cur);
     }
     Ok(out)
-}
-
-fn execute_codegraph_query(target: &Path, item: &SearchQueryItem) -> (String, bool) {
-    let target_dir = if target.is_file() {
-        target.parent().unwrap_or(target)
-    } else {
-        target
-    };
-    if !target_dir.join(".codegraph").exists() {
-        return (
-            format!(
-                "[codegraph unavailable: no .codegraph index in {}; use text/regex/glob queries]",
-                target_dir.display()
-            ),
-            false,
-        );
-    }
-    if item.pattern.trim().is_empty() {
-        return ("Empty codegraph query pattern.".to_string(), false);
-    }
-
-    let mut cmd = Command::new("codegraph");
-    configure_hidden_window(&mut cmd);
-    cmd.args(["explore", item.pattern.trim()])
-        .current_dir(target_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    match run_command_bounded(cmd, DEFAULT_CMD_TIMEOUT_MS) {
-        Ok((code, stdout, stderr)) => {
-            if code != 0 {
-                let err = stderr.trim();
-                return (
-                    if err.is_empty() {
-                        format!("[codegraph explore failed with exit code {code}]")
-                    } else {
-                        format!("[codegraph explore failed: {err}]")
-                    },
-                    false,
-                );
-            }
-            let trimmed = stdout.trim();
-            if trimmed.is_empty() {
-                ("(no codegraph results)".to_string(), false)
-            } else {
-                (trimmed.to_string(), false)
-            }
-        }
-        Err(CmdExecError::SpawnNotFound) => (
-            "[codegraph unavailable: `codegraph` CLI not found in PATH; use text/regex/glob queries]"
-                .to_string(),
-            false,
-        ),
-        Err(CmdExecError::TimedOut(msg)) => (format!("[codegraph unavailable: {msg}]"), true),
-        Err(CmdExecError::Other(msg)) => (format!("[codegraph unavailable: {msg}]"), false),
-    }
 }
 
 enum CmdExecError {

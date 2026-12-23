@@ -11,13 +11,13 @@ use crate::tool_prune::ToolPruneStore;
 fn core_toolset_is_compact_and_full_extends_it() {
     let core = ctx_mcp_tool_definitions(CtxMcpToolset::Core);
     let full = ctx_mcp_tool_definitions(CtxMcpToolset::Full);
-    assert_eq!(core.len(), 5);
-    assert_eq!(full.len(), 9);
+    assert_eq!(core.len(), 7);
+    assert_eq!(full.len(), 13);
 
     let core_tokens = estimated_schema_tokens(CtxMcpToolset::Core);
     let full_tokens = estimated_schema_tokens(CtxMcpToolset::Full);
     assert!(core_tokens < full_tokens, "core ({core_tokens}) must stay leaner than full ({full_tokens})");
-    assert!(core_tokens < 900, "core MCP schema tax must stay compact (got {core_tokens} tokens)");
+    assert!(core_tokens < 1200, "core MCP schema tax must stay compact (got {core_tokens} tokens)");
 }
 
 #[test]
@@ -44,7 +44,7 @@ fn stdio_handles_newline_and_content_length_framing() {
     let init: Value = serde_json::from_str(lines[0]).unwrap();
     assert_eq!(init["result"]["serverInfo"]["name"], "kite-ctx");
     let list: Value = serde_json::from_str(lines[1]).unwrap();
-    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 5);
+    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 7);
 
     let ping = r#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#;
     let framed_in = format!("Content-Length: {}\r\n\r\n{}", ping.len(), ping);
@@ -181,4 +181,47 @@ fn tools_list_honors_tool_prune_and_live_call_auto_unprunes() {
         .filter_map(|t| t["name"].as_str())
         .collect();
     assert!(names_after.contains(&"ctx_stats"), "auto-unpruned tool must reappear on tools/list");
+}
+
+#[test]
+fn graph_mcp_tools_capsule_explore_impact_and_affected_work() {
+    let cache = TempDir::new().unwrap();
+    let old_cache = std::env::var(crate::graph_pool::ENV_GRAPH_CACHE_DIR).ok();
+    std::env::set_var(crate::graph_pool::ENV_GRAPH_CACHE_DIR, cache.path());
+
+    let engine = ContextEngine::open_in_memory().unwrap();
+    let tmp = TempDir::new().unwrap();
+    std::fs::write(
+        tmp.path().join("lib.rs"),
+        "pub fn mcp_target_fn(n: i32) -> i32 {\n    n + 1\n}\n\npub fn mcp_caller_fn(n: i32) -> i32 {\n    mcp_target_fn(n)\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.path().join("lib_test.rs"),
+        "#[test]\nfn test_mcp_caller() {\n    assert_eq!(mcp_caller_fn(1), 2);\n}\n",
+    )
+    .unwrap();
+
+    for (id, name, arguments) in [
+        (1, "ctx_capsule", json!({ "query": "mcp_target_fn", "sessionId": "mcp-s1", "includeGitDiff": false })),
+        (2, "ctx_explore", json!({ "query": "mcp_target_fn", "limit": 5 })),
+        (3, "ctx_impact", json!({ "target": "mcp_target_fn", "maxDepth": 2, "limit": 10 })),
+        (4, "ctx_affected", json!({ "files": ["lib.rs"], "limit": 10 })),
+    ] {
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": { "name": name, "arguments": arguments }
+        });
+        let resp = handle_ctx_mcp_request(&engine, tmp.path(), CtxMcpToolset::Full, &req).unwrap();
+        assert_eq!(resp["result"]["isError"], false, "{name} failed: {resp}");
+        let text = resp["result"]["content"][0]["text"].as_str().unwrap_or("");
+        assert!(!text.is_empty(), "{name} returned empty text");
+    }
+
+    match old_cache {
+        Some(v) => std::env::set_var(crate::graph_pool::ENV_GRAPH_CACHE_DIR, v),
+        None => std::env::remove_var(crate::graph_pool::ENV_GRAPH_CACHE_DIR),
+    }
 }

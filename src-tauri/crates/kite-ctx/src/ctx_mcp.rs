@@ -15,8 +15,13 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::capsule::{
+    compile_context_capsule, execute_graph_affected, execute_graph_explore, execute_graph_impact,
+    CapsuleRequest, GraphAffectedRequest, GraphExploreRequest, GraphImpactRequest,
+};
 use crate::economy_config::derive_canonical_repo_key;
 use crate::error::{CtxError, Result};
+use crate::graph_pool::global_graph_pool;
 use crate::shared_ctx::ContextScope;
 use crate::store::now_unix_secs;
 use crate::tokens::estimate_tokens;
@@ -37,10 +42,10 @@ const MAX_FRAMED_BODY_BYTES: usize = 16 * 1024 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CtxMcpToolset {
-    /// Minimal 5-tool set (`batch_search`, `outline`, `read_slices`, `run_checks`, `retrieve`).
+    /// Minimal 7-tool set (`batch_search`, `outline`, `read_slices`, `run_checks`, `retrieve`, `capsule`, `explore`).
     #[default]
     Core,
-    /// Complete 9-tool standalone set adding `web_fetch`, `share`, `stats`, and `cache_report`.
+    /// Complete 13-tool standalone set adding `impact`, `affected`, `web_fetch`, `share`, `stats`, and `cache_report`.
     Full,
 }
 
@@ -82,7 +87,7 @@ pub fn ctx_mcp_tool_definitions(toolset: CtxMcpToolset) -> Vec<Value> {
                         "items": {
                             "type": "object",
                             "properties": {
-                                "type": { "type": "string", "enum": ["text", "regex", "glob", "fuzzy", "git", "codegraph"] },
+                                "type": { "type": "string", "enum": ["text", "regex", "glob", "fuzzy", "git", "codegraph", "graph", "explore"] },
                                 "pattern": { "type": "string" },
                                 "path": { "type": "string" },
                                 "glob": { "type": "string" },
@@ -177,10 +182,71 @@ pub fn ctx_mcp_tool_definitions(toolset: CtxMcpToolset) -> Vec<Value> {
                 "required": ["hash"]
             }
         }),
+        json!({
+            "name": "ctx_capsule",
+            "description": "Compile a budget-capped semantic context capsule with epistemic dedup stubs/diffs and affected tests.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "cwd": { "type": "string" },
+                    "query": { "type": "string" },
+                    "symbols": { "type": "array", "items": { "type": "string" } },
+                    "files": { "type": "array", "items": { "type": "string" } },
+                    "budgetTokens": { "type": "integer" },
+                    "sessionId": { "type": "string" },
+                    "swarmId": { "type": "string" },
+                    "includeTests": { "type": "boolean" },
+                    "includeGitDiff": { "type": "boolean" },
+                    "fresh": { "type": "boolean" }
+                },
+                "required": ["query"]
+            }
+        }),
+        json!({
+            "name": "ctx_explore",
+            "description": "Explore semantic code graph symbols, 1-hop neighbors, and call paths.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "cwd": { "type": "string" },
+                    "query": { "type": "string" },
+                    "limit": { "type": "integer" },
+                    "budgetTokens": { "type": "integer" },
+                    "fresh": { "type": "boolean" }
+                },
+                "required": ["query"]
+            }
+        }),
     ];
 
     if toolset == CtxMcpToolset::Full {
         tools.extend([
+            json!({
+                "name": "ctx_impact",
+                "description": "Compute transitive blast-radius callers/callees and affected tests for a symbol or file.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "cwd": { "type": "string" },
+                        "target": { "type": "string" },
+                        "maxDepth": { "type": "integer" },
+                        "limit": { "type": "integer" }
+                    },
+                    "required": ["target"]
+                }
+            }),
+            json!({
+                "name": "ctx_affected",
+                "description": "List tests transitively affected by changed files (or git status when omitted).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "cwd": { "type": "string" },
+                        "files": { "type": "array", "items": { "type": "string" } },
+                        "limit": { "type": "integer" }
+                    }
+                }
+            }),
             json!({
                 "name": "ctx_web_fetch",
                 "description": "SSRF-hardened cached HTTPS fetch returning a structural map, BM25 query, section, or line slice.",
@@ -499,6 +565,72 @@ fn dispatch_tool_call(
                 "unknown",
             ) {
                 Ok(res) => (res.content, false),
+                Err(err) => (err.to_string(), true),
+            }
+        }
+        "ctx_capsule" => {
+            let Some(query) = args.get("query").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) else {
+                return ("ctx_capsule requires 'query'".to_string(), true);
+            };
+            let req = CapsuleRequest {
+                cwd: cwd_str,
+                query: query.to_string(),
+                symbols: args.get("symbols").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(ToString::to_string).collect()),
+                files: args.get("files").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(ToString::to_string).collect()),
+                budget_tokens: args.get("budgetTokens").and_then(Value::as_u64).map(|n| n as usize),
+                session_id: Some(args.get("sessionId").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map(ToString::to_string).unwrap_or(session)),
+                parent_session_id: None,
+                swarm_id: args.get("swarmId").and_then(Value::as_str).map(ToString::to_string),
+                include_tests: args.get("includeTests").and_then(Value::as_bool),
+                include_git_diff: args.get("includeGitDiff").and_then(Value::as_bool),
+                fresh: args.get("fresh").and_then(Value::as_bool),
+            };
+            match compile_context_capsule(Some(engine), global_graph_pool(), &req) {
+                Ok(res) => (res.text, false),
+                Err(err) => (err.to_string(), true),
+            }
+        }
+        "ctx_explore" => {
+            let Some(query) = args.get("query").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) else {
+                return ("ctx_explore requires 'query'".to_string(), true);
+            };
+            let req = GraphExploreRequest {
+                cwd: cwd_str,
+                query: query.to_string(),
+                limit: args.get("limit").and_then(Value::as_u64).map(|n| n as usize),
+                budget_tokens: args.get("budgetTokens").and_then(Value::as_u64).map(|n| n as usize),
+                session_id: Some(session),
+                swarm_id: None,
+                fresh: args.get("fresh").and_then(Value::as_bool),
+            };
+            match execute_graph_explore(Some(engine), global_graph_pool(), &req) {
+                Ok(res) => (res.text, false),
+                Err(err) => (err.to_string(), true),
+            }
+        }
+        "ctx_impact" => {
+            let Some(target) = args.get("target").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) else {
+                return ("ctx_impact requires 'target'".to_string(), true);
+            };
+            let req = GraphImpactRequest {
+                cwd: cwd_str,
+                target: target.to_string(),
+                max_depth: args.get("maxDepth").and_then(Value::as_u64).map(|n| n as usize),
+                limit: args.get("limit").and_then(Value::as_u64).map(|n| n as usize),
+            };
+            match execute_graph_impact(global_graph_pool(), &req) {
+                Ok(res) => (res.text, false),
+                Err(err) => (err.to_string(), true),
+            }
+        }
+        "ctx_affected" => {
+            let req = GraphAffectedRequest {
+                cwd: cwd_str,
+                files: args.get("files").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(ToString::to_string).collect()),
+                limit: args.get("limit").and_then(Value::as_u64).map(|n| n as usize),
+            };
+            match execute_graph_affected(global_graph_pool(), &req) {
+                Ok(res) => (res.text, false),
                 Err(err) => (err.to_string(), true),
             }
         }

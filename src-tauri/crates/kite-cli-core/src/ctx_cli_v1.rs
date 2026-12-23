@@ -293,3 +293,57 @@ pub fn cmd_toolprune_settle(args: &[String]) -> i32 {
         }
     }
 }
+
+pub fn cmd_bench_replay_v1(args: &[String]) -> i32 {
+    let mut as_json = false;
+    let mut out_dir: Option<PathBuf> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--v1" => {}
+            "--json" => as_json = true,
+            "--out" => {
+                i += 1;
+                if let Some(v) = args.get(i) {
+                    out_dir = Some(PathBuf::from(v));
+                } else {
+                    eprintln!("--out requires a directory path");
+                    return 2;
+                }
+            }
+            other => {
+                eprintln!("Unknown option for `kite ctx bench-replay --v1`: {other}");
+                return 2;
+            }
+        }
+        i += 1;
+    }
+
+    let report = kite_ctx::replay_v1::run_v1_replay_benchmark();
+    let md = kite_ctx::replay_v1::format_replay_v1_markdown(&report);
+    let json_text = serde_json::to_string_pretty(&report).unwrap_or_default();
+
+    if let Some(dir) = out_dir {
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            eprintln!("Failed to create output directory `{}`: {err}", dir.display());
+            return 1;
+        }
+        if let Err(err) = std::fs::write(dir.join("report.md"), md.as_bytes()) {
+            eprintln!("Failed to write report.md: {err}");
+            return 1;
+        }
+        if let Err(err) = std::fs::write(dir.join("summary.json"), json_text.as_bytes()) {
+            eprintln!("Failed to write summary.json: {err}");
+            return 1;
+        }
+    }
+
+    if as_json {
+        println!("{json_text}");
+    } else {
+        print!("{md}");
+    }
+    let _ = std::io::stdout().flush();
+    0
+}

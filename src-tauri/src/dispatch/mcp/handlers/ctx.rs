@@ -794,9 +794,18 @@ pub(crate) fn handle_ctx(
         "fold_status" | "fold_restore" | "cache_report" | "read_original_image" => {
             return call_kite_ctx_v5_action(action, args, perms, ctx, kite_db_path);
         }
+        "capsule" | "explore" | "impact" | "affected" => {
+            return super::ctx_graph::call_kite_ctx_graph_action(
+                action,
+                args,
+                perms,
+                ctx,
+                kite_db_path,
+            );
+        }
         other => {
             return tool_result(
-                format!("Unknown kite_ctx action '{other}'. Expected: read_compact, search, share_put, share_get, ccr_retrieve, fold_status, fold_restore, cache_report, read_original_image."),
+                format!("Unknown kite_ctx action '{other}'. Expected: read_compact, search, share_put, share_get, ccr_retrieve, fold_status, fold_restore, cache_report, read_original_image, capsule, explore, impact, affected."),
                 true,
             );
         }

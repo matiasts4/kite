@@ -183,7 +183,7 @@ pub(super) fn tool_and_ctx_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": "kite_ctx",
-            "description": "Compact context reader, workspace/knowledge search, shared context handoffs, and CCR retrieval.",
+            "description": "Compact context reader, native semantic graph capsules (capsule, explore, impact, affected), workspace/knowledge search, shared context handoffs, and CCR retrieval.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -198,13 +198,26 @@ pub(super) fn tool_and_ctx_definitions() -> Vec<Value> {
                             "fold_status",
                             "fold_restore",
                             "cache_report",
-                            "read_original_image"
+                            "read_original_image",
+                            "capsule",
+                            "explore",
+                            "impact",
+                            "affected"
                         ]
                     },
                     "path": { "type": "string", "description": "File or directory path inside authorized agent Places." },
                     "mode": { "type": "string", "description": "Compact read mode (signatures, map, lines:N-M, full)." },
                     "query": { "type": "string", "description": "Search query across workspace and knowledge packs." },
                     "limit": { "type": "integer", "description": "Maximum search matches." },
+                    "budget_tokens": { "type": "integer", "description": "Token budget cap for capsule or explore (256-16000)." },
+                    "symbols": { "type": "array", "items": { "type": "string" }, "description": "Optional seed symbol names for capsule." },
+                    "files": { "type": "array", "items": { "type": "string" }, "description": "Optional file paths for capsule or affected." },
+                    "target": { "type": "string", "description": "Target symbol or file path for impact." },
+                    "max_depth": { "type": "integer", "description": "Maximum traversal depth for impact (1-6)." },
+                    "include_tests": { "type": "boolean", "description": "Include affected test discovery in capsule." },
+                    "include_git_diff": { "type": "boolean", "description": "Include compact git diff in capsule." },
+                    "fresh": { "type": "boolean", "description": "Bypass epistemic/read cache for capsule or explore." },
+                    "swarm_id": { "type": "string", "description": "Optional swarm identifier for epistemic scoping." },
                     "key": { "type": "string", "description": "Shared context entry key." },
                     "content": { "type": "string", "description": "Shared context content payload." },
                     "scope": { "type": "string", "description": "Shared context scope (workspace, thread, global)." },
@@ -395,7 +408,7 @@ pub(super) fn tool_and_ctx_definitions() -> Vec<Value> {
                         "items": {
                             "type": "object",
                             "properties": {
-                                "type": { "type": "string", "enum": ["text", "regex", "glob", "fuzzy", "git", "codegraph"] },
+                                "type": { "type": "string", "enum": ["text", "regex", "glob", "fuzzy", "git", "codegraph", "graph", "explore"] },
                                 "pattern": { "type": "string" },
                                 "path": { "type": "string" },
                                 "glob": { "type": "string" },

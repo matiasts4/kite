@@ -10,7 +10,7 @@ use crate::error::Result;
 pub const ENV_DB_PATH: &str = "KITE_CTX_DB_PATH";
 
 /// Current SQLite schema revision tracked via `PRAGMA user_version` to skip redundant DDL.
-pub const CURRENT_SCHEMA_VERSION: i64 = 9;
+pub const CURRENT_SCHEMA_VERSION: i64 = 10;
 
 /// Default path for the hot-path SQLite database (`~/.kite/ctx/ctx.db`, or legacy `store.db` pre-split).
 pub fn default_db_path() -> PathBuf {
@@ -907,6 +907,8 @@ fn init_schema(conn: &Connection) -> Result<()> {
             turns_to_next_fold INTEGER,
             UNIQUE(session_id, fold_seq)
         );
+        CREATE TABLE IF NOT EXISTS epistemic_seen (scope_kind TEXT NOT NULL, scope_id TEXT NOT NULL, repo_key TEXT NOT NULL, rel_path TEXT NOT NULL, symbol_fqn TEXT NOT NULL, body_blake3 TEXT NOT NULL, sig_blake3 TEXT NOT NULL, body_snapshot TEXT NOT NULL, delivered_turn INTEGER NOT NULL, seen_at INTEGER NOT NULL, PRIMARY KEY (scope_kind, scope_id, repo_key, rel_path, symbol_fqn));
+        CREATE INDEX IF NOT EXISTS idx_epistemic_scope ON epistemic_seen(scope_kind, scope_id, repo_key);
         ",
     )?;
     seed_default_model_pricing(conn)?;
@@ -1770,7 +1772,7 @@ mod tests {
         store
             .with_conn(|conn| {
                 let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-                assert_eq!(version, 9);
+                assert!(version >= 9);
                 assert_eq!(version, CURRENT_SCHEMA_VERSION);
 
                 // Verify existing observation preserved and new v9 columns populated.

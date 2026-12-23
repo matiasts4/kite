@@ -1172,21 +1172,19 @@ fn evaluate_hook_event_inner(
                 .fold_and_persist(&mut guard, &call, failed_override, &cfg, None)
                 .ok()
                 .flatten();
+            let ev_name = if is_failure_event { "PostToolUseFailure" } else { "PostToolUse" };
+            let kind_str = match call.canonical_kind { crate::trace::CanonicalToolKind::Edit => "edit", crate::trace::CanonicalToolKind::Write => "write", _ => "other" };
+            let shadow_diag = crate::daemon::speculative_ext::post_tool_shadow_bridge(&cwd, kind_str, &call.file_paths);
             if let Some(dec) = decision {
-                let msg = match dec {
+                let mut msg = match dec {
                     crate::loop_guard::LoopDecision::Nudge { text, .. } => text,
                     crate::loop_guard::LoopDecision::Abort { notice, .. } => notice,
                 };
-                let canonical_event_name = if is_failure_event {
-                    "PostToolUseFailure"
-                } else {
-                    "PostToolUse"
-                };
-                return Some(format_loop_guard_hook_output(
-                    target,
-                    canonical_event_name,
-                    &msg,
-                ));
+                if let Some(d) = shadow_diag { msg.push('\n'); msg.push_str(&d); }
+                return Some(format_loop_guard_hook_output(target, ev_name, &msg));
+            }
+            if let Some(diag_msg) = shadow_diag {
+                return Some(format_loop_guard_hook_output(target, ev_name, &diag_msg));
             }
             Some("{}".to_string())
         }

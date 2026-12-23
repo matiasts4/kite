@@ -41,6 +41,10 @@ Core Context Engine & Telemetry:
   mcp-proxy [--server <name>] [--min-bytes <n>] -- <command...>
   memory-mcp [--cwd <dir>]          Run standalone 24-tool SQLite Unified Memory MCP server
   tool <search|outline|slice|check|fetch> [options...]
+  daemon <start|run|stop|status|ping> [--endpoint <ep>] [--idle-secs <n>] [--json]
+  proxy [--port <n>] [--bind <127.0.0.1>] [--swarm <id>] [--print-env] [--json] [--check-only]
+  wrap [--swarm <id>] [--session <id>] [--port <n>] -- <program> [args...]
+  capsule <query> | explore <query> | impact <target> | affected [file...] [--cwd <dir>] [--json]
   stats | doctor | discover | audit | benchmark | bench-replay | cache-report | cache-diff
   facts | toolprune | loopguard | fold | config | storage | export | pricing | memory | harness",
         env!("CARGO_PKG_VERSION")
@@ -82,6 +86,10 @@ pub fn run_standalone_ctx_cli_with_io(
         "export-plugin" => cmd_export_plugin(rest, default_bin),
         "rollback" => cmd_rollback(rest),
         "hook-rewrite" => cmd_standalone_hook_rewrite(rest, default_bin, stdin_override),
+        "daemon" | "capsule" | "explore" | "impact" | "affected" => {
+            crate::ctx_cli_graph::run_graph_cli(first, rest)
+        }
+        "proxy" | "wrap" => crate::ctx_cli_proxy::run_proxy_cli(first, rest),
         "harness" => {
             let mut forwarded = rest.to_vec();
             let has_bin_flag = forwarded.iter().any(|a| a == "--kite-bin");

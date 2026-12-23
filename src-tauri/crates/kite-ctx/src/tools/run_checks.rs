@@ -687,6 +687,7 @@ fn acquire_heavy_check_lock_with_params(
     }
 }
 
+#[derive(Serialize, Deserialize)]
 struct RawExecution {
     name: String,
     command: String,
@@ -1342,69 +1343,55 @@ pub fn execute_run_checks(
         .collect();
 
     let mut fp_memo: HashMap<PathBuf, Option<(String, String, String)>> = HashMap::new();
-    let mut per_cmd_cache_ctx: Vec<Option<(String, String, String)>> = Vec::with_capacity(items.len());
+    let mut per_cmd_cache_ctx: Vec<Option<(String, String, String, Option<usize>)>> = Vec::with_capacity(items.len());
     let mut cached_slots: Vec<Option<CachedCheckCommand>> = vec![None; items.len()];
-    let mut miss_count = 0usize;
-    let mut cache_hit_count = 0usize;
+    let (mut miss_count, mut cache_hit_count) = (0usize, 0usize);
 
     for (idx, item) in items.iter().enumerate() {
         let effective_cmd = unwrap_trivial_windows_powershell(&item.command)
             .unwrap_or_else(|| item.command.trim().to_string());
-        let ctx_opt = if engine.is_some()
-            && !effective_cmd.trim().is_empty()
-            && !has_dag_inputs[idx]
-        {
-            let effective_cwd = item.cwd.as_deref().or(default_cwd);
-            let fp_dir = effective_cwd
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-            let fp_opt = fp_memo
-                .entry(fp_dir.clone())
-                .or_insert_with(|| {
-                    crate::shared_ctx::resolve_workspace_tree_fingerprint(&fp_dir).map(
-                        |(ws_root, fingerprint)| {
-                            let norm_cwd =
-                                crate::shared_ctx::normalize_cwd_relative_to_worktree(&fp_dir);
-                            (ws_root, fingerprint, norm_cwd)
-                        },
-                    )
-                })
-                .clone();
-            fp_opt.map(|(ws_root, fingerprint, norm_cwd)| {
-                let canonical_args = crate::shared_ctx::canonical_json_string(&serde_json::json!({
-                    "command": effective_cmd,
-                    "cwd": norm_cwd,
-                    "output_mode": if is_full_mode { "full" } else { "compact" },
-                    "max_bytes": max_bytes,
-                }));
-                (ws_root, fingerprint, canonical_args)
-            })
-        } else {
-            None
-        };
+        let fp_dir = item.cwd.as_deref().or(default_cwd)
+            .map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from)
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        let norm_cwd = crate::shared_ctx::normalize_cwd_relative_to_worktree(&fp_dir);
+        let canonical_args = crate::shared_ctx::canonical_json_string(&serde_json::json!({
+            "command": effective_cmd, "cwd": norm_cwd,
+            "output_mode": if is_full_mode { "full" } else { "compact" }, "max_bytes": max_bytes,
+        }));
+        let ctx_opt = if !effective_cmd.trim().is_empty() && !has_dag_inputs[idx] {
+            if let Some(closure) = crate::hermetic::compute_hermetic_closure(
+                crate::graph_pool::global_graph_pool(), &fp_dir, &effective_cmd,
+            ) {
+                let ws_root = crate::daemon::speculative_ext::canonical_ws_root_str(&fp_dir);
+                Some((ws_root, closure.fingerprint, canonical_args, Some(closure.file_count)))
+            } else if engine.is_some() {
+                fp_memo.entry(fp_dir.clone()).or_insert_with(|| {
+                    crate::shared_ctx::resolve_workspace_tree_fingerprint(&fp_dir)
+                        .map(|(ws, fp)| (ws, fp, norm_cwd.clone()))
+                }).clone().map(|(ws, fp, _)| (ws, fp, canonical_args, None))
+            } else { None }
+        } else { None };
 
         if !fresh && !has_dag_inputs[idx] && !dag.depended_on[idx] {
-            if let (Some(eng), Some((ws_root, fingerprint, canonical_args))) = (engine, &ctx_opt) {
-                if let Ok(Some(entry)) = eng.shared().get_tool_cache(
-                    ws_root,
-                    fingerprint,
-                    "kite_run_check",
-                    canonical_args,
-                ) {
-                    if let Ok(cached) =
-                        serde_json::from_str::<CachedCheckCommand>(&entry.compressed_output)
-                    {
-                        cached_slots[idx] = Some(cached);
-                        cache_hit_count += 1;
-                        per_cmd_cache_ctx.push(ctx_opt);
-                        continue;
-                    }
+            if let Some((ref ws_root, ref fingerprint, ref ca, closure_files)) = ctx_opt {
+                let hit = if closure_files.is_some() {
+                    crate::hermetic::global_hermetic_cache().get(engine, ws_root, fingerprint, ca)
+                        .map(|h| CachedCheckCommand {
+                            exit_code: h.exit_code, raw_bytes: h.raw_bytes,
+                            raw_tokens: h.raw_bytes.div_ceil(4), output: h.output, ccr_hash: h.ccr_hash,
+                        })
+                } else {
+                    engine.and_then(|eng| eng.shared().get_tool_cache(ws_root, fingerprint, "kite_run_check", ca).ok().flatten())
+                        .and_then(|e| serde_json::from_str::<CachedCheckCommand>(&e.compressed_output).ok())
+                };
+                if let Some(cached) = hit {
+                    cached_slots[idx] = Some(cached);
+                    cache_hit_count += 1;
+                    per_cmd_cache_ctx.push(ctx_opt);
+                    continue;
                 }
             }
         }
-
         per_cmd_cache_ctx.push(ctx_opt);
         miss_count += 1;
     }
@@ -1585,14 +1572,18 @@ pub fn execute_run_checks(
                     } else {
                         None
                     };
-                    let exec = run_single_command(
-                        &items[idx],
-                        default_cwd,
-                        default_timeout_sec,
-                        shared_deadline,
-                        &extra_env,
-                        cancel_flag,
-                    );
+                    let exec = if has_dag_inputs[idx] || fail_fast {
+                        run_single_command(&items[idx], default_cwd, default_timeout_sec, shared_deadline, &extra_env, cancel_flag)
+                    } else if let Some((ws, fp, ca, _)) = &per_cmd_cache_ctx[idx] {
+                        let sf_key = crate::singleflight::check_singleflight_key(ws, fp, ca);
+                        crate::singleflight::global_singleflight_hub().checks.execute(&sf_key, || {
+                            let r = run_single_command(&items[idx], default_cwd, default_timeout_sec, shared_deadline, &extra_env, None);
+                            serde_json::to_string(&r).map_err(|e| e.to_string())
+                        }).ok().and_then(|o| serde_json::from_str::<RawExecution>(&o.value).ok())
+                        .unwrap_or_else(|| skipped_execution(&items[idx], "singleflight error".to_string()))
+                    } else {
+                        run_single_command(&items[idx], default_cwd, default_timeout_sec, shared_deadline, &extra_env, None)
+                    };
                     let failed_this = exec.skipped || exec.timed_out || exec.exit_code != 0;
                     {
                         let mut state = sched_lock.lock().unwrap();
@@ -1818,34 +1809,30 @@ pub fn execute_run_checks(
             }
         }
 
-        // Persist deterministic non-timeout command executions into shared per-command tool_cache.
+        // Persist deterministic non-timeout executions into hermetic cache (or legacy tool_cache).
         for (idx, slot) in slots.iter().enumerate() {
-            let CommandSlot::Executed(exec) = slot else {
-                continue;
-            };
-            if has_dag_inputs[idx] || is_non_deterministic_timeout_or_invalid(exec) {
-                continue;
-            }
-            if let Some((ws_root, fingerprint, canonical_args)) = &per_cmd_cache_ctx[idx] {
+            let CommandSlot::Executed(exec) = slot else { continue; };
+            if has_dag_inputs[idx] || is_non_deterministic_timeout_or_invalid(exec) { continue; }
+            if let Some((ws_root, fingerprint, canonical_args, closure_files)) = &per_cmd_cache_ctx[idx] {
                 let raw_bytes = exec.raw_full.len();
                 let raw_tokens = raw_bytes.div_ceil(4);
-                let cached_entry = CachedCheckCommand {
-                    exit_code: exec.exit_code,
-                    raw_bytes,
-                    raw_tokens,
-                    output: candidates[idx].clone(),
-                    ccr_hash: ccr_hashes[idx].clone(),
-                };
-                if let Ok(payload) = serde_json::to_string(&cached_entry) {
-                    let _ = eng.shared().put_tool_cache_prebuilt_with_ccr(
-                        ws_root,
-                        fingerprint,
-                        "kite_run_check",
-                        canonical_args,
-                        &payload,
-                        raw_tokens,
-                        ccr_hashes[idx].as_deref(),
+                if let Some(fc) = *closure_files {
+                    let h = crate::hermetic::build_hermetic_entry(
+                        exec.exit_code, exec.timed_out, exec.elapsed_ms, raw_bytes,
+                        candidates[idx].clone(), ccr_hashes[idx].clone(), "run_checks", fc,
                     );
+                    crate::hermetic::global_hermetic_cache().put(Some(eng), ws_root, fingerprint, canonical_args, &h);
+                } else {
+                    let cached_entry = CachedCheckCommand {
+                        exit_code: exec.exit_code, raw_bytes, raw_tokens,
+                        output: candidates[idx].clone(), ccr_hash: ccr_hashes[idx].clone(),
+                    };
+                    if let Ok(payload) = serde_json::to_string(&cached_entry) {
+                        let _ = eng.shared().put_tool_cache_prebuilt_with_ccr(
+                            ws_root, fingerprint, "kite_run_check", canonical_args,
+                            &payload, raw_tokens, ccr_hashes[idx].as_deref(),
+                        );
+                    }
                 }
             }
         }

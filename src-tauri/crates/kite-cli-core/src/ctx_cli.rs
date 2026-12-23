@@ -104,8 +104,8 @@ fn run_ctx_cli_with_io_and_roaming_dir(
         "storage" => cmd_storage(&args[1..]),
         "export" => cmd_export(&args[1..]),
         "bench-replay" => cmd_bench_replay(&args[1..]),
-        "memory-mcp" => crate::memory_cli::run_memory_mcp_cli(&args[1..]),
-        "memory" => crate::memory_cli::run_memory_cli(&args[1..]),
+        "memory-mcp" => crate::memory_cli::run_memory_mcp_cli(&args[1..]), "memory" => crate::memory_cli::run_memory_cli(&args[1..]),
+        "daemon" | "capsule" | "explore" | "impact" | "affected" => crate::ctx_cli_graph::run_graph_cli(sub, &args[1..]), "proxy" | "wrap" => crate::ctx_cli_proxy::run_proxy_cli(sub, &args[1..]),
         other => {
             eprintln!("Unknown `kite ctx` subcommand: {other}");
             print_usage();
@@ -148,14 +148,13 @@ Subcommands:
   browser cost [--session <id>] [--limit <n>] [--json]
   browser invalidate --tab <id> [--session <id>]
   android cost [--session <id>] [--limit <n>] [--json]
-  pricing list [--json]
-  pricing set --model <pattern> --input <usd_per_1m> [--cached <usd>] [--output <usd>] [--image-tokens <n>] [--json]
-  cache-report [--session <id>] [--full] [--json]
-  cache-diff <dir> [--json]
-  storage <backup|repair|gc> [--keep N] [--days N] [--dry-run] [--from FILE] [--dir DIR] [--json]
-  export [session_id] [--full] [--jsonl] [--output FILE]
-  bench-replay [--json] [--out <dir>]
-  memory-mcp [--cwd <dir>]
+  pricing list [--json] | set --model <pattern> --input <usd_per_1m> [--cached <usd>] [--output <usd>] [--image-tokens <n>] [--json]
+  daemon <start|run|stop|status|ping> [--endpoint <ep>] [--idle-secs <n>] [--json]
+  capsule <query> [--cwd <dir>] [--budget <tokens>] [--session <id>] [--no-tests] [--no-diff] [--fresh] [--json]
+  explore <query> [--cwd <dir>] [--limit <n>] [--budget <tokens>] [--fresh] [--json] | impact <target> [--cwd <dir>] [--depth <n>] [--json] | affected [file...] [--cwd <dir>] [--json]
+  cache-report [--session <id>] [--full] [--json] | cache-diff <dir> [--json]
+  storage <backup|repair|gc> [--keep N] [--days N] [--dry-run] [--from FILE] [--dir DIR] [--json] | export [session_id] [--full] [--jsonl] [--output FILE]
+  bench-replay [--json] [--out <dir>] | memory-mcp [--cwd <dir>]
   memory <current-project|context|search|get|save|update|timeline|judge|compare|review|consolidate|merge-projects|prompts|capture-passive|sessions|sync|import|doctor> [options]"
     );
 }
@@ -4236,9 +4235,9 @@ fn cmd_export(args: &[String]) -> i32 {
 }
 
 fn cmd_bench_replay(args: &[String]) -> i32 {
+    if args.iter().any(|a| a == "--v1") { return crate::ctx_cli_v1::cmd_bench_replay_v1(args); }
     let mut as_json = false;
     let mut out_dir: Option<PathBuf> = None;
-
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {

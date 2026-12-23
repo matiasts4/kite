@@ -65,6 +65,7 @@ pub const HOT_TABLES: &[&str] = &[
     "fold_sessions",
     "cache_ledger_lines",
     "cache_ledger_folds",
+    "epistemic_seen",
 ];
 
 fn home_dir() -> PathBuf {

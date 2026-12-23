@@ -12,18 +12,24 @@ pub mod browser_cost;
 pub mod browser_recipes;
 pub mod cache_diff;
 pub mod cache_ledger;
+pub mod capsule;
 pub mod ccr_store;
 pub mod cmd_filters;
 pub mod crusher;
 pub mod ctx_mcp;
+pub mod daemon;
 pub mod discover;
 pub mod doctor;
 pub mod dom_grab;
 pub mod economy_config;
 pub mod env_facts;
+pub mod epistemic;
 pub mod error;
 pub mod fold_engine;
+pub mod free_ride;
+pub mod graph_pool;
 pub mod harness;
+pub mod hermetic;
 pub mod hooks;
 pub mod image_rescale;
 #[cfg(test)]
@@ -43,7 +49,10 @@ pub mod project_memory;
 pub mod read_cache;
 pub mod reasoning_drop;
 pub mod replay_bench;
+pub mod replay_v1;
+pub mod shadow_verify;
 pub mod shared_ctx;
+pub mod singleflight;
 pub mod skill_curator;
 pub mod skill_guard;
 pub mod skill_ledger;
@@ -53,6 +62,7 @@ pub mod standalone;
 pub mod storage_maint;
 pub mod store;
 pub mod store_split;
+pub mod swarm_kv;
 pub mod terminal_context;
 pub mod thread_compactor;
 pub mod tokens;
@@ -63,6 +73,7 @@ pub mod trace;
 pub mod trajectory_distiller;
 pub mod view_latch;
 pub mod web_fetch;
+pub mod wire_proxy;
 pub mod workspace_cache;
 
 use std::path::Path;
@@ -105,6 +116,20 @@ pub use cache_ledger::{
     COLD_TAIL_RETIRE_HIT_RATE, COLD_TAIL_ROUNDS, DEFAULT_LEDGER_LINE_CAP,
 };
 pub use ccr_store::{CcrEntry, CcrRetrieveResult, CcrStore, DEFAULT_RETRIEVE_MAX_CHARS};
+pub use capsule::{
+    compile_context_capsule, execute_graph_affected, execute_graph_explore, execute_graph_impact,
+    CapsuleRequest, CapsuleResponse, GraphAffectedRequest, GraphAffectedResponse,
+    GraphExploreRequest, GraphExploreResponse, GraphImpactRequest, GraphImpactResponse,
+    DEFAULT_CAPSULE_BUDGET_TOKENS, MAX_CAPSULE_BUDGET_TOKENS, MIN_CAPSULE_BUDGET_TOKENS,
+};
+pub use epistemic::{
+    compute_symbol_unified_diff, EpistemicDelivery, EpistemicRecord, EpistemicScope,
+    EpistemicStore, MAX_EPISTEMIC_CACHE_ENTRIES,
+};
+pub use graph_pool::{
+    global_graph_pool, GraphPool, GraphPoolEntryStats, DEFAULT_GRAPH_POOL_CAP,
+    ENV_GRAPH_CACHE_DIR,
+};
 pub use cmd_filters::{
     apply_custom_filter_rules, canonical_command_label, filter_command_output,
     filter_command_output_with_ccr, load_custom_filter_rules, normalize_bin_name,
@@ -295,6 +320,7 @@ pub struct ContextEngine {
     browser_cost: BrowserCostStore,
     project_memory: ProjectMemoryStore,
     cache_ledger: CacheLedgerStore,
+    epistemic: EpistemicStore,
 }
 
 impl ContextEngine {
@@ -347,6 +373,7 @@ impl ContextEngine {
         let browser_cost = BrowserCostStore::new(store.clone());
         let project_memory = ProjectMemoryStore::new(memory_store.clone());
         let cache_ledger = CacheLedgerStore::new(store.clone());
+        let epistemic = EpistemicStore::new(store.clone());
         Ok(Self {
             store,
             memory_store,
@@ -360,6 +387,7 @@ impl ContextEngine {
             browser_cost,
             project_memory,
             cache_ledger,
+            epistemic,
         })
     }
 
@@ -386,6 +414,7 @@ impl ContextEngine {
     pub fn browser_cost(&self) -> &BrowserCostStore { &self.browser_cost }
     pub fn project_memory(&self) -> &ProjectMemoryStore { &self.project_memory }
     pub fn cache_ledger(&self) -> &CacheLedgerStore { &self.cache_ledger }
+    pub fn epistemic(&self) -> &EpistemicStore { &self.epistemic }
 
     /// Compress arbitrary text through `SmartCrusher` (JSON) or Stage-0 lossless folds,
     /// persisting a ledger event for observability.

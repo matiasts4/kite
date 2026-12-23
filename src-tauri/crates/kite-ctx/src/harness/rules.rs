@@ -80,12 +80,13 @@ Every tracked spec and task MUST evaluate these 6 risk categories and state `Ris
 - Mark a task `[x]` only after running its declared verification commands and directly observing passing output.
 - Group changes into reviewable Conventional Commits with zero AI attribution trailers."#;
 
-/// Compact (~1.3 KB) Kite Context Engine (`kite ctx`) hybrid routing and cache hygiene rule.
+/// Compact (~1.5 KB) Kite Context Engine (`kite ctx`) hybrid routing and cache hygiene rule.
 pub const KITE_CTX_ROUTING_RULE: &str = r#"## Kite Context Engine (`kite ctx`) — Hybrid Routing & Cache Hygiene
 
 - **Tier-1 native reads first**: Keep 1–2 small files (`<= 800` lines) and known line ranges on built-in `read_file` for lowest latency. Do not shell out `kite ctx read` for single small files.
+- **Semantic graph first**: Use native `kite_ctx(action="capsule"|"explore"|"impact"|"affected")` or `kite_batch_search(type="graph")` for symbol exploration, blast-radius analysis, and affected-test discovery before reading raw files.
 - **Batch multi-op work (`1/N` turns)**:
-  - `>= 2` text/regex/glob/fuzzy/git/codegraph queries -> `kite_batch_search` (or `kite ctx tool search`).
+  - `>= 2` text/regex/glob/fuzzy/git/graph queries -> `kite_batch_search` (or `kite ctx tool search`).
   - Unknown file `> 800` lines or `>= 3` unknown `> 300`-line files -> `kite_outline` / `kite_read_slices` (with session `read_cache` deduplication; or `kite ctx tool outline|slice`).
   - `>= 2` independent build/lint/test commands or noisy `> 10 KB` logs -> `kite_run_checks` (compact pass summaries + head-tail failure folding; or `kite ctx tool check`).
 - **Multimodal & cache hygiene**: In `>= 150k`-token sessions or bulk UI QA, delegate screenshot inspection to a subagent returning text-only findings so prompt caches stay warm. Read the `SessionStart` workspace snapshot before running `ls` or `git status`.

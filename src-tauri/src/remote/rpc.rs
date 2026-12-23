@@ -1315,6 +1315,7 @@ fn build_bootstrap_payload(live_runs: Vec<Value>, latest_event_seq: u64) -> Valu
         "hostName": host_name(),
         "appVersion": env!("CARGO_PKG_VERSION"),
         "hostProfile": host_profile,
+        "hubStatus": crate::remote::hub::global_hub_store().status(),
         "latestEventSeq": latest_event_seq,
         "candidateUrls": crate::remote::current_candidate_urls(),
         "workspaces": workspaces,
@@ -1329,6 +1330,7 @@ fn build_bootstrap_payload(live_runs: Vec<Value>, latest_event_seq: u64) -> Valu
         "capabilities": [
             "v2",
             "v3",
+            "hub",
             "argosChief",
             "remoteNodes",
             "appearanceSync",

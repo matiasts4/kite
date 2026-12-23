@@ -16,6 +16,7 @@ pub struct HeadlessServerOptions {
     pub print_status: bool,
     pub help: bool,
     pub no_automations: bool,
+    pub hub: bool,
 }
 
 fn parse_port(raw: &str, source: &str) -> Result<u16, String> {
@@ -110,6 +111,9 @@ where
     if let Some(raw) = env_get("KITE_DISABLE_AUTOMATIONS").filter(|v| !v.trim().is_empty()) {
         opts.no_automations = parse_bool_env(&raw, "KITE_DISABLE_AUTOMATIONS")?;
     }
+    if let Some(raw) = env_get("KITE_HUB_MODE").filter(|v| !v.trim().is_empty()) {
+        opts.hub = parse_bool_env(&raw, "KITE_HUB_MODE")?;
+    }
 
     let mut idx = 0usize;
     while idx < args.len() {
@@ -130,6 +134,11 @@ where
         }
         if arg == "--no-automations" || arg == "--disable-automations" {
             opts.no_automations = true;
+            idx += 1;
+            continue;
+        }
+        if arg == "--hub" {
+            opts.hub = true;
             idx += 1;
             continue;
         }
@@ -206,6 +215,7 @@ OPTIONS:
       --pair                         Mint and print a one-time pairing session on startup
       --print-status                 Print remote gateway status JSON and exit
       --no-automations               Disable background routines and campaigns (env: KITE_DISABLE_AUTOMATIONS)
+      --hub                          Promote this server to always-on Hub role (env: KITE_HUB_MODE)
   -h, --help                         Show this help message"
     );
 }
@@ -334,6 +344,16 @@ pub fn run_headless_server_main(args: &[String]) -> i32 {
         println!("kite-server: background automations disabled (--no-automations)");
     } else {
         crate::routines::start_routine_scheduler();
+    }
+    if opts.hub {
+        match crate::remote::hub::global_hub_store().promote(
+            std::env::consts::OS,
+            None,
+            crate::remote::auth::now_unix_ms(),
+        ) {
+            Ok(_) => println!("kite-server: promoted to always-on Hub role (--hub)"),
+            Err(err) => eprintln!("kite-server warning: cannot enable Hub mode: {}", err.message),
+        }
     }
     crate::dispatch_wire::start_background();
     crate::plugin_runtime::init_plugin_runtime_background();
@@ -529,5 +549,27 @@ mod tests {
         })
         .expect("env=false");
         assert!(!env_false.no_automations);
+    }
+
+    #[test]
+    fn parses_hub_flag_and_env() {
+        let default_opts = parse_headless_server_args_with_env(&[], no_env).expect("default");
+        assert!(!default_opts.hub);
+
+        let cli_flag =
+            parse_headless_server_args_with_env(&vec_args(&["--hub"]), no_env).expect("--hub");
+        assert!(cli_flag.hub);
+
+        let env_true = parse_headless_server_args_with_env(&[], |k| {
+            (k == "KITE_HUB_MODE").then(|| "1".to_string())
+        })
+        .expect("env=1");
+        assert!(env_true.hub);
+
+        let env_false = parse_headless_server_args_with_env(&[], |k| {
+            (k == "KITE_HUB_MODE").then(|| "false".to_string())
+        })
+        .expect("env=false");
+        assert!(!env_false.hub);
     }
 }

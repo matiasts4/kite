@@ -40,6 +40,7 @@ const CONTEXT_MIRROR_DEBOUNCE: Duration = Duration::from_secs(5);
 static CONTEXT_MIRROR_DEBOUNCE_GEN: AtomicU64 = AtomicU64::new(0);
 const MEMORY_SYNC_DEBOUNCE: Duration = Duration::from_secs(MEMORY_SYNC_DEBOUNCE_SECS);
 const MEMORY_SYNC_PERIODIC_INTERVAL: Duration = Duration::from_secs(MEMORY_SYNC_PERIODIC_PULL_SECS);
+const HUB_CHECKIN_INTERVAL: Duration = Duration::from_secs(30);
 static MEMORY_SYNC_DEBOUNCE_GEN: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -106,6 +107,8 @@ pub struct RemoteNodeInfo {
     pub allow_automations: bool,
     #[serde(default)]
     pub supports_memory_sync: bool,
+    #[serde(default)]
+    pub is_hub: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -203,6 +206,7 @@ struct RuntimeNodeState {
     estop_active: bool,
     supports_context_mirror: bool,
     supports_memory_sync: bool,
+    is_hub: bool,
 }
 
 impl Default for RuntimeNodeState {
@@ -218,6 +222,7 @@ impl Default for RuntimeNodeState {
             estop_active: false,
             supports_context_mirror: false,
             supports_memory_sync: false,
+            is_hub: false,
         }
     }
 }
@@ -307,6 +312,7 @@ impl RemoteNodeStore {
                     estop_active: false,
                     supports_context_mirror: false,
                     supports_memory_sync: false,
+                    is_hub: false,
                 },
             );
         }
@@ -688,6 +694,7 @@ impl RemoteNodeStore {
                         pending_approval_count,
                         outcome.supports_context_mirror,
                         outcome.supports_memory_sync,
+                        outcome.is_hub,
                     )?;
                 let store = self.clone();
                 let node_id_owned = target_id.clone();
@@ -713,6 +720,13 @@ impl RemoteNodeStore {
                     let node_id_mem = target_id.clone();
                     spawn_background(async move {
                         let _ = store_mem.sync_memory_bidirectional_for_node(&node_id_mem).await;
+                    });
+                }
+                if outcome.is_hub {
+                    let store_hub = self.clone();
+                    let node_id_hub = target_id.clone();
+                    spawn_background(async move {
+                        let _ = store_hub.send_hub_peer_checkin_for_node(&node_id_hub).await;
                     });
                 }
                 self.emit_nodes_changed();
@@ -1183,6 +1197,7 @@ impl RemoteNodeStore {
         pending_approval_count: usize,
         supports_context_mirror: bool,
         supports_memory_sync: bool,
+        is_hub: bool,
     ) -> Result<
         (
             RemoteNodeInfo,
@@ -1235,6 +1250,7 @@ impl RemoteNodeStore {
                 estop_active: false,
                 supports_context_mirror,
                 supports_memory_sync,
+                is_hub,
             },
         );
         if let Some(old_tx) = guard.active_sessions.remove(node_id) {
@@ -1890,6 +1906,7 @@ impl RemoteNodeStore {
                 estop_active: false,
                 supports_context_mirror: false,
                 supports_memory_sync: false,
+                is_hub: false,
             },
         );
         Ok(())
@@ -1925,6 +1942,7 @@ impl RemoteNodeStore {
                 estop_active: false,
                 supports_context_mirror: false,
                 supports_memory_sync: false,
+                is_hub: false,
             },
         );
         true
@@ -2005,6 +2023,7 @@ impl RemoteNodeStore {
                     estop_active: false,
                     supports_context_mirror: false,
                     supports_memory_sync: false,
+                    is_hub: false,
                 },
             );
             true
@@ -2058,6 +2077,7 @@ impl RemoteNodeStore {
         pending_approval_count: usize,
         supports_context_mirror: bool,
         supports_memory_sync: bool,
+        is_hub: bool,
     ) -> bool {
         let (changed, became_connected) = {
             let mut guard = self.lock_state();
@@ -2110,6 +2130,7 @@ impl RemoteNodeStore {
             entry.pending_approval_count = Some(pending_approval_count);
             entry.supports_context_mirror = supports_context_mirror;
             entry.supports_memory_sync = supports_memory_sync;
+            entry.is_hub = is_hub;
             (meta_changed || *entry != prev, became)
         };
         if changed {
@@ -2222,6 +2243,7 @@ impl RemoteNodeStore {
             pending_approval_count,
             supports_context_mirror: parse_supports_context_mirror(result),
             supports_memory_sync: parse_supports_memory_sync(result),
+            is_hub: parse_is_hub(result),
         })
     }
 
@@ -2253,6 +2275,23 @@ impl RemoteNodeStore {
             .runtime
             .get(node_id)
             .is_some_and(|rt| rt.supports_memory_sync)
+    }
+
+    fn node_is_hub(&self, node_id: &str) -> bool {
+        let guard = self.lock_state();
+        guard.runtime.get(node_id).is_some_and(|rt| rt.is_hub)
+    }
+
+    async fn send_hub_peer_checkin_for_node(&self, node_id: &str) -> Result<(), String> {
+        let params = crate::remote::hub::build_local_peer_checkin_params(true).await;
+        match self
+            .call_node_rpc(node_id.to_string(), "hub.peer_checkin".to_string(), Some(params))
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(err) if err.to_ascii_lowercase().contains("method_not_found") => Ok(()),
+            Err(err) => Err(err),
+        }
     }
 
     fn node_is_connected(&self, node_id: &str) -> bool {
@@ -2815,6 +2854,15 @@ struct BootstrapOutcome {
     pending_approval_count: usize,
     supports_context_mirror: bool,
     supports_memory_sync: bool,
+    is_hub: bool,
+}
+
+fn parse_is_hub(result: &Value) -> bool {
+    result
+        .get("hubStatus")
+        .and_then(|v| v.get("isHub"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
 }
 
 fn parse_supports_context_mirror(result: &Value) -> bool {
@@ -2901,6 +2949,7 @@ fn to_node_info_with_outbox(
         pending_outbox_count,
         allow_automations: record.allow_automations,
         supports_memory_sync: runtime.is_some_and(|r| r.supports_memory_sync),
+        is_hub: runtime.is_some_and(|r| r.is_hub),
     }
 }
 
@@ -3126,6 +3175,10 @@ async fn run_persistent_session(
         memory_sync_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         memory_sync_interval.tick().await;
 
+        let mut hub_checkin_interval = tokio::time::interval(HUB_CHECKIN_INTERVAL);
+        hub_checkin_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        hub_checkin_interval.tick().await;
+
         let mut hb_seq: u64 = 0;
         let mut boot_seq: u64 = 0;
         let mut rpc_seq: u64 = 0;
@@ -3198,6 +3251,20 @@ async fn run_persistent_session(
             tokio::select! {
                 changed = shutdown_rx.changed() => {
                     let _ = changed;
+                    if store.node_is_hub(&node_id) {
+                        let offline_req = json!({
+                            "type": "req",
+                            "id": "hub-peer-offline-shutdown",
+                            "method": "hub.peer_offline",
+                            "params": { "nodeId": crate::remote::hub::stable_local_peer_node_id() },
+                        })
+                        .to_string();
+                        let _ = tokio::time::timeout(
+                            Duration::from_millis(400),
+                            ws_tx.send(Message::Text(offline_req)),
+                        )
+                        .await;
+                    }
                     let _ = ws_tx.close().await;
                     disconnect_exit = true;
                     break;
@@ -3246,6 +3313,15 @@ async fn run_persistent_session(
                         let node_id_mem = node_id.clone();
                         spawn_background(async move {
                             let _ = store_mem.sync_memory_bidirectional_for_node(&node_id_mem).await;
+                        });
+                    }
+                }
+                _ = hub_checkin_interval.tick() => {
+                    if store.node_is_hub(&node_id) {
+                        let store_hub = store.clone();
+                        let node_id_hub = node_id.clone();
+                        spawn_background(async move {
+                            let _ = store_hub.send_hub_peer_checkin_for_node(&node_id_hub).await;
                         });
                     }
                 }
@@ -3335,6 +3411,7 @@ async fn run_persistent_session(
                                                 let pending_approval_count = arr_len("pendingApprovals");
                                                 let supports_context_mirror = parse_supports_context_mirror(result);
                                                 let supports_memory_sync = parse_supports_memory_sync(result);
+                                                let is_hub = parse_is_hub(result);
                                                 let became_connected = store.apply_session_bootstrap(
                                                     &node_id,
                                                     session_token,
@@ -3348,6 +3425,7 @@ async fn run_persistent_session(
                                                     pending_approval_count,
                                                     supports_context_mirror,
                                                     supports_memory_sync,
+                                                    is_hub,
                                                 );
                                                 if became_connected && store.outbox_count(&node_id) > 0 {
                                                     let (s, id) = (store.clone(), node_id.clone());
@@ -3360,6 +3438,10 @@ async fn run_persistent_session(
                                                 if became_connected && supports_memory_sync {
                                                     let (s, id) = (store.clone(), node_id.clone());
                                                     spawn_background(async move { let _ = s.sync_memory_bidirectional_for_node(&id).await; });
+                                                }
+                                                if became_connected && is_hub {
+                                                    let (s, id) = (store.clone(), node_id.clone());
+                                                    spawn_background(async move { let _ = s.send_hub_peer_checkin_for_node(&id).await; });
                                                 }
                                             }
                                         }

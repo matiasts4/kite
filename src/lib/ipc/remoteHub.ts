@@ -18,6 +18,7 @@ export interface HubStatusResult {
   promotedAtMs?: number | null;
   hostMovedTo?: string | null;
   sharedNodeCount: number;
+  checkedInPeerCount?: number;
 }
 
 export interface HubRoleState {
@@ -32,6 +33,7 @@ export interface HubNodeDigest {
   nodeId: string;
   name: string;
   baseUrl: string;
+  candidateUrls?: string[];
   hostOs?: string | null;
   reachable: boolean;
   lastSeenUnixMs?: number | null;

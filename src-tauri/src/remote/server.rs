@@ -1067,6 +1067,8 @@ async fn handle_http_connection(
                 "protocol": "kite-remote/v1",
                 "appVersion": env!("CARGO_PKG_VERSION"),
                 "hostName": host_name(),
+                "hostOs": std::env::consts::OS,
+                "isHub": crate::remote::hub::global_hub_store().state_snapshot().is_hub,
                 "pairingActive": auth.has_active_pairing(),
             });
             let _ = write_http_cors(&mut stream, 200, "OK", Some(payload), cors_origin.as_deref()).await;

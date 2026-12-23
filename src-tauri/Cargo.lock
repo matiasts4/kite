@@ -2332,6 +2332,7 @@ dependencies = [
  "kite-exec",
  "kite-native-agent",
  "kite-show",
+ "kite-space-core",
  "kite-templates",
  "kite-tickets",
  "kite-vt",
@@ -2430,6 +2431,19 @@ dependencies = [
  "serde",
  "serde_json",
  "uuid",
+]
+
+[[package]]
+name = "kite-space-core"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

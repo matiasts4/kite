@@ -2419,11 +2419,18 @@ pub fn run_campaign_loop_with_store(
 
         // STAGE 3 & 4: ODD_AND_BUILD + VERIFY_AND_EVIDENCE (isolated D1 worktree, max 2 fix rounds)
         let wt_path = match ws_paths.as_ref() {
-            Some((_, repo_root)) => Some(crate::chat::subagents::provision_campaign_worktree(
-                repo_root,
-                &branch_name,
-                &slice_id,
-            )?),
+            Some((_, repo_root)) => Some(
+                crate::workspace_backend::active_backend()
+                    .provision(
+                        repo_root,
+                        crate::workspace_backend::ProvisionScope::Campaign {
+                            branch_name: branch_name.clone(),
+                            dir_slug: slice_id.clone(),
+                            slice_id: slice_id.clone(),
+                        },
+                    )?
+                    .worktree_path,
+            ),
             None => None,
         };
         if let Some(ref wt) = wt_path {

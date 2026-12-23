@@ -653,7 +653,7 @@ context_mode: inline
         id: "workspace-hygiene",
         name: "Workspace Hygiene",
         description: "Audit merged or abandoned worktrees safely before proposing removal.",
-        version: 2,
+        version: 3,
         context_mode: "inline",
         markdown: r#"---
 name: Workspace Hygiene
@@ -664,18 +664,18 @@ context_mode: inline
 # Workspace Hygiene
 
 ## When to Run
-- On scheduled weekly hygiene audits, after merging pull requests, or when cleaning up stale agent worktrees.
+- On scheduled weekly hygiene audits, after merging pull requests, or when cleaning up stale agent worktrees and KiteSpace slots.
 
 ## Classification Rules
 - **Completed worktree**: linked PR is merged or closed and the branch has zero new commits beyond the merge/base state.
 - **Abandoned worktree**: untouched for 14 or more days with no open pull request and no recent activity.
-- **Active worktree**: has an open PR, recent commits, uncommitted work, or an active agent/terminal session. Never propose removing active worktrees.
+- **Active worktree**: has an open PR, recent commits, uncommitted work, or an active agent/terminal session or live KiteSpace transaction. Never propose removing active worktrees.
 
 ## Step-by-Step Procedure
-1. Enumerate existing git worktrees and linked branches, classifying each as **completed** (PR merged/closed with zero new commits), **abandoned** (untouched 14+ days with no open PR), or **active** (open PR, recent commits, uncommitted work, or active agent/terminal session).
+1. Enumerate existing git worktrees, linked branches, and active KiteSpace peer transactions (`kite_swarm action="radar"` when available), classifying each as **completed** (PR merged/closed with zero new commits), **abandoned** (untouched 14+ days with no open PR), or **active** (open PR, recent commits, uncommitted work, or active agent/terminal session).
 2. For every non-active candidate, check **uncommitted changes** (staged, unstaged, or untracked files).
 3. Check **unpushed commits** relative to the upstream or default branch.
-4. Check **active runtime usage** (running agent session or terminal process occupying the worktree) before proposing cleanup.
+4. Check **active runtime usage** (running agent session, terminal process, or active peer overlap via `kite_swarm action="check_overlap"`) before proposing cleanup.
 
 ## Hard Rules
 - Never remove dirty or unpushed worktrees without explicit owner confirmation.

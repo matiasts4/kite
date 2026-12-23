@@ -185,7 +185,7 @@ pub(super) fn core_tool_definitions() -> Vec<Value> {
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["title", "add", "post", "read", "wait", "status", "model", "kill", "channel", "view", "merge", "analytics"],
+                        "enum": ["title", "add", "post", "read", "wait", "status", "model", "kill", "channel", "view", "merge", "analytics", "radar", "claim", "inspect_peer", "check_overlap"],
                         "description": "Swarm subcommand to execute."
                     },
                     "title": {
@@ -313,7 +313,63 @@ pub(super) fn core_tool_definitions() -> Vec<Value> {
                     },
                     "json": {
                         "type": "boolean",
-                        "description": "Return raw JSON analytics payload (for action='analytics')."
+                        "description": "Return raw JSON payload (for action='analytics' | 'radar')."
+                    },
+                    "tx_id": {
+                        "type": "string",
+                        "description": "Optional KiteSpace transaction ID (for action='claim' | 'inspect_peer' | 'check_overlap')."
+                    },
+                    "claim_kind": {
+                        "type": "string",
+                        "enum": ["path", "glob", "symbol"],
+                        "description": "Advisory claim kind (for action='claim'; default: 'path')."
+                    },
+                    "target": {
+                        "type": "string",
+                        "description": "Target path, glob, or symbol name (for action='claim')."
+                    },
+                    "claim_mode": {
+                        "type": "string",
+                        "enum": ["write", "read_dep", "contract"],
+                        "description": "Advisory claim mode (for action='claim'; default: 'write')."
+                    },
+                    "inspect_mode": {
+                        "type": "string",
+                        "enum": ["summary", "diff", "file"],
+                        "description": "Peer inspection mode (for action='inspect_peer'; default: 'summary')."
+                    },
+                    "file": {
+                        "type": "string",
+                        "description": "Relative file path inside peer slot (for action='inspect_peer' with inspect_mode='file')."
+                    },
+                    "start_line": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Optional 1-indexed start line (for action='inspect_peer')."
+                    },
+                    "end_line": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Optional 1-indexed end line (for action='inspect_peer')."
+                    },
+                    "max_bytes": {
+                        "type": "integer",
+                        "minimum": 256,
+                        "description": "Optional max bytes cap (for action='inspect_peer')."
+                    },
+                    "max_tokens": {
+                        "type": "integer",
+                        "minimum": 40,
+                        "description": "Optional max token budget (for action='radar'; default: 250)."
+                    },
+                    "paths": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Candidate file paths to check for overlaps (for action='check_overlap')."
+                    },
+                    "pre_land": {
+                        "type": "boolean",
+                        "description": "Enable strict pre-land conflict severity check (for action='check_overlap')."
                     },
                     "override_stack": {
                         "type": "boolean",

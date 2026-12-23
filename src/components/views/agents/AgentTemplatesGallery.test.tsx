@@ -560,6 +560,7 @@ describe('AgentTemplatesGallery & AgentOfferCard (S2, S3)', () => {
       'product-roadmap-steward',
       'clean-diff-audit',
       'project-guardian-audit',
+      'workspace-hygiene',
     ]);
     for (const skill of uniqueSkills.values()) {
       expect(skill.version).toBe(v3SkillIds.has(skill.id) ? 3 : 2);

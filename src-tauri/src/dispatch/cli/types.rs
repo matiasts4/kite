@@ -77,6 +77,31 @@ pub enum SwarmCommand {
         view_json: Option<String>,
         view_html: Option<String>,
     },
+    Radar {
+        since_seq: Option<i64>,
+        max_tokens: Option<usize>,
+        json: bool,
+    },
+    Claim {
+        kind: String,
+        target: String,
+        mode: String,
+        note: Option<String>,
+        tx_id: Option<String>,
+    },
+    InspectPeer {
+        tx_id: String,
+        mode: String,
+        file: Option<String>,
+        start_line: Option<usize>,
+        end_line: Option<usize>,
+        max_bytes: Option<usize>,
+    },
+    CheckOverlap {
+        tx_id: Option<String>,
+        paths: Vec<String>,
+        pre_land: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -688,12 +688,14 @@ pub(super) fn execute_routine_record_with_meta(
             &Uuid::new_v4().simple().to_string()[..8]
         );
         let branch_name = format!("auto/routine-{slug}");
-        let wt_path = match crate::chat::subagents::provision_routine_worktree(
+        let wt_path = match crate::workspace_backend::active_backend().provision(
             &repo_root,
-            &branch_name,
-            &slug,
+            crate::workspace_backend::ProvisionScope::Routine {
+                branch_name: branch_name.clone(),
+                dir_slug: slug.clone(),
+            },
         ) {
-            Ok(p) => p,
+            Ok(p) => p.worktree_path,
             Err(msg) => {
                 let err = RoutineCommandError::new("routine_worktree_failed", &msg);
                 update_routine_run_metadata(

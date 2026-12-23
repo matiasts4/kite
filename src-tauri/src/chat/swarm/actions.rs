@@ -382,16 +382,35 @@ fn execute_swarm_add(
         if let Some(err) = first_err {
             for (_, _, prior) in prepared_batch {
                 if let Some(ref wt) = prior.worktree_path {
-                    try_remove_clean_worktree_path(wt, &prior.workspace_mode);
+                    let _ = crate::workspace_backend::backend_for_kind(prior.workspace_backend)
+                        .release_clean(
+                            base_dir.as_deref(),
+                            Path::new(wt),
+                            prior.workspace_tx_id.as_deref(),
+                            &prior.workspace_mode,
+                            true,
+                        );
                 }
             }
             return Err(err);
         }
     }
 
-    let cleanup_targets: Vec<(Option<String>, String)> = prepared_batch
+    let cleanup_targets: Vec<(
+        Option<String>,
+        String,
+        crate::workspace_backend::WorkspaceBackendKind,
+        Option<String>,
+    )> = prepared_batch
         .iter()
-        .map(|(_, _, p)| (p.worktree_path.clone(), p.workspace_mode.clone()))
+        .map(|(_, _, p)| {
+            (
+                p.worktree_path.clone(),
+                p.workspace_mode.clone(),
+                p.workspace_backend,
+                p.workspace_tx_id.clone(),
+            )
+        })
         .collect();
     let mut pending_launches: Vec<(String, String, String)> = Vec::new();
     let mut telemetry_events: Vec<crate::chat::swarm::telemetry::SwarmWorkerTelemetryEvent> =
@@ -456,6 +475,8 @@ fn execute_swarm_add(
                         effort: resolved_effort,
                         worktree_path: _,
                         workspace_mode: _,
+                        workspace_backend: _,
+                        workspace_tx_id,
                         daemon_tier: prepared_daemon_tier,
                         fork_digest,
                     } = prepared;
@@ -524,13 +545,22 @@ fn execute_swarm_add(
                         !(m.name.eq_ignore_ascii_case(&worker_name) && m.child_thread_id.is_none())
                     });
                     let role_pair = role.zip(role_body_owned.as_deref());
-                    let prompt = build_worker_initial_prompt(
+                    let mut prompt = build_worker_initial_prompt(
                         &state,
                         &member,
                         &post,
                         role_pair,
                         fork_digest.as_deref(),
                     );
+                    if let (Some(ref tx_id), Some(ref base)) = (&workspace_tx_id, &base_dir) {
+                        let repo_root = resolve_git_repo_root(base).unwrap_or_else(|| base.clone());
+                        if let Some(radar_block) =
+                            crate::workspace_backend::ambient_peer_radar_block(&repo_root, Some(tx_id))
+                        {
+                            prompt.push_str("\n\n## Active Peer Radar (KiteSpace Level 0)\n");
+                            prompt.push_str(&radar_block);
+                        }
+                    }
                     state.members.push(member);
                     register_swarm_worker_subagent_run(
                         coord_tid,
@@ -592,9 +622,15 @@ fn execute_swarm_add(
     };
 
     if rollback_worktree {
-        for (wt_opt, ws_mode) in cleanup_targets {
+        for (wt_opt, ws_mode, ws_backend, tx_id) in cleanup_targets {
             if let Some(ref wt) = wt_opt {
-                try_remove_clean_worktree_path(wt, &ws_mode);
+                let _ = crate::workspace_backend::backend_for_kind(ws_backend).release_clean(
+                    base_dir.as_deref(),
+                    Path::new(wt),
+                    tx_id.as_deref(),
+                    &ws_mode,
+                    true,
+                );
             }
         }
     }
@@ -824,125 +860,24 @@ pub(super) fn execute_swarm_model_with_settings(
     Ok(result_text)
 }
 
-fn execute_swarm_merge(
-    coord_tid: &str,
-    caller_name: &str,
-    cwd: Option<&str>,
-    name: &str,
-    cleanup: bool,
-) -> Result<String, DispatchError> {
-    let trimmed_name = name.trim();
-    if trimmed_name.is_empty()
-        || trimmed_name.eq_ignore_ascii_case("coordinator")
-        || trimmed_name.eq_ignore_ascii_case("all")
-    {
-        return Err(DispatchError::BadArgs);
-    }
-
-    let (member_name, child_tid, ws_mode) = {
-        let _guard = swarm_state_lock().lock().unwrap_or_else(|e| e.into_inner());
-        let (state, _) = load_swarm_state(coord_tid, cwd);
-        let member = state
-            .members
-            .iter()
-            .find(|m| m.name.eq_ignore_ascii_case(trimmed_name))
-            .ok_or(DispatchError::UnknownAddress)?;
-        if member.state.eq_ignore_ascii_case("killed") {
-            return Err(DispatchError::DestinationGone);
-        }
-        if member.state.eq_ignore_ascii_case("working") {
-            return Err(DispatchError::NotReady);
-        }
-        let cid = member
-            .child_thread_id
-            .clone()
-            .ok_or(DispatchError::BadArgs)?;
-        let ws_mode = member
-            .workspace_mode
-            .clone()
-            .unwrap_or_else(|| "inherit".to_string());
-        (member.name.clone(), cid, ws_mode)
-    };
-
-    let wt_path_str = threads()
-        .lock()
-        .ok()
-        .and_then(|all| {
-            all.iter()
-                .find(|t| t.get("id").and_then(Value::as_str) == Some(child_tid.as_str()))
-                .and_then(|t| t.get("worktreePath").and_then(Value::as_str))
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-        })
-        .ok_or(DispatchError::BadArgs)?;
-
-    let base_dir = resolve_base_dir(coord_tid, cwd).ok_or(DispatchError::PathRejected)?;
-    let repo_root = resolve_git_repo_root(&base_dir).unwrap_or(base_dir);
-    let wt_path = PathBuf::from(&wt_path_str);
-
-    let outcome = crate::chat::subagents::merge_subagent_worktree_into_current(
-        &repo_root,
-        &wt_path,
-        &member_name,
-        &ws_mode,
-        cleanup,
-    )
-    .map_err(|err| {
-        chat_log(&format!("[swarm::merge] @{member_name}: {err}"));
-        if err.contains("Merge conflict") || err.contains("Failed to apply") {
-            DispatchError::DestinationBlocked
-        } else {
-            DispatchError::PathRejected
-        }
-    })?;
-
-    if outcome.cleaned_up {
-        if let Ok(mut all) = threads().lock() {
-            if let Some(child) = all
-                .iter_mut()
-                .find(|t| t.get("id").and_then(Value::as_str) == Some(child_tid.as_str()))
-            {
-                child["worktreePath"] = Value::Null;
-                touch(child);
-            }
-        }
-    }
-
-    {
-        let _guard = swarm_state_lock().lock().unwrap_or_else(|e| e.into_inner());
-        let (mut state, path) = load_swarm_state(coord_tid, cwd);
-        state.engine.get_or_insert_with(|| "kite".to_string());
-        let seq = next_seq(&state);
-        let note = format!("[merge] @{member_name}: {}", outcome.summary);
-        state.posts.push(SwarmBoardPost {
-            seq,
-            author: caller_name.to_string(),
-            channel: "main".to_string(),
-            mentions: extract_mentions(&note),
-            text: note,
-            created_at_unix_ms: now_ms(),
-        });
-        save_and_broadcast_swarm(coord_tid, &path, &mut state);
-    }
-
-    Ok(serde_json::to_string_pretty(&outcome).unwrap_or(outcome.summary))
-}
-
 fn is_readonly_swarm_disallowed_command(command: &SwarmCommand) -> bool {
     match command {
         SwarmCommand::Add { .. }
         | SwarmCommand::Kill { .. }
         | SwarmCommand::Merge { .. }
         | SwarmCommand::Model { .. }
-        | SwarmCommand::Title { .. } => true,
+        | SwarmCommand::Title { .. }
+        | SwarmCommand::Claim { .. } => true,
         SwarmCommand::Channel { action, .. } => *action != SwarmChannelAction::List,
         SwarmCommand::Post { .. }
         | SwarmCommand::Read { .. }
         | SwarmCommand::Wait { .. }
         | SwarmCommand::Status
         | SwarmCommand::View { .. }
-        | SwarmCommand::Analytics { .. } => false,
+        | SwarmCommand::Analytics { .. }
+        | SwarmCommand::Radar { .. }
+        | SwarmCommand::InspectPeer { .. }
+        | SwarmCommand::CheckOverlap { .. } => false,
     }
 }
 
@@ -1041,7 +976,13 @@ pub fn execute_swarm_action(
         );
     }
     if let SwarmCommand::Merge { name, cleanup } = command {
-        return execute_swarm_merge(&coord_tid, &caller_name, cwd, name, *cleanup);
+        return super::merge_and_peer::execute_swarm_merge(
+            &coord_tid,
+            &caller_name,
+            cwd,
+            name,
+            *cleanup,
+        );
     }
     if let SwarmCommand::Analytics { min_count, json } = command {
         let base_dir = resolve_base_dir(&coord_tid, cwd);
@@ -1053,6 +994,14 @@ pub fn execute_swarm_action(
             return serde_json::to_string_pretty(&report).map_err(|_| DispatchError::BadArgs);
         }
         return Ok(crate::chat::swarm::telemetry::format_role_analytics_text(&report));
+    }
+    if let Some(peer_res) = super::merge_and_peer::try_execute_swarm_peer_command(
+        command,
+        &coord_tid,
+        from_address,
+        cwd,
+    ) {
+        return peer_res;
     }
     if let SwarmCommand::Add {
         name,
@@ -1513,7 +1462,11 @@ pub fn execute_swarm_action(
             | SwarmCommand::Add { .. }
             | SwarmCommand::Model { .. }
             | SwarmCommand::Merge { .. }
-            | SwarmCommand::Analytics { .. } => {
+            | SwarmCommand::Analytics { .. }
+            | SwarmCommand::Radar { .. }
+            | SwarmCommand::Claim { .. }
+            | SwarmCommand::InspectPeer { .. }
+            | SwarmCommand::CheckOverlap { .. } => {
                 unreachable!()
             }
         }

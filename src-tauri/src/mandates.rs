@@ -1,7 +1,6 @@
 use crate::chat::subagents::{
-    auto_merge_ready_mandate_into_integration, fetch_remote_mandate_branch,
-    provision_mandate_worktree, resolve_canonical_git_repo_root, validate_mandate_branch_name,
-    ConflictingMandateInfo, IntegrationMergeResult, MandateWorktreeProvision,
+    resolve_canonical_git_repo_root, validate_mandate_branch_name, ConflictingMandateInfo,
+    IntegrationMergeResult, MandateWorktreeProvision,
 };
 use crate::persist::{app_state_get, app_state_set_checked, body, db_connection};
 use rusqlite::{params, Connection, OptionalExtension, Row};
@@ -1248,7 +1247,8 @@ pub fn provision_mandate_worktree_and_attach(
             .ok_or_else(|| format!("Mandate '{}' not found.", mandate_id.trim()))?
     };
     let slug = mandate_worktree_slug(&mandate);
-    let provision = provision_mandate_worktree(repo_root, &mandate.id, &slug)?;
+    let provision =
+        crate::workspace_backend::provision_mandate_via_backend(repo_root, &mandate.id, &slug)?;
     let wt_str = provision.worktree_path.to_string_lossy().to_string();
     let updated = {
         let conn = open_mandates_db_at(db_path)?;
@@ -1293,15 +1293,8 @@ pub fn integrate_ready_mandate_with_remote(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| format!("Mandate '{}' has no worktree branch to integrate.", mandate.id))?;
 
-    if let Some(remote) = remote_or_url.map(str::trim).filter(|s| !s.is_empty()) {
-        fetch_remote_mandate_branch(repo_root, remote, branch_name)?;
-    }
-
-    let merge_res = auto_merge_ready_mandate_into_integration(
-        repo_root,
-        &mandate.id,
-        branch_name,
-        &existing_merged,
+    let merge_res = crate::workspace_backend::integrate_mandate_via_backend(
+        repo_root, &mandate.id, branch_name, &existing_merged, remote_or_url,
     )?;
 
     let final_record = if merge_res.merged {
@@ -1492,7 +1485,9 @@ pub fn update_mandate_status_sync(request: Option<Value>) -> Result<Value, Strin
     if status == MandateStatus::Active {
         if let Some(repo_root) = explicit_repo_root.as_deref() {
             let slug = mandate_worktree_slug(&record);
-            let prov = provision_mandate_worktree(repo_root, &record.id, &slug)?;
+            let prov = crate::workspace_backend::provision_mandate_via_backend(
+                repo_root, &record.id, &slug,
+            )?;
             let wt_str = prov.worktree_path.to_string_lossy().to_string();
             record = with_db(|conn| {
                 update_mandate_worktree_with_conn(
@@ -1518,14 +1513,8 @@ pub fn update_mandate_status_sync(request: Option<Value>) -> Result<Value, Strin
             (resolved_repo_root.as_deref(), record.worktree_branch.clone())
         {
             let existing_merged = with_db(collect_merged_mandate_branches)?;
-            if let Some(remote) = remote_url.as_deref() {
-                fetch_remote_mandate_branch(repo_root, remote, &branch_name)?;
-            }
-            let merge_res = auto_merge_ready_mandate_into_integration(
-                repo_root,
-                &record.id,
-                &branch_name,
-                &existing_merged,
+            let merge_res = crate::workspace_backend::integrate_mandate_via_backend(
+                repo_root, &record.id, &branch_name, &existing_merged, remote_url.as_deref(),
             )?;
             if merge_res.merged {
                 record = with_db(|conn| {

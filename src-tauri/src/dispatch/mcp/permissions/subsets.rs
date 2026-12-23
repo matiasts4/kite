@@ -272,7 +272,10 @@ pub(crate) fn subset_is_readonly_role_tools(tools: &[String]) -> bool {
 }
 
 pub(crate) fn is_readonly_swarm_allowed_action(action: &str) -> bool {
-    matches!(action, "post" | "read" | "status" | "view" | "wait")
+    matches!(
+        action,
+        "post" | "read" | "status" | "view" | "wait" | "radar" | "inspect_peer" | "check_overlap"
+    )
 }
 
 pub(crate) fn is_readonly_memory_allowed_action(action: &str) -> bool {

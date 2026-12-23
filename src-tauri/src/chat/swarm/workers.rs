@@ -50,6 +50,8 @@ pub(crate) struct PreparedSwarmWorker {
     pub(super) effort: Option<String>,
     pub(super) worktree_path: Option<String>,
     pub(super) workspace_mode: String,
+    pub(super) workspace_backend: crate::workspace_backend::WorkspaceBackendKind,
+    pub(super) workspace_tx_id: Option<String>,
     pub(super) daemon_tier: Option<String>,
     pub(super) fork_digest: Option<String>,
 }
@@ -368,15 +370,37 @@ pub(crate) fn prepare_swarm_member_thread(
         .filter(|s| !s.trim().is_empty());
     let mut final_cwd = base_cwd.clone();
     let mut worktree_path: Option<String> = None;
+    let mut workspace_backend = crate::workspace_backend::WorkspaceBackendKind::NativeGit;
+    let mut workspace_tx_id: Option<String> = None;
     if workspace_mode == "share" || workspace_mode == "branch" {
         let base_str = base_cwd.ok_or(DispatchError::PathRejected)?;
         let base_path = PathBuf::from(&base_str);
         let repo_root = resolve_git_repo_root(&base_path).unwrap_or(base_path);
-        let wt_path = provision_subagent_worktree(&repo_root, workspace_mode, &short_id)
+        let provisioned = crate::workspace_backend::active_backend()
+            .provision(
+                &repo_root,
+                crate::workspace_backend::ProvisionScope::Subagent {
+                    mode: workspace_mode.to_string(),
+                    short_id: short_id.clone(),
+                    agent_id: format!("swarm-{name}"),
+                    intent: format!("Swarm worker @{name}"),
+                    role: role_label.map(str::to_string),
+                    scope_dirs: Vec::new(),
+                },
+            )
             .map_err(|_| DispatchError::PathRejected)?;
-        let wt_str = wt_path.to_string_lossy().to_string();
+        let wt_str = provisioned.worktree_path.to_string_lossy().to_string();
         child["worktreePath"] = json!(wt_str);
         child["workingDirectory"] = json!(wt_str);
+        child["workspaceBackend"] = json!(provisioned.backend.as_str());
+        if let Some(ref tx_id) = provisioned.tx_id {
+            child["workspaceTxId"] = json!(tx_id);
+        }
+        if !provisioned.env.is_empty() {
+            child["workspaceEnv"] = json!(provisioned.env);
+        }
+        workspace_backend = provisioned.backend;
+        workspace_tx_id = provisioned.tx_id;
         worktree_path = Some(wt_str.clone());
         final_cwd = Some(wt_str);
     } else if let Some(ref dir) = final_cwd {
@@ -393,6 +417,8 @@ pub(crate) fn prepare_swarm_member_thread(
         effort: sanitized_effort,
         worktree_path,
         workspace_mode: workspace_mode.to_string(),
+        workspace_backend,
+        workspace_tx_id,
         daemon_tier,
         fork_digest,
     })

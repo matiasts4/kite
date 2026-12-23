@@ -40,8 +40,8 @@
   width: 6px;
   height: 6px;
   border-radius: var(--pill-radius, 9999px);
-  background: var(--accent, #5c8fff);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent, #5c8fff) 24%, transparent);
+  background: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 24%, transparent);
   flex-shrink: 0;
 }
 
@@ -213,6 +213,48 @@
   white-space: nowrap;
 }
 
+.ctx-daemon-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: var(--vl-control-sm, 26px);
+  padding: 0 8px;
+  border-radius: var(--pill-radius, 9999px);
+  border: 1px solid var(--glass-inner-border, var(--vl-stroke));
+  background: color-mix(in srgb, var(--background) 44%, transparent);
+  color: var(--text-secondary);
+  font-family: var(--font-mono, monospace);
+  font-size: 10px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.ctx-daemon-pill:hover {
+  border-color: var(--vl-stroke-strong);
+  color: var(--text-primary);
+}
+
+.ctx-daemon-pill--online {
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--text-primary);
+}
+
+.ctx-daemon-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--pill-radius, 9999px);
+  background: var(--text-faint, var(--text-secondary));
+  flex-shrink: 0;
+}
+
+.ctx-daemon-pill--online .ctx-daemon-dot {
+  background: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 24%, transparent);
+}
+
 .ctx-section {
   display: flex;
   flex-direction: column;
@@ -257,9 +299,9 @@
 }
 
 .ctx-segmented {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 4px;
+  display: flex;
+  align-items: stretch;
+  gap: 3px;
   padding: 3px;
   border-radius: var(--control-radius, 8px);
   border: 1px solid var(--glass-inner-border, var(--vl-stroke));
@@ -267,14 +309,16 @@
 }
 
 .ctx-segmented__btn {
+  flex: 1 1 auto;
+  min-width: 0;
   min-height: var(--vl-control-sm, 26px);
-  padding: 0 6px;
+  padding: 0 7px;
   border-radius: var(--vl-radius-sm, 6px);
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
   font-family: inherit;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;

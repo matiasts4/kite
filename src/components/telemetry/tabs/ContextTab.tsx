@@ -15,13 +15,14 @@ import {
   type ContextMonitorView,
 } from '../../../lib/contextMonitor';
 import { BrowserEconomicsSection } from './BrowserEconomicsSection';
+import { ContextV1EngineTab } from './ContextV1EngineTab';
 import { useMessages } from '../../../lib/i18n';
 import { rightDockChromeMessages } from '../../../lib/i18n/messages/rightDockChrome';
 import './ContextTab.css';
 
 const LIST_CAP = 4;
 
-type ContextSubTab = 'session' | 'models' | 'audits';
+type ContextSubTab = 'session' | 'engine' | 'models' | 'audits';
 type PanelState = ContextMonitorState | { status: 'loading' };
 
 export interface ContextTabProps {
@@ -159,6 +160,19 @@ function ContextPanel({ view }: { view: ContextMonitorView }) {
           {view.engineVersion ? (
             <div className="ctx-version">kite-ctx v{view.engineVersion}</div>
           ) : null}
+          {view.v1Engine ? (
+            <button
+              type="button"
+              className={`ctx-daemon-pill${view.v1Engine.daemon.online ? ' ctx-daemon-pill--online' : ''}`}
+              data-testid="ctx-daemon-status-pill"
+              onClick={() => setSubTab('engine')}
+            >
+              <span className="ctx-daemon-dot" aria-hidden="true" />
+              <span>
+                {view.v1Engine.daemon.online ? t('ctxV1DaemonPillLive') : t('ctxV1DaemonPillStandby')}
+              </span>
+            </button>
+          ) : null}
           <div className="ctx-version">
             {t('ctxOperations')}: {formatTokenCount(view.lifetime.requests)}
           </div>
@@ -258,7 +272,7 @@ function ContextPanel({ view }: { view: ContextMonitorView }) {
         </div>
       ) : null}
 
-      {/* BLOCK 2: Segmented Breakdown (Session | Models & Agents | Audits & QA) */}
+      {/* BLOCK 2: Segmented Breakdown (Session | Engine | Models & Agents | Audits & QA) */}
       <div className="ctx-section ctx-section--divided">
         <div
           role="tablist"
@@ -268,6 +282,7 @@ function ContextPanel({ view }: { view: ContextMonitorView }) {
           {(
             [
               { id: 'session', label: t('ctxTabSession') },
+              { id: 'engine', label: t('ctxTabEngine') },
               { id: 'models', label: t('ctxTabModelsAgents') },
               { id: 'audits', label: t('ctxTabAuditsQa') },
             ] as const
@@ -285,6 +300,8 @@ function ContextPanel({ view }: { view: ContextMonitorView }) {
           ))}
         </div>
       </div>
+
+      {subTab === 'engine' ? <ContextV1EngineTab v1={view.v1Engine} /> : null}
 
       {subTab === 'session' ? (
         <div className="ctx-subpanel" role="tabpanel" data-testid="ctx-panel-session">

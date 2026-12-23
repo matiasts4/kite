@@ -11,8 +11,13 @@ import {
   formatTokenCount,
   formatUsd,
 } from './headroomMonitor';
+import {
+  parseContextV1Engine,
+  type ContextV1EngineView,
+} from './contextMonitorV1';
 
 export { formatMs, formatPercent, formatTokenCount, formatUsd };
+export type { ContextV1EngineView };
 
 export const CONTEXT_OFFLINE_MESSAGE = 'Context engine has no recorded activity yet.';
 
@@ -227,6 +232,7 @@ export interface ContextMonitorView {
   quotaEconomy?: ContextQuotaEconomyView;
   browserCost?: BrowserCostSummaryView;
   androidCost?: BrowserCostSummaryView;
+  v1Engine?: ContextV1EngineView;
 }
 
 export function formatContextCategoryLabel(category: string): string {
@@ -765,6 +771,7 @@ export function parseContextMonitorEnvelope(payload: unknown): ContextMonitorSta
         root.android_cost != null || root.androidCost != null
           ? parseBrowserCostSummary(root.android_cost ?? root.androidCost)
           : undefined,
+      v1Engine: parseContextV1Engine(root.v1Engine ?? root.v1_engine),
     },
   };
 }

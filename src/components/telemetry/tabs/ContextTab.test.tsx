@@ -470,7 +470,7 @@ describe('ContextTab', () => {
       status: 'online' as const,
       view: {
         ...online.view,
-        engineVersion: '0.6.0',
+        engineVersion: '1.0.0',
         quotaEconomy: {
           cacheHitPct: 93.2,
           subagentSharePct: 24.5,
@@ -483,7 +483,7 @@ describe('ContextTab', () => {
     };
 
     const { rerender } = render(<ContextTab load={vi.fn().mockResolvedValue(withDup)} intervalMs={0} />);
-    expect(await screen.findByText(/kite-ctx v0.6.0/i)).toBeInTheDocument();
+    expect(await screen.findByText(/kite-ctx v1.0.0/i)).toBeInTheDocument();
 
     await user.click(screen.getByRole('tab', { name: 'Audits & QA' }));
     const qe = screen.getByTestId('ctx-quota-economy');
@@ -508,6 +508,89 @@ describe('ContextTab', () => {
       />
     );
     expect(screen.getByTestId('ctx-quota-hygiene-badge')).toHaveTextContent('Clean');
+  });
+
+  it('renders kite-ctx v1.0 daemon status pill and full Engine sub-tab telemetry', async () => {
+    const user = userEvent.setup();
+    if (online.status !== 'online') throw new Error('Expected online fixture');
+
+    const withV1 = {
+      status: 'online' as const,
+      view: {
+        ...online.view,
+        engineVersion: '1.0.0',
+        v1Engine: {
+          daemon: {
+            online: true,
+            pid: 9001,
+            version: '1.0.0',
+            uptimeSecs: 4200,
+            requestsServed: 340,
+            watchedRoots: 1,
+            cachedFiles: 3806,
+            endpoint: '\\\\.\\pipe\\kite-ctxd',
+          },
+          storage: {
+            splitActive: true,
+            ctxDbBytes: 9_140_000,
+            memoryDbBytes: 18_100_000,
+          },
+          graph: {
+            reposLoaded: 1,
+            snapshotsOnDisk: 1,
+            filesIndexed: 3806,
+            symbolsIndexed: 59490,
+            edgesIndexed: 142100,
+            diskBytes: 17_595_000,
+            ramBytes: 25_680_000,
+            incrementalUpdates: 9,
+            epistemicTrackedSymbols: 312,
+            epistemicSessions: 4,
+          },
+          speculative: {
+            hermeticHits: 12,
+            hermeticMisses: 8,
+            hermeticShadowHits: 5,
+            hermeticHitRatePct: 60.0,
+            hermeticPersistedEntries: 25,
+            shadowEnabled: true,
+            shadowScheduled: 15,
+            shadowCompleted: 14,
+            shadowCacheWrites: 11,
+            shadowDiagnosticsDelivered: 2,
+            singleflightExecutions: 8,
+            singleflightCoalesced: 19,
+            singleflightWaitMsSaved: 12400,
+          },
+          kvPlane: {
+            swarmCohorts: 2,
+            swarmTurn1Hits: 10,
+            swarmTurn1Misses: 0,
+            swarmAvgTurn1HitPct: 99.4,
+            freeRideFolds: 3,
+            totalFolds: 3,
+            compRepayTokens: 0,
+            ttlRepayTokens: 850,
+            wireProxyLoopbackReady: true,
+            wireProxyProviders: 3,
+          },
+        },
+      },
+    };
+
+    render(<ContextTab externalState={withV1} intervalMs={0} />);
+    const daemonPill = screen.getByTestId('ctx-daemon-status-pill');
+    expect(daemonPill).toHaveTextContent('kite-ctxd Live');
+
+    await user.click(daemonPill);
+    expect(screen.getByTestId('ctx-panel-engine')).toBeInTheDocument();
+    expect(screen.getByTestId('ctx-v1-daemon-storage')).toHaveTextContent('Split ctx.db + memory.db active');
+    expect(screen.getByTestId('ctx-v1-graph-epistemic')).toHaveTextContent(`${formatTokenCount(59490)} sym`);
+    expect(screen.getByTestId('ctx-v1-graph-epistemic')).toHaveTextContent(`${formatTokenCount(312)} symbols`);
+    expect(screen.getByTestId('ctx-v1-speculative')).toHaveTextContent(formatPercent(60.0));
+    expect(screen.getByTestId('ctx-v1-speculative')).toHaveTextContent('19 coalesced');
+    expect(screen.getByTestId('ctx-v1-kv-plane')).toHaveTextContent(formatPercent(99.4));
+    expect(screen.getByTestId('ctx-v1-kv-plane')).toHaveTextContent('127.0.0.1 ready');
   });
 
   it('renders balanced loading, offline (with Check again CTA), and sparse online states', async () => {

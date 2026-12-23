@@ -2045,4 +2045,134 @@ describe('ChatComposer - Behavioral Tests', () => {
     expect(screen.getByText('src/components/views/')).toBeInTheDocument();
     openSpy.mockRestore();
   });
+
+  it('clears inline textarea height after sending a multi-line draft on mount, after thread switch, or if prev height ref desyncs', () => {
+    let mockScrollHeight = 200;
+    const origScrollHeightDesc = Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      'scrollHeight',
+    );
+    Object.defineProperty(HTMLTextAreaElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get: () => mockScrollHeight,
+    });
+
+    try {
+      const longDraft = 'Line 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6\nLine 7\nLine 8';
+      const onHeightChange = vi.fn();
+
+      // 1. Mount directly with a multi-line draft (previously wiped prevTextareaHeightRef to null in useEffect([threadId])).
+      const view = render(
+        <ChatComposer
+          {...defaultProps}
+          threadId="thread-mount-long"
+          prompt={longDraft}
+          onHeightChange={onHeightChange}
+        />,
+      );
+      const textarea = within(view.container).getByRole('textbox') as HTMLTextAreaElement;
+      expect(textarea.style.height).toBe('200px');
+
+      // Send clears the prompt; inline height must reset to '' and notify onHeightChange.
+      view.rerender(
+        <ChatComposer
+          {...defaultProps}
+          threadId="thread-mount-long"
+          prompt=""
+          onHeightChange={onHeightChange}
+        />,
+      );
+      expect(textarea.style.height).toBe('');
+      expect(onHeightChange).toHaveBeenCalledTimes(1);
+
+      // 2. Switch threadId while both threads hold multi-line drafts, then clear on the second thread.
+      onHeightChange.mockClear();
+      mockScrollHeight = 200;
+      view.rerender(
+        <ChatComposer
+          {...defaultProps}
+          threadId="thread-mount-long"
+          prompt={longDraft}
+          onHeightChange={onHeightChange}
+        />,
+      );
+      expect(textarea.style.height).toBe('200px');
+
+      mockScrollHeight = 180;
+      onHeightChange.mockClear();
+      view.rerender(
+        <ChatComposer
+          {...defaultProps}
+          threadId="thread-second-long"
+          prompt={longDraft}
+          onHeightChange={onHeightChange}
+        />,
+      );
+      expect(textarea.style.height).toBe('180px');
+      expect(onHeightChange).not.toHaveBeenCalled();
+
+      view.rerender(
+        <ChatComposer
+          {...defaultProps}
+          threadId="thread-second-long"
+          prompt=""
+          onHeightChange={onHeightChange}
+        />,
+      );
+      expect(textarea.style.height).toBe('');
+      expect(onHeightChange).toHaveBeenCalledTimes(1);
+
+      // 3. Even if prevTextareaHeightRef thinks height is 52px while DOM inline height is tall, clearing resets it.
+      mockScrollHeight = 52;
+      view.rerender(
+        <ChatComposer
+          {...defaultProps}
+          threadId="thread-second-long"
+          prompt="x"
+          onHeightChange={onHeightChange}
+        />,
+      );
+      textarea.style.height = '220px';
+      onHeightChange.mockClear();
+      view.rerender(
+        <ChatComposer
+          {...defaultProps}
+          threadId="thread-second-long"
+          prompt=""
+          onHeightChange={onHeightChange}
+        />,
+      );
+      expect(textarea.style.height).toBe('');
+      expect(onHeightChange).toHaveBeenCalledTimes(1);
+
+      // 4. Switching from a multi-line draft to an empty thread clears inline height without firing same-thread resize.
+      mockScrollHeight = 200;
+      view.rerender(
+        <ChatComposer
+          {...defaultProps}
+          threadId="thread-second-long"
+          prompt={longDraft}
+          onHeightChange={onHeightChange}
+        />,
+      );
+      expect(textarea.style.height).toBe('200px');
+      onHeightChange.mockClear();
+      view.rerender(
+        <ChatComposer
+          {...defaultProps}
+          threadId="thread-third-empty"
+          prompt=""
+          onHeightChange={onHeightChange}
+        />,
+      );
+      expect(textarea.style.height).toBe('');
+      expect(onHeightChange).not.toHaveBeenCalled();
+    } finally {
+      if (origScrollHeightDesc) {
+        Object.defineProperty(HTMLTextAreaElement.prototype, 'scrollHeight', origScrollHeightDesc);
+      } else {
+        delete (HTMLTextAreaElement.prototype as { scrollHeight?: number }).scrollHeight;
+      }
+    }
+  });
 });

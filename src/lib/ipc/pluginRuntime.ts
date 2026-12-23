@@ -219,6 +219,13 @@ export const DEFAULT_KITE_CORE_MODULES: readonly KiteCoreModuleDto[] = [
     category: 'Mobile',
     alwaysActive: true,
   },
+  {
+    id: 'kite-space',
+    name: 'KiteSpace',
+    description: 'Isolated CoW/worktree agent workspaces, progressive peer radar, and transactional Git landing.',
+    category: 'Workspaces',
+    alwaysActive: true,
+  },
 ];
 
 export async function listKiteCoreModules(): Promise<KiteCoreModuleDto[]> {

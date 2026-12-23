@@ -563,5 +563,12 @@ pub async fn plugin_runtime_list_core_modules() -> Vec<KiteCoreModuleDto> {
             category: "mobile".to_string(),
             always_active: true,
         },
+        KiteCoreModuleDto {
+            id: "kite-space".to_string(),
+            name: "KiteSpace".to_string(),
+            description: "Isolated CoW/worktree agent workspaces, progressive peer radar, and transactional Git landing.".to_string(),
+            category: "workspaces".to_string(),
+            always_active: true,
+        },
     ]
 }

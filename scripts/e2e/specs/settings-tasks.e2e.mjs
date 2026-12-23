@@ -1017,9 +1017,10 @@ export async function run(ctx) {
       const coreSection = pane.locator('[data-testid="kite-core-modules-section"]');
       await coreSection.waitFor({ state: 'visible', timeout: 10_000 });
       const coreCardsCount = await coreSection.locator('.plugin-core-card').count();
-      if (coreCardsCount < 4) {
-        throw new Error(`Expected >= 4 built-in Kite Core module cards, got ${coreCardsCount}`);
+      if (coreCardsCount < 5) {
+        throw new Error(`Expected >= 5 built-in Kite Core module cards, got ${coreCardsCount}`);
       }
+      await coreSection.getByText('KiteSpace', { exact: true }).waitFor({ state: 'visible', timeout: 5_000 });
 
       const installedSection = pane.locator('[data-testid="installed-plugins-section"]');
       await installedSection.waitFor({ state: 'visible', timeout: 10_000 });

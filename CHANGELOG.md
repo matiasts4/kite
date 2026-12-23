@@ -6,6 +6,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.1.156] - 2026-12-23
+
+> KiteSpace Core Module, Semantic Peer Radar and Context Tab Polish
+
+### Added
+- Expose KiteSpace as a built-in Kite Core module in plugin runtime and Settings -> Plugins
+- Surface kite-graph public signature deltas and semantic symbol conflicts in Desktop Swarm Peer Radar
+
+### Fixed
+- Scope epistemic peer inspection to the requesting caller session and canonical repository key to prevent cross-worker false unchanged stubs
+- Fix ContextTab flex clipping and upgrade modular telemetry cards in Resource Monitor
+
+---
+
 ## [0.1.155] - 2026-12-23
 
 > kite-ctx v1.0 Engine, KiteSpace Bridge & Context Monitor Upgrade

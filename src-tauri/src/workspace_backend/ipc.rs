@@ -303,7 +303,7 @@ pub fn get_workspace_peer_radar_core(request: Option<Value>) -> Value {
     };
 
     let probe = engine.probe().ok().and_then(|p| serde_json::to_value(p).ok());
-    let snap = match engine.radar(exclude_tx, since_seq, max_tokens) {
+    let mut snap = match engine.radar(exclude_tx, since_seq, max_tokens) {
         Ok(s) => s,
         Err(err) => {
             return json!({
@@ -325,9 +325,23 @@ pub fn get_workspace_peer_radar_core(request: Option<Value>) -> Value {
     };
 
     let mut overlaps = Vec::new();
-    for peer in &snap.peers {
-        if let Ok(rep) = engine.check_overlap(&peer.tx_id, &[], false) {
+    for peer in &mut snap.peers {
+        let auto_deltas = super::semantic_bridge::compute_public_deltas(&engine, &peer.tx_id);
+        peer.public_deltas =
+            super::semantic_bridge::merge_deltas_dedup(&peer.public_deltas, &auto_deltas);
+
+        if let Ok(mut rep) = engine.check_overlap(&peer.tx_id, &[], false) {
+            let semantic_conflicts =
+                super::semantic_bridge::detect_semantic_symbol_conflicts(&engine, &peer.tx_id, &[]);
+            rep.symbol_conflicts = super::semantic_bridge::merge_deltas_dedup(
+                &rep.symbol_conflicts,
+                &semantic_conflicts,
+            );
+            if !rep.symbol_conflicts.is_empty() {
+                rep.severity = OverlapSeverity::ConflictLikely;
+            }
             if rep.severity != OverlapSeverity::None {
+                peer.overlap_warning = true;
                 overlaps.push(json!({
                     "txId": rep.tx_id,
                     "agentId": peer.agent_id,
@@ -569,5 +583,110 @@ mod tests {
         let err = set_workspace_backend_core(Some(json!({ "backend": "unknown_engine" })))
             .expect_err("invalid backend must fail");
         assert!(err.contains("invalid workspace backend"));
+    }
+
+    #[test]
+    fn peer_radar_ipc_surfaces_semantic_signature_deltas_and_conflicts() {
+        let repo = TempDirGuard::new();
+        let run = |args: &[&str]| {
+            let out = hidden_command("git")
+                .current_dir(repo.path())
+                .args(args)
+                .output()
+                .expect("git");
+            assert!(out.status.success(), "git {args:?} failed");
+        };
+        run(&["init", "-b", "main"]);
+        run(&["config", "user.name", "Test"]);
+        run(&["config", "user.email", "test@example.com"]);
+        std::fs::create_dir_all(repo.path().join("src")).unwrap();
+        std::fs::write(
+            repo.path().join("src/file_a.rs"),
+            "pub fn compute_total(price: i32) -> i32 {\n    price + 1\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            repo.path().join("src/file_b.rs"),
+            "use crate::file_a::compute_total;\n\npub fn render_invoice(price: i32) -> i32 {\n    compute_total(price)\n}\n",
+        )
+        .unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-m", "init"]);
+
+        let engine = KiteSpaceEngine::open(repo.path()).expect("open");
+        let a = engine
+            .begin(BeginRequest {
+                agent_id: "worker-a".to_string(),
+                intent: "update compute_total".to_string(),
+                role: Some("backend".to_string()),
+                base_ref: None,
+                target_ref: None,
+                scope: Vec::new(),
+                strategy: None,
+                deps: DepsPolicy::None,
+            })
+            .expect("begin a");
+        let b = engine
+            .begin(BeginRequest {
+                agent_id: "worker-b".to_string(),
+                intent: "update render_invoice".to_string(),
+                role: Some("backend".to_string()),
+                base_ref: None,
+                target_ref: None,
+                scope: Vec::new(),
+                strategy: None,
+                deps: DepsPolicy::None,
+            })
+            .expect("begin b");
+
+        std::fs::write(
+            PathBuf::from(&a.workspace_path).join("src/file_a.rs"),
+            "pub fn compute_total(price: i32, tax: i32) -> i32 {\n    price + tax\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            PathBuf::from(&b.workspace_path).join("src/file_b.rs"),
+            "use crate::file_a::compute_total;\n\npub fn render_invoice(price: i32) -> i32 {\n    compute_total(price) * 2\n}\n",
+        )
+        .unwrap();
+
+        let radar = get_workspace_peer_radar_core(Some(json!({
+            "workspacePath": repo.path().to_string_lossy().to_string()
+        })));
+        assert_eq!(radar.get("ok").and_then(Value::as_bool), Some(true));
+        let peers = radar.get("peers").and_then(Value::as_array).expect("peers");
+        assert!(
+            peers.iter().any(|p| p
+                .get("publicDeltas")
+                .and_then(Value::as_array)
+                .map(|arr| arr
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|d| d == "pub sig changed: src/file_a.rs::compute_total"))
+                .unwrap_or(false)),
+            "expected auto-computed publicDeltas in peer radar IPC: {radar}"
+        );
+        let overlaps = radar
+            .get("overlaps")
+            .and_then(Value::as_array)
+            .expect("overlaps");
+        assert!(
+            overlaps.iter().any(|ov| {
+                ov.get("severity").and_then(Value::as_str) == Some("conflict_likely")
+                    && ov
+                        .get("symbolConflicts")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .any(|s| s.contains("src/file_a.rs::compute_total"))
+                        })
+                        .unwrap_or(false)
+            }),
+            "expected semantic symbolConflicts in peer radar IPC: {radar}"
+        );
+
+        let _ = engine.abort(&a.tx.tx_id, true);
+        let _ = engine.abort(&b.tx.tx_id, true);
     }
 }

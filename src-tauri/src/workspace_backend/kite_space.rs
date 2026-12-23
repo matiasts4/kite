@@ -1,6 +1,6 @@
 use super::{
-    semantic_bridge, PeerInspectView, PeerRadarView, ProvisionScope, ProvisionedWorkspace,
-    WorkspaceBackend, WorkspaceBackendKind,
+    semantic_bridge, PeerInspectView, PeerInspectViewerScope, PeerRadarView, ProvisionScope,
+    ProvisionedWorkspace, WorkspaceBackend, WorkspaceBackendKind,
 };
 use crate::chat::subagents::{
     auto_merge_ready_mandate_into_integration, ConflictingMandateInfo, IntegrationMergeResult,
@@ -364,6 +364,7 @@ impl WorkspaceBackend for KiteSpaceWorkspaceBackend {
         end_line: Option<usize>,
         max_bytes: Option<usize>,
         compress: bool,
+        viewer_scope: Option<&PeerInspectViewerScope>,
     ) -> Result<PeerInspectView, String> {
         let engine = KiteSpaceEngine::open(repo_root).map_err(|e| e.to_string())?;
         let inspect_mode = match mode.trim().to_ascii_lowercase().as_str() {
@@ -397,7 +398,12 @@ impl WorkspaceBackend for KiteSpaceWorkspaceBackend {
         if compress {
             if let Some((rel_path, s_line, e_line)) = file_inspect_params {
                 if let Some(epistemic_view) = semantic_bridge::try_epistemic_inspect_file(
-                    &engine, tx_id, &rel_path, s_line, e_line,
+                    &engine,
+                    tx_id,
+                    &rel_path,
+                    s_line,
+                    e_line,
+                    viewer_scope,
                 ) {
                     content = epistemic_view;
                     compressed = true;

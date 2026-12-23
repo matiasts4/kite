@@ -140,4 +140,68 @@ describe('SwarmPeerRadarPanel', () => {
     await user.click(screen.getByRole('button', { name: '@worker-a' }));
     expect(onInspect).toHaveBeenCalledWith(MEMBERS[0]);
   });
+
+  it('renders semantic publicDeltas and cross-file symbolConflicts from kite-graph bridge', async () => {
+    mockInvoke.mockResolvedValue({
+      ok: true,
+      configuredBackend: 'kite_space',
+      activeBackend: 'kite_space',
+      initialized: true,
+      probe: {
+        recommendedStrategy: 'warm-pool',
+        filesystem: 'NTFS',
+        os: 'windows',
+      },
+      latestSeq: 9,
+      estimatedTokens: 164,
+      truncated: false,
+      compactText: 'tx-1 @worker-a',
+      peers: [
+        {
+          txId: 'tx-101',
+          agentId: 'worker-a',
+          role: 'backend',
+          intent: 'Update compute_total signature',
+          state: 'active',
+          claims: [],
+          touchedCount: 1,
+          topPaths: ['src/file_a.rs'],
+          publicDeltas: ['pub sig changed: src/file_a.rs::compute_total'],
+          overlapWarning: true,
+        },
+      ],
+      overlaps: [
+        {
+          txId: 'tx-102',
+          agentId: 'worker-b',
+          severity: 'conflict_likely',
+          pathOverlaps: [],
+          contractOverlaps: [],
+          baseDrift: [],
+          symbolConflicts: [
+            'semantic contract conflict: peer tx-101 (worker-a) changed src/file_a.rs::compute_total, referenced by src/file_b.rs',
+          ],
+        },
+      ],
+    });
+
+    render(
+      <SwarmPeerRadarPanel
+        threadId="thread-1"
+        workingCount={2}
+        postCount={5}
+        members={MEMBERS}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('swarm-peer-radar-symbol-conflict')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('swarm-peer-radar-symbol-conflict')).toHaveTextContent(
+      'src/file_a.rs::compute_total',
+    );
+    expect(screen.getByTestId('swarm-peer-radar-public-delta')).toHaveTextContent(
+      'pub sig changed: src/file_a.rs::compute_total',
+    );
+  });
 });

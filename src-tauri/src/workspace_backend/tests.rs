@@ -168,12 +168,12 @@ fn kite_space_backend_integration_ref_commit_and_peer_awareness() {
     assert!(radar.estimated_tokens <= 220);
 
     let inspected = backend
-        .inspect_peer(&repo, tx1, "file", Some("slice_a.txt"), Some(1), Some(1), None, true)
+        .inspect_peer(&repo, tx1, "file", Some("slice_a.txt"), Some(1), Some(1), None, true, None)
         .unwrap();
     assert!(inspected.content.contains("from a"));
 
     assert!(backend
-        .inspect_peer(&repo, tx1, "file", Some("../README.md"), None, None, None, false)
+        .inspect_peer(&repo, tx1, "file", Some("../README.md"), None, None, None, false, None)
         .is_err());
 
     let overlap = backend

@@ -1,7 +1,7 @@
 # `kite-ctx` v1.0 Phase 1 — Native Semantic Graph (`kite-graph`), Resident Daemon (`kite-ctxd`) & Epistemic Context Capsules
 
 - **Slug**: `kite-ctx-v1-p1-daemon-and-semantic-graph`
-- **Status**: `planned`
+- **Status**: `in_progress`
 - **Module**: `src-tauri/Cargo.toml`, `src-tauri/crates/kite-graph/**`, `src-tauri/crates/kite-ctx/src/{daemon/**,epistemic.rs,capsule.rs,tools/{batch_search.rs,graph_query.rs},ctx_mcp.rs,doctor.rs,harness/rules.rs,lib.rs}`, `src-tauri/crates/kite-cli-core/src/ctx_cli.rs`, `src-tauri/src/{dispatch/mcp/{schemas/tools.rs,handlers/{ctx.rs,ctx_tools.rs}},agent_templates.rs,agent_mind/types.rs,agent_reconcile.rs}`, `.agents/skills/kite-ctx/SKILL.md`
 - **Scope Tier**: Tier 3 (New pure-Rust workspace crate `crates/kite-graph`, cross-platform resident daemon `kite-ctxd` over Named Pipe / UDS with live watcher + `workspace_cache`, epistemic session/swarm ledger + Context Capsules compiler, native `batch_search` graph routing, and MCP/CLI/Agent Contract parity)
 - **Branch**: `feat/linux-port-and-remote-nodes`

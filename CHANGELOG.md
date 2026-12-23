@@ -6,6 +6,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.1.157] - 2026-12-23
+
+> kite-ctxd Live Auto-Boot & Post-Compaction Context Backfill
+
+### Added
+- Auto-boot resident kite-ctxd daemon at Desktop startup with workspace graph warm-up and route live MCP/CLI search, graph, and hermetic check operations through the shared daemon
+
+### Fixed
+- Populate post-compaction context occupancy immediately after native auto-compaction using 3-tier token backfill and atomic persistence before divider updates
+- Harden chat composer textarea auto-resize across thread switches
+
+---
+
 ## [0.1.156] - 2026-12-23
 
 > KiteSpace Core Module, Semantic Peer Radar and Context Tab Polish

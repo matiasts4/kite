@@ -1,6 +1,5 @@
 //! Comprehensive diagnostic health check (`kite ctx doctor`).
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -11,7 +10,6 @@ use crate::economy_config::{derive_canonical_repo_key, last_repo_activity, Econo
 use crate::hooks::{apply_agent_setup, resolve_home_dir, AgentTarget};
 use crate::snapshot::{build_workspace_snapshot, SnapshotOptions, MAX_SNAPSHOT_BYTES};
 use crate::store::now_unix_secs;
-use crate::trace::{discover_host_sessions, HostFilter};
 use crate::CURRENT_SCHEMA_VERSION;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -101,32 +99,44 @@ fn check_sqlite_store(engine: &crate::ContextEngine) -> DoctorCheck {
     });
 
     let latency_ms = started.elapsed().as_millis() as u64;
-    let db_label = engine
-        .store()
-        .db_path()
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|| ":memory:".to_string());
-
+    let fmt_store = |s: &crate::ContextStore| -> String {
+        match s.db_path() {
+            Some(p) => {
+                let sz = std::fs::metadata(p).map(|m| m.len() / 1024).unwrap_or(0);
+                format!("{} ({sz} KB)", p.to_string_lossy())
+            }
+            None => ":memory:".to_string(),
+        }
+    };
+    let db_label = fmt_store(engine.store());
+    let mem_same = engine.store().db_path() == engine.memory_store().db_path();
+    let label = if mem_same {
+        db_label
+    } else {
+        let mem_ver = engine
+            .memory_store()
+            .with_conn(|c| Ok(c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?))
+            .unwrap_or(0);
+        format!("ctx={db_label}, memory={} v{mem_ver}", fmt_store(engine.memory_store()))
+    };
     match res {
         Ok(ver) if ver >= CURRENT_SCHEMA_VERSION => DoctorCheck {
             name: "sqlite_store".to_string(),
             status: "ok".to_string(),
             latency_ms,
-            detail: format!("schema v{ver} healthy ({db_label})"),
+            detail: format!("schema v{ver} healthy ({label})"),
         },
         Ok(ver) => DoctorCheck {
             name: "sqlite_store".to_string(),
             status: "warn".to_string(),
             latency_ms,
-            detail: format!(
-                "schema v{ver} < expected v{CURRENT_SCHEMA_VERSION} ({db_label})"
-            ),
+            detail: format!("schema v{ver} < expected v{CURRENT_SCHEMA_VERSION} ({label})"),
         },
         Err(err) => DoctorCheck {
             name: "sqlite_store".to_string(),
             status: "fail".to_string(),
             latency_ms,
-            detail: format!("sqlite check failed ({db_label}): {err}"),
+            detail: format!("sqlite check failed ({label}): {err}"),
         },
     }
 }
@@ -356,7 +366,7 @@ fn check_multi_host_traces_and_economy_schema(
         "repo_activity",
     ];
 
-    let missing_res: crate::Result<Vec<&'static str>> = engine.store().with_conn(|conn| {
+    let missing_res: crate::Result<(Vec<&'static str>, i64, i64)> = engine.store().with_conn(|conn| {
         let mut missing = Vec::new();
         for &tbl in V7_TABLES {
             let exists: bool = conn.query_row(
@@ -368,26 +378,34 @@ fn check_multi_host_traces_and_economy_schema(
                 missing.push(tbl);
             }
         }
-        Ok(missing)
+        let (folded_cnt, host_cnt): (i64, i64) = if missing.is_empty() {
+            conn.query_row(
+                "SELECT COUNT(*), COUNT(DISTINCT host) FROM folded_sessions",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?
+        } else {
+            (0, 0)
+        };
+        Ok((missing, folded_cnt, host_cnt))
     });
 
-    let discovered = discover_host_sessions(home, HostFilter::All, Some(50));
-    let hosts: BTreeSet<&'static str> = discovered.iter().map(|s| s.host.as_str()).collect();
+    let detected_hosts = crate::harness::adapters::detect_installed_hosts(home).len();
     let latency_ms = started.elapsed().as_millis() as u64;
 
     match missing_res {
-        Ok(missing) if missing.is_empty() => DoctorCheck {
+        Ok((missing, folded_cnt, host_cnt)) if missing.is_empty() => DoctorCheck {
             name: "multi_host_traces_and_economy_schema".to_string(),
             status: "ok".to_string(),
             latency_ms,
             detail: format!(
-                "v7 economy schema ({} tables) healthy; {} trace(s) discovered across {} host(s)",
+                "v7 economy schema ({} tables) healthy; {} folded trace(s) across {} host(s) ({detected_hosts} host home(s) detected)",
                 V7_TABLES.len(),
-                discovered.len(),
-                hosts.len()
+                folded_cnt,
+                host_cnt
             ),
         },
-        Ok(missing) => DoctorCheck {
+        Ok((missing, _, _)) => DoctorCheck {
             name: "multi_host_traces_and_economy_schema".to_string(),
             status: "fail".to_string(),
             latency_ms,
@@ -450,48 +468,40 @@ fn check_tool_prune_quiet_window(
         .unwrap_or(60);
     let quiet_secs = (quiet_mins as i64).saturating_mul(60);
 
-    let res: crate::Result<(i64, Option<i64>, i64)> = engine.store().with_conn(|conn| {
-        let pending_count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM tool_prune_pending",
-            [],
-            |r| r.get(0),
-        )?;
-        let earliest_proposed: Option<i64> = conn.query_row(
-            "SELECT MIN(proposed_at) FROM tool_prune_pending",
-            [],
-            |r| r.get(0),
-        )?;
-        let applied_count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM tool_prune_applied WHERE status = 'applied'",
-            [],
-            |r| r.get(0),
-        )?;
-        Ok((pending_count, earliest_proposed, applied_count))
+    let res: crate::Result<(Vec<(String, String, i64)>, i64)> = engine.store().with_conn(|conn| {
+        let mut stmt = conn.prepare("SELECT repo_key, scope_target, proposed_at FROM tool_prune_pending")?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let applied: i64 = conn.query_row("SELECT COUNT(*) FROM tool_prune_applied WHERE status = 'applied'", [], |r| r.get(0))?;
+        Ok((rows, applied))
     });
-    let last_act = last_repo_activity(engine.store(), repo_key, "kite-dispatch").ok().flatten();
     let latency_ms = started.elapsed().as_millis() as u64;
-
     match res {
-        Ok((0, _, applied)) => DoctorCheck {
+        Ok((rows, applied)) if rows.is_empty() => DoctorCheck {
             name: "tool_prune_quiet_window".to_string(),
             status: "ok".to_string(),
             latency_ms,
             detail: format!("0 pending quiet-window proposals ({applied} applied)"),
         },
-        Ok((pending, earliest, applied)) => {
-            let remaining = match last_act {
-                Some(act) => quiet_secs.saturating_sub(now.saturating_sub(act)).max(0),
-                None => earliest
-                    .map(|p| quiet_secs.saturating_sub(now.saturating_sub(p)).max(0))
-                    .unwrap_or(0),
+        Ok((rows, applied)) => {
+            let max_secs = crate::tool_prune::PENDING_MAX_SECS;
+            let min_rem = rows.iter().map(|(rk, st, prop)| {
+                if now.saturating_sub(*prop) >= max_secs { return 0; }
+                let act = last_repo_activity(engine.store(), rk, st).ok().flatten();
+                let anchor = act.unwrap_or(*prop);
+                quiet_secs.saturating_sub(now.saturating_sub(anchor)).max(0)
+            }).min().unwrap_or(0);
+            let rem_txt = if min_rem == 0 {
+                "0s remaining (ready to settle)".to_string()
+            } else {
+                format!("~{min_rem}s quiet-window remaining")
             };
             DoctorCheck {
                 name: "tool_prune_quiet_window".to_string(),
                 status: "warn".to_string(),
                 latency_ms,
-                detail: format!(
-                    "{pending} pending tool-prune proposal(s), ~{remaining}s quiet-window remaining ({applied} applied)"
-                ),
+                detail: format!("{} pending tool-prune proposal(s), {rem_txt} ({applied} applied)", rows.len()),
             }
         }
         Err(err) => DoctorCheck {
@@ -508,38 +518,32 @@ fn check_loop_guard_and_overhead(
     repo_key: &str,
 ) -> DoctorCheck {
     let started = Instant::now();
-    let env_res: crate::Result<(i64, i64)> = engine.store().with_conn(|conn| {
-        let env_count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM repo_envelopes WHERE repo_key = ?1",
-            [repo_key],
-            |r| r.get(0),
-        )?;
-        let total_envs: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM repo_envelopes",
+    let res: crate::Result<(i64, i64, u64, u64)> = engine.store().with_conn(|conn| {
+        let env_count: i64 = conn.query_row("SELECT COUNT(*) FROM repo_envelopes WHERE repo_key = ?1", [repo_key], |r| r.get(0))?;
+        let total_envs: i64 = conn.query_row("SELECT COUNT(*) FROM repo_envelopes", [], |r| r.get(0))?;
+        let (ov, saved): (i64, i64) = conn.query_row(
+            "SELECT COALESCE(SUM(CASE WHEN overhead_kind IS NOT NULL AND overhead_kind != '' THEN raw_tokens ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN raw_tokens > compressed_tokens THEN raw_tokens - compressed_tokens ELSE 0 END), 0)
+             FROM ledger_events",
             [],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        Ok((env_count, total_envs))
+        Ok((env_count, total_envs, ov.max(0) as u64, saved.max(0) as u64))
     });
-    let ledger_res = engine.ledger().snapshot(None);
     let latency_ms = started.elapsed().as_millis() as u64;
-
-    match (env_res, ledger_res) {
-        (Ok((repo_envs, total_envs)), Ok(snap)) => {
-            let overhead_tok = snap.lifetime.mechanism_overhead_tokens;
-            let overhead_frac = snap.lifetime.mechanism_overhead_frac;
+    match res {
+        Ok((repo_envs, total_envs, overhead_tok, saved_tok)) => {
+            let overhead_frac = if saved_tok == 0 { 0.0 } else { overhead_tok as f64 / saved_tok as f64 };
             let overhead_pct = overhead_frac * 100.0;
             let status = if overhead_frac > 0.25 { "warn" } else { "ok" };
             DoctorCheck {
                 name: "loop_guard_and_overhead".to_string(),
                 status: status.to_string(),
                 latency_ms,
-                detail: format!(
-                    "envelopes: {repo_envs} repo / {total_envs} total; mechanism overhead {overhead_pct:.1}% ({overhead_tok} tok)"
-                ),
+                detail: format!("envelopes: {repo_envs} repo / {total_envs} total; mechanism overhead {overhead_pct:.1}% ({overhead_tok} tok)"),
             }
         }
-        (Err(err), _) | (_, Err(err)) => DoctorCheck {
+        Err(err) => DoctorCheck {
             name: "loop_guard_and_overhead".to_string(),
             status: "fail".to_string(),
             latency_ms,
@@ -572,19 +576,21 @@ fn check_build_env_hygiene(workspace: &Path) -> DoctorCheck {
             }
         }
         if workspace.join(".git").exists() {
-            let tracked = crate::hidden_command("git")
-                .args(["ls-files", "--error-unmatch", ".cargo/config.toml"])
-                .current_dir(workspace)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success());
+            let idx_path = workspace.join(".git").join("index");
+            let tracked = if idx_path.is_file() {
+                std::fs::read(&idx_path).is_ok_and(|b| b.windows(19).any(|w| w == b".cargo/config.toml\0"))
+            } else {
+                crate::hidden_command("git")
+                    .args(["ls-files", "--error-unmatch", ".cargo/config.toml"])
+                    .current_dir(workspace)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success())
+            };
             if !tracked {
-                warnings.push(
-                    ".cargo/config.toml is untracked in git (worktrees lose rust-lld and invalidate shared CARGO_TARGET_DIR)"
-                        .to_string(),
-                );
+                warnings.push(".cargo/config.toml is untracked in git (worktrees lose rust-lld and invalidate shared CARGO_TARGET_DIR)".to_string());
             }
         }
     }
@@ -834,13 +840,7 @@ mod tests {
         assert!(report.ok);
         assert_eq!(report.checks.len(), 16);
 
-        let by_name = |name: &str| {
-            report
-                .checks
-                .iter()
-                .find(|c| c.name == name)
-                .unwrap_or_else(|| panic!("missing check {name}"))
-        };
+        let by_name = |name: &str| report.checks.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("missing check {name}"));
 
         assert_eq!(by_name("sqlite_store").status, "ok");
         assert_eq!(by_name("session_start_snapshot").status, "ok");
@@ -881,35 +881,16 @@ mod tests {
         let report = run_doctor(&engine, &home, &ws);
         assert!(report.ok);
 
-        let snap = report
-            .checks
-            .iter()
-            .find(|c| c.name == "session_start_snapshot")
-            .unwrap();
+        let snap = report.checks.iter().find(|c| c.name == "session_start_snapshot").unwrap();
         assert_eq!(snap.status, "warn");
         assert!(snap.detail.contains("24 KB"));
-
-        let audit = report
-            .checks
-            .iter()
-            .find(|c| c.name == "prompt_audit")
-            .unwrap();
+        let audit = report.checks.iter().find(|c| c.name == "prompt_audit").unwrap();
         assert_eq!(audit.status, "warn");
         assert!(audit.detail.contains("24 KB"));
-
-        let hooks = report
-            .checks
-            .iter()
-            .find(|c| c.name == "agent_hooks")
-            .unwrap();
+        let hooks = report.checks.iter().find(|c| c.name == "agent_hooks").unwrap();
         assert_eq!(hooks.status, "warn");
         assert!(hooks.detail.contains("pending"));
-
-        let bin = report
-            .checks
-            .iter()
-            .find(|c| c.name == "kite_binary")
-            .unwrap();
+        let bin = report.checks.iter().find(|c| c.name == "kite_binary").unwrap();
         assert_eq!(bin.status, "warn");
     }
 
@@ -948,19 +929,10 @@ mod tests {
         let report = run_doctor(&engine, &home, &ws);
         assert!(report.ok);
 
-        let fb = report
-            .checks
-            .iter()
-            .find(|c| c.name == "fallback_priced_sessions")
-            .unwrap();
+        let fb = report.checks.iter().find(|c| c.name == "fallback_priced_sessions").unwrap();
         assert_eq!(fb.status, "warn");
         assert!(fb.detail.contains("1 folded session(s)"));
-
-        let tp = report
-            .checks
-            .iter()
-            .find(|c| c.name == "tool_prune_quiet_window")
-            .unwrap();
+        let tp = report.checks.iter().find(|c| c.name == "tool_prune_quiet_window").unwrap();
         assert_eq!(tp.status, "warn");
         assert!(tp.detail.contains("1 pending tool-prune proposal(s)"));
     }
@@ -978,27 +950,14 @@ mod tests {
 
         let engine = ContextEngine::open_in_memory().unwrap();
         let report = run_doctor(&engine, &home, &ws);
-        let hygiene = report
-            .checks
-            .iter()
-            .find(|c| c.name == "build_env_hygiene")
-            .unwrap();
+        let hygiene = report.checks.iter().find(|c| c.name == "build_env_hygiene").unwrap();
         assert_eq!(hygiene.status, "warn");
         assert!(hygiene.detail.contains("1 worktree(s) missing node_modules"));
         assert!(hygiene.detail.contains("1 worktree(s) contain leaked src-tauri/target"));
-
         std::fs::create_dir_all(ws.join(".cargo")).unwrap();
-        std::fs::write(
-            ws.join(".cargo").join("config.toml"),
-            "[target.x86_64-pc-windows-msvc]\nlinker = \"rust-lld\"\nrustflags = [\"-C\", \"linker-flavor=lld-link\"]\n",
-        )
-        .unwrap();
+        std::fs::write(ws.join(".cargo").join("config.toml"), "[target.x86_64-pc-windows-msvc]\nlinker = \"rust-lld\"\nrustflags = [\"-C\", \"linker-flavor=lld-link\"]\n").unwrap();
         let report2 = run_doctor(&engine, &home, &ws);
-        let hygiene2 = report2
-            .checks
-            .iter()
-            .find(|c| c.name == "build_env_hygiene")
-            .unwrap();
+        let hygiene2 = report2.checks.iter().find(|c| c.name == "build_env_hygiene").unwrap();
         assert_eq!(hygiene2.status, "warn");
         assert!(hygiene2.detail.contains("array `rustflags = [...]`"));
     }
@@ -1061,27 +1020,15 @@ mod tests {
         let report = run_doctor(&engine, &home, &ws);
         assert!(report.ok, "warnings alone must not fail doctor: {:?}", report.checks);
 
-        let by_name = |name: &str| {
-            report
-                .checks
-                .iter()
-                .find(|c| c.name == name)
-                .unwrap_or_else(|| panic!("missing check {name}"))
-        };
+        let by_name = |name: &str| report.checks.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("missing check {name}"));
 
         assert_eq!(by_name("memory_fts_parity").status, "ok");
         assert_eq!(by_name("memory_judgments_and_reviews").status, "warn");
-        assert!(by_name("memory_judgments_and_reviews")
-            .detail
-            .contains("1 pending judgment(s)"));
+        assert!(by_name("memory_judgments_and_reviews").detail.contains("1 pending judgment(s)"));
         assert_eq!(by_name("harness_split_brain_memory").status, "warn");
-        assert!(by_name("harness_split_brain_memory")
-            .detail
-            .contains("claude:external-memory"));
+        assert!(by_name("harness_split_brain_memory").detail.contains("claude:external-memory"));
         assert_eq!(by_name("harness_always_on_rule_budget").status, "warn");
-        assert!(by_name("harness_always_on_rule_budget")
-            .detail
-            .contains("24 KiB"));
+        assert!(by_name("harness_always_on_rule_budget").detail.contains("24 KiB"));
     }
 
     #[test]

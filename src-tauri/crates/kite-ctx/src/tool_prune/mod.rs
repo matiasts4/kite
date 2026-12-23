@@ -3,6 +3,7 @@
 pub mod evidence;
 pub mod host_writer;
 pub mod mcp_filter;
+pub mod settle;
 
 pub use evidence::{
     enough_evidence, is_high_risk_tool, is_protected_tool, AppliedPruneRow, PendingPruneRow,
@@ -17,3 +18,6 @@ pub use host_writer::{
     HostApplyResult, HostPruneTarget, HostRestoreResult, CODEX_CAPABILITY_PACKAGES,
 };
 pub use mcp_filter::{FilterStats, McpToolFilter};
+pub use settle::{
+    apply_ready_quiet_window_prunes, settle_all_ready_pending_prunes, SettlePruneReport,
+};

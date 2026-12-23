@@ -556,15 +556,36 @@ fn classify_intent(tokens: &[String]) -> CommandIntent {
     }
 }
 
-pub fn classify_infra_error(output: &str, exit_code: Option<i32>) -> Option<InfraErrorKind> {
+pub fn is_sandbox_or_permission_error(output: &str) -> bool {
     let low = output.to_ascii_lowercase();
-    if low.contains("command not found")
+    low.contains("os error 5")
+        || low.contains("access is denied")
+        || low.contains("permission denied")
+        || low.contains("eperm")
+        || low.contains("eacces")
+        || low.contains("operation not permitted")
+        || low.contains("blocked by sandbox")
+        || low.contains("sandbox violation")
+        || low.contains("sandbox denied")
+        || low.contains("sandbox restriction")
+        || low.contains("in sandbox mode")
+        || low.contains("kernel32.lib")
+        || low.contains("cannot open output file")
+        || low.contains("failed to create dir")
+        || low.contains("failed to execute process: permission denied")
+}
+
+pub fn classify_infra_error(output: &str, exit_code: Option<i32>) -> Option<InfraErrorKind> {
+    if is_sandbox_or_permission_error(output) {
+        return Some(InfraErrorKind::PermissionDenied);
+    }
+    let low = output.to_ascii_lowercase();
+    let has_cmd_missing_text = low.contains("command not found")
         || low.contains("not recognized as an internal or external command")
         || low.contains("is not recognized as the name of a cmdlet")
-        || low.contains("no such file or directory") && low.contains("exec")
-        || low.contains("enoent")
-        || matches!(exit_code, Some(127) | Some(9009))
-    {
+        || (low.contains("no such file or directory") && low.contains("exec"))
+        || (low.contains("enoent") && (low.contains("spawn") || low.contains("exec")));
+    if has_cmd_missing_text || matches!(exit_code, Some(127) | Some(9009)) {
         return Some(InfraErrorKind::CommandMissing);
     }
     if low.contains("no module named")
@@ -581,14 +602,6 @@ pub fn classify_infra_error(output: &str, exit_code: Option<i32>) -> Option<Infr
         || low.contains("no such file or directory")
     {
         return Some(InfraErrorKind::ScriptMissing);
-    }
-    if low.contains("permission denied")
-        || low.contains("eacces")
-        || low.contains("eperm")
-        || low.contains("access is denied")
-        || low.contains("operation not permitted")
-    {
-        return Some(InfraErrorKind::PermissionDenied);
     }
     if low.contains("could not resolve host")
         || low.contains("connection refused")

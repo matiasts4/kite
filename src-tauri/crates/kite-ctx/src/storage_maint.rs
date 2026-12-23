@@ -45,6 +45,10 @@ pub struct GcReport {
     pub deleted_ccr_chunks: usize,
     pub stale_fold_sessions: usize,
     pub trimmed_ledger_lines: usize,
+    #[serde(default)]
+    pub pruned_read_records: usize,
+    #[serde(default)]
+    pub pruned_tool_cache: usize,
     pub vacuumed: bool,
     pub db_bytes_before: Option<u64>,
     pub db_bytes_after: Option<u64>,
@@ -426,6 +430,20 @@ pub fn gc_store(store: &ContextStore, older_than_days: u64, dry_run: bool) -> Re
             |r| r.get::<_, i64>(0),
         )? as usize;
 
+        let rr_cutoff = now.saturating_sub((older_than_days.max(1) as i64).saturating_mul(86_400));
+        let rr_snap_cutoff = now.saturating_sub(crate::read_cache::DEFAULT_SESSION_READ_TTL_SECS);
+        let pruned_read_records: usize = conn.query_row(
+            "SELECT COUNT(*) FROM read_records WHERE created_at < ?1",
+            params![rr_cutoff],
+            |r| r.get::<_, i64>(0),
+        )? as usize;
+
+        let pruned_tool_cache: usize = conn.query_row(
+            "SELECT COUNT(*) FROM tool_cache WHERE created_at < ?1 OR expires_at <= ?2",
+            params![cutoff_secs, now],
+            |r| r.get::<_, i64>(0),
+        )? as usize;
+
         if !dry_run {
             let tx = conn.transaction()?;
             tx.execute(
@@ -447,11 +465,22 @@ pub fn gc_store(store: &ContextStore, older_than_days: u64, dry_run: bool) -> Re
                 )",
                 params![DEFAULT_LEDGER_LINES_KEEP_PER_SESSION as i64],
             )?;
+            tx.execute("DELETE FROM read_records WHERE created_at < ?1", params![rr_cutoff])?;
+            tx.execute(
+                "UPDATE read_records SET content_snapshot = '' WHERE created_at < ?1 AND length(content_snapshot) > 0",
+                params![rr_snap_cutoff],
+            )?;
+            tx.execute(
+                "DELETE FROM tool_cache WHERE created_at < ?1 OR expires_at <= ?2",
+                params![cutoff_secs, now],
+            )?;
+            tx.execute("DELETE FROM browser_snapshots WHERE created_at < ?1", params![cutoff_secs])?;
+            tx.execute("DELETE FROM turn_guard_state WHERE updated_at < ?1", params![cutoff_secs])?;
             tx.commit()?;
 
             conn.execute_batch(
                 "PRAGMA wal_checkpoint(TRUNCATE);
-                 PRAGMA incremental_vacuum;",
+                 VACUUM;",
             )?;
         }
 
@@ -462,6 +491,8 @@ pub fn gc_store(store: &ContextStore, older_than_days: u64, dry_run: bool) -> Re
             deleted_ccr_chunks,
             stale_fold_sessions,
             trimmed_ledger_lines,
+            pruned_read_records,
+            pruned_tool_cache,
             vacuumed: !dry_run,
             db_bytes_before,
             db_bytes_after: None,

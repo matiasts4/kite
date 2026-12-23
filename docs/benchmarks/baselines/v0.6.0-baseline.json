@@ -1,0 +1,407 @@
+{
+  "schema_version": 1,
+  "captured_at_iso": "2026-12-23T02:10:51.426Z",
+  "baseline_tag": "kite-ctx-v0.6.0-post-odd0",
+  "odd_slug": "kite-ctx-v1-p0-hygiene-and-db-split",
+  "environment": {
+    "os": "Windows_NT 10.0.26300 (x64)",
+    "cpu_model": "13th Gen Intel(R) Core(TM) i5-13450HX",
+    "cpu_logical_cores": 16,
+    "total_ram_gb": 31.69,
+    "git_branch": "feat/linux-port-and-remote-nodes",
+    "git_commit_short": "cdcfa53",
+    "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+    "node": "v26.13.0",
+    "build_profile_post": "release"
+  },
+  "commands_captured": [
+    "kite ctx doctor --json",
+    "kite ctx stats --json",
+    "kite ctx cache-report --json",
+    "kite ctx facts --json",
+    "kite ctx toolprune show --json",
+    "kite ctx benchmark --recent 10 --json",
+    "kite ctx bench-replay --json",
+    "kite-ctx storage split --json",
+    "kite-ctx storage gc --days 1 --json",
+    "kite-ctx facts purge-invalid --all --json",
+    "kite-ctx toolprune settle --all --json",
+    "kite-ctx harness trim-rules --max-bytes 24000 --json"
+  ],
+  "pre_odd0_v060": {
+    "storage": {
+      "store_db_bytes": 540794880,
+      "store_db_mb": 515.74,
+      "store_wal_bytes": 29420952,
+      "freelist_mb": 150.05,
+      "read_records_payload_mb": 287.15,
+      "pm_observations_count": 4006,
+      "pm_prompts_count": 321
+    },
+    "doctor_wall_ms_single": 1769,
+    "doctor": {
+      "ok": false,
+      "engine_version": "0.6.0",
+      "check_count": 16,
+      "fail_count": 1,
+      "warn_count": 3,
+      "ok_count": 12,
+      "in_process_checks_ms": 1471,
+      "checks": [
+        {
+          "name": "sqlite_store",
+          "status": "ok",
+          "latency_ms": 0,
+          "detail": "schema v9 healthy (<HOME>\\.kite\\ctx\\store.db)"
+        },
+        {
+          "name": "session_start_snapshot",
+          "status": "ok",
+          "latency_ms": 116,
+          "detail": "1203 B generated in 116 ms"
+        },
+        {
+          "name": "agent_hooks",
+          "status": "ok",
+          "latency_ms": 117,
+          "detail": "17 installed/up-to-date, 1 skipped"
+        },
+        {
+          "name": "prompt_audit",
+          "status": "warn",
+          "latency_ms": 3,
+          "detail": "11 file(s), 0 wasted tokens, 2 oversized file(s) (2 >24 KB rule cap)"
+        },
+        {
+          "name": "kite_binary",
+          "status": "ok",
+          "latency_ms": 0,
+          "detail": "found at <HOME>\\AppData\\Roaming\\Kite Code\\bin\\kite.exe"
+        },
+        {
+          "name": "multi_host_traces_and_economy_schema",
+          "status": "ok",
+          "latency_ms": 585,
+          "detail": "v7 economy schema (12 tables) healthy; 50 trace(s) discovered across 1 host(s)"
+        },
+        {
+          "name": "fallback_priced_sessions",
+          "status": "ok",
+          "latency_ms": 0,
+          "detail": "0 fallback-priced folded sessions"
+        },
+        {
+          "name": "tool_prune_quiet_window",
+          "status": "warn",
+          "latency_ms": 0,
+          "detail": "1 pending tool-prune proposal(s), ~3077s quiet-window remaining (0 applied)"
+        },
+        {
+          "name": "loop_guard_and_overhead",
+          "status": "ok",
+          "latency_ms": 103,
+          "detail": "envelopes: 1 repo / 8 total; mechanism overhead 0.0% (0 tok)"
+        },
+        {
+          "name": "build_env_hygiene",
+          "status": "ok",
+          "latency_ms": 64,
+          "detail": "worktree junctions, cargo config tracking, and heavy-check locks healthy"
+        },
+        {
+          "name": "native_exec_and_cache",
+          "status": "ok",
+          "latency_ms": 0,
+          "detail": "fs=NTFS, ram_cache=enabled, watched_roots=0, trees=0 (hits=0 misses=0), files=0 (0 KB/64 MB, hits=0 misses=0), probe=31us"
+        },
+        {
+          "name": "memory_fts_parity",
+          "status": "ok",
+          "latency_ms": 451,
+          "detail": "schema v9, observations=4006/4006 fts5, prompts=321/321 fts5 (node=node-6bb7cbc684c92aa1)"
+        },
+        {
+          "name": "memory_judgments_and_reviews",
+          "status": "warn",
+          "latency_ms": 451,
+          "detail": "768 pending judgment(s), 0 overdue review(s), sync lag 4117 seq"
+        },
+        {
+          "name": "harness_split_brain_memory",
+          "status": "ok",
+          "latency_ms": 15,
+          "detail": "no duplicate legacy external memory MCP entries detected"
+        },
+        {
+          "name": "harness_always_on_rule_budget",
+          "status": "fail",
+          "latency_ms": 0,
+          "detail": "over 40 KiB truncation budget: Claude Code (99819 B), Codex (103532 B)"
+        },
+        {
+          "name": "harness_backup_store",
+          "status": "ok",
+          "latency_ms": 17,
+          "detail": "2 valid transactional backup(s) verified"
+        }
+      ]
+    },
+    "lifetime_ledger": {
+      "requests": 26418,
+      "raw_tokens": 131880346,
+      "compressed_tokens": 21237707,
+      "tokens_saved": 110646372,
+      "savings_percent": 83.9,
+      "cache_hits": 294,
+      "cache_hit_rate_pct": 1.15
+    },
+    "grand_cache_ledger": {
+      "session_count": 116,
+      "total_samples": 220,
+      "total_input_tokens": 566175766,
+      "total_cached_tokens": 536271714,
+      "total_output_tokens": 4413116,
+      "total_new_content": 15628966,
+      "total_comp_repay": 0,
+      "total_ttl_repay": 14275086,
+      "cache_hit_pct": 94.71823878805861,
+      "total_folds": 0
+    },
+    "recent_10_benchmark": {
+      "sessions": 10,
+      "llm_turns": 302,
+      "tool_calls": 1067,
+      "active_time_sec": 10312,
+      "llm_wait_decode_sec": 3044,
+      "tool_exec_sec": 7268,
+      "tool_exec_share_pct": 70.48,
+      "avg_context_tokens": 194800,
+      "turns_ge_150k_pct": 57.28,
+      "avg_cache_hit_rate": 93.64,
+      "effective_tokens": 12939675.9,
+      "grand_ledger_new_content": 2140361,
+      "grand_ledger_comp_repay": 0,
+      "grand_ledger_ttl_repay": 1604121,
+      "grand_ledger_residual": 0,
+      "per_session": {
+        "median_effective_tokens": 452525.35,
+        "p90_effective_tokens": 1171052.6,
+        "min_effective_tokens": 53479.1,
+        "max_effective_tokens": 8645491.9,
+        "total_effective_tokens": 12939675.9,
+        "median_usd": 1.1314,
+        "total_usd": 32.3943
+      }
+    },
+    "env_facts_false_positives": 3,
+    "tool_prune_applied": 0,
+    "tool_prune_pending": 1,
+    "host_rule_bytes": {
+      "claude": 99819,
+      "codex": 103532
+    }
+  },
+  "post_odd0_hygiene": {
+    "storage": {
+      "ctx_db_bytes": 9142272,
+      "ctx_db_mb": 8.72,
+      "memory_db_bytes": 18100224,
+      "memory_db_mb": 17.26,
+      "gc_pruned_read_records": 463,
+      "gc_pruned_tool_cache": 3540,
+      "gc_stale_fold_sessions": 112,
+      "vacuumed": true,
+      "pm_observations_parity": "4010/4010",
+      "pm_prompts_parity": "321/321"
+    },
+    "doctor_wall_ms_7_runs": [
+      307,
+      290,
+      271,
+      274,
+      296,
+      256,
+      251
+    ],
+    "doctor_wall_ms_median": 274,
+    "doctor_wall_ms_min_max": [
+      251,
+      307
+    ],
+    "doctor": {
+      "ok": true,
+      "engine_version": "0.6.0",
+      "check_count": 16,
+      "fail_count": 0,
+      "warn_count": 3,
+      "ok_count": 13,
+      "in_process_checks_ms": 160,
+      "checks": [
+        {
+          "name": "sqlite_store",
+          "status": "ok",
+          "latency_ms": 0,
+          "detail": "schema v9 healthy (ctx=<HOME>\\.kite\\ctx\\ctx.db (8928 KB), memory=<HOME>\\.kite\\ctx\\memory.db (17676 KB) v9)"
+        },
+        {
+          "name": "session_start_snapshot",
+          "status": "ok",
+          "latency_ms": 86,
+          "detail": "1228 B generated in 86 ms"
+        },
+        {
+          "name": "agent_hooks",
+          "status": "ok",
+          "latency_ms": 1,
+          "detail": "17 installed/up-to-date, 1 skipped"
+        },
+        {
+          "name": "prompt_audit",
+          "status": "warn",
+          "latency_ms": 1,
+          "detail": "11 file(s), 0 wasted tokens, 2 oversized file(s) (2 >24 KB rule cap)"
+        },
+        {
+          "name": "kite_binary",
+          "status": "ok",
+          "latency_ms": 0,
+          "detail": "found at <HOME>\\AppData\\Roaming\\Kite Code\\bin\\kite.exe"
+        },
+        {
+          "name": "multi_host_traces_and_economy_schema",
+          "status": "ok",
+          "latency_ms": 0,
+          "detail": "v7 economy schema (12 tables) healthy; 421 folded trace(s) across 1 host(s) (8 host home(s) detected)"
+        },
+        {
+          "name": "fallback_priced_sessions",
+          "status": "ok",
+          "latency_ms": 0,
+          "detail": "0 fallback-priced folded sessions"
+        },
+        {
+          "name": "tool_prune_quiet_window",
+          "status": "ok",
+          "latency_ms": 0,
+          "detail": "0 pending quiet-window proposals (67 applied)"
+        },
+        {
+          "name": "loop_guard_and_overhead",
+          "status": "ok",
+          "latency_ms": 3,
+          "detail": "envelopes: 1 repo / 8 total; mechanism overhead 0.0% (0 tok)"
+        },
+        {
+          "name": "build_env_hygiene",
+          "status": "ok",
+          "latency_ms": 1,
+          "detail": "worktree junctions, cargo config tracking, and heavy-check locks healthy"
+        },
+        {
+          "name": "native_exec_and_cache",
+          "status": "ok",
+          "latency_ms": 0,
+          "detail": "fs=NTFS, ram_cache=enabled, watched_roots=0, trees=0 (hits=0 misses=0), files=0 (0 KB/64 MB, hits=0 misses=0), probe=20us"
+        },
+        {
+          "name": "memory_fts_parity",
+          "status": "ok",
+          "latency_ms": 65,
+          "detail": "schema v9, observations=4010/4010 fts5, prompts=321/321 fts5 (node=node-6bb7cbc684c92aa1)"
+        },
+        {
+          "name": "memory_judgments_and_reviews",
+          "status": "warn",
+          "latency_ms": 65,
+          "detail": "778 pending judgment(s), 0 overdue review(s), sync lag 4143 seq"
+        },
+        {
+          "name": "harness_split_brain_memory",
+          "status": "ok",
+          "latency_ms": 2,
+          "detail": "no duplicate legacy external memory MCP entries detected"
+        },
+        {
+          "name": "harness_always_on_rule_budget",
+          "status": "warn",
+          "latency_ms": 0,
+          "detail": "above 24 KiB warning cap: Claude Code (25915 B), Codex (36782 B)"
+        },
+        {
+          "name": "harness_backup_store",
+          "status": "ok",
+          "latency_ms": 1,
+          "detail": "3 valid transactional backup(s) verified"
+        }
+      ]
+    },
+    "env_facts_purged_count": 3,
+    "tool_prune_settled_applied_count": 67,
+    "host_rule_bytes": {
+      "claude": 25915,
+      "codex": 36782
+    },
+    "host_rule_over_budget_after": false,
+    "grand_cache_ledger": {
+      "session_count": 121,
+      "total_samples": 227,
+      "total_input_tokens": 577347902,
+      "total_cached_tokens": 546638589,
+      "total_output_tokens": 4574258,
+      "total_new_content": 15753385,
+      "total_comp_repay": 0,
+      "total_ttl_repay": 14955928,
+      "cache_hit_pct": 94.6809691533269,
+      "total_folds": 0
+    }
+  },
+  "deterministic_replay_v060": {
+    "pricing_model": "claude-sonnet-4-5",
+    "workloads": [
+      {
+        "workload": "short_fit_window",
+        "turns": 8,
+        "baseline_effective_tokens": 79705,
+        "optimized_effective_tokens": 24971.300000000003,
+        "effective_tokens_delta_pct": -68.67,
+        "usd_delta_pct": -68.67,
+        "cache_hit_delta_pp": 54.1,
+        "recall_delta_pp": 0,
+        "grand_ledger_residual": 0
+      },
+      {
+        "workload": "medium_coding_40t",
+        "turns": 40,
+        "baseline_effective_tokens": 1407080,
+        "optimized_effective_tokens": 142818.05000000002,
+        "effective_tokens_delta_pct": -89.85,
+        "usd_delta_pct": -89.85,
+        "cache_hit_delta_pp": 84.98,
+        "recall_delta_pp": 0,
+        "grand_ledger_residual": 0
+      },
+      {
+        "workload": "marathon_300t",
+        "turns": 300,
+        "baseline_effective_tokens": 24080755,
+        "optimized_effective_tokens": 2631843.85,
+        "effective_tokens_delta_pct": -89.07,
+        "usd_delta_pct": -89.07,
+        "cache_hit_delta_pp": 78.04,
+        "recall_delta_pp": 100,
+        "grand_ledger_residual": 0
+      },
+      {
+        "workload": "multimodal_and_recovery",
+        "turns": 60,
+        "baseline_effective_tokens": 3612000,
+        "optimized_effective_tokens": 257219.44999999998,
+        "effective_tokens_delta_pct": -92.88,
+        "usd_delta_pct": -92.88,
+        "cache_hit_delta_pp": 89.61,
+        "recall_delta_pp": 0,
+        "grand_ledger_residual": 0
+      }
+    ]
+  }
+}

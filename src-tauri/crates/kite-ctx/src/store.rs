@@ -12,23 +12,9 @@ pub const ENV_DB_PATH: &str = "KITE_CTX_DB_PATH";
 /// Current SQLite schema revision tracked via `PRAGMA user_version` to skip redundant DDL.
 pub const CURRENT_SCHEMA_VERSION: i64 = 9;
 
-/// Default path under `~/.kite/ctx/store.db`.
+/// Default path for the hot-path SQLite database (`~/.kite/ctx/ctx.db`, or legacy `store.db` pre-split).
 pub fn default_db_path() -> PathBuf {
-    if let Ok(override_path) = std::env::var(ENV_DB_PATH) {
-        let trimmed = override_path.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
-        }
-    }
-
-    let home = std::env::var("USERPROFILE")
-        .or_else(|_| std::env::var("HOME"))
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-
-    home.join(".kite").join("ctx").join("store.db")
+    crate::store_split::resolved_ctx_db_path()
 }
 
 /// Current UNIX timestamp in seconds.

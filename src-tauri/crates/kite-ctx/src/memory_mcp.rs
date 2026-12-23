@@ -1546,7 +1546,7 @@ fn verify_session_project(
     expected_project: &str,
 ) -> std::result::Result<(), ToolCallError> {
     let owner: Option<String> = engine
-        .store()
+        .memory_store()
         .with_conn(|conn| {
             let row = conn
                 .query_row(

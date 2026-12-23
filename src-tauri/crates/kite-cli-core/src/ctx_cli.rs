@@ -1575,13 +1575,11 @@ fn normalize_host_name(raw: &str) -> String {
 }
 
 fn cmd_facts(args: &[String]) -> i32 {
+    if args.first().map(String::as_str) == Some("purge-invalid") { return crate::ctx_cli_v1::cmd_facts_purge_invalid(&args[1..]); }
     let mut sub = "list";
     let mut start_idx = 0usize;
     if let Some(first) = args.first().map(String::as_str) {
-        if matches!(first, "list" | "forget" | "unforget") {
-            sub = first;
-            start_idx = 1;
-        }
+        if matches!(first, "list" | "forget" | "unforget") { sub = first; start_idx = 1; }
     }
 
     let mut cwd_arg: Option<String> = None;
@@ -1750,10 +1748,8 @@ fn parse_host_prune_target(raw: Option<&str>) -> Option<kite_ctx::tool_prune::Ho
 }
 
 fn cmd_toolprune(args: &[String]) -> i32 {
-    let Some(sub) = args.first().map(String::as_str) else {
-        eprintln!("Usage: kite ctx toolprune <show|apply|restore|refresh-catalog|measure|apply-pending> [items...] [--cwd <dir>] [--host <h>] [--json]");
-        return 2;
-    };
+    if args.first().map(String::as_str) == Some("settle") { return crate::ctx_cli_v1::cmd_toolprune_settle(&args[1..]); }
+    let Some(sub) = args.first().map(String::as_str) else { eprintln!("Usage: kite ctx toolprune <show|apply|restore|refresh-catalog|measure|apply-pending|settle> [items...] [--cwd <dir>] [--host <h>] [--json]"); return 2; };
 
     let mut cwd_arg: Option<String> = None;
     let mut host_arg: Option<String> = None;
@@ -3881,10 +3877,8 @@ fn cmd_cache_diff(args: &[String]) -> i32 {
 }
 
 fn cmd_storage(args: &[String]) -> i32 {
-    let Some(sub) = args.first().map(String::as_str) else {
-        eprintln!("Usage: kite ctx storage <backup|repair|gc> [--keep N] [--days N] [--dry-run] [--from FILE] [--dir DIR] [--json]");
-        return 2;
-    };
+    if args.first().map(String::as_str) == Some("split") { return crate::ctx_cli_v1::cmd_storage_split(&args[1..]); }
+    let Some(sub) = args.first().map(String::as_str) else { eprintln!("Usage: kite ctx storage <backup|repair|gc|split> [--keep N] [--days N] [--dry-run] [--from FILE] [--dir DIR] [--json]"); return 2; };
 
     let mut keep_n: usize = 5;
     let mut days: u64 = 30;

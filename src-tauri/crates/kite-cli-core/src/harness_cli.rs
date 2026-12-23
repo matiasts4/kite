@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use kite_ctx::harness::{
     apply_harness, apply_harness_profile, execute_memory_cutover, format_harness_doctor_text,
     list_backups, plan_harness, preflight_external_memory_cutover, rollback_backup,
-    run_harness_doctor, HarnessComponent, HarnessHost, HarnessOptions, HarnessProfile,
-    PlanActionKind,
+    run_harness_doctor, trim_host_always_on_rules, HarnessComponent, HarnessHost, HarnessOptions,
+    HarnessProfile, PlanActionKind, TrimRulesOptions, DEFAULT_MIN_SECTION_BYTES,
+    DEFAULT_TRIM_MAX_BYTES,
 };
 use kite_ctx::{resolve_home_dir, ContextEngine};
 
@@ -27,6 +28,8 @@ Subcommands:
   doctor [--home <dir>] [--cwd <dir>] [--json]     Run read-only multi-host harness & memory health checks
   migrate-memory [--preflight | --apply] [--db <path>] [--project <key>] [options]
                                                    Inspect or execute reversible external SQLite memory cutover
+  trim-rules [--host claude|codex|all] [--dry-run] [--max-bytes N] [--json]
+                                                   Losslessly externalize oversized inline rule sections with backup
 
 Common options:
   --home <dir>                                     Override user home directory (default: detected home)
@@ -71,6 +74,7 @@ pub fn run_harness_cli_with_engine(engine_override: Option<&ContextEngine>, args
         "profile" => cmd_profile(engine_override, rest),
         "doctor" => cmd_doctor(engine_override, rest),
         "migrate-memory" => cmd_migrate_memory(engine_override, rest),
+        "trim-rules" => cmd_trim_rules(rest),
         other => {
             eprintln!("Unknown `kite harness` subcommand: {other}");
             print_harness_usage();
@@ -89,6 +93,8 @@ struct ParsedHarnessArgs {
     project: Option<String>,
     preflight: bool,
     apply_cutover: bool,
+    dry_run: bool,
+    max_bytes: Option<usize>,
     as_json: bool,
     positionals: Vec<String>,
 }
@@ -148,6 +154,10 @@ fn parse_harness_args(args: &[String]) -> Result<ParsedHarnessArgs, i32> {
                 for part in v.split(',') {
                     let trimmed = part.trim();
                     if trimmed.is_empty() {
+                        continue;
+                    }
+                    if trimmed.eq_ignore_ascii_case("all") {
+                        parsed.options.hosts.clear();
                         continue;
                     }
                     match HarnessHost::parse(trimmed) {
@@ -217,6 +227,17 @@ fn parse_harness_args(args: &[String]) -> Result<ParsedHarnessArgs, i32> {
             }
             "--preflight" => parsed.preflight = true,
             "--apply" => parsed.apply_cutover = true,
+            "--dry-run" => parsed.dry_run = true,
+            "--max-bytes" => {
+                let v = require_val(args, &mut i, "--max-bytes")?;
+                match v.parse::<usize>() {
+                    Ok(n) if n > 0 => parsed.max_bytes = Some(n),
+                    _ => {
+                        eprintln!("--max-bytes requires a positive integer");
+                        return Err(2);
+                    }
+                }
+            }
             "--json" => parsed.as_json = true,
             flag if flag.starts_with('-') => {
                 eprintln!("Unknown option: {flag}");
@@ -562,6 +583,54 @@ fn cmd_migrate_memory(engine_override: Option<&ContextEngine>, args: &[String]) 
     }
 }
 
+fn cmd_trim_rules(args: &[String]) -> i32 {
+    let parsed = match parse_harness_args(args) {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let home = parsed.resolved_home();
+    let kite_home = parsed.resolved_kite_home(&home);
+    let opts = TrimRulesOptions {
+        hosts: parsed.options.hosts,
+        max_bytes: parsed.max_bytes.unwrap_or(DEFAULT_TRIM_MAX_BYTES),
+        min_section_bytes: DEFAULT_MIN_SECTION_BYTES,
+        dry_run: parsed.dry_run,
+    };
+    match trim_host_always_on_rules(&home, &kite_home, &opts) {
+        Ok(rep) => {
+            if parsed.as_json {
+                emit_json(&rep)
+            } else {
+                println!(
+                    "kite harness trim-rules (dry_run={}) hosts={} backup_id={}",
+                    rep.dry_run,
+                    rep.results.len(),
+                    rep.backup_id.as_deref().unwrap_or("<none>")
+                );
+                for r in &rep.results {
+                    println!(
+                        "  {:<11} {} B -> {} B  deduped={} extracted={}{}",
+                        r.host.as_str(),
+                        r.bytes_before,
+                        r.bytes_after,
+                        r.deduped_blocks,
+                        r.extracted.len(),
+                        r.skipped_reason
+                            .as_deref()
+                            .map(|s| format!(" ({s})"))
+                            .unwrap_or_default()
+                    );
+                }
+                0
+            }
+        }
+        Err(err) => {
+            eprintln!("{err}");
+            1
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -786,5 +855,52 @@ mod tests {
             projects.iter().any(|p| p.project_key == "migrated-app"),
             "expected migrated-app project in target engine: {projects:?}"
         );
+    }
+
+    #[test]
+    fn harness_cli_trim_rules_dry_run_apply_and_rollback() {
+        let dir = TestDir::new("trim");
+        let home = dir.path().join("home");
+        let kite_home = home.join(".kite");
+        let claude_dir = home.join(".claude");
+        std::fs::create_dir_all(&claude_dir).unwrap();
+        let rule_path = claude_dir.join("CLAUDE.md");
+        let mut content = String::from("# Rules\n\n<!-- kite-harness:memory:start -->\nKeep\n<!-- kite-harness:memory:end -->\n\n## Huge Section\n\n");
+        for _ in 0..800 {
+            content.push_str("Oversized inline workflow detail preserved in references.\n");
+        }
+        std::fs::write(&rule_path, &content).unwrap();
+
+        let home_str = home.to_string_lossy().into_owned();
+        let kite_home_str = kite_home.to_string_lossy().into_owned();
+        let engine = ContextEngine::open_in_memory().unwrap();
+
+        assert_eq!(
+            run_harness_cli_with_engine(
+                Some(&engine),
+                &s(&["trim-rules", "--home", &home_str, "--kite-home", &kite_home_str, "--host", "claude", "--dry-run", "--max-bytes", "36864", "--json"])
+            ),
+            0
+        );
+        assert_eq!(std::fs::read_to_string(&rule_path).unwrap(), content);
+
+        assert_eq!(
+            run_harness_cli_with_engine(
+                Some(&engine),
+                &s(&["trim-rules", "--home", &home_str, "--kite-home", &kite_home_str, "--host", "all", "--max-bytes", "36864", "--json"])
+            ),
+            0
+        );
+        assert!(std::fs::read_to_string(&rule_path).unwrap().len() <= 36_864);
+        let backups = list_backups(&kite_home).unwrap();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(
+            run_harness_cli_with_engine(
+                Some(&engine),
+                &s(&["rollback", &backups[0].backup_id, "--kite-home", &kite_home_str, "--json"])
+            ),
+            0
+        );
+        assert_eq!(std::fs::read_to_string(&rule_path).unwrap(), content);
     }
 }

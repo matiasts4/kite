@@ -252,7 +252,7 @@ fn check_memory_db_health(engine: &crate::ContextEngine) -> HarnessDoctorCheck {
     let now = now_unix_secs();
 
     let res: crate::Result<(i64, Vec<&'static str>, i64, i64, i64)> =
-        engine.store().with_conn(|conn| {
+        engine.memory_store().with_conn(|conn| {
             let schema_ver: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
             let mut missing = Vec::new();
             for &tbl in REQUIRED_TABLES {

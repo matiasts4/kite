@@ -43,6 +43,12 @@ impl ProjectMemoryStore {
         Self { store }
     }
 
+    /// Open the default durable project-memory store (`memory.db`).
+    pub fn open_default() -> Result<Self> {
+        let path = crate::store_split::default_memory_db_path();
+        Ok(Self::new(ContextStore::open(path)?))
+    }
+
     pub fn store(&self) -> &ContextStore {
         &self.store
     }

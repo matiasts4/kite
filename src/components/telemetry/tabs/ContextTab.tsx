@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Sparkline } from '../TelemetryGauges';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { CircularGauge, Sparkline } from '../TelemetryGauges';
 import {
   CONTEXT_OFFLINE_MESSAGE,
   formatContextCategoryLabel,
@@ -14,7 +14,7 @@ import {
   type ContextMonitorState,
   type ContextMonitorView,
 } from '../../../lib/contextMonitor';
-import { BrowserEconomicsSection } from './BrowserEconomicsSection';
+import { ContextAuditsTab } from './ContextAuditsTab';
 import { ContextV1EngineTab } from './ContextV1EngineTab';
 import { useMessages } from '../../../lib/i18n';
 import { rightDockChromeMessages } from '../../../lib/i18n/messages/rightDockChrome';
@@ -34,44 +34,47 @@ export interface ContextTabProps {
   intervalMs?: number;
 }
 
-function MetricLine({ label, value }: { label: string; value: string }) {
+function SheetMetricRow({ label, value }: { label: string; value: string }) {
   return (
-    <div className="ctx-metric-row">
-      <span className="ctx-metric-label">{label}</span>
-      <span className="ctx-metric-value">{value}</span>
+    <div className="tm-spec-row">
+      <span className="tm-spec-label ctx-metric-label">{label}</span>
+      <span className="tm-spec-val ctx-metric-value">{value}</span>
     </div>
   );
 }
 
-interface ExpandableListProps<T> {
+interface ExpandableSheetProps<T> {
   title: string;
   items: T[];
   getKey: (item: T, index: number) => string;
   renderRow: (item: T, index: number) => React.ReactNode;
   showAllLabel: (count: number) => string;
   showLessLabel: string;
-  divided?: boolean;
 }
 
-function ExpandableList<T>({
+function ExpandableSheet<T>({
   title,
   items,
   getKey,
   renderRow,
   showAllLabel,
   showLessLabel,
-  divided = false,
-}: ExpandableListProps<T>) {
+}: ExpandableSheetProps<T>) {
   const [expanded, setExpanded] = useState(false);
   if (items.length === 0) return null;
   const visible = expanded ? items : items.slice(0, LIST_CAP);
 
   return (
-    <div className={divided ? 'ctx-section ctx-section--divided' : 'ctx-section'}>
-      <div className="ctx-section-title">{title}</div>
-      {visible.map((item, idx) => (
-        <React.Fragment key={getKey(item, idx)}>{renderRow(item, idx)}</React.Fragment>
-      ))}
+    <div className="ctx-sheet-card">
+      <div className="ctx-sheet-card__head">
+        <span className="ctx-section-title">{title}</span>
+        <span className="ctx-sheet-card__count">{items.length}</span>
+      </div>
+      <div className="tm-spec-sheet">
+        {visible.map((item, idx) => (
+          <React.Fragment key={getKey(item, idx)}>{renderRow(item, idx)}</React.Fragment>
+        ))}
+      </div>
       {items.length > LIST_CAP ? (
         <button
           type="button"
@@ -85,11 +88,23 @@ function ExpandableList<T>({
   );
 }
 
-function ContextPanel({ view }: { view: ContextMonitorView }) {
+function ContextPanel({
+  view,
+  onScrollToTop,
+}: {
+  view: ContextMonitorView;
+  onScrollToTop: () => void;
+}) {
   const { t } = useMessages(rightDockChromeMessages);
   const [subTab, setSubTab] = useState<ContextSubTab>('session');
-  const [auditFindingsExpanded, setAuditFindingsExpanded] = useState(false);
-  const [candidatesExpanded, setCandidatesExpanded] = useState(false);
+
+  const selectSubTab = useCallback(
+    (next: ContextSubTab) => {
+      setSubTab(next);
+      onScrollToTop();
+    },
+    [onScrollToTop]
+  );
 
   const grossSaved = Math.max(view.lifetime.grossTokensSaved, view.lifetime.tokensSaved);
   const ccrRetrieved = view.lifetime.ccrRetrievedTokens || view.ccrRetrieveTokens;
@@ -105,308 +120,381 @@ function ContextPanel({ view }: { view: ContextMonitorView }) {
   const hasEconomyAlert = pendingPruneCount > 0 || fallbackPricedSessions > 0;
   const hasAnyAlert = hasTurn0Alert || hasMedia180kAlert || hasMissedCmdsAlert || hasEconomyAlert;
 
-  const visibleFindings = auditFindingsExpanded
-    ? view.audit.findings
-    : view.audit.findings.slice(0, LIST_CAP);
-  const visibleCandidates = candidatesExpanded
-    ? view.discovery.topCandidates
-    : view.discovery.topCandidates.slice(0, LIST_CAP);
-
   return (
-    <div className="ctx-card ctx-card--online">
-      {/* BLOCK 1: Live Hero + Engine Health 2x2 */}
-      <div className="ctx-hero">
-        <div className="ctx-hero-main">
-          <div className="ctx-hero-label-row">
-            <div className="ctx-section-title">{t('ctxNetSavings')}</div>
-            <span className="ctx-badge-net">{t('ctxNetBadge')}</span>
-          </div>
-          <div className="ctx-hero-value">
-            {t('ctxTokensUnit', { count: formatTokenCount(view.lifetime.tokensSaved) })}
-          </div>
-          <div className="ctx-hero-sub">
-            {formatPercent(view.lifetime.savingsPercent)} · {formatUsd(view.lifetime.estimatedUsdSaved)}
-            <span className="ctx-hero-sub-hint">
-              {view.lifetime.weightedUsdSaved > 0 &&
-              Math.abs(view.lifetime.weightedUsdSaved - view.lifetime.estimatedUsdSaved) >= 0.005
-                ? t('ctxCacheWeighted', { usd: formatUsd(view.lifetime.weightedUsdSaved) })
-                : t('ctxEstimated')}
-            </span>
-          </div>
-          <div className="ctx-hero-breakdown" data-testid="ctx-hero-breakdown">
-            {ccrRetrieved > 0 && overheadTokens > 0
-              ? t('ctxGrossMinusCcrOverhead', {
-                  gross: formatTokenCount(grossSaved),
-                  ccr: formatTokenCount(ccrRetrieved),
-                  overhead: formatTokenCount(overheadTokens),
-                })
-              : overheadTokens > 0
-                ? t('ctxGrossMinusOverhead', {
-                    gross: formatTokenCount(grossSaved),
-                    overhead: formatTokenCount(overheadTokens),
-                  })
-                : ccrRetrieved > 0
-                  ? t('ctxGrossMinusCcr', {
-                      gross: formatTokenCount(grossSaved),
-                      ccr: formatTokenCount(ccrRetrieved),
-                    })
-                  : t('ctxGrossOnly', { gross: formatTokenCount(grossSaved) })}
-            {effectiveTokens > 0
-              ? t('ctxEffectiveNetHint', { tokens: formatTokenCount(effectiveTokens) })
-              : null}
-          </div>
-        </div>
-        <div className="ctx-hero-meta">
-          {view.engineVersion ? (
-            <div className="ctx-version">kite-ctx v{view.engineVersion}</div>
-          ) : null}
-          {view.v1Engine ? (
-            <button
-              type="button"
-              className={`ctx-daemon-pill${view.v1Engine.daemon.online ? ' ctx-daemon-pill--online' : ''}`}
-              data-testid="ctx-daemon-status-pill"
-              onClick={() => setSubTab('engine')}
-            >
-              <span className="ctx-daemon-dot" aria-hidden="true" />
-              <span>
-                {view.v1Engine.daemon.online ? t('ctxV1DaemonPillLive') : t('ctxV1DaemonPillStandby')}
-              </span>
-            </button>
-          ) : null}
-          <div className="ctx-version">
-            {t('ctxOperations')}: {formatTokenCount(view.lifetime.requests)}
-          </div>
-        </div>
+    <div className="ctx-panel-stack">
+      {/* Top Segmented Rail — controls 100% of the visible panel immediately above the fold */}
+      <div
+        role="tablist"
+        aria-label={t('ctxSegmentedAria')}
+        className="ctx-segmented"
+        data-testid="ctx-subtab-rail"
+      >
+        {(
+          [
+            { id: 'session', label: t('ctxTabSession') },
+            { id: 'engine', label: t('ctxTabEngine') },
+            { id: 'models', label: t('ctxTabModelsAgents') },
+            { id: 'audits', label: t('ctxTabAuditsQa') },
+          ] as const
+        ).map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            role="tab"
+            aria-selected={subTab === item.id}
+            className={`ctx-segmented__btn${subTab === item.id ? ' ctx-segmented__btn--active' : ''}`}
+            onClick={() => selectSubTab(item.id)}
+          >
+            <span className="ctx-segmented__label">{item.label}</span>
+            {item.id === 'audits' && hasAnyAlert ? (
+              <span className="ctx-segmented__dot" aria-hidden="true" />
+            ) : null}
+          </button>
+        ))}
       </div>
 
-      <div className="ctx-section ctx-section--divided">
-        <div className="ctx-section-title">{t('ctxEngineHealth')}</div>
-        <div className="ctx-health-grid">
-          <div className="ctx-health-tile">
-            <span className="ctx-health-tile-label">{t('ctxRealCache')}</span>
-            <span className="ctx-health-tile-value">
-              {formatTokenCount(view.lifetime.cacheHits)} ({formatPercent(view.lifetime.cacheHitRate)})
-            </span>
-            <span className="ctx-health-tile-sub">{t('ctxReadsPlusCommands')}</span>
-          </div>
-          <div className="ctx-health-tile">
-            <span className="ctx-health-tile-label">{t('ctxKvPrefixHits')}</span>
-            <span className="ctx-health-tile-value">{formatTokenCount(view.kvPrefixHits)}</span>
-            <span className="ctx-health-tile-sub">
-              {t('sessionsCount', { count: formatTokenCount(view.kvSessions) })}
-            </span>
-          </div>
-          <div className="ctx-health-tile">
-            <span className="ctx-health-tile-label">{t('ctxCcrFts5')}</span>
-            <span className="ctx-health-tile-value">
-              {t('ctxEntriesCount', { count: formatTokenCount(view.ccrEntries) })}
-            </span>
-            <span className="ctx-health-tile-sub">
-              {t('ctxQueriesCount', { count: formatTokenCount(view.ccrRetrieveCalls) })}
-            </span>
-          </div>
-          <div className="ctx-health-tile">
-            <span className="ctx-health-tile-label">{t('ctxToolCache')}</span>
-            <span className="ctx-health-tile-value">
-              {t('ctxEntriesCount', { count: formatTokenCount(view.toolCacheEntries) })}
-            </span>
-            <span className="ctx-health-tile-sub">
-              {t('ctxAvgOverheadSub', { ms: formatMs(view.avgOverheadMs) })}
-            </span>
-          </div>
-        </div>
-      </div>
-
-      {/* INLINE ACTIONABLE BADGES STRIP */}
-      {hasAnyAlert ? (
-        <div className="ctx-alert-strip" data-testid="ctx-action-badges">
-          {hasTurn0Alert ? (
-            <button
-              type="button"
-              className="ctx-alert-pill ctx-alert-pill--warn"
-              data-testid="ctx-badge-turn0"
-              onClick={() => setSubTab('audits')}
-            >
-              {t('ctxBadgeTurn0Waste', { tokens: formatTokenCount(view.audit.wastedTokens) })}
-            </button>
-          ) : null}
-          {hasMedia180kAlert && view.benchmark ? (
-            <button
-              type="button"
-              className="ctx-alert-pill ctx-alert-pill--warn"
-              data-testid="ctx-badge-media180k"
-              onClick={() => setSubTab('audits')}
-            >
-              {t('ctxBadgeMedia180k', { count: formatTokenCount(view.benchmark.multimodal180kTurns) })}
-            </button>
-          ) : null}
-          {hasMissedCmdsAlert ? (
-            <button
-              type="button"
-              className="ctx-alert-pill"
-              data-testid="ctx-badge-missed"
-              onClick={() => setSubTab('audits')}
-            >
-              {t('ctxBadgeMissedCmds', { count: formatTokenCount(view.discovery.missedCommands) })}
-            </button>
-          ) : null}
-          {pendingPruneCount > 0 ? (
-            <button
-              type="button"
-              className="ctx-alert-pill"
-              data-testid="ctx-badge-economy"
-              onClick={() => setSubTab('audits')}
-            >
-              {t('ctxBadgePendingPrune', { count: formatTokenCount(pendingPruneCount) })}
-            </button>
-          ) : fallbackPricedSessions > 0 ? (
-            <button
-              type="button"
-              className="ctx-alert-pill ctx-alert-pill--warn"
-              data-testid="ctx-badge-economy"
-              onClick={() => setSubTab('models')}
-            >
-              {t('ctxBadgeFallbackPricing', { count: formatTokenCount(fallbackPricedSessions) })}
-            </button>
-          ) : null}
-        </div>
+      {subTab === 'engine' ? (
+        <ContextV1EngineTab v1={view.v1Engine} engineVersion={view.engineVersion} />
       ) : null}
-
-      {/* BLOCK 2: Segmented Breakdown (Session | Engine | Models & Agents | Audits & QA) */}
-      <div className="ctx-section ctx-section--divided">
-        <div
-          role="tablist"
-          aria-label={t('ctxSegmentedAria')}
-          className="ctx-segmented"
-        >
-          {(
-            [
-              { id: 'session', label: t('ctxTabSession') },
-              { id: 'engine', label: t('ctxTabEngine') },
-              { id: 'models', label: t('ctxTabModelsAgents') },
-              { id: 'audits', label: t('ctxTabAuditsQa') },
-            ] as const
-          ).map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              role="tab"
-              aria-selected={subTab === item.id}
-              className={`ctx-segmented__btn${subTab === item.id ? ' ctx-segmented__btn--active' : ''}`}
-              onClick={() => setSubTab(item.id)}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {subTab === 'engine' ? <ContextV1EngineTab v1={view.v1Engine} /> : null}
 
       {subTab === 'session' ? (
         <div className="ctx-subpanel" role="tabpanel" data-testid="ctx-panel-session">
-          <div className="ctx-section">
-            <div className="ctx-section-title">{t('ctxThisSession')}</div>
-            <div className="ctx-session-headline">
-              {t('ctxTokensUnit', { count: formatTokenCount(view.session.tokensSaved) })} ·{' '}
-              {formatPercent(view.session.savingsPercent)} · {formatUsd(view.session.estimatedUsdSaved)}
+          {/* Card 1: Net Savings Hero with CircularGauge & Progress Meter */}
+          <div className="tm-hero-card">
+            <div className="tm-hero-top">
+              <div className="tm-hero-left">
+                <CircularGauge
+                  percentage={view.lifetime.savingsPercent}
+                  size={58}
+                  strokeWidth={4.5}
+                  color="var(--accent)"
+                  label={`${Math.round(view.lifetime.savingsPercent)}%`}
+                  caption={t('ctxNetBadge')}
+                />
+                <div className="ctx-hero-main">
+                  <div className="ctx-hero-label-row">
+                    <span className="tm-hero-kicker">{t('ctxNetSavings')}</span>
+                    {view.engineVersion ? (
+                      <span className="ctx-version">kite-ctx v{view.engineVersion}</span>
+                    ) : null}
+                  </div>
+                  <div className="tm-hero-value ctx-hero-value--accent">
+                    {t('ctxTokensUnit', { count: formatTokenCount(view.lifetime.tokensSaved) })}
+                  </div>
+                  <div className="tm-hero-sub">
+                    <strong>{formatPercent(view.lifetime.savingsPercent)}</strong> ·{' '}
+                    <strong>{formatUsd(view.lifetime.estimatedUsdSaved)}</strong>
+                    <span className="ctx-hero-sub-hint">
+                      {view.lifetime.weightedUsdSaved > 0 &&
+                      Math.abs(view.lifetime.weightedUsdSaved - view.lifetime.estimatedUsdSaved) >=
+                        0.005
+                        ? t('ctxCacheWeighted', { usd: formatUsd(view.lifetime.weightedUsdSaved) })
+                        : t('ctxEstimated')}
+                    </span>
+                  </div>
+                </div>
+              </div>
             </div>
-            <div className="ctx-muted-note">
-              {t('ctxSessionOpsCached', {
-                ops: formatTokenCount(view.session.requests),
-                cached: formatTokenCount(view.session.cacheHits),
-              })}
+
+            <div className="ctx-hero-status-row">
+              {view.v1Engine ? (
+                <button
+                  type="button"
+                  className={`ctx-daemon-pill${
+                    view.v1Engine.daemon.online ? ' ctx-daemon-pill--online' : ''
+                  }`}
+                  data-testid="ctx-daemon-status-pill"
+                  onClick={() => selectSubTab('engine')}
+                >
+                  <span className="ctx-daemon-dot" aria-hidden="true" />
+                  <span>
+                    {view.v1Engine.daemon.online
+                      ? t('ctxV1DaemonPillLive')
+                      : t('ctxV1DaemonPillStandby')}
+                  </span>
+                </button>
+              ) : null}
+              <span className="ctx-version">
+                {t('ctxOperations')}: {formatTokenCount(view.lifetime.requests)}
+              </span>
             </div>
-          </div>
 
-          {view.sparkline.length > 1 ? (
-            <Sparkline values={view.sparkline} color="var(--accent, #5c8fff)" width={340} height={32} />
-          ) : null}
-
-          <div className="ctx-section">
-            <MetricLine
-              label={t('ctxQuotaPreserved')}
-              value={`${formatPercent(view.quotaPreservation.proEquivalentPct)} · ${formatPercent(view.quotaPreservation.tier5xPct)}`}
-            />
-            {view.session.mechanismOverheadTokens > 0 ? (
-              <MetricLine
-                label={t('ctxMechanismOverhead')}
-                value={`${formatTokenCount(view.session.mechanismOverheadTokens)} (${formatPercent(view.session.mechanismOverheadFrac * 100)})`}
+            <div className="tp-meter tp-meter--md">
+              <div
+                className="tp-meter__fill"
+                style={{
+                  width: `${Math.max(2, Math.min(100, view.lifetime.savingsPercent))}%`,
+                  backgroundColor: 'var(--accent)',
+                }}
               />
+            </div>
+
+            <div className="ctx-hero-breakdown" data-testid="ctx-hero-breakdown">
+              {ccrRetrieved > 0 && overheadTokens > 0
+                ? t('ctxGrossMinusCcrOverhead', {
+                    gross: formatTokenCount(grossSaved),
+                    ccr: formatTokenCount(ccrRetrieved),
+                    overhead: formatTokenCount(overheadTokens),
+                  })
+                : overheadTokens > 0
+                  ? t('ctxGrossMinusOverhead', {
+                      gross: formatTokenCount(grossSaved),
+                      overhead: formatTokenCount(overheadTokens),
+                    })
+                  : ccrRetrieved > 0
+                    ? t('ctxGrossMinusCcr', {
+                        gross: formatTokenCount(grossSaved),
+                        ccr: formatTokenCount(ccrRetrieved),
+                      })
+                    : t('ctxGrossOnly', { gross: formatTokenCount(grossSaved) })}
+              {effectiveTokens > 0
+                ? t('ctxEffectiveNetHint', { tokens: formatTokenCount(effectiveTokens) })
+                : null}
+            </div>
+
+            {view.sparkline.length > 1 ? (
+              <div className="ctx-sparkline-wrap">
+                <Sparkline
+                  values={view.sparkline}
+                  color="var(--accent)"
+                  width={356}
+                  height={28}
+                  label="Context savings trend"
+                />
+              </div>
             ) : null}
           </div>
 
-          {view.cacheLedger && (view.cacheLedger.requests > 0 || view.cacheLedger.inputTokens > 0) ? (
-            <div className="ctx-section ctx-section--divided" data-testid="ctx-cache-ledger">
-              <div className="ctx-section-title">{t('ctxCacheLedgerTitle')}</div>
-              <MetricLine
-                label={t('ctxCacheLedgerKvHit')}
-                value={`${formatPercent(view.cacheLedger.cacheHitPct)} (${formatTokenCount(view.cacheLedger.cachedTokens)} / ${formatTokenCount(view.cacheLedger.inputTokens)})`}
-              />
-              <MetricLine
-                label={t('ctxCacheLedgerCompRepay')}
-                value={`${formatTokenCount(view.cacheLedger.compRepayTokens)} · TTL ${formatTokenCount(view.cacheLedger.ttlRepayTokens)}`}
-              />
-              <MetricLine
-                label={t('ctxCacheLedgerFoldPayback')}
-                value={
-                  view.cacheLedger.foldCount > 0
-                    ? `${view.cacheLedger.foldsPaidBack}/${view.cacheLedger.foldCount} (${formatPercent(view.cacheLedger.foldPaybackRatio * 100)})`
-                    : t('ctxCacheLedgerNoFolds')
-                }
-              />
-              <MetricLine
-                label={t('ctxCacheLedgerTopCause')}
-                value={view.cacheLedger.topAttributionCause ?? t('ctxCacheLedgerNoCause')}
-              />
+          {/* Actionable Alert Strip */}
+          {hasAnyAlert ? (
+            <div className="ctx-alert-strip" data-testid="ctx-action-badges">
+              {hasTurn0Alert ? (
+                <button
+                  type="button"
+                  className="ctx-alert-pill ctx-alert-pill--warn"
+                  data-testid="ctx-badge-turn0"
+                  onClick={() => selectSubTab('audits')}
+                >
+                  {t('ctxBadgeTurn0Waste', { tokens: formatTokenCount(view.audit.wastedTokens) })}
+                </button>
+              ) : null}
+              {hasMedia180kAlert && view.benchmark ? (
+                <button
+                  type="button"
+                  className="ctx-alert-pill ctx-alert-pill--warn"
+                  data-testid="ctx-badge-media180k"
+                  onClick={() => selectSubTab('audits')}
+                >
+                  {t('ctxBadgeMedia180k', {
+                    count: formatTokenCount(view.benchmark.multimodal180kTurns),
+                  })}
+                </button>
+              ) : null}
+              {hasMissedCmdsAlert ? (
+                <button
+                  type="button"
+                  className="ctx-alert-pill"
+                  data-testid="ctx-badge-missed"
+                  onClick={() => selectSubTab('audits')}
+                >
+                  {t('ctxBadgeMissedCmds', {
+                    count: formatTokenCount(view.discovery.missedCommands),
+                  })}
+                </button>
+              ) : null}
+              {pendingPruneCount > 0 ? (
+                <button
+                  type="button"
+                  className="ctx-alert-pill"
+                  data-testid="ctx-badge-economy"
+                  onClick={() => selectSubTab('audits')}
+                >
+                  {t('ctxBadgePendingPrune', { count: formatTokenCount(pendingPruneCount) })}
+                </button>
+              ) : fallbackPricedSessions > 0 ? (
+                <button
+                  type="button"
+                  className="ctx-alert-pill ctx-alert-pill--warn"
+                  data-testid="ctx-badge-economy"
+                  onClick={() => selectSubTab('models')}
+                >
+                  {t('ctxBadgeFallbackPricing', {
+                    count: formatTokenCount(fallbackPricedSessions),
+                  })}
+                </button>
+              ) : null}
             </div>
           ) : null}
 
-          {view.features.length === 0 && view.categories.length === 0 ? (
-            <div className="ctx-section ctx-section--divided">
-              <div className="ctx-health-grid">
-                <div className="ctx-health-tile">
-                  <span className="ctx-health-tile-label">Raw Input</span>
-                  <span className="ctx-health-tile-value">
+          {/* Card 2: Symmetric 2x2 Engine Health KPI Grid */}
+          <div className="ctx-sheet-card">
+            <div className="ctx-sheet-card__head">
+              <span className="ctx-section-title">{t('ctxEngineHealth')}</span>
+            </div>
+            <div className="tm-kpi-tiles">
+              <div className="tm-kpi-tile">
+                <span className="tm-kpi-tile__label">{t('ctxRealCache')}</span>
+                <strong className="tm-kpi-tile__val tm-diag-cell__val--accent">
+                  {formatTokenCount(view.lifetime.cacheHits)} (
+                  {formatPercent(view.lifetime.cacheHitRate)})
+                </strong>
+                <span className="ctx-health-tile-sub">{t('ctxReadsPlusCommands')}</span>
+              </div>
+              <div className="tm-kpi-tile">
+                <span className="tm-kpi-tile__label">{t('ctxKvPrefixHits')}</span>
+                <strong className="tm-kpi-tile__val tm-diag-cell__val--success">
+                  {formatTokenCount(view.kvPrefixHits)}
+                </strong>
+                <span className="ctx-health-tile-sub">
+                  {t('sessionsCount', { count: formatTokenCount(view.kvSessions) })}
+                </span>
+              </div>
+              <div className="tm-kpi-tile">
+                <span className="tm-kpi-tile__label">{t('ctxCcrFts5')}</span>
+                <strong className="tm-kpi-tile__val">
+                  {t('ctxEntriesCount', { count: formatTokenCount(view.ccrEntries) })}
+                </strong>
+                <span className="ctx-health-tile-sub">
+                  {t('ctxQueriesCount', { count: formatTokenCount(view.ccrRetrieveCalls) })}
+                </span>
+              </div>
+              <div className="tm-kpi-tile">
+                <span className="tm-kpi-tile__label">{t('ctxToolCache')}</span>
+                <strong className="tm-kpi-tile__val tm-diag-cell__val--violet">
+                  {t('ctxEntriesCount', { count: formatTokenCount(view.toolCacheEntries) })}
+                </strong>
+                <span className="ctx-health-tile-sub">
+                  {t('ctxAvgOverheadSub', { ms: formatMs(view.avgOverheadMs) })}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Card 3: Active Session Summary & Quota Preservation */}
+          <div className="ctx-sheet-card">
+            <div className="ctx-sheet-card__head">
+              <span className="ctx-section-title">{t('ctxThisSession')}</span>
+              <span className="ctx-muted-note">
+                {t('ctxSessionOpsCached', {
+                  ops: formatTokenCount(view.session.requests),
+                  cached: formatTokenCount(view.session.cacheHits),
+                })}
+              </span>
+            </div>
+            <div className="ctx-session-headline">
+              {t('ctxTokensUnit', { count: formatTokenCount(view.session.tokensSaved) })} ·{' '}
+              {formatPercent(view.session.savingsPercent)} ·{' '}
+              {formatUsd(view.session.estimatedUsdSaved)}
+            </div>
+            <div className="tm-spec-sheet">
+              <SheetMetricRow
+                label={t('ctxQuotaPreserved')}
+                value={`${formatPercent(view.quotaPreservation.proEquivalentPct)} · ${formatPercent(
+                  view.quotaPreservation.tier5xPct
+                )}`}
+              />
+              {view.session.mechanismOverheadTokens > 0 ? (
+                <SheetMetricRow
+                  label={t('ctxMechanismOverhead')}
+                  value={`${formatTokenCount(view.session.mechanismOverheadTokens)} (${formatPercent(
+                    view.session.mechanismOverheadFrac * 100
+                  )})`}
+                />
+              ) : null}
+            </div>
+            {view.features.length === 0 && view.categories.length === 0 ? (
+              <div className="tm-kpi-tiles">
+                <div className="tm-kpi-tile">
+                  <span className="tm-kpi-tile__label">Raw Input</span>
+                  <strong className="tm-kpi-tile__val">
                     {formatTokenCount(view.session.rawTokens)}
-                  </span>
+                  </strong>
                   <span className="ctx-health-tile-sub">Session total</span>
                 </div>
-                <div className="ctx-health-tile">
-                  <span className="ctx-health-tile-label">Delivered</span>
-                  <span className="ctx-health-tile-value">
+                <div className="tm-kpi-tile">
+                  <span className="tm-kpi-tile__label">Delivered</span>
+                  <strong className="tm-kpi-tile__val">
                     {formatTokenCount(view.session.compressedTokens)}
-                  </span>
+                  </strong>
                   <span className="ctx-health-tile-sub">Compressed output</span>
                 </div>
+              </div>
+            ) : null}
+          </div>
+
+          {/* Card 4: KV-Cache Grand Ledger */}
+          {view.cacheLedger && (view.cacheLedger.requests > 0 || view.cacheLedger.inputTokens > 0) ? (
+            <div className="ctx-sheet-card" data-testid="ctx-cache-ledger">
+              <div className="ctx-sheet-card__head">
+                <span className="ctx-section-title">{t('ctxCacheLedgerTitle')}</span>
+                <span className="tm-status-pill tm-status-pill--healthy">
+                  {formatPercent(view.cacheLedger.cacheHitPct)}
+                </span>
+              </div>
+              <div className="tp-meter">
+                <div
+                  className="tp-meter__fill"
+                  style={{
+                    width: `${Math.max(2, Math.min(100, view.cacheLedger.cacheHitPct))}%`,
+                    backgroundColor: 'var(--status-running)',
+                  }}
+                />
+              </div>
+              <div className="tm-spec-sheet">
+                <SheetMetricRow
+                  label={t('ctxCacheLedgerKvHit')}
+                  value={`${formatPercent(view.cacheLedger.cacheHitPct)} (${formatTokenCount(
+                    view.cacheLedger.cachedTokens
+                  )} / ${formatTokenCount(view.cacheLedger.inputTokens)})`}
+                />
+                <SheetMetricRow
+                  label={t('ctxCacheLedgerCompRepay')}
+                  value={`${formatTokenCount(
+                    view.cacheLedger.compRepayTokens
+                  )} · TTL ${formatTokenCount(view.cacheLedger.ttlRepayTokens)}`}
+                />
+                <SheetMetricRow
+                  label={t('ctxCacheLedgerFoldPayback')}
+                  value={
+                    view.cacheLedger.foldCount > 0
+                      ? `${view.cacheLedger.foldsPaidBack}/${view.cacheLedger.foldCount} (${formatPercent(
+                          view.cacheLedger.foldPaybackRatio * 100
+                        )})`
+                      : t('ctxCacheLedgerNoFolds')
+                  }
+                />
+                <SheetMetricRow
+                  label={t('ctxCacheLedgerTopCause')}
+                  value={view.cacheLedger.topAttributionCause ?? t('ctxCacheLedgerNoCause')}
+                />
               </div>
             </div>
           ) : null}
 
-          <ExpandableList
+          <ExpandableSheet
             title={t('ctxByFeature')}
             items={view.features}
             getKey={(row) => row.feature}
             showAllLabel={(count) => t('ctxShowAllCount', { count })}
             showLessLabel={t('ctxShowLess')}
-            divided
             renderRow={(row) => (
-              <MetricLine
+              <SheetMetricRow
                 label={formatContextFeatureLabel(row.feature)}
-                value={`${formatTokenCount(row.tokensSaved)} (${formatPercent(row.savingsPercent)}) · ${row.requests} ops`}
+                value={`${formatTokenCount(row.tokensSaved)} (${formatPercent(
+                  row.savingsPercent
+                )}) · ${row.requests} ops`}
               />
             )}
           />
 
-          <ExpandableList
+          <ExpandableSheet
             title={t('ctxByChannel')}
             items={view.categories}
             getKey={(row) => row.category}
             showAllLabel={(count) => t('ctxShowAllCount', { count })}
             showLessLabel={t('ctxShowLess')}
-            divided
             renderRow={(row) => (
-              <MetricLine
+              <SheetMetricRow
                 label={formatContextCategoryLabel(row.category)}
                 value={`${formatTokenCount(row.tokensSaved)} (${formatPercent(row.savingsPercent)})`}
               />
@@ -417,29 +505,51 @@ function ContextPanel({ view }: { view: ContextMonitorView }) {
 
       {subTab === 'models' ? (
         <div className="ctx-subpanel" role="tabpanel" data-testid="ctx-panel-models">
-          <ExpandableList
+          {view.models.length > 0 || view.agents.length > 0 ? (
+            <div className="tm-kpi-tiles">
+              <div className="tm-kpi-tile">
+                <span className="tm-kpi-tile__label">{t('ctxByModel')}</span>
+                <strong className="tm-kpi-tile__val tm-diag-cell__val--accent">
+                  {formatTokenCount(view.models.length)}
+                </strong>
+                <span className="ctx-health-tile-sub">
+                  {formatUsd(view.lifetime.estimatedUsdSaved)}
+                </span>
+              </div>
+              <div className="tm-kpi-tile">
+                <span className="tm-kpi-tile__label">{t('ctxByAgent')}</span>
+                <strong className="tm-kpi-tile__val tm-diag-cell__val--violet">
+                  {formatTokenCount(view.agents.length)}
+                </strong>
+                <span className="ctx-health-tile-sub">
+                  {t('ctxTokensUnit', { count: formatTokenCount(view.lifetime.tokensSaved) })}
+                </span>
+              </div>
+            </div>
+          ) : null}
+
+          <ExpandableSheet
             title={t('ctxByModel')}
             items={view.models}
             getKey={(row) => row.model}
             showAllLabel={(count) => t('ctxShowAllCount', { count })}
             showLessLabel={t('ctxShowLess')}
             renderRow={(row) => (
-              <MetricLine
+              <SheetMetricRow
                 label={row.model}
                 value={`${formatTokenCount(row.tokensSaved)} · ${formatUsd(row.savingsUsd)}`}
               />
             )}
           />
 
-          <ExpandableList
+          <ExpandableSheet
             title={t('ctxByAgent')}
             items={view.agents}
             getKey={(row) => row.agent}
             showAllLabel={(count) => t('ctxShowAllCount', { count })}
             showLessLabel={t('ctxShowLess')}
-            divided={view.models.length > 0}
             renderRow={(row) => (
-              <MetricLine
+              <SheetMetricRow
                 label={row.agent}
                 value={`${formatTokenCount(row.tokensSaved)} (${formatPercent(row.savingsPercent)})`}
               />
@@ -447,239 +557,24 @@ function ContextPanel({ view }: { view: ContextMonitorView }) {
           />
 
           {fallbackPricedSessions > 0 ? (
-            <div className="ctx-muted-note" data-testid="ctx-fallback-pricing-note">
-              {t('ctxFallbackPricingNote', { count: formatTokenCount(fallbackPricedSessions) })}
+            <div className="tm-callout" data-testid="ctx-fallback-pricing-note">
+              <span>
+                {t('ctxFallbackPricingNote', { count: formatTokenCount(fallbackPricedSessions) })}
+              </span>
             </div>
           ) : null}
 
           {view.models.length === 0 && view.agents.length === 0 ? (
-            <div className="ctx-muted-note">{t('ctxNoModelsOrAgents')}</div>
-          ) : null}
-        </div>
-      ) : null}
-
-      {subTab === 'audits' ? (
-        <div className="ctx-subpanel" role="tabpanel" data-testid="ctx-panel-audits">
-          <BrowserEconomicsSection
-            browserCost={view.browserCost}
-            androidCost={view.androidCost}
-          />
-
-          {view.quotaEconomy ? (
-            <div className="ctx-section ctx-section--divided" data-testid="ctx-quota-economy">
-              <div className="ctx-section-title">{t('ctxQuotaEconomyTitle')}</div>
-              <MetricLine
-                label={t('ctxQuotaCacheHit')}
-                value={formatPercent(view.quotaEconomy.cacheHitPct)}
-              />
-              <MetricLine
-                label={t('ctxQuotaSubagentReuse')}
-                value={t('ctxQuotaSubagentReuseVal', {
-                  turns: view.quotaEconomy.avgTurnsPerSubagent.toFixed(1),
-                  share: formatPercent(view.quotaEconomy.subagentSharePct),
-                })}
-              />
-              <MetricLine
-                label={t('ctxQuotaHighEffort')}
-                value={formatPercent(view.quotaEconomy.highEffortSharePct)}
-              />
-              <div className="ctx-metric-row">
-                <span className="ctx-metric-label">{t('ctxQuotaPrefixHygiene')}</span>
-                <span
-                  className={
-                    view.quotaEconomy.duplicateRulesCount > 0
-                      ? 'ctx-alert-pill ctx-alert-pill--warn'
-                      : 'ctx-alert-pill'
-                  }
-                  data-testid="ctx-quota-hygiene-badge"
-                >
-                  {view.quotaEconomy.duplicateRulesCount > 0
-                    ? t('ctxQuotaHygieneDup', { count: view.quotaEconomy.duplicateRulesCount })
-                    : t('ctxQuotaHygieneClean')}
-                </span>
-              </div>
-            </div>
-          ) : null}
-
-          {view.economy &&
-          view.economy.activeEnvFacts +
-            view.economy.candidateEnvFacts +
-            view.economy.prunedToolsCount +
-            view.economy.pendingPruneCount +
-            view.economy.loopNudges +
-            view.economy.loopAborts >
-            0 ? (
-            <div className="ctx-section ctx-section--divided" data-testid="ctx-economy-summary">
-              <div className="ctx-section-title">{t('ctxCrossSessionEconomy')}</div>
-              <MetricLine
-                label={t('ctxEconomySummaryRow')}
-                value={t('ctxEconomySummaryVal', {
-                  facts: formatTokenCount(view.economy.activeEnvFacts),
-                  candidates: formatTokenCount(view.economy.candidateEnvFacts),
-                  pruned: formatTokenCount(view.economy.prunedToolsCount),
-                  pending: formatTokenCount(view.economy.pendingPruneCount),
-                  nudges: formatTokenCount(view.economy.loopNudges),
-                  aborts: formatTokenCount(view.economy.loopAborts),
-                })}
-              />
-            </div>
-          ) : null}
-
-          {view.benchmark && view.benchmark.sessions > 0 ? (
-            <div className="ctx-section ctx-section--divided">
-              <div className="ctx-section-title">
-                {t('ctxEmpiricalSessionHealth', { count: view.benchmark.sessions })}
-              </div>
-              <div className="ctx-health-grid">
-                <div className="ctx-health-tile">
-                  <span className="ctx-health-tile-label">{t('ctxPromptCache')}</span>
-                  <span className="ctx-health-tile-value">
-                    {formatPercent(view.benchmark.avgCacheHitRate)}
-                  </span>
-                  <span className="ctx-health-tile-sub">
-                    {t('ctxMissesWithCause', {
-                      misses: view.benchmark.totalCacheMisses,
-                      cause: view.benchmark.topCacheMissCause,
-                    })}
-                  </span>
-                </div>
-                <div className="ctx-health-tile">
-                  <span className="ctx-health-tile-label">{t('ctxTurnsPer10Ops')}</span>
-                  <span className="ctx-health-tile-value">
-                    {view.benchmark.turnsPer10LogicalOps.toFixed(2)}
-                  </span>
-                  <span className="ctx-health-tile-sub">
-                    {t('ctxPackSuffix', {
-                      tps: view.benchmark.effectiveTps.toFixed(1),
-                      pack: view.benchmark.avgBatchPacking.toFixed(2),
-                    })}
-                  </span>
-                </div>
-                <div className="ctx-health-tile">
-                  <span className="ctx-health-tile-label">{t('ctxTurn1Context')}</span>
-                  <span className="ctx-health-tile-value">
-                    {formatTokenCount(view.benchmark.turn1MedianTokens)}
-                  </span>
-                  <span className="ctx-health-tile-sub">
-                    {formatPercent(view.benchmark.turnsGe150kPct)} &gt;=150k
-                  </span>
-                </div>
-                <div className="ctx-health-tile">
-                  <span className="ctx-health-tile-label">{t('ctxMedia180k')}</span>
-                  <span className="ctx-health-tile-value">
-                    {t('ctxTurnsCount', { count: formatTokenCount(view.benchmark.multimodal180kTurns) })}
-                  </span>
-                  <span className="ctx-health-tile-sub">
-                    {view.benchmark.multimodal180kTurns > 0
-                      ? t('ctxDelegateQaImages')
-                      : t('ctxCleanTextContext')}
-                  </span>
-                </div>
-              </div>
-              {view.benchmark.multimodal180kTurns > 0 ? (
-                <div className="ctx-audit-banner">
-                  <span>{t('ctxHighContextMediaBanner', { count: view.benchmark.multimodal180kTurns })}</span>
-                  <code className="ctx-audit-hint">kite ctx benchmark</code>
-                </div>
-              ) : null}
-            </div>
-          ) : null}
-
-          {view.audit.totalFiles > 0 ? (
-            <div className="ctx-section ctx-section--divided">
-              <div className="ctx-section-title">{t('ctxTurn0Audit')}</div>
-              <MetricLine
-                label={t('ctxTurn0FilesTokens')}
-                value={`${formatTokenCount(view.audit.totalFiles)} / ~${formatTokenCount(view.audit.totalTokens)}`}
-              />
-              {view.audit.wastedTokens > 0 ? (
-                <div className="ctx-audit-banner">
-                  <span>
-                    {t('ctxTurn0RedundantBanner', {
-                      tokens: formatTokenCount(view.audit.wastedTokens),
-                      dup: view.audit.duplicateBlocks,
-                      stale: view.audit.staleBlocks,
-                      large: view.audit.oversizedFiles,
-                    })}
-                  </span>
-                  <code className="ctx-audit-hint">kite ctx audit --fix</code>
-                </div>
-              ) : (
-                <div className="ctx-muted-note">{t('ctxTurn0Clean')}</div>
-              )}
-              {visibleFindings.map((finding, idx) => (
-                <MetricLine
-                  key={`${finding.kind}:${finding.path}:${idx}`}
-                  label={`${finding.fixable ? '↳ ' : '• '}${finding.agent} · ${finding.label}`}
-                  value={
-                    finding.fixable
-                      ? `~${formatTokenCount(finding.wastedTokens)} (${t('ctxFixableSuffix')})`
-                      : `~${formatTokenCount(finding.wastedTokens)} (${
-                          finding.kind === 'cross_host_overlap'
-                            ? t('ctxSharedSuffix')
-                            : t('ctxLargeSuffix')
-                        })`
-                  }
-                />
-              ))}
-              {view.audit.findings.length > LIST_CAP ? (
-                <button
-                  type="button"
-                  className="ctx-expand-btn"
-                  onClick={() => setAuditFindingsExpanded((prev) => !prev)}
-                >
-                  {auditFindingsExpanded
-                    ? t('ctxShowLess')
-                    : t('ctxShowAllCount', { count: view.audit.findings.length })}
-                </button>
-              ) : null}
-            </div>
-          ) : null}
-
-          {view.discovery && view.discovery.scannedCommands > 0 ? (
-            <div className="ctx-section ctx-section--divided">
-              <div className="ctx-section-title">{t('ctxInterceptionAudit')}</div>
-              <MetricLine
-                label={t('ctxScannedOptimized')}
-                value={`${formatTokenCount(view.discovery.scannedCommands)} / ${formatTokenCount(view.discovery.alreadyOptimized)}`}
-              />
-              {view.discovery.missedCommands > 0 ? (
-                <>
-                  <MetricLine
-                    label={t('ctxMissedPotentialSavings')}
-                    value={t('ctxMissedCmdsValue', {
-                      tokens: formatTokenCount(view.discovery.estimatedMissedTokens),
-                      count: view.discovery.missedCommands,
-                    })}
-                  />
-                  {visibleCandidates.map((cand) => (
-                    <MetricLine
-                      key={cand.command}
-                      label={`↳ ${cand.command}`}
-                      value={`${cand.count}x · ~${formatTokenCount(cand.estimatedMissedTokens)}`}
-                    />
-                  ))}
-                  {view.discovery.topCandidates.length > LIST_CAP ? (
-                    <button
-                      type="button"
-                      className="ctx-expand-btn"
-                      onClick={() => setCandidatesExpanded((prev) => !prev)}
-                    >
-                      {candidatesExpanded
-                        ? t('ctxShowLess')
-                        : t('ctxShowAllCount', { count: view.discovery.topCandidates.length })}
-                    </button>
-                  ) : null}
-                </>
-              ) : (
-                <div className="ctx-muted-note">{t('ctxAllCommandsIntercepted')}</div>
-              )}
+            <div className="ctx-sheet-card ctx-empty-panel">
+              <div className="ctx-muted-note">{t('ctxNoModelsOrAgents')}</div>
             </div>
           ) : null}
         </div>
       ) : null}
 
-      <div className="ctx-footer-meta">
+      {subTab === 'audits' ? <ContextAuditsTab view={view} /> : null}
+
+      <div className="ctx-footer-meta" data-testid="ctx-footer-meta">
         {t('ctxFooterMeta', {
           overhead: formatMs(view.avgOverheadMs),
           ccr: formatTokenCount(view.ccrEntries),
@@ -700,6 +595,7 @@ export const ContextTab: React.FC<ContextTabProps> = ({
   intervalMs = 5000,
 }) => {
   const { t } = useMessages(rightDockChromeMessages);
+  const rootRef = useRef<HTMLElement>(null);
   const isControlled = externalState !== undefined;
   const [internalState, setInternalState] = useState<PanelState>({ status: 'loading' });
   const [internalUpdatedAt, setInternalUpdatedAt] = useState<number | null>(null);
@@ -709,6 +605,13 @@ export const ContextTab: React.FC<ContextTabProps> = ({
   const effectiveRefresh = onRefresh ?? (isCustomLoader ? load : refreshContextMonitor);
   const effectiveState = isControlled ? externalState : internalState;
   const effectiveUpdatedAt = lastUpdatedAt !== undefined ? lastUpdatedAt : internalUpdatedAt;
+
+  const scrollToTop = useCallback(() => {
+    const scrollParent = rootRef.current?.closest('.system-resource-popover__scroll');
+    if (scrollParent) {
+      scrollParent.scrollTop = 0;
+    }
+  }, []);
 
   const refresh = useCallback(async () => {
     const next = await effectiveRefresh();
@@ -771,7 +674,7 @@ export const ContextTab: React.FC<ContextTabProps> = ({
   })();
 
   return (
-    <section aria-label={t('ctxMonitorAria')} className="ctx-tab-root">
+    <section ref={rootRef} aria-label={t('ctxMonitorAria')} className="ctx-tab-root">
       <div className="ctx-tab-toolbar">
         <span className="ctx-live-pill" data-testid="ctx-live-indicator">
           <span className="ctx-live-dot" aria-hidden="true" />
@@ -827,7 +730,8 @@ export const ContextTab: React.FC<ContextTabProps> = ({
               {effectiveState.message || CONTEXT_OFFLINE_MESSAGE}
             </div>
             <div className="ctx-state-card__desc">
-              Metrics populate automatically once a session executes reads, commands, or compressed context queries.
+              Metrics populate automatically once a session executes reads, commands, or compressed
+              context queries.
             </div>
             <div className="ctx-state-card__actions">
               <button type="button" onClick={() => void refresh()} className="ctx-tab-btn">
@@ -851,7 +755,9 @@ export const ContextTab: React.FC<ContextTabProps> = ({
           </div>
         </div>
       ) : null}
-      {effectiveState.status === 'online' ? <ContextPanel view={effectiveState.view} /> : null}
+      {effectiveState.status === 'online' ? (
+        <ContextPanel view={effectiveState.view} onScrollToTop={scrollToTop} />
+      ) : null}
     </section>
   );
 };

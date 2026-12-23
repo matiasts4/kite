@@ -370,9 +370,11 @@ describe('ContextTab', () => {
         setAppLocale('es');
       });
 
+      expect(screen.getByText('Economía de QA (Navegador y Android)')).toBeInTheDocument();
+
+      await user.click(screen.getByRole('tab', { name: 'Sesión' }));
       expect(screen.getByText('Ahorro neto')).toBeInTheDocument();
       expect(screen.getByText('Salud del motor')).toBeInTheDocument();
-      expect(screen.getByText('Economía de QA (Navegador y Android)')).toBeInTheDocument();
     } finally {
       resetAppLocaleForTests();
     }
@@ -631,5 +633,41 @@ describe('ContextTab', () => {
     );
     expect(screen.getByText('Raw Input')).toBeInTheDocument();
     expect(screen.getByText('Delivered')).toBeInTheDocument();
+  });
+
+  it('mounts the sub-tab rail above panel content, switches all 4 tabs, and resets scrollTop on switch', async () => {
+    const user = userEvent.setup();
+    if (online.status !== 'online') throw new Error('Expected online fixture');
+
+    const { container } = render(
+      <div className="system-resource-popover__scroll" data-testid="mock-scroll">
+        <ContextTab externalState={online} intervalMs={0} />
+      </div>
+    );
+
+    const rail = screen.getByTestId('ctx-subtab-rail');
+    const sessionPanel = screen.getByTestId('ctx-panel-session');
+    expect(
+      Boolean(rail.compareDocumentPosition(sessionPanel) & Node.DOCUMENT_POSITION_FOLLOWING)
+    ).toBe(true);
+    expect(container.querySelector('[data-slot="circular-gauge"]')).not.toBeNull();
+
+    const scrollEl = screen.getByTestId('mock-scroll');
+    scrollEl.scrollTop = 180;
+
+    await user.click(screen.getByRole('tab', { name: 'Engine' }));
+    expect(screen.getByTestId('ctx-panel-engine')).toBeInTheDocument();
+    expect(scrollEl.scrollTop).toBe(0);
+
+    scrollEl.scrollTop = 120;
+    await user.click(screen.getByRole('tab', { name: 'Models & Agents' }));
+    expect(screen.getByTestId('ctx-panel-models')).toBeInTheDocument();
+    expect(scrollEl.scrollTop).toBe(0);
+
+    scrollEl.scrollTop = 90;
+    await user.click(screen.getByRole('tab', { name: 'Audits & QA' }));
+    expect(screen.getByTestId('ctx-panel-audits')).toBeInTheDocument();
+    expect(scrollEl.scrollTop).toBe(0);
+    expect(screen.getByTestId('ctx-footer-meta')).toBeInTheDocument();
   });
 });

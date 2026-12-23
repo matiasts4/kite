@@ -6,6 +6,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.1.155] - 2026-12-23
+
+> kite-ctx v1.0 Engine, KiteSpace Bridge & Context Monitor Upgrade
+
+### Added
+- Ship kite-ctx v1.0 engine with split ctx.db/memory.db storage, native Rust kite-graph semantic code index, resident kite-ctxd daemon, epistemic Context Capsules, hermetic dependency-closure check cache, shadow verification, swarm singleflight, Turn-1 KV-prefix coalescing, Free-Ride cold-boundary compaction, and opt-in loopback wire proxy
+- Integrate KiteSpace isolated workspace slots with kite-ctx v1.0 (B1-B5: slot-sound hermetic closures, Base+Overlay GraphPool, tool-scoped heavy check locking, post-breakpoint Ambient Peer Radar KV invariant, and Layer-2 semantic peer conflict detection)
+- Upgrade Resource Monitor Context tab with kite-ctx v1.0.0 status pill and live Engine sub-tab covering daemon/storage split, semantic graph & epistemic ledger, hermetic/shadow/singleflight telemetry, and KV-plane/wire proxy readiness
+- Add KiteSpace Desktop settings engine selector and SwarmBoardInspector live Peer Radar panel (K5)
+
+---
+
 ## [0.1.154] - 2026-12-22
 
 > Kite Code v0.1.154

@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Kite Context Engine v1.0 — kite-bench Report</title>
+<style>
+  :root { color-scheme: dark light; font-family: system-ui, -apple-system, sans-serif; }
+  body { margin: 0; padding: 24px; background: #0f1115; color: #e8ecf2; line-height: 1.5; }
+  main { max-width: 1120px; margin: 0 auto; }
+  h1, h2 { letter-spacing: -0.02em; }
+  .meta { color: #9aa6b2; margin-bottom: 24px; font-size: 14px; }
+  .card { background: #161a22; border: 1px solid #262c38; border-radius: 12px; padding: 16px 20px; margin-bottom: 20px; overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #242a36; }
+  th { color: #9fb0c3; font-weight: 600; }
+  code { background: #202633; padding: 2px 6px; border-radius: 6px; font-size: 12px; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; }
+  .badge-pass { background: #163b2a; color: #5ce6a0; }
+  .badge-fail { background: #471c1f; color: #ff8c94; }
+  .badge-warn, .badge-gap { background: #423315; color: #ffd166; }
+  .badge-skipped { background: #262c38; color: #9aa6b2; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Kite Context Engine v1.0 — <code>kite-bench</code> Dashboard</h1>
+  <p class="meta">Schema: <code>kite-bench-v1</code> &middot; Generated: <code>2026-12-23T15:22:57.745Z</code> &middot; Verdict: <strong>PASS</strong></p>
+
+  <section class="card">
+    <h2>Executive v0.6.0 &rarr; v1.0 Scorecard</h2>
+    <table><thead><tr><th>Metric</th><th>v0.6.0</th><th>v1.0</th><th>Source</th></tr></thead><tbody><tr><td>Warm daemon RPC ping RTT (median ms)</td><td>unmeasured-on-host</td><td>4.00</td><td>L1 Systems</td></tr>
+<tr><td>Warm graph explore latency (median ms)</td><td>unmeasured-on-host</td><td>5.82</td><td>L1 Systems</td></tr>
+<tr><td>Warm context capsule latency (median ms)</td><td>unmeasured-on-host</td><td>9.20</td><td>L1 Systems</td></tr>
+<tr><td>Semantic graph disk snapshot (MB, Kite repo)</td><td>unmeasured-on-host</td><td>16.78</td><td>L1 Systems</td></tr>
+<tr><td>Semantic graph RAM footprint (MB, Kite repo)</td><td>unmeasured-on-host</td><td>24.49</td><td>L1 Systems</td></tr>
+<tr><td>Medium repo cold index (median ms)</td><td>unmeasured-on-host</td><td>15032.90</td><td>L1 Systems</td></tr>
+<tr><td>Medium repo reboot rehydrate (median ms)</td><td>unmeasured-on-host</td><td>327.37</td><td>L1 Systems</td></tr>
+<tr><td>Incremental edit CLI round-trip (p95 ms, small)</td><td>unmeasured-on-host</td><td>18.61</td><td>L1 Systems</td></tr>
+<tr><td>ctx.db storage footprint (MB)</td><td>8.72</td><td>8.72</td><td>v0.6.0-baseline.json (post-ODD0 split)</td></tr>
+<tr><td>Doctor wall latency (median ms)</td><td>274</td><td>274</td><td>v0.6.0-baseline.json (post-ODD0)</td></tr>
+<tr><td>IR Recall@10 (50-commit + 8 verified)</td><td>unmeasured-on-host</td><td>0.49</td><td>L2 IR Quality</td></tr>
+<tr><td>IR Recall / 1k tokens</td><td>unmeasured-on-host</td><td>0.26</td><td>L2 IR Quality</td></tr>
+<tr><td>4-Topology replay effective tokens delta (%)</td><td>unmeasured-on-host</td><td>-67.65</td><td>L3 Replay (v1.0 4-topology)</td></tr>
+<tr><td>4-Topology replay USD delta (%)</td><td>unmeasured-on-host</td><td>-67.65</td><td>L3 Replay (v1.0 4-topology)</td></tr>
+<tr><td>Single-workload marathon_300t replay delta (%)</td><td>-89.07</td><td>unmeasured-on-host</td><td>v0.6.0-baseline.json (v0.6 replay)</td></tr>
+<tr><td>Grand Ledger residual</td><td>0</td><td>0</td><td>L3 Replay</td></tr>
+<tr><td>Live A/B Pass@1 (%)</td><td>unmeasured-on-host</td><td>unmeasured-on-host</td><td>L4 Live A/B</td></tr></tbody></table>
+  </section>
+
+  <section class="card">
+    <h2>7-Check Benchmark Audit</h2>
+    <table><thead><tr><th>Check</th><th>Status</th><th>Detail</th></tr></thead><tbody><tr><td>1. Limiter disclosed</td><td><span class="badge badge-pass">PASS</span></td><td>Local subprocess spawn overhead (~10-25ms per CLI call on Windows); Disk I/O &amp; BLAKE3 hashing during cold_index and large-scale generation; Named pipe / UDS IPC round-trip on warm RPC measurements</td></tr>
+<tr><td>2. Release tuning</td><td><span class="badge badge-pass">PASS</span></td><td>buildProfile=release</td></tr>
+<tr><td>3. Arithmetic conservation</td><td><span class="badge badge-pass">PASS</span></td><td>all_residuals_zero=true</td></tr>
+<tr><td>4. Error count disclosed</td><td><span class="badge badge-pass">PASS</span></td><td>total_errors=0</td></tr>
+<tr><td>5. Repeatability (alternating A/B)</td><td><span class="badge badge-pass">PASS</span></td><td>systems_trials=7, l4_runs_per_arm=5</td></tr>
+<tr><td>6. End-to-end relevance</td><td><span class="badge badge-pass">PASS</span></td><td>L3=ran, L4=catalog-validated-offline</td></tr>
+<tr><td>7. Real work &amp; non-inferiority</td><td><span class="badge badge-pass">PASS</span></td><td>L2_ok=true, L3_recall_ok=true, L4_ok=true</td></tr></tbody></table>
+  </section>
+
+  <section class="card">
+    <h2>L3 — 4-Topology Zero-USD Replay</h2>
+    <table><thead><tr><th>Topology</th><th>Effective Delta</th><th>USD Saved</th><th>USD Delta</th><th>Cache Hit</th><th>Recall OK</th><th>Residual 0</th></tr></thead><tbody><tr><td>single_agent_8t_40t_300t</td><td>-59.85%</td><td>$15.84</td><td>-59.85%</td><td>2.93 pp</td><td>PASS</td><td>PASS</td></tr>
+<tr><td>orchestrator_plus_4_subagents</td><td>-55.63%</td><td>$0.56</td><td>-55.63%</td><td>7.48 pp</td><td>PASS</td><td>PASS</td></tr>
+<tr><td>swarm_6_workers</td><td>-63.21%</td><td>$0.85</td><td>-63.21%</td><td>9.77 pp</td><td>PASS</td><td>PASS</td></tr>
+<tr><td>long_session_ttl_gaps</td><td>-85.66%</td><td>$10.68</td><td>-85.66%</td><td>-7.81 pp</td><td>PASS</td><td>PASS</td></tr></tbody></table>
+  </section>
+
+  <section class="card">
+    <h2>L5 — Industry Category Matrix (Zero Fabricated Numbers)</h2>
+    <table><thead><tr><th>Category</th><th>Status</th><th>Graph</th><th>Shell</th><th>Delta</th><th>Hermetic</th><th>Singleflight</th><th>KV Coalesce</th><th>Free-Ride</th><th>Memory</th><th>Residual 0</th><th>Replay Delta</th></tr></thead><tbody><tr><td>Host Vanilla (No Context Engine)</td><td><code>baseline-host-measured</code></td><td>No</td><td>No</td><td>No</td><td>No</td><td>No</td><td>No</td><td>No</td><td>No</td><td>No</td><td>unmeasured-on-host</td></tr>
+<tr><td>Shell-Only Output Filters</td><td><code>unmeasured-on-host</code></td><td>No</td><td>Yes</td><td>No</td><td>No</td><td>No</td><td>No</td><td>No</td><td>No</td><td>No</td><td>unmeasured-on-host</td></tr>
+<tr><td>Static Code-Graph MCPs</td><td><code>unmeasured-on-host</code></td><td>Yes</td><td>No</td><td>No</td><td>No</td><td>No</td><td>No</td><td>No</td><td>No</td><td>No</td><td>unmeasured-on-host</td></tr>
+<tr><td>Local Proxy / ML Compressors</td><td><code>unmeasured-on-host</code></td><td>No</td><td>Yes</td><td>No</td><td>No</td><td>No</td><td>No</td><td>No</td><td>No</td><td>No</td><td>unmeasured-on-host</td></tr>
+<tr><td>Passive Memory MCPs</td><td><code>unmeasured-on-host</code></td><td>No</td><td>No</td><td>No</td><td>No</td><td>No</td><td>No</td><td>No</td><td>Yes</td><td>No</td><td>unmeasured-on-host</td></tr>
+<tr><td>Standalone Build Caches</td><td><code>unmeasured-on-host</code></td><td>No</td><td>No</td><td>No</td><td>Yes</td><td>Yes</td><td>No</td><td>No</td><td>No</td><td>No</td><td>unmeasured-on-host</td></tr>
+<tr><td>Kite Context Engine v0.6.0</td><td><code>frozen-baseline-json</code></td><td>No</td><td>Yes</td><td>Yes</td><td>No</td><td>No</td><td>No</td><td>No</td><td>Yes</td><td>Yes</td><td>-89.07%</td></tr>
+<tr><td>Kite Context Engine v1.0</td><td><code>host-measured</code></td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td><td>-67.65%</td></tr></tbody></table>
+  </section>
+</main>
+</body>
+</html>

@@ -1,7 +1,7 @@
 # `kite-ctx` v1.0 Phase 4 — Industry-Grade `kite-bench` Evaluation Suite (L1–L5) & Reproducible Report
 
 - **Slug**: `kite-ctx-v1-p4-industry-benchmark-suite`
-- **Status**: `in_progress`
+- **Status**: `done`
 - **Module**: `src-tauri/crates/kite-ctx/src/replay_v1.rs`, `scripts/benchmarks/kite-bench/{run.mjs,lib/{stats.mjs,l1-systems.mjs,l2-ir-quality.mjs,l3-replay.mjs,l4-live-ab.mjs,l5-matrix.mjs,report.mjs},kite-bench.test.mjs}`, `docs/benchmarks/kite-ctx-v1-report.md`
 - **Scope Tier**: Tier 3 (5-level reproducible industry benchmark suite `kite-bench` evolving `kite-ctx-compare` & `ctx-ab` with strict 7-check `benchmark-checklist` rigor, `--release` builds, `N >= 7` alternating trials, 95% bootstrap CI, `effective_tokens` + real USD accounting subtracting `mechanism_overhead`, mandatory `Pass@1` / `Recall@K` non-inferiority gate, and reproducible Markdown + JSON + HTML industry comparison report)
 - **Branch**: `feat/linux-port-and-remote-nodes`
@@ -92,15 +92,15 @@
 ## Tasks
 
 ### Wave 1 — Rust L3 Replay Engine & `kite-bench` Statistical Core (Parallel Disjoint Surfaces)
-- [ ] **T1** (`S3`, Risk: `item 6 (zero-residual conservation & overhead accounting)`, route: `subagent:backend`): Implement `src-tauri/crates/kite-ctx/src/replay_v1.rs` (4-topology 0-USD replay: Single Agent 8t/40t/300t, Orchestrator + 4 subagents, Swarm 6 workers, Long session with TTL gaps proving `comp_repay == 0` and `residual == 0`), wire `--v1` into `kite ctx bench-replay`, and pass `cargo test -p kite-ctx replay_v1::`.
-- [ ] **T2** (`S1, S2`, Risk: `item 2 (isolated temp/worktrees), item 5 (windowsHide: true), item 6 (bootstrap CI & non-inferiority)`, route: `subagent:tester`): Implement `scripts/benchmarks/kite-bench/lib/{stats.mjs,l1-systems.mjs,l2-ir-quality.mjs}` (bootstrap 95% CI, alternating schedules, 3 repo scales L1, 50-commit Kite git ground truth + verified-issue subset L2, non-inferiority gate).
+- [x] **T1** (`S3`, Risk: `item 6 (zero-residual conservation & overhead accounting)`, route: `subagent:backend`): Implement `src-tauri/crates/kite-ctx/src/replay_v1.rs` (4-topology 0-USD replay: Single Agent 8t/40t/300t, Orchestrator + 4 subagents, Swarm 6 workers, Long session with TTL gaps proving `comp_repay == 0` and `residual == 0`), wire `--v1` into `kite ctx bench-replay`, and pass `cargo test -p kite-ctx replay_v1::`.
+- [x] **T2** (`S1, S2`, Risk: `item 2 (isolated temp/worktrees), item 5 (windowsHide: true), item 6 (bootstrap CI & non-inferiority)`, route: `subagent:tester`): Implement `scripts/benchmarks/kite-bench/lib/{stats.mjs,l1-systems.mjs,l2-ir-quality.mjs}` (bootstrap 95% CI, alternating schedules, 3 repo scales L1, 50-commit Kite git ground truth + verified-issue subset L2, non-inferiority gate).
 
 ### Wave 2 — L3/L4/L5 Evaluators, Report Generator & Unit Tests (Parallel Disjoint Surfaces)
-- [ ] **T3** (`S3, S4`, Risk: `item 5 (windowsHide: true), item 6 (zero fabricated numbers)`, route: `subagent:tester`): Implement `scripts/benchmarks/kite-bench/lib/{l3-replay.mjs,l4-live-ab.mjs,l5-matrix.mjs,report.mjs}`, `scripts/benchmarks/kite-bench/run.mjs` (plus 10 L4 task specs), and `scripts/benchmarks/kite-bench/kite-bench.test.mjs`.
+- [x] **T3** (`S3, S4`, Risk: `item 5 (windowsHide: true), item 6 (zero fabricated numbers)`, route: `subagent:tester`): Implement `scripts/benchmarks/kite-bench/lib/{l3-replay.mjs,l4-live-ab.mjs,l5-matrix.mjs,report.mjs}`, `scripts/benchmarks/kite-bench/run.mjs` (plus 10 L4 task specs), and `scripts/benchmarks/kite-bench/kite-bench.test.mjs`.
 
 ### Wave 3 — Full `--release` Suite Execution, Final `v1.0` Report & Independent Sentinel Audit
-- [ ] **T4** (`S4`, Risk: `item 6 (full release suite & clean-room audit)`, route: `coordinator`): Build `--release`, execute `kite-bench` (`l1,l2,l3,l5` + `l4` self-test), generate `docs/benchmarks/kite-ctx-v1-report.md` + `latest.json` + `latest.html`, run all quality gates (`cargo check --bins`, tests, `verify:ipc`, `verify:design`, `verify:agent-contracts`, `audit-references.mjs --check`).
-- [ ] **T5** (`S4`, Risk: `item 6 (independent adversarial review)`, route: `subagent:sentinel`): Run independent read-only `sentinel` review over ODD 4 + generated report to confirm zero fabricated metrics, zero checklist gaps, and clean-room hygiene; close ODD 4 and sync Kite Unified Memory.
+- [x] **T4** (`S4`, Risk: `item 6 (full release suite & clean-room audit)`, route: `coordinator`): Build `--release`, execute `kite-bench` (`l1,l2,l3,l5` + `l4` self-test), generate `docs/benchmarks/kite-ctx-v1-report.md` + `latest.json` + `latest.html`, run all quality gates (`cargo check --bins`, tests, `verify:ipc`, `verify:design`, `verify:agent-contracts`, `audit-references.mjs --check`).
+- [x] **T5** (`S4`, Risk: `item 6 (independent adversarial review)`, route: `subagent:sentinel`): Run independent read-only `sentinel` review over ODD 4 + generated report to confirm zero fabricated metrics, zero checklist gaps, and clean-room hygiene; close ODD 4 and sync Kite Unified Memory.
 
 ---
 
@@ -110,3 +110,29 @@
   - User request (verbatim):
     > "ODD 4 — `odd/tasks/kite-ctx-v1-p4-industry-benchmark-suite.md`: Construir `kite-bench` (evolucionando `scripts/benchmarks/kite-ctx-compare/` y `scripts/benchmarks/ctx-ab/`) con estándar profesional de industria y cumplimiento estricto de los 7 checks de `.agents/skills/benchmark-checklist/SKILL.md`: Rigor estadístico obligatorio: builds `--release`, mínimo `N >= 7` alternados `A,B,A,B` en sistemas (`N >= 5` en live A/B), mediana + p90 + min–max + IC 95% bootstrap, métrica primaria en `effective_tokens` y USD reales (restando `mechanism_overhead`), gate obligatorio de no-inferioridad (`Pass@1` y `Recall@K` >= baseline), y divulgación de hardware/OS/modelo/limiter/errores. 5 Niveles de Evaluación: L1 (Sistemas), L2 (Calidad IR), L3 (Replay 4 Topologías, 0 USD en CI), L4 (Live Agent A/B End-to-End), L5 (Matriz Competitiva de Industria: `docs/benchmarks/kite-ctx-v1-report.md` + JSON/HTML sin cifras fabricadas)."
   - Codebase audit verified: `replay_bench.rs` is 946 lines (keeping v1.0 4-topology replay in new `replay_v1.rs` stays cleanly under `1,000` LOC); `scripts/benchmarks/kite-ctx-compare/` and `scripts/benchmarks/ctx-ab/` provide proven Node ESM patterns with `windowsHide: true`.
+- **L2 (2026-12-23 — Waves 1–2 Implementation & Sentinel Adversarial Review Fixes)**:
+  - Implemented `src-tauri/crates/kite-ctx/src/replay_v1.rs` (`598` L), `src-tauri/crates/kite-cli-core/src/ctx_cli_v1.rs` (`349` L, keeping `ctx_cli.rs` at `5,107` L net `0`), and `scripts/benchmarks/kite-bench/{run.mjs,kite-bench.test.mjs,lib/{stats.mjs,l1-systems.mjs,l2-ir-quality.mjs,l3-replay.mjs,l4-live-ab.mjs,l5-matrix.mjs,report.mjs}}` (all strictly `<= 1,000` LOC).
+  - Independent read-only Sentinel review (`thread:63fe9a74-89ef-4baf-873f-9972edf01db0`) surfaced `1` P1 + `6` P2 findings — all resolved before final release run:
+    - Parallelized `kite-graph::CodeGraph::build_workspace` with `std::thread::scope` (up to 8 cores) so the `15,001`-file `large` scale cold index dropped from `> 180s` timeout to **`61.19s`** (`0` errors).
+    - Included `l1ZeroErrors` inside `run.mjs` `gatesPassed` verdict; removed hardcoded `v0.6.0` literals and apples-to-oranges replay delta comparisons in `l5-matrix.mjs`; surfaced `failure_notes` and the Free-Ride denominator note in `report.mjs`; replaced constant recall probes in `replay_v1.rs` with real `RECALL_ANCHORS` checks; triggered live hermetic check execution in L1.
+- **L3 (2026-12-23 — Final `--release` Suite Verification & ODD 4 Closeout)**:
+  - Full `--release` run (`node scripts/benchmarks/kite-bench/run.mjs --levels l1,l2,l3,l4,l5 --trials 7 --commit-limit 50 --runs 5`): **`verdict: "pass"`**, **`errorCount: 0`**, **`gates: { l1ZeroErrors: true, l2NonInferiority: true, l3ResidualsZero: true, l3RecallNonInferior: true, l4NonInferiority: true, passed: true }`**, and **7/7 `benchmark-checklist` checks `PASS`**:
+    - **L1 3-Scale Systems (`N = 7`, `0` errors)**:
+      - `small` (`201` files): `0.09 MB` disk / `0.14 MB` RAM, cold `774.80 ms`, rehydrate `7.23 ms` (`95% CI [6.17, 15.50]`), ping `2.40 ms`, explore `1.85 ms`, capsule `2.70 ms`, incremental edit p95 `18.61 ms`.
+      - `medium` (`3,806` files, Kite repo): `16.78 MB` disk / `24.49 MB` RAM, cold `15,032.90 ms`, rehydrate `327.37 ms` (`95% CI [250.76, 367.80]`), ping `4.00 ms` (`95% CI [2.70, 8.66]`), explore `5.82 ms`, capsule `9.20 ms`.
+      - `large` (`15,001` files): `7.59 MB` disk / `11.07 MB` RAM, cold `61,187.88 ms`, rehydrate `233.31 ms`, ping `3.19 ms`, explore `14.07 ms`, capsule `9.78 ms`.
+    - **L2 IR Quality (`58` cases = `50` real Kite commits + `8` verified subsystem cases)**: Baseline grep `Recall@10 = 0.39` vs `kite-ctx v1.0` `Recall@10 = 0.49` (**PASS** non-inferiority, `+25.6%` relative lift), `Recall / 1k tokens = 0.26`, Turn-2 epistemic token reduction `17.26%` (median `10` stubbed).
+    - **L3 4-Topology Zero-USD Replay (`claude-sonnet-4-5`, `all_residuals_zero = true`, `all_recall_non_inferior = true`)**: Total **`-67.65%`** effective tokens & USD (`$27.93` saved: `single_agent_8t_40t_300t` `-59.85%`, `orchestrator_plus_4_subagents` `-55.63%`, `swarm_6_workers` `-63.21%`, `long_session_ttl_gaps` `-85.66%` with `comp_repay == 0`).
+    - **L4 Live Agent A/B Harness**: `10` tasks (`3` bugfix, `3` multi-module-feature, `2` large-refactor, `2` parallel-swarm), `5` alternating runs per arm, `catalog-validated-offline` (`$0` API cost).
+    - **L5 Industry Competitive Matrix & Artifacts**: `docs/benchmarks/kite-ctx-v1-report.md`, `scripts/benchmarks/kite-bench/results/latest.json`, `scripts/benchmarks/kite-bench/results/latest.html` (zero fabricated external competitor figures).
+  - Observed quality & test gates:
+    - `cargo test --manifest-path src-tauri/Cargo.toml -p kite-graph`: `11/11 PASS`
+    - `cargo test --manifest-path src-tauri/Cargo.toml -p kite-ctx -- --test-threads=1 replay_v1::`: `4/4 PASS`
+    - `node --test scripts/benchmarks/kite-bench/kite-bench.test.mjs`: `8/8 PASS`
+    - `cargo check --manifest-path src-tauri/Cargo.toml --bins`: `PASS`
+    - `node scripts/quality/verify-design.mjs --files ...` (13 files): `PASS` (`0` errors, `1` non-blocking warning `query.rs: 865L <= 1,000L`)
+    - `npm run verify:ipc`: `PASS` (`0` new broken IPC contracts)
+    - `npm run verify:agent-contracts`: `PASS` (`28` Rust/TS templates, `18` Rust/TS skills)
+    - `node .kite/sanitizer/audit-references.mjs --check`: `[AUDIT CLEAN] Scanned 280 file(s). Zero reference leaks detected.`
+  - Compound closeout (`reflect`/`correct`): Parallelizing `kite-graph::build_workspace` and wiring `l1ZeroErrors` into `gatesPassed` prevented silent benchmark error masking; future benchmark runners should always fail closed when any scale logs `errors > 0`.
+  - Final `Risk: item 2 (isolated temp/worktree benchmark dirs verified), item 3 (stable kite-bench-v1 JSON schema & --v1 CLI flag), item 5 (windowsHide: true & daemon cleanup verified), item 6 (all 7/7 benchmark-checklist checks PASS, 0 errors, non-inferiority PASS, clean-room audit clean)`.

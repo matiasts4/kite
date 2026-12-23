@@ -1,8 +1,22 @@
+/* Context Monitor Tab — Modular Resource Monitor Surface
+   Strictly semantic tokens — zero hex colors, zero arbitrary pixel radii/heights.
+   Flex containers use flex: 0 0 auto (never flex-shrink + overflow: hidden) so
+   .system-resource-popover__scroll always scrolls cleanly without clipping sub-panels. */
+
 .ctx-tab-root {
   display: flex;
   flex-direction: column;
-  flex: 1 1 auto;
-  min-height: 100%;
+  flex: 0 0 auto;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ctx-panel-stack {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 auto;
+  gap: 9px;
+  min-width: 0;
 }
 
 .ctx-tab-toolbar {
@@ -10,7 +24,6 @@
   justify-content: space-between;
   align-items: center;
   gap: 8px;
-  margin-bottom: 8px;
   flex-shrink: 0;
 }
 
@@ -71,22 +84,18 @@
   outline-offset: 2px;
 }
 
+/* Shared surface card (used by OverviewTab transport card & Context loading/offline states) */
 .ctx-card {
   background: color-mix(in srgb, var(--vl-surface-raised) 86%, transparent);
   border: 1px solid var(--glass-card-border, var(--vl-stroke));
   border-radius: var(--card-radius, 12px);
   box-shadow: var(--vl-inset);
-  padding: 12px 13px;
+  padding: 12px;
   display: flex;
   flex-direction: column;
-  flex: 1 1 auto;
+  flex: 0 0 auto;
   gap: 10px;
   min-width: 0;
-  overflow: hidden;
-}
-
-.ctx-card--online {
-  justify-content: space-between;
 }
 
 .ctx-card--muted {
@@ -94,6 +103,7 @@
 }
 
 .ctx-state-card {
+  min-height: 364px;
   justify-content: space-between;
   gap: 12px;
 }
@@ -129,30 +139,185 @@
   padding-top: 4px;
 }
 
-.ctx-hero {
+/* Top Sub-Tab Segmented Rail */
+.ctx-segmented {
   display: flex;
+  align-items: stretch;
+  gap: 3px;
+  padding: 3px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--glass-inner-border, var(--vl-stroke));
+  background: color-mix(in srgb, var(--background) 56%, var(--vl-surface-raised));
+  box-shadow: var(--vl-inset-field);
+  flex-shrink: 0;
+}
+
+.ctx-segmented__btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 7px;
+  border-radius: calc(var(--control-radius, 8px) - 1px);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.ctx-segmented__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ctx-segmented__dot {
+  width: 5px;
+  height: 5px;
+  border-radius: var(--pill-radius, 9999px);
+  background: var(--warning-text, var(--accent));
+  flex-shrink: 0;
+}
+
+.ctx-segmented__btn:hover:not(.ctx-segmented__btn--active) {
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+}
+
+.ctx-segmented__btn--active {
+  background: color-mix(in srgb, var(--text-primary) 13%, var(--vl-surface-raised));
+  border-color: var(--vl-stroke-strong);
+  color: var(--text-primary);
+  font-weight: 600;
+  box-shadow: var(--vl-inset);
+}
+
+html[data-theme='light'] .ctx-segmented__btn--active {
+  background: var(--vl-surface-raised);
+}
+
+.ctx-segmented__btn:focus-visible {
+  outline: 2px solid var(--vl-focus, var(--accent));
+  outline-offset: 1px;
+}
+
+/* Modular Sub-Panel Stack & Section Cards */
+.ctx-subpanel {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 auto;
+  gap: 9px;
+  min-width: 0;
+}
+
+.ctx-sheet-card {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 auto;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--card-radius, 12px);
+  background: color-mix(in srgb, var(--vl-surface-raised) 86%, transparent);
+  border: 1px solid var(--glass-card-border, var(--vl-stroke));
+  box-shadow: var(--vl-inset);
+  min-width: 0;
+}
+
+.ctx-sheet-card__head {
+  display: flex;
+  align-items: center;
   justify-content: space-between;
-  align-items: flex-start;
   gap: 8px;
   min-width: 0;
 }
 
-.ctx-hero-main {
-  min-width: 0;
+.ctx-sheet-card__count {
+  font-family: var(--font-mono, monospace);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-faint, var(--text-secondary));
+  white-space: nowrap;
 }
 
-.ctx-hero-meta {
+.ctx-empty-panel {
+  padding: 20px 14px;
+  align-items: center;
+  text-align: center;
+}
+
+/* Hero Card Internals */
+.ctx-panel-stack .tm-hero-left {
+  flex: 1 1 auto;
+}
+
+.ctx-hero-main {
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
-  gap: 2px;
-  flex-shrink: 0;
+  gap: 1px;
+  min-width: 0;
+  flex: 1 1 auto;
 }
 
 .ctx-hero-label-row {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 6px;
+  min-width: 0;
+}
+
+.ctx-hero-value--accent {
+  color: var(--accent);
+}
+
+.ctx-hero-value--compact {
+  font-size: 15px;
+  line-height: 1.25;
+}
+
+.ctx-hero-sub-hint {
+  margin-left: 5px;
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.ctx-hero-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ctx-hero-breakdown {
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
+}
+
+.ctx-sparkline-wrap {
+  width: 100%;
+  overflow: hidden;
+  padding-top: 2px;
+}
+
+.ctx-sparkline-wrap .tm-sparkline {
+  width: 100%;
+  height: auto;
+}
+
+.ctx-storage-bar-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 
 .ctx-section-title {
@@ -163,56 +328,15 @@
   color: var(--text-faint, var(--text-secondary));
 }
 
-.ctx-badge-net {
-  font-size: 9px;
-  font-weight: 600;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
-  padding: 2px 7px;
-  border-radius: var(--pill-radius, 9999px);
-  border: 1px solid color-mix(in srgb, var(--accent) 36%, transparent);
-  background: color-mix(in srgb, var(--accent) 13%, transparent);
-  color: var(--accent);
-}
-
-.ctx-hero-value {
-  font-size: 21px;
-  font-weight: 700;
-  letter-spacing: -0.03em;
-  font-variant-numeric: tabular-nums;
-  margin-top: 2px;
-  color: var(--accent);
-}
-
-.ctx-hero-sub {
-  font-size: 11.5px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  margin-top: 2px;
-}
-
-.ctx-hero-sub-hint {
-  margin-left: 6px;
-  color: var(--text-secondary);
-  font-weight: 500;
-}
-
-.ctx-hero-breakdown {
-  font-size: 10.5px;
-  color: var(--text-secondary);
-  font-variant-numeric: tabular-nums;
-  margin-top: 2px;
-}
-
 .ctx-version {
   font-family: var(--font-mono, monospace);
   font-size: 10px;
   color: var(--text-faint, var(--text-secondary));
-  text-align: right;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
+/* Daemon Health Pill */
 .ctx-daemon-pill {
   display: inline-flex;
   align-items: center;
@@ -236,9 +360,14 @@
   color: var(--text-primary);
 }
 
+.ctx-daemon-pill:focus-visible {
+  outline: 2px solid var(--vl-focus, var(--accent));
+  outline-offset: 2px;
+}
+
 .ctx-daemon-pill--online {
-  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--status-running) 42%, transparent);
+  background: color-mix(in srgb, var(--status-running) 12%, transparent);
   color: var(--text-primary);
 }
 
@@ -251,22 +380,11 @@
 }
 
 .ctx-daemon-pill--online .ctx-daemon-dot {
-  background: var(--accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 24%, transparent);
+  background: var(--status-running);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--status-running) 24%, transparent);
 }
 
-.ctx-section {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  min-width: 0;
-}
-
-.ctx-section--divided {
-  border-top: 1px solid var(--glass-inner-border, var(--vl-stroke));
-  padding-top: 9px;
-}
-
+/* Actionable Alert Pills */
 .ctx-alert-strip {
   display: flex;
   flex-wrap: wrap;
@@ -298,59 +416,10 @@
   background: color-mix(in srgb, var(--accent) 20%, transparent);
 }
 
-.ctx-segmented {
-  display: flex;
-  align-items: stretch;
-  gap: 3px;
-  padding: 3px;
-  border-radius: var(--control-radius, 8px);
-  border: 1px solid var(--glass-inner-border, var(--vl-stroke));
-  background: color-mix(in srgb, var(--background) 48%, transparent);
-}
-
-.ctx-segmented__btn {
-  flex: 1 1 auto;
-  min-width: 0;
-  min-height: var(--vl-control-sm, 26px);
-  padding: 0 7px;
-  border-radius: var(--vl-radius-sm, 6px);
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--text-secondary);
-  font-family: inherit;
-  font-size: 10.5px;
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
-}
-
-.ctx-segmented__btn:hover {
-  color: var(--text-primary);
-}
-
-.ctx-segmented__btn--active {
-  background: var(--vl-surface-raised);
-  border-color: var(--vl-stroke);
-  color: var(--text-primary);
-  box-shadow: var(--vl-inset);
-}
-
-.ctx-subpanel {
-  display: flex;
-  flex-direction: column;
-  flex: 1 1 auto;
-  gap: 9px;
-  min-width: 0;
-}
-
 .ctx-expand-btn {
   align-self: flex-start;
   min-height: var(--vl-control-sm, 26px);
   padding: 0 8px;
-  margin-top: 2px;
   border-radius: var(--control-radius, 8px);
   border: 1px solid var(--glass-inner-border, var(--vl-stroke));
   background: transparent;
@@ -359,6 +428,7 @@
   font-size: 10.5px;
   font-weight: 500;
   cursor: pointer;
+  transition: background-color 140ms ease;
 }
 
 .ctx-expand-btn:hover {
@@ -368,6 +438,7 @@
 .ctx-session-headline {
   font-size: 12px;
   font-weight: 600;
+  color: var(--text-primary);
   font-variant-numeric: tabular-nums;
 }
 
@@ -375,19 +446,10 @@
   font-size: 10.5px;
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
-}
-
-.ctx-metric-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 8px;
-  font-size: 11px;
-  min-width: 0;
+  line-height: 1.4;
 }
 
 .ctx-metric-label {
-  color: var(--text-secondary);
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -395,12 +457,11 @@
 }
 
 .ctx-metric-value {
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
   white-space: nowrap;
   flex-shrink: 0;
 }
 
+/* Health Grid (preserved for OverviewTab transport card & state cards) */
 .ctx-health-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -442,6 +503,7 @@
   white-space: nowrap;
 }
 
+/* Audit Warning Callout Banner */
 .ctx-audit-banner {
   display: flex;
   align-items: center;
@@ -472,11 +534,12 @@
   font-size: 10px;
   color: var(--text-faint, var(--text-secondary));
   font-variant-numeric: tabular-nums;
-  padding-top: 6px;
+  padding: 6px 2px 2px;
   border-top: 1px solid var(--glass-inner-border, var(--vl-stroke));
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .ctx-overview-turn0 {

@@ -133,6 +133,106 @@ async function assertStatusBarClusterLayout(page, label) {
   }
 }
 
+async function assertContextSubPanelReachable(page, resourceDialog, panelTestId, label) {
+  const scrollContainer = resourceDialog.locator('.system-resource-popover__scroll');
+  const rail = resourceDialog.locator('[data-testid="ctx-subtab-rail"]');
+  const panel = resourceDialog.locator(`[data-testid="${panelTestId}"]`);
+
+  await rail.waitFor({ state: 'visible', timeout: 5_000 });
+  await panel.waitFor({ state: 'visible', timeout: 5_000 });
+  await page.waitForTimeout(160);
+
+  const check = await scrollContainer.evaluate(
+    (sc, targetTestId) => {
+      const scRect = sc.getBoundingClientRect();
+      const railEl = sc.querySelector('[data-testid="ctx-subtab-rail"]');
+      const panelEl = sc.querySelector(`[data-testid="${targetTestId}"]`);
+      if (!railEl || !panelEl) {
+        return { error: `Missing rail or panel (${targetTestId})` };
+      }
+      const railRect = railEl.getBoundingClientRect();
+      const panelRect = panelEl.getBoundingClientRect();
+      const visibleTop = Math.max(panelRect.top, scRect.top);
+      const visibleBottom = Math.min(panelRect.bottom, scRect.bottom);
+      const visibleHeight = Math.max(0, visibleBottom - visibleTop);
+
+      // Guard against overflow: hidden flex-shrink clipping on ancestors inside scroll viewport
+      let clippingAncestor = null;
+      let cur = panelEl.parentElement;
+      while (cur && cur !== sc) {
+        const cs = window.getComputedStyle(cur);
+        if (
+          (cs.overflowY === 'hidden' || cs.overflow === 'hidden') &&
+          cur.scrollHeight > cur.clientHeight + 2
+        ) {
+          clippingAncestor = {
+            className: cur.className,
+            scrollHeight: cur.scrollHeight,
+            clientHeight: cur.clientHeight,
+          };
+          break;
+        }
+        cur = cur.parentElement;
+      }
+
+      const canScroll = sc.scrollHeight > sc.clientHeight + 4;
+      let scrolledDelta = 0;
+      let footerVisibleAfterScroll = true;
+      const footerEl = sc.querySelector('[data-testid="ctx-footer-meta"]');
+      if (canScroll) {
+        sc.scrollTop = sc.scrollHeight;
+        scrolledDelta = sc.scrollTop;
+        if (footerEl) {
+          const fRect = footerEl.getBoundingClientRect();
+          footerVisibleAfterScroll = fRect.top < scRect.bottom + 2 && fRect.bottom > scRect.top - 2;
+        }
+        sc.scrollTop = 0;
+      }
+
+      return {
+        railOffsetFromTop: railRect.top - scRect.top,
+        panelHeight: panelRect.height,
+        visibleHeight,
+        scrollHeight: sc.scrollHeight,
+        clientHeight: sc.clientHeight,
+        canScroll,
+        scrolledDelta,
+        footerVisibleAfterScroll,
+        clippingAncestor,
+      };
+    },
+    panelTestId
+  );
+
+  if (check.error) {
+    throw new Error(`[${label}] ${check.error}`);
+  }
+  if (check.clippingAncestor) {
+    throw new Error(
+      `[${label}] Ancestor clips panel vertically via overflow:hidden: ${JSON.stringify(check.clippingAncestor)}`
+    );
+  }
+  if (check.railOffsetFromTop > 96) {
+    throw new Error(
+      `[${label}] Expected Context sub-tab rail near top of scroll viewport (<=96px), got ${check.railOffsetFromTop.toFixed(1)}px`
+    );
+  }
+  const minVisible = Math.min(check.panelHeight, 120);
+  if (check.visibleHeight < minVisible - 2) {
+    throw new Error(
+      `[${label}] Sub-panel "${panelTestId}" is clipped above the fold: visibleHeight=${check.visibleHeight.toFixed(1)}px panelHeight=${check.panelHeight.toFixed(1)}px`
+    );
+  }
+  if (check.canScroll && check.scrolledDelta <= 0) {
+    throw new Error(
+      `[${label}] Scroll viewport overflows (${check.scrollHeight} > ${check.clientHeight}) but failed to scroll`
+    );
+  }
+  if (!check.footerVisibleAfterScroll) {
+    throw new Error(`[${label}] Footer metadata unreachable even after scrolling to bottom`);
+  }
+}
+
 /**
  * @param {{
  *   page: import('playwright-core').Page,
@@ -192,6 +292,15 @@ export async function run(ctx) {
   await assertVisibleAndClickableRect(contextTab, 'Resource Monitor Context tab');
   await contextTab.click();
   await assertDialogClean(page, resourceDialog, 'SystemResourcePopover Context (1366x840)');
+  const sessionSubTab = resourceDialog.getByRole('tab', { name: /^(Session|Sesión)$/i });
+  if (await sessionSubTab.isVisible().catch(() => false)) {
+    await assertContextSubPanelReachable(
+      page,
+      resourceDialog,
+      'ctx-panel-session',
+      'Context Session sub-tab (1366x840)'
+    );
+  }
   await captureArtifactScreenshot(page, artifactsDir, '03b-resource-context-1366x840');
 
   const engineSubTab = resourceDialog.getByRole('tab', { name: /^(Engine|Motor)$/i });
@@ -199,7 +308,41 @@ export async function run(ctx) {
     await assertVisibleAndClickableRect(engineSubTab, 'Resource Monitor Context Engine sub-tab');
     await engineSubTab.click();
     await assertDialogClean(page, resourceDialog, 'SystemResourcePopover Context Engine (1366x840)');
+    await assertContextSubPanelReachable(
+      page,
+      resourceDialog,
+      'ctx-panel-engine',
+      'Context Engine sub-tab (1366x840)'
+    );
     await captureArtifactScreenshot(page, artifactsDir, '03c-resource-context-engine-1366x840');
+  }
+
+  const modelsSubTab = resourceDialog.getByRole('tab', { name: /^(Models & Agents|Modelos y agentes)$/i });
+  if (await modelsSubTab.isVisible().catch(() => false)) {
+    await assertVisibleAndClickableRect(modelsSubTab, 'Resource Monitor Context Models sub-tab');
+    await modelsSubTab.click();
+    await assertDialogClean(page, resourceDialog, 'SystemResourcePopover Context Models (1366x840)');
+    await assertContextSubPanelReachable(
+      page,
+      resourceDialog,
+      'ctx-panel-models',
+      'Context Models sub-tab (1366x840)'
+    );
+    await captureArtifactScreenshot(page, artifactsDir, '03d-resource-context-models-1366x840');
+  }
+
+  const auditsSubTab = resourceDialog.getByRole('tab', { name: /^(Audits & QA|Auditorías y QA)$/i });
+  if (await auditsSubTab.isVisible().catch(() => false)) {
+    await assertVisibleAndClickableRect(auditsSubTab, 'Resource Monitor Context Audits sub-tab');
+    await auditsSubTab.click();
+    await assertDialogClean(page, resourceDialog, 'SystemResourcePopover Context Audits (1366x840)');
+    await assertContextSubPanelReachable(
+      page,
+      resourceDialog,
+      'ctx-panel-audits',
+      'Context Audits sub-tab (1366x840)'
+    );
+    await captureArtifactScreenshot(page, artifactsDir, '03e-resource-context-audits-1366x840');
   }
 
   await page.keyboard.press('Escape');

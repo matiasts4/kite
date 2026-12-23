@@ -119,6 +119,12 @@ pub fn read_snapshot(path: &Path) -> Result<DecodedSnapshot, String> {
     let symbols = read_symbols(payload, &mut pos)?;
     let csr = CsrGraph::read_binary(payload, &mut pos)?;
     let index = InvertedIndex::read_binary(payload, &mut pos)?;
+    if pos != payload.len() {
+        return Err(format!(
+            "unexpected trailing bytes in snapshot: {} remaining",
+            payload.len().saturating_sub(pos)
+        ));
+    }
 
     Ok(DecodedSnapshot {
         interner,
@@ -144,6 +150,10 @@ fn write_files(files: &[FileManifestEntry], out: &mut Vec<u8>) {
 
 fn read_files(data: &[u8], pos: &mut usize) -> Result<Vec<FileManifestEntry>, String> {
     let count = read_u32(data, pos)? as usize;
+    let max_possible = data.len().saturating_sub(*pos) / 58;
+    if count > max_possible {
+        return Err(format!("file manifest count {count} exceeds remaining payload"));
+    }
     let mut out = Vec::with_capacity(count);
     for _ in 0..count {
         let file_id = FileId(read_u32(data, pos)?);
@@ -188,6 +198,10 @@ fn write_symbols(symbols: &[SymbolRecord], out: &mut Vec<u8>) {
 
 fn read_symbols(data: &[u8], pos: &mut usize) -> Result<Vec<SymbolRecord>, String> {
     let count = read_u32(data, pos)? as usize;
+    let max_possible = data.len().saturating_sub(*pos) / 95;
+    if count > max_possible {
+        return Err(format!("symbol count {count} exceeds remaining payload"));
+    }
     let mut out = Vec::with_capacity(count);
     for _ in 0..count {
         let sym_id = SymId(read_u32(data, pos)?);

@@ -26,3 +26,4 @@ pub use query::{
     AffectedTest, CallPath, CodeGraph, ExploreResult, FileManifestEntry, GraphStats, ImpactNode,
     NeighborRef, RehydrateStats, SymbolHit, SymbolRecord,
 };
+pub use resolver::{collect_workspace_files, should_skip_dir};

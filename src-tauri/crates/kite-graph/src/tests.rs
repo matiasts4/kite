@@ -370,3 +370,108 @@ fn default_cache_path_respects_env_override() {
     assert!(p.starts_with(tmp.path()));
     assert_eq!(p.extension().and_then(|e| e.to_str()), Some("kgraph"));
 }
+
+#[test]
+fn workspace_walk_respects_gitignore_and_skip_dirs() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    fs::write(root.join(".gitignore"), "feed/\n*-clipboard/\n/scratch/\n").unwrap();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::create_dir_all(root.join("feed/studio")).unwrap();
+    fs::create_dir_all(root.join("temp-clipboard")).unwrap();
+    fs::create_dir_all(root.join("scratch")).unwrap();
+    fs::create_dir_all(root.join(".kite/cache")).unwrap();
+    fs::create_dir_all(root.join(".codegraph")).unwrap();
+
+    fs::write(root.join("src/live.rs"), "pub fn live_fn() -> u32 { 1 }\n").unwrap();
+    fs::write(root.join("feed/studio/gen.ts"), "export function ignoredFeed() {}\n").unwrap();
+    fs::write(root.join("temp-clipboard/clip.ts"), "export function ignoredClip() {}\n").unwrap();
+    fs::write(root.join("scratch/tmp.rs"), "pub fn ignored_scratch() {}\n").unwrap();
+    fs::write(root.join(".kite/cache/cached.rs"), "pub fn ignored_kite() {}\n").unwrap();
+    fs::write(root.join(".codegraph/index.json"), "{\"ignored\": true}\n").unwrap();
+
+    let graph = CodeGraph::build_workspace(root).expect("build");
+    assert_eq!(graph.stats().files, 1);
+    assert!(!graph.search_symbols("live_fn", 5).is_empty());
+    assert!(graph.search_symbols("ignoredFeed", 5).is_empty());
+    assert!(graph.search_symbols("ignoredClip", 5).is_empty());
+    assert!(graph.search_symbols("ignored_scratch", 5).is_empty());
+    assert!(graph.search_symbols("ignored_kite", 5).is_empty());
+}
+
+#[test]
+#[ignore = "manual release benchmark against host repository"]
+fn bench_full_repo_incremental_update() {
+    let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("..");
+    let snap_dir = TempDir::new().expect("tempdir");
+    let snap_path = snap_dir.path().join("kite-bench.kgraph");
+
+    let t_build = std::time::Instant::now();
+    let (mut g, build_stats) = CodeGraph::open_or_build(&repo_root, &snap_path).expect("build");
+    let cold_build_ms = t_build.elapsed().as_secs_f64() * 1000.0;
+    let stats = g.stats();
+
+    // Reboot rehydrate N=7 (loading .kgraph + full workspace stat reconcile)
+    let mut rehydrate_runs = Vec::new();
+    for _ in 0..7 {
+        let t0 = std::time::Instant::now();
+        let (_g2, s2) = CodeGraph::open_or_build(&repo_root, &snap_path).expect("rehydrate");
+        assert!(s2.loaded_from_snapshot);
+        assert_eq!(s2.reparsed_files, 0);
+        rehydrate_runs.push(t0.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    // Measure single-file incremental update on the FULL loaded graph without mutating repo:
+    // stage copies of a real Rust module in a temp shadow root with alternating 1-line edits.
+    let target_rel = "src-tauri/crates/kite-ctx/src/graph_pool.rs";
+    let orig_src = fs::read_to_string(repo_root.join(target_rel)).expect("read target");
+    let shadow = TempDir::new().expect("shadow");
+    let shadow_file = shadow.path().join(target_rel);
+    fs::create_dir_all(shadow_file.parent().unwrap()).unwrap();
+
+    let mut edit_inmem_runs = Vec::new();
+    let mut edit_disk_runs = Vec::new();
+    for i in 0..9 {
+        let variant = format!("{orig_src}\n// bench-iter-{i}\npub fn bench_edit_probe_{i}() -> u32 {{ {i} }}\n");
+        let t_mem = std::time::Instant::now();
+        let changed_mem = g
+            .update_file_bytes(target_rel, variant.as_bytes(), i as u64 + 1)
+            .expect("update_file_bytes");
+        edit_inmem_runs.push(t_mem.elapsed().as_secs_f64() * 1000.0);
+        assert!(changed_mem);
+
+        let variant_disk = format!("{orig_src}\n// bench-disk-{i}\npub fn bench_disk_probe_{i}() -> u32 {{ {i} }}\n");
+        fs::write(&shadow_file, &variant_disk).unwrap();
+        let t0 = std::time::Instant::now();
+        let changed = g.update_file(shadow.path(), target_rel).expect("update_file");
+        edit_disk_runs.push(t0.elapsed().as_secs_f64() * 1000.0);
+        assert!(changed, "expected update_file to detect content change on iter {i}");
+    }
+    rehydrate_runs.sort_by(|a, b| a.total_cmp(b));
+    edit_inmem_runs.sort_by(|a, b| a.total_cmp(b));
+    edit_disk_runs.sort_by(|a, b| a.total_cmp(b));
+    let summary = format!(
+        "KITE_GRAPH_BENCH files={} symbols={} edges={} ram_mb={:.2} disk_mb={:.2} cold_build_ms={:.2} rehydrate_med_ms={:.2} rehydrate_min_ms={:.2} rehydrate_max_ms={:.2} edit_inmem_med_ms={:.3} edit_inmem_p90_ms={:.3} edit_disk_med_ms={:.3} edit_disk_p90_ms={:.3} snapshot_rebuilt={}",
+        stats.files,
+        stats.symbols,
+        stats.edges,
+        stats.approx_ram_bytes as f64 / 1048576.0,
+        stats.last_disk_bytes as f64 / 1048576.0,
+        cold_build_ms,
+        rehydrate_runs[rehydrate_runs.len() / 2],
+        rehydrate_runs[0],
+        *rehydrate_runs.last().unwrap(),
+        edit_inmem_runs[edit_inmem_runs.len() / 2],
+        edit_inmem_runs[(edit_inmem_runs.len() * 9) / 10],
+        edit_disk_runs[edit_disk_runs.len() / 2],
+        edit_disk_runs[(edit_disk_runs.len() * 9) / 10],
+        build_stats.snapshot_rebuilt
+    );
+    println!("{summary}");
+    if let Ok(out_path) = std::env::var("KITE_GRAPH_BENCH_OUT") {
+        let _ = fs::write(out_path, format!("{summary}\n"));
+    }
+}

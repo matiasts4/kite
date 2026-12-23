@@ -160,11 +160,17 @@ impl CsrAdjacency {
     /// Deserialize from bytes written by [`write_binary`].
     pub fn read_binary(data: &[u8], pos: &mut usize) -> Result<Self, String> {
         let off_len = read_u32(data, pos)? as usize;
+        if off_len > data.len().saturating_sub(*pos) / 4 {
+            return Err(format!("csr offsets count {off_len} exceeds remaining payload"));
+        }
         let mut offsets = Vec::with_capacity(off_len);
         for _ in 0..off_len {
             offsets.push(read_u32(data, pos)?);
         }
         let tgt_len = read_u32(data, pos)? as usize;
+        if tgt_len > data.len().saturating_sub(*pos) / 4 {
+            return Err(format!("csr targets count {tgt_len} exceeds remaining payload"));
+        }
         let mut targets = Vec::with_capacity(tgt_len);
         for _ in 0..tgt_len {
             targets.push(read_u32(data, pos)?);

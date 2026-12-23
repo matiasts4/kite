@@ -15,11 +15,119 @@ const SKIP_DIRS: &[&str] = &[
     "dist",
     "build",
     ".next",
+    ".nuxt",
+    ".svelte-kit",
     ".venv",
+    "venv",
     "__pycache__",
     ".cargo",
     ".cache",
+    ".kite",
+    ".codegraph",
+    ".atl",
+    ".turbo",
+    ".idea",
+    ".vscode",
+    ".gradle",
+    "Pods",
+    "vendor",
+    "coverage",
+    "test-results",
+    "bench-results",
+    "releases",
+    "out",
 ];
+
+/// Returns `true` if `name` is a standard build/cache/VCS directory skipped during workspace scans.
+pub fn should_skip_dir(name: &str) -> bool {
+    SKIP_DIRS.contains(&name)
+}
+
+#[derive(Default)]
+struct GitIgnoreRules {
+    root_anchored: Vec<String>,
+    any_name: Vec<String>,
+    path_globs: Vec<String>,
+    name_globs: Vec<String>,
+}
+
+impl GitIgnoreRules {
+    fn load(root: &Path) -> Self {
+        let mut rules = Self::default();
+        let Ok(raw) = std::fs::read_to_string(root.join(".gitignore")) else {
+            return rules;
+        };
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('!') {
+                continue;
+            }
+            let norm = trimmed.replace('\\', "/");
+            let anchored = norm.starts_with('/');
+            let pat = norm.trim_start_matches('/').trim_end_matches('/');
+            if pat.is_empty() {
+                continue;
+            }
+            if pat.contains('*') {
+                if pat.contains('/') {
+                    rules.path_globs.push(pat.to_string());
+                } else {
+                    rules.name_globs.push(pat.to_string());
+                }
+            } else if anchored || pat.contains('/') {
+                rules.root_anchored.push(pat.to_string());
+            } else {
+                rules.any_name.push(pat.to_string());
+            }
+        }
+        rules
+    }
+
+    fn matches(&self, rel: &str, name: &str) -> bool {
+        if self.any_name.iter().any(|p| p == name) {
+            return true;
+        }
+        if self.root_anchored.iter().any(|p| {
+            rel == p || (rel.len() > p.len() && rel.starts_with(p.as_str()) && rel.as_bytes()[p.len()] == b'/')
+        }) {
+            return true;
+        }
+        if self.name_globs.iter().any(|p| wildcard_match(p, name)) {
+            return true;
+        }
+        if self.path_globs.iter().any(|p| wildcard_match(p, rel)) {
+            return true;
+        }
+        false
+    }
+}
+
+fn wildcard_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<u8> = pattern.bytes().collect();
+    let t: Vec<u8> = text.bytes().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star_p, mut star_t) = (None, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == b'?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == b'*' {
+            star_p = Some(pi);
+            pi += 1;
+            star_t = ti;
+        } else if let Some(sp) = star_p {
+            pi = sp + 1;
+            star_t += 1;
+            ti = star_t;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == b'*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
 
 impl CodeGraph {
     pub(crate) fn resolve_edges_for_file(
@@ -185,7 +293,26 @@ pub(crate) fn test_stem_candidates(stem: &str) -> [String; 5] {
     ]
 }
 
+/// Collect all indexable source files under `root`, honoring `SKIP_DIRS`, `.gitignore`,
+/// symlink workspace containment, and `MAX_FILE_BYTES`.
+pub fn collect_workspace_files(root: &Path) -> Vec<(String, PathBuf, u64, u64)> {
+    let rules = GitIgnoreRules::load(root);
+    let mut out = Vec::new();
+    walk_dir_with_rules(root, root, &rules, &mut out);
+    out
+}
+
 pub(crate) fn walk_dir(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf, u64, u64)>) {
+    let rules = GitIgnoreRules::load(root);
+    walk_dir_with_rules(root, dir, &rules, out);
+}
+
+fn walk_dir_with_rules(
+    root: &Path,
+    dir: &Path,
+    rules: &GitIgnoreRules,
+    out: &mut Vec<(String, PathBuf, u64, u64)>,
+) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -204,24 +331,21 @@ pub(crate) fn walk_dir(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf, 
                 continue;
             }
         }
+        let Ok(rel) = path.strip_prefix(root) else {
+            continue;
+        };
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
         if file_type.is_dir() {
-            if SKIP_DIRS.contains(&name_str.as_ref()) {
+            if SKIP_DIRS.contains(&name_str.as_ref()) || rules.matches(&rel_str, name_str.as_ref()) {
                 continue;
             }
-            if name_str == "worktrees" && dir.file_name().is_some_and(|n| n == ".kite") {
-                continue;
-            }
-            walk_dir(root, &path, out);
+            walk_dir_with_rules(root, &path, rules, out);
             continue;
         }
         if !file_type.is_file() {
             continue;
         }
-        let Ok(rel) = path.strip_prefix(root) else {
-            continue;
-        };
-        let rel_str = rel.to_string_lossy().replace('\\', "/");
-        if LanguageKind::from_path(&rel_str).is_none() {
+        if LanguageKind::from_path(&rel_str).is_none() || rules.matches(&rel_str, name_str.as_ref()) {
             continue;
         }
         let Ok(meta) = entry.metadata() else {

@@ -155,7 +155,7 @@ pub struct CodeGraph {
 }
 
 impl CodeGraph {
-    /// Walk `root` and build a fresh semantic graph from scratch.
+    /// Walk `root` and build a fresh semantic graph from scratch (parallel parse across CPU cores).
     pub fn build_workspace(root: &Path) -> Result<Self, String> {
         let canonical = root
             .canonicalize()
@@ -164,18 +164,52 @@ impl CodeGraph {
         walk_dir(&canonical, &canonical, &mut discovered);
         discovered.sort_unstable_by(|a, b| a.0.cmp(&b.0));
 
-        let mut g = Self::empty(canonical);
-        let mut parsed_files: Vec<(u32, ParsedFile)> = Vec::with_capacity(discovered.len());
+        // Parallelize file I/O + blake3 + Tree-Sitter parsing across bounded worker threads,
+        // preserving exact deterministic sorted file order when ingesting into `CodeGraph`.
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .clamp(1, 8)
+            .min(discovered.len().max(1));
+        let chunk_size = discovered.len().div_ceil(workers).max(1);
+        let parsed_ordered: Vec<(String, u64, u64, [u8; 32], ParsedFile)> = if workers <= 1 || discovered.len() < 32 {
+            discovered
+                .into_iter()
+                .filter_map(|(rel_path, abs_path, mtime_ns, size_bytes)| {
+                    let bytes = std::fs::read(&abs_path).ok()?;
+                    if is_binary_bytes(&bytes) { return None; }
+                    let content_blake3 = *blake3::hash(&bytes).as_bytes();
+                    let parsed = parse_source(&rel_path, &bytes);
+                    Some((rel_path, mtime_ns, size_bytes, content_blake3, parsed))
+                })
+                .collect()
+        } else {
+            let mut results: Vec<Vec<(String, u64, u64, [u8; 32], ParsedFile)>> = Vec::with_capacity(workers);
+            std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(workers);
+                for chunk in discovered.chunks(chunk_size) {
+                    handles.push(scope.spawn(move || {
+                        let mut local = Vec::with_capacity(chunk.len());
+                        for (rel_path, abs_path, mtime_ns, size_bytes) in chunk {
+                            let Ok(bytes) = std::fs::read(abs_path) else { continue };
+                            if is_binary_bytes(&bytes) { continue; }
+                            let content_blake3 = *blake3::hash(&bytes).as_bytes();
+                            let parsed = parse_source(rel_path, &bytes);
+                            local.push((rel_path.clone(), *mtime_ns, *size_bytes, content_blake3, parsed));
+                        }
+                        local
+                    }));
+                }
+                for h in handles {
+                    if let Ok(part) = h.join() { results.push(part); }
+                }
+            });
+            results.into_iter().flatten().collect()
+        };
 
-        for (rel_path, abs_path, mtime_ns, size_bytes) in discovered {
-            let Ok(bytes) = std::fs::read(&abs_path) else {
-                continue;
-            };
-            if is_binary_bytes(&bytes) {
-                continue;
-            }
-            let content_blake3 = *blake3::hash(&bytes).as_bytes();
-            let parsed = parse_source(&rel_path, &bytes);
+        let mut g = Self::empty(canonical);
+        let mut parsed_files: Vec<(u32, ParsedFile)> = Vec::with_capacity(parsed_ordered.len());
+        for (rel_path, mtime_ns, size_bytes, content_blake3, parsed) in parsed_ordered {
             let file_id = g.ingest_parsed_file(&rel_path, mtime_ns, size_bytes, content_blake3, &parsed);
             parsed_files.push((file_id, parsed));
         }
@@ -271,7 +305,7 @@ impl CodeGraph {
         Ok(bytes)
     }
 
-    /// Incrementally re-parse and patch a single workspace-relative file.
+    /// Incrementally re-parse and patch a single workspace-relative file from disk.
     pub fn update_file(&mut self, root: &Path, rel_path: &str) -> Result<bool, String> {
         let norm_rel = rel_path.replace('\\', "/");
         if LanguageKind::from_path(&norm_rel).is_none() {
@@ -286,13 +320,28 @@ impl CodeGraph {
         if meta.len() > max_file_bytes() {
             return Ok(false);
         }
-        let (mtime_ns, size_bytes) = meta_mtime_size(&meta);
+        let (mtime_ns, _size_bytes) = meta_mtime_size(&meta);
         let bytes = std::fs::read(&abs)
             .map_err(|e| format!("failed to read {}: {e}", abs.display()))?;
-        if is_binary_bytes(&bytes) {
+        self.update_file_bytes(&norm_rel, &bytes, mtime_ns)
+    }
+
+    /// Incrementally re-parse and patch a single workspace-relative file from in-memory bytes.
+    pub fn update_file_bytes(
+        &mut self,
+        rel_path: &str,
+        bytes: &[u8],
+        mtime_ns: u64,
+    ) -> Result<bool, String> {
+        let norm_rel = rel_path.replace('\\', "/");
+        if LanguageKind::from_path(&norm_rel).is_none() {
             return Ok(false);
         }
-        let new_hash = *blake3::hash(&bytes).as_bytes();
+        let size_bytes = bytes.len() as u64;
+        if size_bytes > max_file_bytes() || is_binary_bytes(bytes) {
+            return Ok(false);
+        }
+        let new_hash = *blake3::hash(bytes).as_bytes();
 
         if let Some(&old_fid) = self.path_to_file.get(&norm_rel) {
             let old = &self.files[old_fid as usize];
@@ -304,7 +353,7 @@ impl CodeGraph {
             self.tombstone_file(old_fid);
         }
 
-        let parsed = parse_source(&norm_rel, &bytes);
+        let parsed = parse_source(&norm_rel, bytes);
         let file_id = self.ingest_parsed_file(&norm_rel, mtime_ns, size_bytes, new_hash, &parsed);
         let mut new_edges = Vec::new();
         self.resolve_edges_for_file(file_id, &parsed, &mut new_edges);
@@ -587,6 +636,20 @@ impl CodeGraph {
         &self.root
     }
 
+    /// Export live `(rel_path -> (mtime_ns, size_bytes))` manifest without re-walking disk.
+    pub fn manifest_mtime_sizes(&self) -> HashMap<String, (u64, u64)> {
+        let mut out = HashMap::with_capacity(self.files.len());
+        for f in &self.files {
+            if !self.dead_files.contains(&f.file_id.0) {
+                out.insert(
+                    self.interner.get(f.rel_path_id).to_string(),
+                    (f.mtime_ns, f.size_bytes),
+                );
+            }
+        }
+        out
+    }
+
     /// Read a line slice from a live workspace file (1-based inclusive).
     pub fn read_file_lines(&self, rel_path: &str, start_line: u32, end_line: u32) -> Option<String> {
         let content = std::fs::read_to_string(self.root.join(rel_path)).ok()?;
@@ -712,18 +775,11 @@ impl CodeGraph {
 
     fn tombstone_file(&mut self, fid: u32) {
         self.dead_files.insert(fid);
-        let rel = self.interner.get(self.files[fid as usize].rel_path_id).to_string();
         if let Some(syms) = self.file_to_syms.remove(&fid) {
+            // O(1) logical tombstoning: `InvertedIndex::search` and all graph traversals
+            // filter `self.dead_syms`, avoiding O(posting_len) Vec shifts on hot single-file edits.
             for sid in syms {
                 self.dead_syms.insert(sid);
-                let rec = &self.symbols[sid as usize];
-                let name = self.interner.get(rec.name_id);
-                let fqn = self.interner.get(rec.fqn_id);
-                self.index
-                    .remove_symbol_tokens(sid, &self.interner, name, fqn, &rel);
-                if let Some(list) = self.name_to_syms.get_mut(name) {
-                    list.retain(|&id| id != sid);
-                }
             }
         }
     }

@@ -68,9 +68,10 @@ impl InvertedIndex {
         }
         for tid in token_ids {
             let list = self.postings.entry(tid).or_default();
-            match list.binary_search(&sym_id) {
-                Ok(_) => {}
-                Err(idx) => list.insert(idx, sym_id),
+            if list.last().is_none_or(|&last| last < sym_id) {
+                list.push(sym_id);
+            } else if let Err(idx) = list.binary_search(&sym_id) {
+                list.insert(idx, sym_id);
             }
         }
     }
@@ -225,10 +226,16 @@ impl InvertedIndex {
     /// Deserialize from bytes written by [`write_binary`].
     pub fn read_binary(data: &[u8], pos: &mut usize) -> Result<Self, String> {
         let key_count = read_u32(data, pos)? as usize;
+        if key_count > data.len().saturating_sub(*pos) / 8 {
+            return Err(format!("index key_count {key_count} exceeds remaining payload"));
+        }
         let mut postings = HashMap::with_capacity(key_count);
         for _ in 0..key_count {
             let key = read_u32(data, pos)?;
             let len = read_u32(data, pos)? as usize;
+            if len > data.len().saturating_sub(*pos) / 4 {
+                return Err(format!("index posting len {len} exceeds remaining payload"));
+            }
             let mut list = Vec::with_capacity(len);
             for _ in 0..len {
                 list.push(read_u32(data, pos)?);

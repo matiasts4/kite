@@ -1,7 +1,7 @@
 # `kite-ctx` v1.0 Resource Monitor Upgrade & External Graph Cutover
 
 - **Slug**: `kite-ctx-v1-monitor-and-graph-cutover`
-- **Status**: `in_progress`
+- **Status**: `done`
 - **Module**: `src-tauri/crates/kite-ctx/Cargo.toml`, `src-tauri/src/{context_monitor.rs,context_monitor_v1.rs,context_monitor_tests.rs}`, `src/lib/{contextMonitor.ts,contextMonitorV1.ts,i18n/messages/rightDockChrome.{en,es}.ts}`, `src/components/telemetry/tabs/{ContextTab.tsx,ContextV1EngineTab.tsx,ContextTab.css,ContextTab.test.tsx}`
 - **Scope Tier**: Tier 3 (Host MCP/rule config cutover with transactional backups, `kite-ctx` `1.0.0` version bump, live v1.0 engine telemetry payload in Rust + new `Engine` sub-tab in Resource Monitor `ContextTab`, and production desktop installer build)
 - **Branch**: `feat/linux-port-and-remote-nodes`
@@ -64,7 +64,7 @@
 - [x] **T1** (`S1`, Risk: `item 5 (external host configs + backups)`): Back up all 3 host config sets under `~/.kite/backups/`, disconnect the external graph MCP + auto-init rules across Antigravity/Gemini, Claude Code, and Codex, remove repo `.codegraph/`, and verify `kite ctx doctor` + native `kite-graph`.
 - [x] **T2** (`S2`, Risk: `item 3 (additive monitor payload + version bump)`): Bump `kite-ctx` to `1.0.0`, implement `src-tauri/src/context_monitor_v1.rs` and wire `v1Engine` into `context_monitor.rs` with Rust unit tests in `context_monitor_tests.rs`.
 - [x] **T3** (`S3`, Risk: `item 6 (UI layout & i18n parity)`): Implement `src/lib/contextMonitorV1.ts`, `src/components/telemetry/tabs/ContextV1EngineTab.tsx`, wire into `ContextTab.tsx` / `ContextTab.css` + EN/ES i18n, and add Vitest coverage.
-- [ ] **T4** (`S4`, Risk: `item 6 (gates, visual QA & release build)`): Run static gates, Rust + Vitest suites, scoped visual verification of `ContextTab`, and build the production desktop installer (`npm run build:installer`).
+- [x] **T4** (`S4`, Risk: `item 6 (gates, visual QA & release build)`): Run static gates, Rust + Vitest suites, scoped visual verification of `ContextTab`, and build the production desktop installer (`npm run build:installer` / `scripts/release.mjs`).
 
 ---
 
@@ -73,3 +73,8 @@
 - **L1 (2026-12-23 — Scope Confirmation & ODD Creation)**:
   - User approved full recommended package (Option 1): disconnect external graph across all 3 hosts + remove `.codegraph/`, execute `odd/tasks/kite-space-and-kite-ctx-bridge.md` (`B1–B5`), upgrade Resource Monitor `ContextTab` for `kite-ctx v1.0.0`, verify visually + static gates, and build the production desktop installer.
   - Confirmed sibling thread `K5` (`odd/tasks/kite-space-workspace-backend.md`) already settled and committed at `28237b5`, unblocking `B1–B5`.
+- **L2 (2026-12-23 — Cutover, Monitor Upgrade, Visual QA & v0.1.155 Release Closeout)**:
+  - **T1**: Backed up all 3 host suites to `~/.kite/backups/graph-cutover-2026-12-23T16-38-17/`, disconnected external graph MCP + auto-init rules across Antigravity/Gemini, Claude Code, and Codex, removed `.codegraph/` (`462.27 MB` freed), and verified valid host configs + `kite ctx doctor` (`0 FAIL`).
+  - **T2 & T3**: Bumped `kite-ctx` to `1.0.0`, implemented `src-tauri/src/context_monitor_v1.rs` (`v1Engine`), `src/lib/contextMonitorV1.ts`, `src/components/telemetry/tabs/ContextV1EngineTab.tsx`, wired 4-tab proportional flex bar + daemon status pill into `ContextTab.tsx` / `ContextTab.css` + EN/ES i18n.
+  - **T4 Verification**: `cargo test --bin kite-code -- --test-threads=1 context_monitor:: workspace_backend::` (`15/15` passed), Vitest `ContextTab.test.tsx` + `contextMonitor.test.ts` (`22/22` passed), `tsc --noEmit` PASS, `verify:ipc` PASS, `verify:design` `0` errors, `verify:agent-contracts` PASS, `audit-references.mjs --check` `[AUDIT CLEAN]`, Desktop CDP E2E `TOPBAR-POPOVERS-01` (`1/1 PASS`, `0` console/page errors; visually inspected `03b`, `03c`, `07b` PNGs at `1366x840` and `960x680` confirming zero truncation).
+  - **Production Release Build**: Published signed local update **`v0.1.155`** via `scripts/release.mjs` (`releases/v0.1.155/`, local feed `http://127.0.0.1:9101/studio/latest.json` verified `OK`, companion `kite.exe` `v1.0.0` built, Windows Defender clean, synced to LocalAppData/AppData).

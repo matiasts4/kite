@@ -163,7 +163,7 @@ context_mode: inline
         id: "codegraph-impact-map",
         name: "CodeGraph Impact Map",
         description: "Map symbol callers, shared contracts, and blast radius before editing.",
-        version: 2,
+        version: 3,
         context_mode: "inline",
         markdown: r#"---
 name: CodeGraph Impact Map
@@ -174,22 +174,20 @@ context_mode: inline
 # CodeGraph Impact Map
 
 ## When to Run
-- Before modifying shared helpers, API/IPC payload contracts, database schemas, persistence records, or cross-module state.
+- Before modifying shared helpers, API/IPC contracts, schemas, persistence, or cross-module state.
 
 ## Hard Rules
-- Never guess caller behavior or assume a helper has only one consumer.
-- Prefer `codegraph_explore` (or `codegraph explore`) first when `.codegraph/` exists; fall back to compact `kite_ctx` reads and targeted search for non-indexed workspaces or dynamic strings.
-- Surface every shared invariant (sorting, deduplication, auth/tenant scoping, path validation, lock ordering) before proposing edits.
+- Never guess caller behavior or assume a helper has one consumer.
+- Prefer native `kite_ctx(action="explore"|"impact"|"capsule"|"affected")` first (or `kite_batch_search(type="graph")`); fall back to compact `kite_ctx` reads and targeted search for dynamic strings.
+- Surface shared invariants (sorting, dedup, auth/tenant scoping, path validation, lock order) before editing.
 
 ## Step-by-Step Procedure
-1. Query `codegraph_explore` (when indexed) or targeted symbol search for definitions, incoming callers, and outgoing dependencies.
-2. Identify every entry point (HTTP/API routes, Server Actions, IPC/CLI commands, background workers, UI views) that reads or mutates the target state.
-3. Document shared invariants and edge cases callers rely on (case-insensitivity, fallback defaults, error codes, tenancy boundaries).
-4. Partition the planned edit into the smallest safe surface and flag any sibling path needing differential regression tests.
+1. Run `kite_ctx(action="explore"|"impact"|"capsule")` for definitions, callers, dependencies, and `affected` tests.
+2. Identify every entry point (API routes, IPC/CLI commands, workers, UI views) touching the target state.
+3. Document invariants and edge cases callers rely on, then partition the edit into the smallest safe surface.
 
 ## Verification & Output Contract
-- Return a concise blast-radius table (`symbol`, `callers`, `shared invariants`, `risk item`) with exact `path:line` citations.
-- Assign `Risk: item N (reason)` when touching shared contracts, data, auth, or concurrency, or `Risk: none` when strictly isolated.
+- Return a concise blast-radius table (`symbol`, `callers`, `shared invariants`, `risk item`) with `path:line` citations and `Risk:` tag.
 "#,
     },
     BundledSkillSpec {

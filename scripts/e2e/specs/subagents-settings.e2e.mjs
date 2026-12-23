@@ -238,6 +238,40 @@ export async function run(ctx) {
   await openMenu.waitFor({ state: 'hidden', timeout: 5_000 }).catch(() => {});
   await orchModelCombo.waitFor({ state: 'hidden', timeout: 5_000 });
 
+  // 5b. Verify Workspace Isolation Engine card (Native Git <-> KiteSpace roundtrip) and probe rendering.
+  const wsBackendSection = pane.locator('[data-testid="workspace-backend-section"]');
+  await wsBackendSection.scrollIntoViewIfNeeded();
+  await wsBackendSection.waitFor({ state: 'visible', timeout: 8_000 });
+  const kiteSpaceBtn = pane.locator('[data-testid="workspace-backend-option-kite_space"]');
+  const nativeGitBtn = pane.locator('[data-testid="workspace-backend-option-native_git"]');
+  const activeBadge = pane.locator('[data-testid="workspace-backend-active-badge"]');
+  await assertVisibleAndClickableRect(kiteSpaceBtn, 'Workspace backend KiteSpace toggle');
+  await kiteSpaceBtn.click();
+  await page.waitForFunction(
+    () => {
+      const el = document.querySelector('[data-testid="workspace-backend-active-badge"]');
+      return Boolean(el && /KiteSpace/i.test(el.textContent || ''));
+    },
+    null,
+    { timeout: 6_000 }
+  );
+  await assertNoHorizontalOverflow(page, 'Settings tab workspace backend KiteSpace (1366x840)', [
+    '.application-settings-pane',
+    '.application-settings__column',
+  ]);
+  await captureArtifactScreenshot(page, artifactsDir, '03b-settings-workspace-backend-1366x840');
+  await assertVisibleAndClickableRect(nativeGitBtn, 'Workspace backend Native Git restore');
+  await nativeGitBtn.click();
+  await page.waitForFunction(
+    () => {
+      const el = document.querySelector('[data-testid="workspace-backend-active-badge"]');
+      return Boolean(el && /Native Git/i.test(el.textContent || ''));
+    },
+    null,
+    { timeout: 6_000 }
+  );
+  await activeBadge.waitFor({ state: 'visible', timeout: 5_000 });
+
   // 6. Verify compact 960x680 layout with configured stack & zero overflow.
   await page.setViewportSize({ width: 960, height: 680 });
   await page.evaluate(() => {

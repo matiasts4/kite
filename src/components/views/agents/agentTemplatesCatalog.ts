@@ -39,7 +39,7 @@ const SKILL_MAP: Record<string, BundledSkillSummary> = {
     description: 'Map symbol callers, shared contracts, and blast radius before editing.',
     contextMode: 'inline',
     defaultEnabled: true,
-    version: 2,
+    version: 3,
   },
   'conventional-slice-commit': {
     id: 'conventional-slice-commit',

@@ -3,6 +3,7 @@
 //! Coexists `NativeGitBackend` (existing Kite git worktree flows, default) and
 //! `KiteSpaceWorkspaceBackend` (standalone `kite-space-core` open standard).
 
+pub mod ipc;
 mod kite_space;
 mod native_git;
 

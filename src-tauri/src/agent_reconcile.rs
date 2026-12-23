@@ -37,20 +37,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Monotonic contract version for agent reconciliation & compiled prompt contracts.
 ///
-/// v16: Bumps `clean-diff-audit` and `project-guardian-audit` to v3 with `<= 1,000`-line
-/// modularity enforcement (`legacyFileLineBaselines` ratchet, external `*_tests.rs` / `tests.rs`),
-/// and aligns `BUILTIN_ROLES` + swarm worker hygiene.
-/// v18: Adds `workspace-hygiene` skill, `unreviewed-work` and `workspace-cleanup` coding templates,
-/// and flags enabled GitHub event routines lacking a bound workspace (`github_event_routine_hygiene`).
-/// v19: Adds mission-based `title`/`titles` (`--title`) subagent naming parameters and instructions
-/// across `kite_subagent_run`, `kite_swarm`, and `kite-dispatch` rules while preserving role profiles.
-/// v20: Compiles the runtime reliability contract into every agent prompt, wires Re-Add Guard owner
-/// edits and first-run `setup-notes.json` creation, stamps `AGENT_CONTRACT_VERSION` on template
-/// install, and adds GitHub event suggestions to 5 delivery/review/triage/CI templates.
-/// v21: Integrates pluggable `WorkspaceBackend` (`NativeGitBackend` + `KiteSpaceWorkspaceBackend`),
-/// adds `kite_swarm` Peer Awareness actions (`radar`, `claim`, `inspect_peer`, `check_overlap`),
-/// and bumps `workspace-hygiene` bundled skill to v3.
-pub const AGENT_CONTRACT_VERSION: u32 = 21;
+/// v16–v19: Modularity ratchet (`<= 1,000` lines), `workspace-hygiene` skill, GitHub event
+/// routine hygiene, and mission-based `title`/`titles` subagent naming.
+/// v20: Runtime reliability contract, Re-Add Guard, `setup-notes.json`, and GitHub event suggestions.
+/// v21: `WorkspaceBackend`, `kite_swarm` Peer Awareness, and `workspace-hygiene` v3.
+/// v22: Native semantic graph `kite_ctx` actions (`capsule`, `explore`, `impact`, `affected`),
+/// `kite_batch_search` `graph`/`explore` modes, routing rule update, and `codegraph-impact-map` v3.
+pub const AGENT_CONTRACT_VERSION: u32 = 22;
 pub const APP_STATE_RECONCILED_CONTRACT_KEY: &str = "last_reconciled_contract_version";
 pub const APP_STATE_RECONCILED_APP_VERSION_KEY: &str = "last_reconciled_app_version";
 

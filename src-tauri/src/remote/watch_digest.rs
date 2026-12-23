@@ -396,14 +396,10 @@ pub fn build_watch_digest_from_snapshots(
 
     let mut pending_approvals: Vec<Value> = active_threads
         .iter()
-        .filter_map(|t| {
-            let approval = t.get("pendingApproval").filter(|v| !v.is_null())?;
-            let thread_id = t.get("id").and_then(Value::as_str)?;
-            let approval_id = approval
-                .get("id")
-                .or_else(|| approval.get("requestId"))
-                .and_then(Value::as_str)
-                .unwrap_or(thread_id);
+        .flat_map(|t| {
+            let Some(thread_id) = t.get("id").and_then(Value::as_str) else {
+                return Vec::new();
+            };
             let title = t.get("title").and_then(Value::as_str).unwrap_or("Session");
             let agent_id = t
                 .get("profileId")
@@ -411,19 +407,29 @@ pub fn build_watch_digest_from_snapshots(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or(ARGOS_PRIMARY_AGENT_ID);
-            let created_at = approval
-                .get("createdAtUnixMs")
-                .and_then(Value::as_i64)
-                .unwrap_or_else(|| thread_updated_ms(t));
-            Some(json!({
-                "approvalId": approval_id,
-                "threadId": thread_id,
-                "agentId": agent_id,
-                "riskTier": classify_approval_risk_tier(approval),
-                "summary": approval_summary(approval, title),
-                "machine": machine,
-                "createdAtUnixMs": created_at,
-            }))
+            crate::chat::runtime::approval_queue::pending_approvals_for_thread(t)
+                .into_iter()
+                .map(|approval| {
+                    let approval_id = approval
+                        .get("id")
+                        .or_else(|| approval.get("requestId"))
+                        .and_then(Value::as_str)
+                        .unwrap_or(thread_id);
+                    let created_at = approval
+                        .get("createdAtUnixMs")
+                        .and_then(Value::as_i64)
+                        .unwrap_or_else(|| thread_updated_ms(t));
+                    json!({
+                        "approvalId": approval_id,
+                        "threadId": thread_id,
+                        "agentId": agent_id,
+                        "riskTier": classify_approval_risk_tier(&approval),
+                        "summary": approval_summary(&approval, title),
+                        "machine": machine,
+                        "createdAtUnixMs": created_at,
+                    })
+                })
+                .collect::<Vec<Value>>()
         })
         .collect();
 
@@ -600,7 +606,7 @@ pub fn build_local_hub_digest_from_snapshots(
                 error_count += 1;
             }
         }
-        if let Some(approval) = t.get("pendingApproval").filter(|v| !v.is_null()) {
+        for approval in crate::chat::runtime::approval_queue::pending_approvals_for_thread(t) {
             let tid = t.get("id").and_then(Value::as_str).unwrap_or("");
             let title = t.get("title").and_then(Value::as_str).unwrap_or("Session");
             let approval_id = approval
@@ -612,8 +618,8 @@ pub fn build_local_hub_digest_from_snapshots(
                 "approvalId": approval_id,
                 "threadId": tid,
                 "title": title,
-                "riskTier": classify_approval_risk_tier(approval),
-                "summary": approval_summary(approval, title),
+                "riskTier": classify_approval_risk_tier(&approval),
+                "summary": approval_summary(&approval, title),
             }));
         }
     }

@@ -891,6 +891,7 @@ fn main() {
             swarm_get_role_analytics,
             get_subagent_settings,
             save_subagent_settings,
+            workspace_backend::ipc::get_workspace_backend_status, workspace_backend::ipc::set_workspace_backend, workspace_backend::ipc::get_workspace_peer_radar, workspace_backend::ipc::prune_workspace_slots,
             autonomy::get_autonomy_gate_diagnostics,
             autonomy::get_workspace_autonomy_policies,
             autonomy::set_workspace_routine_auto_commit,

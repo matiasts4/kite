@@ -2,7 +2,42 @@ use super::super::cwd::{env_opt_str, resolve_mcp_default_cwd_with_context};
 use super::super::permissions::{McpCallContext, ToolPermissions};
 use super::super::tool_result;
 use super::ctx::{open_mcp_ctx_engine, resolve_mcp_telemetry_agent};
-use serde_json::{json, Value};
+use serde_json::Value;
+use std::time::Duration;
+
+const BATCH_SEARCH_DAEMON_TIMEOUT: Duration = Duration::from_secs(30);
+const RUN_CHECKS_DAEMON_TIMEOUT: Duration = Duration::from_secs(155);
+
+fn should_probe_daemon() -> bool {
+    if kite_ctx::daemon::is_daemon_disabled() {
+        return false;
+    }
+    #[cfg(test)]
+    {
+        std::env::var_os(kite_ctx::daemon::ENV_DAEMON_ENDPOINT).is_some()
+    }
+    #[cfg(not(test))]
+    {
+        true
+    }
+}
+
+fn try_daemon_rpc(method: &str, params: Value, timeout: Duration) -> Option<Value> {
+    if !should_probe_daemon() {
+        return None;
+    }
+    let Some(resp) = kite_ctx::daemon::client::try_call_default_with_timeout(
+        method, params, false, timeout,
+    ) else {
+        kite_ctx::daemon::kick_daemon_auto_start_background(None);
+        return None;
+    };
+    if resp.ok {
+        resp.result
+    } else {
+        None
+    }
+}
 
 pub(crate) fn call_kite_batch_search_in_process(
     args: &Value,
@@ -82,6 +117,13 @@ pub(crate) fn call_kite_batch_search_in_process(
         provider: env_opt_str("KITE_PROVIDER").or_else(|| Some("kite".to_string())),
         model: env_opt_str("KITE_MODEL"),
     };
+    if let Ok(params) = serde_json::to_value(&req) {
+        if let Some(res_val) = try_daemon_rpc("batch_search", params, BATCH_SEARCH_DAEMON_TIMEOUT) {
+            if let Some(text) = res_val.get("text").and_then(Value::as_str) {
+                return tool_result(text.to_string(), false);
+            }
+        }
+    }
     let engine = open_mcp_ctx_engine();
     let res = kite_ctx::execute_batch_search(engine.as_ref(), &req);
     tool_result(res.text, false)
@@ -290,6 +332,15 @@ pub(crate) fn call_kite_run_checks_in_process(
         provider: env_opt_str("KITE_PROVIDER").or_else(|| Some("kite".to_string())),
         model: env_opt_str("KITE_MODEL"),
     };
+    if let Ok(params) = serde_json::to_value(&req) {
+        if let Some(res_val) = try_daemon_rpc("run_checks", params, RUN_CHECKS_DAEMON_TIMEOUT) {
+            if let Some(text) = res_val.get("text").and_then(Value::as_str) {
+                let passed = res_val.get("passed").and_then(Value::as_u64).unwrap_or(0);
+                let failed = res_val.get("failed").and_then(Value::as_u64).unwrap_or(0);
+                return tool_result(text.to_string(), failed > 0 && passed == 0);
+            }
+        }
+    }
     let engine = open_mcp_ctx_engine();
     let res = kite_ctx::execute_run_checks(engine.as_ref(), &req);
     tool_result(res.text, res.failed > 0 && res.passed == 0)

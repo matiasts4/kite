@@ -59,6 +59,8 @@ pub fn execute_native_graph_query(
                     }
                 }
             }
+        } else {
+            crate::daemon::kick_daemon_auto_start_background(None);
         }
     }
 

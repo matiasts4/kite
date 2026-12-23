@@ -18,8 +18,8 @@ pub use speculative_ext::{
 };
 pub use lifecycle::{
     default_ctx_dir, default_lock_path, default_pid_path, ensure_daemon_running,
-    is_daemon_disabled, resolve_endpoint, spawn_detached_daemon, DaemonLockGuard,
-    ENV_DAEMON_ENDPOINT, ENV_NO_DAEMON,
+    is_daemon_disabled, kick_daemon_auto_start_background, resolve_daemon_launch_target,
+    resolve_endpoint, spawn_detached_daemon, DaemonLockGuard, ENV_DAEMON_ENDPOINT, ENV_NO_DAEMON,
 };
 pub use protocol::{
     read_frame, read_json_frame, write_frame, write_json_frame, DaemonRequest, DaemonResponse,

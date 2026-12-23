@@ -48,8 +48,15 @@ fn try_daemon_rpc(method: &str, params: &Value) -> Option<Value> {
     if is_daemon_disabled() {
         return None;
     }
-    let resp =
-        daemon::client::try_call_default_with_timeout(method, params.clone(), false, Duration::from_secs(120))?;
+    let Some(resp) = daemon::client::try_call_default_with_timeout(
+        method,
+        params.clone(),
+        false,
+        Duration::from_secs(120),
+    ) else {
+        daemon::kick_daemon_auto_start_background(std::env::current_exe().ok());
+        return None;
+    };
     if resp.ok {
         resp.result
     } else {

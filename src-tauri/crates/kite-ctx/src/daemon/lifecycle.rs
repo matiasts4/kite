@@ -1,10 +1,12 @@
 //! Daemon lifecycle, single-instance locking, and detached auto-start helpers.
 
+use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 #[cfg(not(windows))]
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::daemon::client;
@@ -19,6 +21,10 @@ pub const ENV_NO_DAEMON: &str = "KITE_CTX_NO_DAEMON";
 pub const ENV_DAEMON_ENDPOINT: &str = "KITE_CTX_DAEMON_ENDPOINT";
 
 const STALE_LOCK_SECS: u64 = 30;
+const BG_AUTO_START_COOLDOWN_SECS: u64 = 30;
+
+static LAST_BG_START_ATTEMPT_SECS: AtomicU64 = AtomicU64::new(0);
+static BG_START_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
 /// Returns `true` when `KITE_CTX_NO_DAEMON` opts out of resident daemon usage.
 pub fn is_daemon_disabled() -> bool {
@@ -157,31 +163,88 @@ impl Drop for DaemonLockGuard {
     }
 }
 
-fn resolve_daemon_launch_target(exe_path: &Path) -> (PathBuf, bool) {
+fn default_companion_install_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    #[cfg(windows)]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+            let base = PathBuf::from(appdata).join("Kite Code");
+            dirs.push(base.join("bin"));
+            dirs.push(base);
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            dirs.push(PathBuf::from(local).join("Kite Code"));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        dirs.push(crate::hooks::resolve_home_dir().join(".local").join("bin"));
+    }
+    dirs
+}
+
+fn find_cli_in_dir(dir: &Path) -> Option<(PathBuf, bool)> {
+    let ext = if cfg!(windows) { ".exe" } else { "" };
+    let ctx_bin = dir.join(format!("kite-ctx{ext}"));
+    if ctx_bin.is_file() {
+        return Some((ctx_bin, false));
+    }
+    let kite_bin = dir.join(format!("kite{ext}"));
+    if kite_bin.is_file() {
+        return Some((kite_bin, true));
+    }
+    None
+}
+
+/// Pure resolver used by [`resolve_daemon_launch_target`] and unit tests.
+///
+/// Returns `Some((binary_path, needs_ctx_prefix))` when a `kite-ctx` or `kite` CLI
+/// binary is found via `exe_path`, its sibling directory, `extra_dirs`, or `path_var`.
+/// Returns `None` when `exe_path` is a non-CLI executable (e.g., `kite-code.exe`) and
+/// no companion CLI binary exists, preventing accidental GUI self-respawns.
+pub(crate) fn resolve_daemon_launch_target_with(
+    exe_path: &Path,
+    extra_dirs: &[PathBuf],
+    path_var: Option<&OsStr>,
+) -> Option<(PathBuf, bool)> {
     let stem = exe_path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
     if stem == "kite-ctx" {
-        return (exe_path.to_path_buf(), false);
+        return Some((exe_path.to_path_buf(), false));
     }
     if stem == "kite" {
-        return (exe_path.to_path_buf(), true);
+        return Some((exe_path.to_path_buf(), true));
     }
-    // Embedded caller (e.g. `kite-code`): prefer sibling `kite-ctx` or `kite` binary.
+    // Embedded caller (e.g. `kite-code`): prefer sibling `kite-ctx` or `kite`, then standard
+    // Kite install directories, then `PATH`. Never fall back to re-launching `kite-code`.
     if let Some(dir) = exe_path.parent() {
-        let ext = if cfg!(windows) { ".exe" } else { "" };
-        let ctx_bin = dir.join(format!("kite-ctx{ext}"));
-        if ctx_bin.is_file() {
-            return (ctx_bin, false);
-        }
-        let kite_bin = dir.join(format!("kite{ext}"));
-        if kite_bin.is_file() {
-            return (kite_bin, true);
+        if let Some(found) = find_cli_in_dir(dir) {
+            return Some(found);
         }
     }
-    (exe_path.to_path_buf(), false)
+    for dir in extra_dirs {
+        if let Some(found) = find_cli_in_dir(dir) {
+            return Some(found);
+        }
+    }
+    if let Some(raw_path) = path_var {
+        for dir in std::env::split_paths(raw_path) {
+            if let Some(found) = find_cli_in_dir(&dir) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+/// Resolve the companion `kite-ctx` or `kite` binary to spawn `kite-ctxd`.
+pub fn resolve_daemon_launch_target(exe_path: &Path) -> Option<(PathBuf, bool)> {
+    let extra_dirs = default_companion_install_dirs();
+    let path_var = std::env::var_os("PATH");
+    resolve_daemon_launch_target_with(exe_path, &extra_dirs, path_var.as_deref())
 }
 
 #[cfg(windows)]
@@ -220,17 +283,27 @@ fn quote_win32_arg(arg: &str) -> String {
 
 /// Spawn `kite-ctxd` detached with zero visible console window and zero inherited handles.
 pub fn spawn_detached_daemon(exe_path: &Path, endpoint: &str) -> Result<()> {
-    let (target_exe, needs_ctx_prefix) = resolve_daemon_launch_target(exe_path);
+    let (target_exe, needs_ctx_prefix) = resolve_daemon_launch_target(exe_path).ok_or_else(|| {
+        CtxError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!(
+                "no companion kite/kite-ctx CLI found for {}",
+                exe_path.display()
+            ),
+        ))
+    })?;
 
     #[cfg(windows)]
     {
-        use std::ffi::OsStr;
         use std::os::windows::ffi::OsStrExt;
         use std::ptr;
         use windows_sys::Win32::Foundation::CloseHandle;
         use windows_sys::Win32::System::Threading::{
-            CreateProcessW, CREATE_NO_WINDOW, DETACHED_PROCESS, PROCESS_INFORMATION, STARTUPINFOW,
+            CreateProcessW, CREATE_NO_WINDOW, PROCESS_INFORMATION, STARTUPINFOW,
         };
+        // Win32 ignores CREATE_NO_WINDOW when paired with DETACHED_PROCESS.
+        // Pair CREATE_NO_WINDOW with CREATE_NEW_PROCESS_GROUP for a truly windowless daemon.
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
         let mut args: Vec<String> = vec![target_exe.to_string_lossy().into_owned()];
         if needs_ctx_prefix {
@@ -269,7 +342,7 @@ pub fn spawn_detached_daemon(exe_path: &Path, endpoint: &str) -> Result<()> {
                 ptr::null(),
                 ptr::null(),
                 0,
-                CREATE_NO_WINDOW | DETACHED_PROCESS,
+                CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP,
                 ptr::null(),
                 ptr::null(),
                 &si,
@@ -368,4 +441,33 @@ pub fn ensure_daemon_running(
         std::io::ErrorKind::TimedOut,
         format!("timed out waiting for kite-ctxd at {endpoint}"),
     )))
+}
+
+/// Fire-and-forget cooldown-gated background boot for `kite-ctxd`.
+///
+/// Never blocks the caller: if the daemon is offline or previously exited due to idle timeout,
+/// at most one background thread per 30s attempts to start it so subsequent requests hit warm RPC.
+pub fn kick_daemon_auto_start_background(exe_override: Option<PathBuf>) {
+    if cfg!(test) || is_daemon_disabled() {
+        return;
+    }
+    let now = now_unix_secs();
+    let prev = LAST_BG_START_ATTEMPT_SECS.load(Ordering::Relaxed);
+    if now.saturating_sub(prev) < BG_AUTO_START_COOLDOWN_SECS {
+        return;
+    }
+    if BG_START_IN_FLIGHT
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+        .is_err()
+    {
+        return;
+    }
+    LAST_BG_START_ATTEMPT_SECS.store(now, Ordering::Relaxed);
+    let _ = std::thread::Builder::new()
+        .name("kite-ctxd-kick".to_string())
+        .spawn(move || {
+            let endpoint = resolve_endpoint();
+            let _ = ensure_daemon_running(&endpoint, exe_override.as_deref(), Duration::from_secs(3));
+            BG_START_IN_FLIGHT.store(false, Ordering::Release);
+        });
 }

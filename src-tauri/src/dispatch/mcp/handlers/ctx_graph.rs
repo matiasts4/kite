@@ -3,6 +3,48 @@ use super::super::permissions::{McpCallContext, ToolPermissions};
 use super::super::tool_result;
 use super::ctx::open_mcp_ctx_engine;
 use serde_json::Value;
+use std::time::Duration;
+
+const GRAPH_DAEMON_RPC_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn should_probe_daemon() -> bool {
+    if kite_ctx::daemon::is_daemon_disabled() {
+        return false;
+    }
+    #[cfg(test)]
+    {
+        std::env::var_os(kite_ctx::daemon::ENV_DAEMON_ENDPOINT).is_some()
+    }
+    #[cfg(not(test))]
+    {
+        true
+    }
+}
+
+fn try_daemon_graph_action(method: &str, params: Value) -> Option<Value> {
+    if !should_probe_daemon() {
+        return None;
+    }
+    let Some(resp) = kite_ctx::daemon::client::try_call_default_with_timeout(
+        method,
+        params,
+        false,
+        GRAPH_DAEMON_RPC_TIMEOUT,
+    ) else {
+        kite_ctx::daemon::kick_daemon_auto_start_background(None);
+        return None;
+    };
+    if !resp.ok {
+        return None;
+    }
+    let text = resp
+        .result
+        .as_ref()
+        .and_then(|v| v.get("text"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())?;
+    Some(tool_result(text.to_string(), false))
+}
 
 fn opt_trimmed_str(args: &Value, keys: &[&str]) -> Option<String> {
     for key in keys {
@@ -92,6 +134,11 @@ pub(crate) fn call_kite_ctx_graph_action(
                 include_git_diff: args.get("include_git_diff").and_then(Value::as_bool),
                 fresh: args.get("fresh").and_then(Value::as_bool),
             };
+            if let Ok(params) = serde_json::to_value(&req) {
+                if let Some(res) = try_daemon_graph_action("graph_capsule", params) {
+                    return res;
+                }
+            }
             match kite_ctx::compile_context_capsule(engine.as_ref(), pool, &req) {
                 Ok(res) => tool_result(res.text, false),
                 Err(err) => tool_result(format!("kite_ctx capsule failed: {err}"), true),
@@ -110,6 +157,11 @@ pub(crate) fn call_kite_ctx_graph_action(
                 swarm_id,
                 fresh: args.get("fresh").and_then(Value::as_bool),
             };
+            if let Ok(params) = serde_json::to_value(&req) {
+                if let Some(res) = try_daemon_graph_action("graph_explore", params) {
+                    return res;
+                }
+            }
             match kite_ctx::execute_graph_explore(engine.as_ref(), pool, &req) {
                 Ok(res) => tool_result(res.text, false),
                 Err(err) => tool_result(format!("kite_ctx explore failed: {err}"), true),
@@ -125,6 +177,11 @@ pub(crate) fn call_kite_ctx_graph_action(
                 max_depth: opt_usize(args, "max_depth"),
                 limit: opt_usize(args, "limit"),
             };
+            if let Ok(params) = serde_json::to_value(&req) {
+                if let Some(res) = try_daemon_graph_action("graph_impact", params) {
+                    return res;
+                }
+            }
             match kite_ctx::execute_graph_impact(pool, &req) {
                 Ok(res) => tool_result(res.text, false),
                 Err(err) => tool_result(format!("kite_ctx impact failed: {err}"), true),
@@ -136,6 +193,11 @@ pub(crate) fn call_kite_ctx_graph_action(
                 files: opt_string_vec(args, "files"),
                 limit: opt_usize(args, "limit"),
             };
+            if let Ok(params) = serde_json::to_value(&req) {
+                if let Some(res) = try_daemon_graph_action("graph_affected", params) {
+                    return res;
+                }
+            }
             match kite_ctx::execute_graph_affected(pool, &req) {
                 Ok(res) => tool_result(res.text, false),
                 Err(err) => tool_result(format!("kite_ctx affected failed: {err}"), true),
@@ -259,7 +321,7 @@ mod tests {
 
         let res = call_kite_ctx_graph_action(
             "impact",
-            &json!({ "target": "helper" }),
+            &json!({ "cwd": outside.to_string_lossy(), "target": "helper" }),
             &perms,
             &ctx,
             None,
@@ -268,5 +330,64 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&allowed);
         let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn graph_action_routes_through_live_daemon_when_endpoint_set() {
+        let ws = make_temp_workspace("daemon-route");
+        let endpoint = kite_ctx::daemon::DaemonEndpoint::test_endpoint("mcp-ctx-graph");
+        let engine = kite_ctx::ContextEngine::open_in_memory().expect("in-memory engine");
+        let cfg = kite_ctx::daemon::DaemonServerConfig {
+            endpoint: endpoint.clone(),
+            idle_timeout: None,
+            max_watched_roots: 4,
+        };
+        let mut handle = kite_ctx::daemon::DaemonServer::new(cfg, engine)
+            .with_extension(kite_ctx::daemon::default_speculative_daemon_extension())
+            .start_in_background()
+            .expect("start daemon");
+
+        let prev_ep = std::env::var_os(kite_ctx::daemon::ENV_DAEMON_ENDPOINT);
+        let prev_no = std::env::var_os(kite_ctx::daemon::ENV_NO_DAEMON);
+        std::env::set_var(kite_ctx::daemon::ENV_DAEMON_ENDPOINT, &endpoint);
+        std::env::remove_var(kite_ctx::daemon::ENV_NO_DAEMON);
+
+        let perms = perms_with_root(ws.clone());
+        let ctx = McpCallContext {
+            session_id: Some("sess-daemon-route".to_string()),
+            workspace_path: Some(ws.to_string_lossy().to_string()),
+            ..McpCallContext::default()
+        };
+        let res = call_kite_ctx_graph_action(
+            "capsule",
+            &json!({ "query": "helper", "budget_tokens": 512, "include_git_diff": false }),
+            &perms,
+            &ctx,
+            None,
+        );
+        let status = handle.status().expect("daemon status");
+
+        match prev_ep {
+            Some(v) => std::env::set_var(kite_ctx::daemon::ENV_DAEMON_ENDPOINT, v),
+            None => std::env::remove_var(kite_ctx::daemon::ENV_DAEMON_ENDPOINT),
+        }
+        match prev_no {
+            Some(v) => std::env::set_var(kite_ctx::daemon::ENV_NO_DAEMON, v),
+            None => std::env::remove_var(kite_ctx::daemon::ENV_NO_DAEMON),
+        }
+        handle.stop();
+        let _ = std::fs::remove_dir_all(&ws);
+
+        assert!(!is_error(&res), "daemon-routed capsule failed: {}", result_text(&res));
+        assert!(
+            result_text(&res).contains("helper"),
+            "missing helper in daemon capsule: {}",
+            result_text(&res)
+        );
+        assert!(
+            status.requests_served >= 2,
+            "expected daemon to serve graph_capsule + status, got {}",
+            status.requests_served
+        );
     }
 }

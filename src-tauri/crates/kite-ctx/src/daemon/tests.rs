@@ -256,3 +256,50 @@ fn oversized_frame_is_rejected_cleanly() {
     let err = write_frame(&mut sink, &big).expect_err("oversized write must fail");
     assert!(err.to_string().contains("exceeds limit"), "unexpected error: {err}");
 }
+
+#[test]
+fn resolve_daemon_launch_target_finds_installed_cli_and_never_respawns_gui() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let ext = if cfg!(windows) { ".exe" } else { "" };
+
+    let gui_dir = tmp.path().join("local-app");
+    let roaming_bin = tmp.path().join("roaming-bin");
+    std::fs::create_dir_all(&gui_dir).unwrap();
+    std::fs::create_dir_all(&roaming_bin).unwrap();
+
+    let gui_exe = gui_dir.join(format!("kite-code{ext}"));
+    std::fs::write(&gui_exe, b"stub").unwrap();
+
+    // Without any companion CLI in sibling, extra install dirs, or PATH, MUST return None
+    // rather than falling back to spawning `kite-code.exe daemon run`.
+    let missing = super::lifecycle::resolve_daemon_launch_target_with(
+        &gui_exe,
+        &[roaming_bin.clone()],
+        None,
+    );
+    assert!(
+        missing.is_none(),
+        "expected None when no kite/kite-ctx CLI exists, got {missing:?}"
+    );
+
+    // When `kite` exists in an install directory (e.g. %APPDATA%\Kite Code\bin\kite.exe),
+    // resolves to `(kite_bin, true)` (`needs_ctx_prefix = true`).
+    let installed_kite = roaming_bin.join(format!("kite{ext}"));
+    std::fs::write(&installed_kite, b"stub").unwrap();
+    let found = super::lifecycle::resolve_daemon_launch_target_with(
+        &gui_exe,
+        &[roaming_bin.clone()],
+        None,
+    );
+    assert_eq!(found, Some((installed_kite, true)));
+
+    // Sibling `kite-ctx` takes precedence over roaming `kite` with `needs_ctx_prefix = false`.
+    let sibling_ctx = gui_dir.join(format!("kite-ctx{ext}"));
+    std::fs::write(&sibling_ctx, b"stub").unwrap();
+    let found_sibling = super::lifecycle::resolve_daemon_launch_target_with(
+        &gui_exe,
+        &[roaming_bin],
+        None,
+    );
+    assert_eq!(found_sibling, Some((sibling_ctx, false)));
+}

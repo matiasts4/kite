@@ -11,6 +11,7 @@ import { BrowserDelegationRow } from './BrowserDelegationRow';
 import { PlusIcon, RefreshCwIcon, TrashIcon } from './icons';
 import { HarnessSection } from './HarnessSection';
 import { SubagentsFreeLaneSection } from './SubagentsFreeLaneSection';
+import { WorkspaceBackendSection } from './WorkspaceBackendSection';
 import { useMessages } from '../../../lib/i18n';
 import { settingsRuntimeMessages } from '../../../lib/i18n/messages/settingsRuntime';
 import {
@@ -1265,7 +1266,10 @@ export const SubagentsTab: React.FC = () => {
         </div>
       </section>
 
-      {/* 5. Free-Lane Daily Budget */}
+      {/* 5. Workspace Isolation Engine */}
+      <WorkspaceBackendSection workspacePath={workspacePath} />
+
+      {/* 6. Free-Lane Daily Budget */}
       <SubagentsFreeLaneSection
         freeLaneBudget={freeLaneBudget}
         freeTokensInput={freeTokensInput}

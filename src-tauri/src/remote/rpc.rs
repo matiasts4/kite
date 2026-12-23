@@ -1261,16 +1261,28 @@ fn read_workspace_git_remote(dir: &std::path::Path) -> Option<String> {
 fn build_bootstrap_payload(live_runs: Vec<Value>, latest_event_seq: u64) -> Value {
     let pending_approvals: Vec<Value> = {
         let items = crate::persist::threads().lock().unwrap_or_else(|e| e.into_inner());
-        items.iter().filter(|t| crate::chat::archived_at_ms(t).is_none()).filter_map(|t| {
-            let approval = t.get("pendingApproval").filter(|v| !v.is_null())?;
-            let thread_id = t.get("id").and_then(Value::as_str)?;
-            Some(json!({
-                "threadId": thread_id,
-                "title": t.get("title").and_then(Value::as_str).unwrap_or("Chat"),
-                "profileId": t.get("profileId").cloned().unwrap_or(Value::Null),
-                "approval": approval,
-            }))
-        }).collect()
+        items
+            .iter()
+            .filter(|t| crate::chat::archived_at_ms(t).is_none())
+            .flat_map(|t| {
+                let Some(thread_id) = t.get("id").and_then(Value::as_str) else {
+                    return Vec::new();
+                };
+                let title = t.get("title").and_then(Value::as_str).unwrap_or("Chat");
+                let profile_id = t.get("profileId").cloned().unwrap_or(Value::Null);
+                crate::chat::runtime::approval_queue::pending_approvals_for_thread(t)
+                    .into_iter()
+                    .map(|approval| {
+                        json!({
+                            "threadId": thread_id,
+                            "title": title,
+                            "profileId": profile_id.clone(),
+                            "approval": approval,
+                        })
+                    })
+                    .collect::<Vec<Value>>()
+            })
+            .collect()
     };
     let offline_ready = crate::voice_audio::offline_stt::probe_local_engines(None, None).iter().any(|e| e.available);
     let realtime_ready = [

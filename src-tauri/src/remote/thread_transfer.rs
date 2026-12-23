@@ -1636,7 +1636,6 @@ pub fn import_portable_thread_bundle(
         obj.insert("providerSessionId".to_string(), Value::Null);
         obj.insert("status".to_string(), json!("idle"));
         obj.insert("unread".to_string(), json!(false));
-        obj.insert("pendingApproval".to_string(), Value::Null);
         obj.insert("pendingUserInput".to_string(), Value::Null);
         obj.insert("createdAtUnixMs".to_string(), json!(created_at));
         obj.insert("updatedAtUnixMs".to_string(), json!(now));
@@ -1658,6 +1657,7 @@ pub fn import_portable_thread_bundle(
             obj.insert("worktreeBranch".to_string(), json!(wt_branch));
         }
     }
+    crate::chat::runtime::approval_queue::clear_all_pending_approvals(&mut imported_val);
 
     {
         let mut guard = threads()

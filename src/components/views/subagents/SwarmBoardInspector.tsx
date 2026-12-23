@@ -20,6 +20,7 @@ import {
   type SwarmTab,
 } from './swarmBoardHelpers';
 import { SwarmOverviewTab } from './SwarmOverviewTab';
+import { SwarmPeerRadarPanel } from './SwarmPeerRadarPanel';
 import { SwarmRawTab } from './SwarmRawTab';
 import { SwarmRosterTab } from './SwarmRosterTab';
 import './swarm-overview-board.css';
@@ -422,6 +423,14 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
           <span>{t('swarmTabRaw')}</span>
         </button>
       </div>
+
+      <SwarmPeerRadarPanel
+        threadId={threadId}
+        workingCount={workingCount}
+        postCount={posts.length}
+        members={members}
+        onInspectWorker={onInspectWorker}
+      />
 
       {activeTab === 'overview' && (
         <SwarmOverviewTab

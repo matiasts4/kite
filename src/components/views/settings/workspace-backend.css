@@ -1,0 +1,85 @@
+/* Workspace Backend & KiteSpace diagnostics inside Settings -> Subagents */
+
+.workspace-backend__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.workspace-backend__pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: var(--vl-radius-sm, 6px);
+  border: 1px solid var(--block-stroke);
+  background: var(--chip-fill);
+  color: var(--text-secondary);
+  font-size: var(--text-caption, 11px);
+  font-weight: var(--weight-medium, 500);
+  font-variant-numeric: tabular-nums;
+}
+
+.workspace-backend__pill--accent {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+  background: var(--accent-tint);
+}
+
+.workspace-backend__pill--warn {
+  color: var(--warning, var(--brand-amber));
+  border-color: color-mix(in srgb, var(--warning, var(--brand-amber)) 42%, transparent);
+  background: color-mix(in srgb, var(--warning, var(--brand-amber)) 12%, transparent);
+}
+
+.workspace-backend__pill--active {
+  color: var(--status-running, var(--success));
+  border-color: color-mix(in srgb, var(--status-running, var(--success)) 38%, transparent);
+  background: color-mix(in srgb, var(--status-running, var(--success)) 12%, transparent);
+}
+
+.workspace-backend__mono {
+  font-family: var(--font-mono);
+  font-size: var(--text-micro, 10px);
+}
+
+.workspace-backend__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.workspace-backend__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: var(--control-row, 28px);
+  padding: 0 10px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--control-stroke);
+  background: var(--control-fill);
+  color: var(--text-primary);
+  font-size: var(--text-caption, 11px);
+  font-weight: var(--weight-medium, 500);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.workspace-backend__btn:hover:not(:disabled) {
+  background: var(--control-fill-hover);
+}
+
+.workspace-backend__btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.workspace-backend__error {
+  margin-top: 6px;
+  font-size: var(--text-caption, 11px);
+  color: var(--danger-ink);
+}

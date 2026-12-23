@@ -338,6 +338,7 @@ impl WorkspaceCacheInner {
             let mut watchers = self.watchers.lock();
             if let Some(existing) = watchers.get(root_key) {
                 if existing.active.load(Ordering::Acquire) {
+                    #[cfg(windows)]
                     existing.last_used.store(seq, Ordering::Relaxed);
                     return Some(Arc::clone(existing));
                 }
@@ -351,7 +352,7 @@ impl WorkspaceCacheInner {
 
         #[cfg(not(windows))]
         {
-            let _ = self;
+            let _ = (self, seq);
             None
         }
 

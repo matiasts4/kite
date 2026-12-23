@@ -215,3 +215,67 @@ fn fold_trace_wires_tool_prune_evidence_across_sessions() {
     assert_eq!(used.used_count, 2);
     assert_eq!(used.unused_sessions, 0);
 }
+
+#[test]
+fn fold_trace_applies_ready_quiet_window_prune_when_max_hold_elapsed() {
+    let store = ContextStore::open_in_memory().expect("in-memory");
+    let ef = EnvFactsStore::new(store.clone());
+    let prune = crate::tool_prune::evidence::ToolPruneStore::new(store.clone());
+    let repo_key = "kite-fold-settle";
+
+    // Enable Auto tool_prune for this repo.
+    let cfg_store = crate::economy_config::EconomyConfigStore::new(store.clone());
+    let scope = crate::economy_config::ConfigScope::Repo(repo_key.to_string());
+    cfg_store.set_key(&scope, "enabled", "true").expect("enabled");
+    cfg_store.set_key(&scope, "shadow", "false").expect("shadow");
+    cfg_store.set_key(&scope, "tool_prune", "auto").expect("tool_prune");
+    cfg_store.set_key(&scope, "tool_prune_min_sessions", "1").expect("min_sessions");
+    cfg_store.set_key(&scope, "tool_prune_evidence", "1").expect("evidence");
+    cfg_store.set_key(&scope, "tool_prune_sessions", "1").expect("sessions");
+
+    // Seed a pending row older than PENDING_MAX_SECS.
+    let old_ts = now_unix_secs() - crate::tool_prune::evidence::PENDING_MAX_SECS - 60;
+    let items = vec![crate::tool_prune::evidence::PruneProposalItem {
+        tool_name: "obsolete_fold_mcp".to_string(),
+        unused_sessions: 5,
+        unused_prompts: 20,
+        live_unused_sessions: 5,
+        live_unused_prompts: 20,
+        high_risk: false,
+        auto_eligible: true,
+    }];
+    store
+        .with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO tool_prune_evidence (
+                    repo_key, scope_target, role, tool_name, tool_desc,
+                    ever_used, used_count, unused_sessions, unused_prompts,
+                    live_unused_sessions, live_unused_prompts, high_risk, last_seen_at
+                 ) VALUES (?1, 'antigravity', 'default', 'obsolete_fold_mcp', 'obsolete', 0, 0, 5, 20, 5, 20, 0, ?2)",
+                params![repo_key, old_ts],
+            )?;
+            conn.execute(
+                "INSERT INTO tool_prune_pending (
+                    repo_key, scope_target, role, items_json, target_root,
+                    proposed_at, refused_reason, updated_at
+                 ) VALUES (?1, 'antigravity', 'default', ?2, 'mcp', ?3, NULL, ?3)",
+                params![repo_key, serde_json::to_string(&items).unwrap(), old_ts],
+            )?;
+            Ok(())
+        })
+        .expect("seed pending");
+
+    let mut tr = make_trace(
+        "settle-sess-1",
+        vec![make_shell_call("echo ok", "ok", 0)],
+    );
+    tr.host = AgentHost::Antigravity;
+    tr.prompts = 2;
+    ef.fold_trace(&tr, repo_key, false, None).expect("fold settle");
+
+    assert!(prune.list_pending(repo_key, "antigravity", "default").expect("pending").is_none());
+    let applied = prune.list_applied(repo_key, "antigravity", "default").expect("applied");
+    assert_eq!(applied.len(), 1);
+    assert_eq!(applied[0].item_name, "obsolete_fold_mcp");
+    assert_eq!(applied[0].status, "applied");
+}

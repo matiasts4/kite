@@ -5,6 +5,7 @@ pub mod fold;
 pub mod lifecycle;
 pub mod observe;
 pub mod proposer;
+pub mod purge;
 
 pub use families::{
     apply_observation_to_facts, forget_facts, is_forgotten, load_facts, load_forgotten,
@@ -22,9 +23,14 @@ pub use lifecycle::{
 };
 pub use observe::{
     classify_infra_error, extract_hosts, extract_requested_env_vars, infer_label_rule,
-    normalize_exe_token, normalize_path_str, observe_command_segment, observe_trace,
-    segment_shell_command, shell_split, unwrap_powershell_command, CommandIntent, InfraErrorKind,
-    LabelRule, ObservedCommand, TaskObservation,
+    is_sandbox_or_permission_error, normalize_exe_token, normalize_path_str,
+    observe_command_segment, observe_trace, segment_shell_command, shell_split,
+    unwrap_powershell_command, CommandIntent, InfraErrorKind, LabelRule, ObservedCommand,
+    TaskObservation,
+};
+pub use purge::{
+    purge_invalid_absent_tool_facts, purge_invalid_absent_tool_facts_with_resolver,
+    tool_exists_on_path, PurgeInvalidFactsReport, PurgedFactItem,
 };
 pub use proposer::{
     accept_proposed_candidates, build_proposer_view, CompiledDetector, DetectorSpec,

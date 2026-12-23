@@ -1499,7 +1499,8 @@ fn touch_pre_compact_memory_checkpoint(
         return;
     }
 
-    let existing: Option<(String, String, String)> = store
+    let mem_store = crate::store_split::resolve_memory_store_for_ctx(store);
+    let existing: Option<(String, String, String)> = mem_store
         .with_conn(|conn| {
             conn.query_row(
                 "SELECT status, title, summary FROM pm_sessions WHERE session_id = ?1",
@@ -1511,15 +1512,13 @@ fn touch_pre_compact_memory_checkpoint(
         })
         .ok()
         .flatten();
-
     let payload_summary = payload
         .get("summary")
         .or_else(|| payload.get("compact_summary"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
-
-    let pm = crate::project_memory::ProjectMemoryStore::new(store.clone());
+    let pm = crate::project_memory::ProjectMemoryStore::new(mem_store);
     match existing {
         Some((status, _, _)) if status.eq_ignore_ascii_case("finalized") => {
             // Never overwrite an already-finalized session checkpoint.
@@ -1560,20 +1559,17 @@ fn end_tracked_memory_session(store: &crate::store::ContextStore, session_id: &s
     if sid.is_empty() {
         return;
     }
-    let should_end = store
+    let mem_store = crate::store_split::resolve_memory_store_for_ctx(store);
+    let should_end = mem_store
         .with_conn(|conn| {
             let status: Option<String> = conn
-                .query_row(
-                    "SELECT status FROM pm_sessions WHERE session_id = ?1",
-                    params![sid],
-                    |r| r.get(0),
-                )
+                .query_row("SELECT status FROM pm_sessions WHERE session_id = ?1", params![sid], |r| r.get(0))
                 .optional()?;
             Ok(matches!(status.as_deref(), Some(s) if s != "finalized" && s != "ended"))
         })
         .unwrap_or(false);
     if should_end {
-        let pm = crate::project_memory::ProjectMemoryStore::new(store.clone());
+        let pm = crate::project_memory::ProjectMemoryStore::new(mem_store);
         let _ = pm.session_end(sid, None);
     }
 }

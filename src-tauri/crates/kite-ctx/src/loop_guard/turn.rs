@@ -205,7 +205,7 @@ pub fn lookup_memory_precedents_for_spiral(
     }
     let query = keywords.join(" ");
 
-    let pm = ProjectMemoryStore::new(store.clone());
+    let pm = ProjectMemoryStore::new(crate::store_split::resolve_memory_store_for_ctx(store));
     let mut hits: Vec<ObservationSummary> = Vec::new();
     let mut seen_ids = BTreeSet::new();
 
@@ -1104,7 +1104,7 @@ mod tests {
     #[test]
     fn nudge_enriches_with_matching_project_memory_bugfix_precedent() {
         let store = ContextStore::open_in_memory().expect("in-memory");
-        let pm = ProjectMemoryStore::new(store.clone());
+        let pm = ProjectMemoryStore::new(crate::store_split::resolve_memory_store_for_ctx(&store));
         let seeded = pm
             .save_observation(crate::project_memory::SaveObservationInput {
                 project_key: "repo-mem".to_string(),

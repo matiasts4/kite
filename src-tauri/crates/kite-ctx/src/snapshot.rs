@@ -315,7 +315,7 @@ pub fn render_session_memory_digest_for_snapshot(
     let project_key = crate::project_memory::derive_project_key(workspace_dir);
     let budget = max_chars.min(MAX_MEMORY_DIGEST_SNAPSHOT_CHARS).max(64);
     let inner_budget = budget.min(420);
-    let pm = crate::project_memory::ProjectMemoryStore::new(store.clone());
+    let pm = crate::project_memory::ProjectMemoryStore::new(crate::store_split::resolve_memory_store_for_ctx(store));
     let digest = pm
         .get_unified_context_digest(&project_key, true, inner_budget)
         .ok()?;
@@ -1337,7 +1337,7 @@ mod tests {
         std::fs::write(ws.join("AGENTS.md"), "x".repeat(25_500)).unwrap();
 
         let store = crate::store::ContextStore::open_in_memory().unwrap();
-        let pm = crate::project_memory::ProjectMemoryStore::new(store.clone());
+        let pm = crate::project_memory::ProjectMemoryStore::new(crate::store_split::resolve_memory_store_for_ctx(&store));
         let project_key = crate::project_memory::derive_project_key(&ws);
 
         let pinned_proj = pm

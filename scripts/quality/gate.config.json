@@ -319,7 +319,6 @@
           "src-tauri/src/chat/subagents/dedup.rs": 2554,
           "src-tauri/src/chat/subagents/lifecycle.rs": 1817,
           "src-tauri/src/chat/subagents/record.rs": 1552,
-          "src-tauri/src/chat/subagents/spawn.rs": 1048,
           "src-tauri/src/chat/subagents/worktree.rs": 2310,
           "src-tauri/src/chat/swarm/actions.rs": 1548,
           "src-tauri/src/chat/swarm/state.rs": 1073,

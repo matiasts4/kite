@@ -12,6 +12,7 @@ mod legacy_cleanup;
 pub mod planner;
 pub mod profiles;
 pub mod rules;
+pub mod trim;
 pub mod types;
 
 #[cfg(test)]
@@ -38,6 +39,10 @@ pub use rules::{
     upsert_all_managed_blocks, upsert_delimited_block, RuleModuleSpec, HOST_RULE_OVER_BUDGET_BYTES,
     HOST_RULE_WARNING_BYTES, KITE_CTX_ROUTING_RULE, KITE_MEMORY_PROTOCOL_RULE,
     KITE_ODD_WORKFLOW_RULE,
+};
+pub use trim::{
+    trim_host_always_on_rules, ExtractedSection, HostTrimResult, TrimRulesOptions,
+    TrimRulesReport, DEFAULT_MIN_SECTION_BYTES, DEFAULT_TRIM_MAX_BYTES,
 };
 pub use types::{
     ApplyReport, BackupFileEntry, BackupManifest, CutoverPreflight, CutoverReport,

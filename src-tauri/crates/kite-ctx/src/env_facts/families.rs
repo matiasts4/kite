@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::env_facts::lifecycle::{lint_ok, FactLifecycle, FactState};
 use crate::env_facts::observe::{
-    infer_label_rule, CommandIntent, InfraErrorKind, LabelRule, ObservedCommand, TaskObservation,
+    infer_label_rule, is_sandbox_or_permission_error, CommandIntent, InfraErrorKind, LabelRule,
+    ObservedCommand, TaskObservation,
 };
 use crate::error::Result;
 use crate::store::{now_unix_secs, ContextStore};
@@ -422,16 +423,9 @@ pub fn apply_observation_to_facts(
             record.lifecycle.record_firing(true);
             record.updated_at = now_ts;
             touched += 1;
-        } else if failed_cmds
-            .iter()
-            .any(|c| c.infra_error == Some(InfraErrorKind::CommandMissing))
-            && matches!(
-                intent,
-                CommandIntent::RunTests
-                    | CommandIntent::RunBuild
-                    | CommandIntent::PackageTool
-                    | CommandIntent::RunInterpreter
-            )
+        } else if failed_cmds.iter().any(|c| c.infra_error == Some(InfraErrorKind::CommandMissing))
+            && !obs.commands.iter().any(|c| c.intent == *intent && c.tool_head == *tool_head && (c.infra_error == Some(InfraErrorKind::PermissionDenied) || is_sandbox_or_permission_error(&c.raw)))
+            && matches!(intent, CommandIntent::RunTests | CommandIntent::RunBuild | CommandIntent::PackageTool | CommandIntent::RunInterpreter)
             && !bare_passed_tools.contains(&(*intent, tool_head.clone()))
         {
             let fact_id = make_fact_id(

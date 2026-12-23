@@ -315,7 +315,14 @@ impl EnvFactsStore {
                 && cfg.tool_prune == crate::economy_config::ToolPruneMode::Auto
                 && !cfg.shadow
             {
-                let _ = prune.settle_pending_quiet_window(repo_key, host, "default", &cfg, now);
+                let _ = crate::tool_prune::settle::apply_ready_quiet_window_prunes(
+                    &prune,
+                    repo_key,
+                    host,
+                    "default",
+                    &cfg,
+                    now,
+                );
             }
         }
 
@@ -388,7 +395,8 @@ impl EnvFactsStore {
             }
         }
 
-        let pm = ProjectMemoryStore::new(self.store.clone());
+        let mem_store = crate::store_split::resolve_memory_store_for_ctx(&self.store);
+        let pm = ProjectMemoryStore::new(mem_store.clone());
         if !kept_items.is_empty() {
             let mut block = String::from("## Key Learnings:\n");
             for item in &kept_items {
@@ -453,13 +461,12 @@ impl EnvFactsStore {
 
         if !contradiction_targets.is_empty() {
             stats.observations_flagged_needs_review =
-                flag_contradicted_observations(&self.store, pk, &contradiction_targets)?;
+                flag_contradicted_observations(&mem_store, pk, &contradiction_targets)?;
         }
 
         // 4. Touch tracked session in `pm_sessions` without overriding `finalized` status.
         if !sid.is_empty() {
-            let should_touch: bool = self
-                .store
+            let should_touch: bool = mem_store
                 .with_conn(|conn| {
                     let status: Option<String> = conn
                         .query_row(

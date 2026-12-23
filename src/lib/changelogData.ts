@@ -22,6 +22,30 @@ export type {
 /** Official historical and current releases for Kite Code Desktop */
 export const KITE_RELEASES: RawReleaseNote[] = [
   {
+    version: '0.1.156',
+    tag: 'v0.1.156',
+    date: 'Dec 23, 2026',
+    title: 'KiteSpace Core Module, Semantic Peer Radar and Context Tab Polish',
+    items: [
+      {
+        kind: 'added',
+        description: 'Expose KiteSpace as a built-in Kite Core module in plugin runtime and Settings -> Plugins',
+      },
+      {
+        kind: 'added',
+        description: 'Surface kite-graph public signature deltas and semantic symbol conflicts in Desktop Swarm Peer Radar',
+      },
+      {
+        kind: 'fixed',
+        description: 'Scope epistemic peer inspection to the requesting caller session and canonical repository key to prevent cross-worker false unchanged stubs',
+      },
+      {
+        kind: 'fixed',
+        description: 'Fix ContextTab flex clipping and upgrade modular telemetry cards in Resource Monitor',
+      },
+    ],
+  },
+  {
     version: '0.1.155',
     tag: 'v0.1.155',
     date: 'Dec 23, 2026',

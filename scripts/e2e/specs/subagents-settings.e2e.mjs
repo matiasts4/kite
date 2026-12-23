@@ -255,6 +255,7 @@ export async function run(ctx) {
     null,
     { timeout: 6_000 }
   );
+  await page.waitForTimeout(220);
   await assertNoHorizontalOverflow(page, 'Settings tab workspace backend KiteSpace (1366x840)', [
     '.application-settings-pane',
     '.application-settings__column',

@@ -329,21 +329,17 @@ pub fn respond_chat_approval(request: Option<Value>) -> Value {
     crate::chat::write_approval_to_run(thread_id, request_id, decision);
 
     let parsed = crate::chat::approval::parse_decision(decision);
-    if parsed == Some(crate::chat::ApprovalDecision::DenyAndStop) || decision == "denyAndStop" {
+    let is_deny_and_stop =
+        parsed == Some(crate::chat::ApprovalDecision::DenyAndStop) || decision == "denyAndStop";
+    if is_deny_and_stop {
         crate::chat::runtime::pipeline::clear_thread_risky_commands_approval(thread_id);
+        crate::chat::runtime::pipeline::drain_pending_approvals_on_stop(thread_id);
         crate::chat::cancel_host_approvals_for_thread(thread_id);
         cancel_turn(thread_id);
     }
 
     let mut items = threads().lock().unwrap();
     if let Some(thread) = items.iter_mut().find(|t| t.get("id").and_then(|v| v.as_str()) == Some(thread_id)) {
-        thread["pendingApproval"] = Value::Null;
-        if parsed != Some(crate::chat::ApprovalDecision::DenyAndStop)
-            && decision != "denyAndStop"
-            && thread.get("status").and_then(|v| v.as_str()) == Some("waiting")
-        {
-            thread["status"] = json!("running");
-        }
         if decision == "allowForSession" || decision == "accept_for_session" {
             thread["mode"] = json!("fullAccess");
         }

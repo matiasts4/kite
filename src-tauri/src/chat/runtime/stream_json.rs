@@ -341,7 +341,7 @@ pub fn handle_stream_json_value(
                 let profile_id = {
                     let mut items = threads().lock().unwrap();
                     if let Some(thread) = items.iter_mut().find(|t| t.get("id").and_then(|v| v.as_str()) == Some(thread_id)) {
-                        thread["pendingApproval"] = approval_val;
+                        super::approval_queue::enqueue_pending_approval(thread, approval_val);
                         thread["status"] = json!("waiting");
                         touch(thread);
                         thread.get("profileId").and_then(|v| v.as_str()).map(|s| s.to_string())
@@ -675,7 +675,7 @@ pub fn open_headless_permission(thread_id: &str, run_id: &str, permission: &str)
     let profile_id = {
         let mut items = threads().lock().unwrap();
         if let Some(thread) = items.iter_mut().find(|t| t.get("id").and_then(|v| v.as_str()) == Some(thread_id)) {
-            thread["pendingApproval"] = approval_val;
+            super::approval_queue::enqueue_pending_approval(thread, approval_val);
             thread["status"] = json!("waiting");
             touch(thread);
             thread.get("profileId").and_then(|v| v.as_str()).map(|s| s.to_string())

@@ -1,6 +1,7 @@
 pub mod antigravity_fallback;
 pub mod antigravity_planner_error;
 pub mod antigravity_recovery;
+pub mod approval_queue;
 pub mod auto_compaction;
 pub mod compact_prompt;
 pub mod compaction_settings;

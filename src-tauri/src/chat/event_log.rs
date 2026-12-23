@@ -704,8 +704,8 @@ fn apply_entry(thread: &mut Value, entry: &ThreadEvent) {
             let Some(approval) = entry.payload.get("approval") else {
                 return;
             };
+            crate::chat::runtime::approval_queue::enqueue_pending_approval(thread, approval.clone());
             if let Some(object) = thread.as_object_mut() {
-                object.insert("pendingApproval".to_string(), approval.clone());
                 object.insert("status".to_string(), json!("waiting"));
             }
         }
@@ -716,20 +716,19 @@ fn apply_entry(thread: &mut Value, entry: &ThreadEvent) {
             let Some(decision) = entry.payload.get("decision").and_then(Value::as_str) else {
                 return;
             };
-            let pending = thread
-                .get("pendingApproval")
-                .and_then(|approval| approval.get("id"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
+            let outcome =
+                crate::chat::runtime::approval_queue::resolve_pending_approval(thread, request_id);
             // An unknown or already-settled request does not touch the thread.
-            if pending != request_id {
+            if !outcome.matched {
                 return;
             }
-            if let Some(object) = thread.as_object_mut() {
-                object.insert("pendingApproval".to_string(), Value::Null);
-                if decision != "denyAndStop" {
-                    object.insert("status".to_string(), json!("running"));
-                }
+            if decision == "denyAndStop" {
+                crate::chat::runtime::approval_queue::clear_all_pending_approvals(thread);
+            } else if let Some(object) = thread.as_object_mut() {
+                object.insert(
+                    "status".to_string(),
+                    json!(if outcome.remaining > 0 { "waiting" } else { "running" }),
+                );
             }
         }
         ThreadEventKind::Lifecycle => {
@@ -738,11 +737,11 @@ fn apply_entry(thread: &mut Value, entry: &ThreadEvent) {
             };
             let status = thread_status_for_state(state);
             let settles = lifecycle_settles_approvals(state);
+            if settles {
+                crate::chat::runtime::approval_queue::clear_all_pending_approvals(thread);
+            }
             if let Some(object) = thread.as_object_mut() {
                 object.insert("status".to_string(), json!(status));
-                if settles {
-                    object.insert("pendingApproval".to_string(), Value::Null);
-                }
             }
         }
     }

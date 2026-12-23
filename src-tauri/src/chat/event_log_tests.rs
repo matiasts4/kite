@@ -556,6 +556,45 @@
     }
 
     #[test]
+    fn concurrent_approvals_queue_and_promote_in_fifo_order() {
+        let mut second = approval();
+        second["id"] = json!("approval-2");
+        second["title"] = json!("Run second command");
+
+        let mut log = ThreadEventLog::from_thread(&thread_fixture()).unwrap();
+        log.append(ThreadEventKind::ApprovalOpened, json!({ "approval": approval() }))
+            .unwrap();
+        log.append(ThreadEventKind::ApprovalOpened, json!({ "approval": second.clone() }))
+            .unwrap();
+
+        let queued = log.compatibility_projection();
+        assert_eq!(queued["status"], "waiting");
+        assert_eq!(queued["pendingApproval"]["id"], "approval-1");
+        assert_eq!(queued["pendingApprovals"].as_array().unwrap().len(), 2);
+        assert_eq!(queued["pendingApprovals"][1]["id"], "approval-2");
+
+        log.append(
+            ThreadEventKind::ApprovalResolved,
+            json!({ "requestId": "approval-1", "decision": "allowOnce" }),
+        )
+        .unwrap();
+        let promoted = log.compatibility_projection();
+        assert_eq!(promoted["status"], "waiting");
+        assert_eq!(promoted["pendingApproval"]["id"], "approval-2");
+        assert_eq!(promoted["pendingApprovals"].as_array().unwrap().len(), 1);
+
+        log.append(
+            ThreadEventKind::ApprovalResolved,
+            json!({ "requestId": "approval-2", "decision": "allowOnce" }),
+        )
+        .unwrap();
+        let cleared = log.compatibility_projection();
+        assert_eq!(cleared["status"], "running");
+        assert!(cleared["pendingApproval"].is_null());
+        assert!(cleared.get("pendingApprovals").is_none());
+    }
+
+    #[test]
     fn a_provider_exit_settles_approvals_and_keeps_the_prompt() {
         let mut log = ThreadEventLog::from_thread(&thread_fixture()).unwrap();
         log.append(

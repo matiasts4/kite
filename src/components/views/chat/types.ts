@@ -203,6 +203,7 @@ export interface ExtendedChatThread extends Omit<ChatThread, 'provider'> {
   titleOrigin?: string | null;
   hasContent?: boolean;
   pendingApproval?: ApprovalRequest | null;
+  pendingApprovals?: ApprovalRequest[] | null;
   reflectionCandidate?: ReflectionCandidate | null;
   effort?: string | null;
   orchestrator?: OrchestratorSelection | null;

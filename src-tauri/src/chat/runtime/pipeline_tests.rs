@@ -731,15 +731,18 @@ fn project_approval_emits_why_metadata_for_fx_clamp_and_hard_veto_regressions() 
             &json!({}),
             &[],
         );
-        let list = threads().lock().unwrap();
-        let t = list.iter().find(|t| t["id"] == full_tid).unwrap();
-        assert_eq!(t["status"], json!("waiting"), "expected waiting for {req_id}");
-        assert_eq!(t["pendingApproval"]["id"], json!(req_id));
-        assert_eq!(
-            t["pendingApproval"]["decidingLayer"],
-            json!(expected_layer),
-            "wrong decidingLayer for {req_id}"
-        );
+        {
+            let list = threads().lock().unwrap();
+            let t = list.iter().find(|t| t["id"] == full_tid).unwrap();
+            assert_eq!(t["status"], json!("waiting"), "expected waiting for {req_id}");
+            assert_eq!(t["pendingApproval"]["id"], json!(req_id));
+            assert_eq!(
+                t["pendingApproval"]["decidingLayer"],
+                json!(expected_layer),
+                "wrong decidingLayer for {req_id}"
+            );
+        }
+        respond_approval(&full_tid, req_id, ApprovalDecision::Deny);
     }
 
     let diag = crate::autonomy::snapshot_autonomy_gate_diagnostics();
@@ -825,4 +828,449 @@ fn session_auto_approve_is_scoped_to_approved_tool_family() {
     clear_session_auto_approved(&tid);
     assert!(!is_thread_tool_family_session_approved(&tid, "edit_file"));
     threads().lock().unwrap().retain(|t| t["id"] != tid);
+}
+
+#[test]
+fn concurrent_acp_approvals_queue_in_fifo_order_and_promote_on_resolve() {
+    let suffix = Uuid::new_v4().simple().to_string();
+    let tid = format!("th-fifo-{suffix}");
+    let run_id = format!("run-fifo-{suffix}");
+    let req_1 = format!("req-scp-1-{suffix}");
+    let req_2 = format!("req-scp-2-{suffix}");
+
+    struct Cleanup {
+        tid: String,
+        run_id: String,
+        req_ids: Vec<String>,
+    }
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            clear_acp_approval_wire(&self.tid);
+            clear_thread_risky_commands_approval(&self.tid);
+            if let Ok(mut live) = live_turns().lock() {
+                live.runs.remove(&self.run_id);
+                live.by_thread.remove(&self.tid);
+            }
+            if let Ok(mut list) = threads().lock() {
+                list.retain(|t| t["id"] != self.tid);
+            }
+            if let Ok(mut notifs) = notifications().lock() {
+                notifs.retain(|n| {
+                    let id = n.get("id").and_then(Value::as_str).unwrap_or("");
+                    let tid = n.pointer("/target/id").and_then(Value::as_str).unwrap_or("");
+                    tid != self.tid && !self.req_ids.iter().any(|r| r == id)
+                });
+            }
+        }
+    }
+    let _cleanup = Cleanup {
+        tid: tid.clone(),
+        run_id: run_id.clone(),
+        req_ids: vec![req_1.clone(), req_2.clone()],
+    };
+
+    {
+        let mut list = threads().lock().unwrap();
+        let mut t = crate::chat::threads::blank_thread(&tid, None, "VPS Deploy", "antigravity", None);
+        t["mode"] = json!("fullAccess");
+        t["modeSource"] = json!("user");
+        t["status"] = json!("running");
+        list.push(t);
+    }
+    {
+        let mut live = live_turns().lock().unwrap();
+        live.by_thread.insert(tid.clone(), run_id.clone());
+        live.runs.insert(
+            run_id.clone(),
+            super::super::state::TurnRun {
+                revision: "rev".into(),
+                events: Vec::new(),
+                next_sequence: 0,
+                assistant_id: format!("asst-{suffix}"),
+                assistant_text: String::new(),
+                child: None,
+                stdin: None,
+                closing: false,
+                finished: false,
+                started_at_ms: now_ms(),
+                finished_at_ms: None,
+                routine_id: None,
+                delivered_through: 0,
+                file_baselines: HashMap::new(),
+            },
+        );
+    }
+
+    // Two parallel sensitive-vetoed scp commands arrive before either is resolved.
+    project_approval_with_meta(
+        &tid,
+        &run_id,
+        &req_1,
+        false,
+        "run_command",
+        "Upload update-vps.sh",
+        Some("scp -i .kite/vps/id_ed25519 update-vps.sh vps:/tmp/"),
+        Some("scp -i .kite/vps/id_ed25519 update-vps.sh vps:/tmp/"),
+        None,
+        Some("command"),
+        &json!({ "command": "scp -i .kite/vps/id_ed25519 update-vps.sh vps:/tmp/" }),
+        &[],
+    );
+    project_approval_with_meta(
+        &tid,
+        &run_id,
+        &req_2,
+        false,
+        "run_command",
+        "Upload mobile APK",
+        Some("scp -i .kite/vps/id_ed25519 app.apk vps:/tmp/"),
+        Some("scp -i .kite/vps/id_ed25519 app.apk vps:/tmp/"),
+        None,
+        Some("command"),
+        &json!({ "command": "scp -i .kite/vps/id_ed25519 app.apk vps:/tmp/" }),
+        &[],
+    );
+
+    {
+        let list = threads().lock().unwrap();
+        let t = list.iter().find(|t| t["id"] == tid).unwrap();
+        assert_eq!(t["status"], json!("waiting"));
+        assert_eq!(t["pendingApproval"]["id"], json!(req_1), "head must stay FIFO");
+        let queue = t["pendingApprovals"].as_array().expect("pendingApprovals array");
+        assert_eq!(queue.len(), 2);
+        assert_eq!(queue[0]["id"], json!(req_1));
+        assert_eq!(queue[1]["id"], json!(req_2));
+    }
+    {
+        let notifs = notifications().lock().unwrap();
+        assert!(
+            notifs.iter().any(|n| n["id"] == req_1 && n["isWaitingForInput"] == true),
+            "first approval must have its own waiting notification"
+        );
+        assert!(
+            notifs.iter().any(|n| n["id"] == req_2 && n["isWaitingForInput"] == true),
+            "second approval must NOT collapse into first approval notification"
+        );
+    }
+
+    // Stale / unknown requestId must never clear or mutate the active queue.
+    write_approval_to_run(&tid, "req-unknown-stale", "allowOnce");
+    {
+        let list = threads().lock().unwrap();
+        let t = list.iter().find(|t| t["id"] == tid).unwrap();
+        assert_eq!(t["pendingApproval"]["id"], json!(req_1));
+        assert_eq!(t["status"], json!("waiting"));
+        assert_eq!(t["pendingApprovals"].as_array().unwrap().len(), 2);
+    }
+
+    // Resolving req_1 via respond_chat_approval promotes req_2 and keeps status="waiting".
+    let after_first = crate::chat_commands::respond_chat_approval_sync(Some(json!({
+        "threadId": tid,
+        "requestId": req_1,
+        "decision": "allowOnce"
+    })));
+    assert_eq!(after_first["status"], json!("waiting"));
+    assert_eq!(after_first["pendingApproval"]["id"], json!(req_2));
+    assert_eq!(after_first["pendingApprovals"].as_array().unwrap().len(), 1);
+    {
+        let live = live_turns().lock().unwrap();
+        let run = live.runs.get(&run_id).unwrap();
+        assert!(
+            !run.events.iter().any(|ev| {
+                ev.get("kind").and_then(Value::as_str) == Some("status")
+                    && ev.get("status").and_then(Value::as_str) == Some("running")
+            }),
+            "must NOT emit running status while another approval is still queued"
+        );
+    }
+    {
+        let notifs = notifications().lock().unwrap();
+        let n1 = notifs.iter().find(|n| n["id"] == req_1).unwrap();
+        let n2 = notifs.iter().find(|n| n["id"] == req_2).unwrap();
+        assert_eq!(n1["isWaitingForInput"], json!(false));
+        assert_eq!(n1["resolution"], json!("attended"));
+        assert_eq!(n2["isWaitingForInput"], json!(true));
+    }
+
+    // Resolving req_2 clears pendingApproval, omits pendingApprovals, and resumes running.
+    let after_second = crate::chat_commands::respond_chat_approval_sync(Some(json!({
+        "threadId": tid,
+        "requestId": req_2,
+        "decision": "allowOnce"
+    })));
+    assert_eq!(after_second["status"], json!("running"));
+    assert!(after_second["pendingApproval"].is_null());
+    assert!(after_second.get("pendingApprovals").is_none());
+    {
+        let notifs = notifications().lock().unwrap();
+        let n2 = notifs.iter().find(|n| n["id"] == req_2).unwrap();
+        assert_eq!(n2["isWaitingForInput"], json!(false));
+        assert_eq!(n2["resolution"], json!("attended"));
+    }
+}
+
+#[test]
+fn allow_risky_commands_drains_eligible_queued_siblings_but_preserves_hard_vetoes() {
+    let suffix = Uuid::new_v4().simple().to_string();
+    let tid = format!("th-risky-drain-{suffix}");
+    let run_id = format!("run-risky-drain-{suffix}");
+    let req_1 = format!("req-scp-a-{suffix}");
+    let req_2 = format!("req-scp-b-{suffix}");
+    let req_3 = format!("req-shell-veto-{suffix}");
+
+    struct Cleanup {
+        tid: String,
+        run_id: String,
+    }
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            clear_acp_approval_wire(&self.tid);
+            clear_thread_risky_commands_approval(&self.tid);
+            if let Ok(mut live) = live_turns().lock() {
+                live.runs.remove(&self.run_id);
+                live.by_thread.remove(&self.tid);
+            }
+            if let Ok(mut list) = threads().lock() {
+                list.retain(|t| t["id"] != self.tid);
+            }
+            if let Ok(mut notifs) = notifications().lock() {
+                notifs.retain(|n| n.pointer("/target/id").and_then(Value::as_str) != Some(&self.tid));
+            }
+        }
+    }
+    let _cleanup = Cleanup {
+        tid: tid.clone(),
+        run_id: run_id.clone(),
+    };
+
+    {
+        let mut list = threads().lock().unwrap();
+        let mut t = crate::chat::threads::blank_thread(&tid, None, "Risky Drain", "antigravity", None);
+        t["mode"] = json!("fullAccess");
+        t["modeSource"] = json!("user");
+        t["status"] = json!("running");
+        list.push(t);
+    }
+
+    project_approval_with_meta(
+        &tid,
+        &run_id,
+        &req_1,
+        false,
+        "bash",
+        "SCP 1",
+        Some("scp -i .kite/vps/id_ed25519 a vps:/tmp/"),
+        Some("scp -i .kite/vps/id_ed25519 a vps:/tmp/"),
+        None,
+        Some("command"),
+        &json!({ "command": "scp -i .kite/vps/id_ed25519 a vps:/tmp/" }),
+        &[],
+    );
+    project_approval_with_meta(
+        &tid,
+        &run_id,
+        &req_2,
+        false,
+        "bash",
+        "SCP 2",
+        Some("scp -i .kite/vps/id_ed25519 b vps:/tmp/"),
+        Some("scp -i .kite/vps/id_ed25519 b vps:/tmp/"),
+        None,
+        Some("command"),
+        &json!({ "command": "scp -i .kite/vps/id_ed25519 b vps:/tmp/" }),
+        &[],
+    );
+    project_approval_with_meta(
+        &tid,
+        &run_id,
+        &req_3,
+        false,
+        "bash",
+        "Edit TitleBar",
+        Some("echo x > src/components/TitleBar.tsx"),
+        Some("echo x > src/components/TitleBar.tsx"),
+        None,
+        Some("command"),
+        &json!({ "command": "echo x > src/components/TitleBar.tsx" }),
+        &[],
+    );
+
+    let after_opt_in = crate::chat_commands::respond_chat_approval_sync(Some(json!({
+        "threadId": tid,
+        "requestId": req_1,
+        "decision": "allowRiskyCommandsForSession"
+    })));
+    // req_2 (bypassable scp) auto-drained; req_3 (Protected Shell) MUST stay queued.
+    assert_eq!(after_opt_in["status"], json!("waiting"));
+    assert_eq!(after_opt_in["pendingApproval"]["id"], json!(req_3));
+    assert_eq!(after_opt_in["pendingApprovals"].as_array().unwrap().len(), 1);
+    {
+        let wire = pending_acp_approval_wire().lock().unwrap();
+        assert!(!wire.contains_key(&(tid.clone(), req_1.clone())));
+        assert!(!wire.contains_key(&(tid.clone(), req_2.clone())));
+        assert!(wire.contains_key(&(tid.clone(), req_3.clone())));
+    }
+}
+
+#[test]
+fn deny_and_stop_drains_entire_pending_approval_queue() {
+    let suffix = Uuid::new_v4().simple().to_string();
+    let tid = format!("th-deny-stop-{suffix}");
+    let run_id = format!("run-deny-stop-{suffix}");
+    let req_1 = format!("req-ds-1-{suffix}");
+    let req_2 = format!("req-ds-2-{suffix}");
+
+    struct Cleanup {
+        tid: String,
+    }
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            clear_acp_approval_wire(&self.tid);
+            if let Ok(mut list) = threads().lock() {
+                list.retain(|t| t["id"] != self.tid);
+            }
+            if let Ok(mut notifs) = notifications().lock() {
+                notifs.retain(|n| n.pointer("/target/id").and_then(Value::as_str) != Some(&self.tid));
+            }
+        }
+    }
+    let _cleanup = Cleanup { tid: tid.clone() };
+
+    {
+        let mut list = threads().lock().unwrap();
+        let mut t = crate::chat::threads::blank_thread(&tid, None, "Deny Stop", "antigravity", None);
+        t["mode"] = json!("fullAccess");
+        t["modeSource"] = json!("user");
+        t["status"] = json!("running");
+        list.push(t);
+    }
+
+    project_approval_with_meta(
+        &tid,
+        &run_id,
+        &req_1,
+        false,
+        "bash",
+        "SCP 1",
+        Some("cat .env"),
+        Some("cat .env"),
+        None,
+        Some("command"),
+        &json!({ "command": "cat .env" }),
+        &[],
+    );
+    project_approval_with_meta(
+        &tid,
+        &run_id,
+        &req_2,
+        false,
+        "bash",
+        "SCP 2",
+        Some("cat .env.local"),
+        Some("cat .env.local"),
+        None,
+        Some("command"),
+        &json!({ "command": "cat .env.local" }),
+        &[],
+    );
+
+    let after_stop = crate::chat_commands::respond_chat_approval_sync(Some(json!({
+        "threadId": tid,
+        "requestId": req_1,
+        "decision": "denyAndStop"
+    })));
+    assert!(after_stop["pendingApproval"].is_null());
+    assert!(after_stop.get("pendingApprovals").is_none());
+    {
+        let notifs = notifications().lock().unwrap();
+        assert!(notifs
+            .iter()
+            .filter(|n| n.pointer("/target/id").and_then(Value::as_str) == Some(tid.as_str()))
+            .all(|n| n["isWaitingForInput"] == json!(false)));
+    }
+}
+
+#[test]
+fn parallel_auto_approved_tool_does_not_clobber_queued_sensitive_approval() {
+    let suffix = Uuid::new_v4().simple().to_string();
+    let tid = format!("th-auto-sibling-{suffix}");
+    let run_id = format!("run-auto-sibling-{suffix}");
+    let req_sensitive = format!("req-sens-{suffix}");
+    let req_safe = format!("req-safe-{suffix}");
+
+    struct Cleanup {
+        tid: String,
+    }
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            clear_acp_approval_wire(&self.tid);
+            if let Ok(mut list) = threads().lock() {
+                list.retain(|t| t["id"] != self.tid);
+            }
+            if let Ok(mut notifs) = notifications().lock() {
+                notifs.retain(|n| n.pointer("/target/id").and_then(Value::as_str) != Some(&self.tid));
+            }
+        }
+    }
+    let _cleanup = Cleanup { tid: tid.clone() };
+
+    {
+        let mut list = threads().lock().unwrap();
+        let mut t = crate::chat::threads::blank_thread(&tid, None, "Mixed Parallel", "antigravity", None);
+        t["mode"] = json!("fullAccess");
+        t["modeSource"] = json!("user");
+        t["status"] = json!("running");
+        list.push(t);
+    }
+
+    // 1. Sensitive command queues on the thread.
+    project_approval_with_meta(
+        &tid,
+        &run_id,
+        &req_sensitive,
+        false,
+        "bash",
+        "SCP key",
+        Some("scp -i .kite/vps/id_ed25519 a vps:/tmp/"),
+        Some("scp -i .kite/vps/id_ed25519 a vps:/tmp/"),
+        None,
+        Some("command"),
+        &json!({ "command": "scp -i .kite/vps/id_ed25519 a vps:/tmp/" }),
+        &[],
+    );
+
+    // 2. Parallel non-sensitive tool auto-approves immediately without disturbing req_sensitive.
+    project_approval_with_meta(
+        &tid,
+        &run_id,
+        &req_safe,
+        false,
+        "read_file",
+        "Read docs/guide.md",
+        Some("docs/guide.md"),
+        None,
+        Some("docs/guide.md"),
+        None,
+        &json!({ "Path": "docs/guide.md" }),
+        &[],
+    );
+
+    {
+        let list = threads().lock().unwrap();
+        let t = list.iter().find(|t| t["id"] == tid).unwrap();
+        assert_eq!(t["status"], json!("waiting"));
+        assert_eq!(t["pendingApproval"]["id"], json!(req_sensitive));
+        assert_eq!(t["pendingApprovals"].as_array().unwrap().len(), 1);
+    }
+    {
+        let wire = pending_acp_approval_wire().lock().unwrap();
+        assert!(
+            !wire.contains_key(&(tid.clone(), req_safe.clone())),
+            "auto-approved sibling must consume and reply to its own wire metadata"
+        );
+        assert!(
+            wire.contains_key(&(tid.clone(), req_sensitive.clone())),
+            "queued sensitive approval wire metadata must remain intact"
+        );
+    }
 }

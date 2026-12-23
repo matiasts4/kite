@@ -270,6 +270,8 @@ export function areThreadSnapshotsEquivalent(
     !incoming.isHydratingTail &&
     !current.pendingApproval &&
     !incoming.pendingApproval &&
+    (current.pendingApprovals?.length ?? 0) === 0 &&
+    (incoming.pendingApprovals?.length ?? 0) === 0 &&
     !current.pendingUserInput &&
     !incoming.pendingUserInput &&
     !current.turnFailure &&
@@ -312,6 +314,8 @@ export function areThreadSnapshotsEquivalent(
   if (
     current.pendingApproval ||
     incoming.pendingApproval ||
+    (current.pendingApprovals?.length ?? 0) > 0 ||
+    (incoming.pendingApprovals?.length ?? 0) > 0 ||
     current.pendingUserInput ||
     incoming.pendingUserInput ||
     current.turnFailure ||
@@ -443,6 +447,9 @@ export function mergeThreadConfigUpdate(
     ...(resolvedQueuedRuns !== undefined ? { queuedRuns: resolvedQueuedRuns } : {}),
     stoppedByBuilder: existing.stoppedByBuilder,
     pendingApproval: existing.pendingApproval,
+    ...(existing.pendingApprovals !== undefined
+      ? { pendingApprovals: existing.pendingApprovals }
+      : {}),
     pendingUserInput: existing.pendingUserInput,
     turnFailure: existing.turnFailure,
     subagentRuns: existing.subagentRuns,

@@ -53,6 +53,74 @@ const IN_FLIGHT_ITEM_STATUSES = new Set([
 
 const MAX_TRANSIENT_POLL_RETRIES = 5;
 
+type PendingApprovalEntry = NonNullable<ExtendedChatThread['pendingApproval']>;
+
+function approvalRequestKey(approval: PendingApprovalEntry | null | undefined): string | null {
+  if (!approval || typeof approval !== 'object') return null;
+  const raw =
+    (typeof approval.id === 'string' && approval.id.trim()) ||
+    (typeof (approval as { requestId?: unknown }).requestId === 'string' &&
+      ((approval as { requestId?: string }).requestId ?? '').trim()) ||
+    '';
+  return raw || null;
+}
+
+function seedPendingApprovals(target: ExtendedChatThread): PendingApprovalEntry[] {
+  const queue: PendingApprovalEntry[] = [];
+  const seen = new Set<string>();
+  if (Array.isArray(target.pendingApprovals)) {
+    for (const entry of target.pendingApprovals) {
+      if (!entry) continue;
+      const key = approvalRequestKey(entry);
+      if (key && seen.has(key)) continue;
+      if (key) seen.add(key);
+      queue.push(entry);
+    }
+  }
+  if (target.pendingApproval) {
+    const key = approvalRequestKey(target.pendingApproval);
+    if (!key || !seen.has(key)) {
+      queue.unshift(target.pendingApproval);
+    }
+  }
+  return queue;
+}
+
+function enqueuePendingApproval(
+  queue: PendingApprovalEntry[],
+  approval: PendingApprovalEntry
+): void {
+  const key = approvalRequestKey(approval);
+  if (key) {
+    const existingIdx = queue.findIndex((item) => approvalRequestKey(item) === key);
+    if (existingIdx >= 0) {
+      queue[existingIdx] = approval;
+      return;
+    }
+  }
+  queue.push(approval);
+}
+
+function resolvePendingApproval(
+  queue: PendingApprovalEntry[],
+  requestId?: string,
+  decision?: string
+): void {
+  if (decision === 'denyAndStop') {
+    queue.length = 0;
+    return;
+  }
+  const trimmed = typeof requestId === 'string' ? requestId.trim() : '';
+  if (!trimmed) {
+    queue.shift();
+    return;
+  }
+  const idx = queue.findIndex((item) => approvalRequestKey(item) === trimmed);
+  if (idx >= 0) {
+    queue.splice(idx, 1);
+  }
+}
+
 const lastAppliedSeqByPoller = new WeakMap<Set<string>, Map<string, number>>();
 
 function getLastAppliedSeq(activePollRuns: Set<string>, runId: string): number {
@@ -223,6 +291,7 @@ export async function pollTurnUpdates({
         stoppedByBuilder?: boolean;
         approval?: any;
         requestId?: string;
+        decision?: string;
         candidate?: ReflectionCandidate;
         contextUsage?: ContextUsageFacts;
       }>;
@@ -287,7 +356,8 @@ export async function pollTurnUpdates({
           if (!target) return prevMap;
           let items = [...target.items];
           let status = target.status;
-          let pendingApproval = target.pendingApproval;
+          const pendingApprovals = seedPendingApprovals(target);
+          let pendingApproval = pendingApprovals[0] ?? null;
           let reflectionCandidate = target.reflectionCandidate;
           let stoppedByBuilder = Boolean(target.stoppedByBuilder);
           let contextUsage = target.contextUsage;
@@ -374,10 +444,15 @@ export async function pollTurnUpdates({
                 });
               }
             } else if (ev.kind === 'approvalOpened' && ev.approval) {
-              pendingApproval = ev.approval;
+              enqueuePendingApproval(pendingApprovals, ev.approval);
+              pendingApproval = pendingApprovals[0] ?? null;
               status = 'waiting';
             } else if (ev.kind === 'approvalResolved') {
-              pendingApproval = null;
+              resolvePendingApproval(pendingApprovals, ev.requestId, ev.decision);
+              pendingApproval = pendingApprovals[0] ?? null;
+              if (pendingApprovals.length > 0 && ev.decision !== 'denyAndStop') {
+                status = 'waiting';
+              }
             } else if (ev.kind === 'reflectionCandidate' && ev.candidate) {
               reflectionCandidate = ev.candidate;
             } else if (ev.kind === 'contextUsage' && ev.contextUsage) {
@@ -415,6 +490,7 @@ export async function pollTurnUpdates({
               items,
               status,
               pendingApproval,
+              pendingApprovals: pendingApprovals.length > 0 ? pendingApprovals : undefined,
               reflectionCandidate,
               stoppedByBuilder,
               contextUsage,

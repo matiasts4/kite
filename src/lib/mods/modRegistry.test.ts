@@ -49,7 +49,7 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
     resetRegionModsState();
   });
 
-  it('registers official built-in mods (quotas, skills, odd-tracker, project-roadmap, show, prompts) conforming strictly to validateModManifest', () => {
+  it('registers official built-in mods (quotas, skills, odd-tracker, project-roadmap, show, prompts, kitespace-slots, peer-radar-mini, kitespace-bridge) conforming strictly to validateModManifest', () => {
     expect(OFFICIAL_BUILTIN_MODS.map((m) => m.manifest.id)).toEqual([
       'quotas',
       'skills',
@@ -57,6 +57,9 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
       'project-roadmap',
       'show',
       'prompts',
+      'kitespace-slots',
+      'peer-radar-mini',
+      'kitespace-bridge',
     ]);
     for (const entry of listBuiltInMods()) {
       expect(entry.origin).toBe('built-in');
@@ -136,6 +139,17 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
     expect(prompts?.manifest.defaultRegion).toBe('right-dock');
     expect(prompts?.manifest.hasBuiltInPanel).toBe(true);
     expect(prompts?.builtInPanelId).toBe('prompts');
+
+    for (const id of ['kitespace-slots', 'peer-radar-mini', 'kitespace-bridge'] as const) {
+      const mod = getRegisteredModById(id);
+      expect(mod?.origin).toBe('built-in');
+      expect(mod?.manifest.schemaVersion).toBe(2);
+      expect(mod?.manifest.defaultSlots).toEqual(['titlebar.pill']);
+      expect(mod?.manifest.allowedSlots).toEqual(
+        expect.arrayContaining(['titlebar.pill', 'status-bar', 'right-dock', 'sidebar.mod-dock'])
+      );
+      expect(getModsForSlot('titlebar.pill').map((m) => m.manifest.id)).toContain(id);
+    }
   });
 
   it('keeps default layout untouched on clean boot (zero enabled mods in any region)', () => {
@@ -191,12 +205,18 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
       'project-roadmap',
       'show',
       'prompts',
+      'kitespace-slots',
+      'peer-radar-mini',
+      'kitespace-bridge',
       'agent-pulse',
     ]);
     expect(getModsForRegion('status-bar').map((m) => m.manifest.id)).toEqual([
       'odd-tracker',
       'project-roadmap',
       'show',
+      'kitespace-slots',
+      'peer-radar-mini',
+      'kitespace-bridge',
       'agent-pulse',
     ]);
     expect(getModsForRegion('sidebar').map((m) => m.manifest.id)).toEqual([
@@ -206,6 +226,9 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
       'project-roadmap',
       'show',
       'prompts',
+      'kitespace-slots',
+      'peer-radar-mini',
+      'kitespace-bridge',
     ]);
 
     expect(unregisterInstalledMod('quotas')).toBe(false);
@@ -246,6 +269,9 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
       'odd-tracker',
       'project-roadmap',
       'show',
+      'kitespace-slots',
+      'peer-radar-mini',
+      'kitespace-bridge',
     ]);
     expect(allHook.result.current.availableMods.map((m) => m.manifest.id)).toEqual([
       'quotas',
@@ -254,6 +280,9 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
       'project-roadmap',
       'show',
       'prompts',
+      'kitespace-slots',
+      'peer-radar-mini',
+      'kitespace-bridge',
     ]);
 
     act(() => {

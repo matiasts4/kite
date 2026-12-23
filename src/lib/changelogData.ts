@@ -22,6 +22,26 @@ export type {
 /** Official historical and current releases for Kite Code Desktop */
 export const KITE_RELEASES: RawReleaseNote[] = [
   {
+    version: '0.1.157',
+    tag: 'v0.1.157',
+    date: 'Dec 23, 2026',
+    title: 'kite-ctxd Live Auto-Boot & Post-Compaction Context Backfill',
+    items: [
+      {
+        kind: 'added',
+        description: 'Auto-boot resident kite-ctxd daemon at Desktop startup with workspace graph warm-up and route live MCP/CLI search, graph, and hermetic check operations through the shared daemon',
+      },
+      {
+        kind: 'fixed',
+        description: 'Populate post-compaction context occupancy immediately after native auto-compaction using 3-tier token backfill and atomic persistence before divider updates',
+      },
+      {
+        kind: 'fixed',
+        description: 'Harden chat composer textarea auto-resize across thread switches',
+      },
+    ],
+  },
+  {
     version: '0.1.156',
     tag: 'v0.1.156',
     date: 'Dec 23, 2026',

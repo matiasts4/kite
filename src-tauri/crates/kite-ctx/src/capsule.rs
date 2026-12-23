@@ -154,7 +154,7 @@ fn read_lines_cached(root: &Path, rel_path: &str, start_line: u32, end_line: u32
 }
 
 fn repo_key_for(canonical: &Path) -> String {
-    canonical.to_string_lossy().replace('\\', "/")
+    crate::epistemic::logical_repo_key_for(canonical)
 }
 
 fn run_git_diff_compact(canonical: &Path, files: &[String]) -> Option<String> {
@@ -303,15 +303,14 @@ pub fn compile_context_capsule(
     let include_tests = req.include_tests.unwrap_or(true);
     let include_git_diff = req.include_git_diff.unwrap_or(true);
 
-    let graph_arc = pool.get_or_open(&canonical)?;
+    let graph_view = pool.get_or_open_view(&canonical)?;
     let (focal_hits, neighbors, affected) = {
-        let graph = graph_arc.read();
         let mut focal: Vec<SymbolHit> = Vec::new();
         let mut seen_syms = HashSet::new();
 
         if let Some(ref explicit_files) = req.files {
             for rel in explicit_files {
-                for hit in graph.file_symbols(rel) {
+                for hit in graph_view.file_symbols(rel) {
                     if seen_syms.insert(hit.sym_id) {
                         focal.push(hit);
                     }
@@ -320,7 +319,7 @@ pub fn compile_context_capsule(
         }
         if let Some(ref explicit_syms) = req.symbols {
             for sym in explicit_syms {
-                for hit in graph.search_symbols(sym, 4) {
+                for hit in graph_view.search_symbols(sym, 4) {
                     if seen_syms.insert(hit.sym_id) {
                         focal.push(hit);
                     }
@@ -328,7 +327,7 @@ pub fn compile_context_capsule(
             }
         }
         if !req.query.trim().is_empty() {
-            for hit in graph.search_symbols(&req.query, 12) {
+            for hit in graph_view.search_symbols(&req.query, 12) {
                 if seen_syms.insert(hit.sym_id) {
                     focal.push(hit);
                 }
@@ -343,7 +342,7 @@ pub fn compile_context_capsule(
             if seen_files.insert(hit.rel_path.clone()) {
                 focal_files.push(hit.rel_path.clone());
             }
-            for nr in graph.neighbors_1hop(hit.sym_id, 6) {
+            for nr in graph_view.neighbors_1hop(hit.sym_id, 6) {
                 if !seen_syms.contains(&nr.sym_id) {
                     neighbor_map.entry(nr.sym_id).or_insert(nr);
                 }
@@ -354,7 +353,7 @@ pub fn compile_context_capsule(
         neighbors.truncate(24);
 
         let affected = if include_tests && !focal_files.is_empty() {
-            graph.affected_tests(&focal_files, 16)
+            graph_view.affected_tests(&focal_files, 16)
         } else {
             Vec::new()
         };
@@ -540,8 +539,8 @@ pub fn execute_graph_explore(
     let budget_tokens = clamp_budget(req.budget_tokens);
     let fresh = req.fresh.unwrap_or(false);
 
-    let graph_arc = pool.get_or_open(&canonical)?;
-    let explore = graph_arc.read().explore(&req.query, limit);
+    let graph_view = pool.get_or_open_view(&canonical)?;
+    let explore = graph_view.explore(&req.query, limit);
 
     let scope = req
         .session_id
@@ -637,10 +636,9 @@ pub fn execute_graph_impact(
     let max_depth = req.max_depth.unwrap_or(3).clamp(1, 6);
     let limit = req.limit.unwrap_or(32).clamp(1, 128);
 
-    let graph_arc = pool.get_or_open(&canonical)?;
+    let graph_view = pool.get_or_open_view(&canonical)?;
     let (nodes, affected_tests) = {
-        let graph = graph_arc.read();
-        let nodes = graph.impact(&req.target, max_depth, limit);
+        let nodes = graph_view.impact(&req.target, max_depth, limit);
         let mut touched_files: Vec<String> = Vec::new();
         let mut seen = HashSet::new();
         for n in &nodes {
@@ -651,7 +649,7 @@ pub fn execute_graph_impact(
         if touched_files.is_empty() {
             touched_files.push(req.target.clone());
         }
-        let tests = graph.affected_tests(&touched_files, limit);
+        let tests = graph_view.affected_tests(&touched_files, limit);
         (nodes, tests)
     };
 
@@ -688,7 +686,7 @@ pub fn execute_graph_affected(
     let canonical = cwd_path.canonicalize().unwrap_or(cwd_path);
     let limit = req.limit.unwrap_or(32).clamp(1, 128);
 
-    let graph_arc = pool.get_or_open(&canonical)?;
+    let graph_view = pool.get_or_open_view(&canonical)?;
     let changed_files = match req.files.as_ref() {
         Some(list) if !list.is_empty() => list
             .iter()
@@ -703,7 +701,7 @@ pub fn execute_graph_affected(
             None => infer_git_modified_files(&canonical),
         },
     };
-    let affected_tests = graph_arc.read().affected_tests(&changed_files, limit);
+    let affected_tests = graph_view.affected_tests(&changed_files, limit);
 
     let mut lines = vec![format!(
         "Affected tests for {} changed file(s): {}",
@@ -721,6 +719,10 @@ pub fn execute_graph_affected(
         elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
     })
 }
+
+#[cfg(test)]
+#[path = "capsule_slot_tests.rs"]
+mod capsule_slot_tests;
 
 #[cfg(test)]
 mod tests {

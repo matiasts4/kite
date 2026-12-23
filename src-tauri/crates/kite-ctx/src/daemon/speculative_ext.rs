@@ -222,6 +222,7 @@ fn normalize_rel_to_cwd(cwd: &Path, raw: &str) -> Option<String> {
 
 /// Compact canonical workspace root helper aligned with `hermetic::fast_workspace_root`
 /// and `shared_ctx::canonical_workspace_root` (no `\\?\` prefix drift on Windows, zero `git.exe` spawn).
+#[allow(dead_code)]
 pub(crate) fn canonical_ws_root_str(cwd: &Path) -> String {
     let base = crate::hermetic::fast_workspace_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
     crate::shared_ctx::canonical_workspace_root(&base)

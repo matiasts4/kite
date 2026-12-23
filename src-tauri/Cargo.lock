@@ -2361,6 +2361,7 @@ dependencies = [
  "kite-ctx",
  "kite-ctx-qa",
  "kite-exec",
+ "kite-graph",
  "kite-native-agent",
  "kite-show",
  "kite-space-core",
@@ -2393,7 +2394,7 @@ dependencies = [
 
 [[package]]
 name = "kite-ctx"
-version = "0.6.0"
+version = "1.0.0"
 dependencies = [
  "aho-corasick",
  "base64 0.22.1",

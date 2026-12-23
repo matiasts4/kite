@@ -497,4 +497,69 @@ mod tests {
         let hub = global_singleflight_hub();
         let _ = hub.combined_stats();
     }
+
+    #[test]
+    fn cross_slot_check_keys_coalesce_identical_and_separate_modified_closures() {
+        let shared_scope = "/repo";
+        let untouched_fp = "hermetic_v1:slot_clean";
+        let modified_fp = "hermetic_v1:slot_dirty";
+        let cmd = "npx vitest run src/math.test.ts";
+
+        let main_key = check_singleflight_key(shared_scope, untouched_fp, cmd);
+        let clean_slot_key = check_singleflight_key(shared_scope, untouched_fp, cmd);
+        let dirty_slot_key = check_singleflight_key(shared_scope, modified_fp, cmd);
+        let other_repo_key = check_singleflight_key("/other-repo", untouched_fp, cmd);
+
+        assert_eq!(main_key, clean_slot_key, "untouched slot must coalesce with main repo");
+        assert_ne!(clean_slot_key, dirty_slot_key, "modified slot must execute independently");
+        assert_ne!(main_key, other_repo_key, "distinct cache_scope_root must never collide");
+
+        let group = Arc::new(SingleflightGroup::<String>::new());
+        let exec_count = Arc::new(AtomicUsize::new(0));
+        let barrier = Arc::new(Barrier::new(3));
+
+        let g1 = Arc::clone(&group);
+        let e1 = Arc::clone(&exec_count);
+        let b1 = Arc::clone(&barrier);
+        let k1 = main_key.clone();
+        let t1 = thread::spawn(move || {
+            b1.wait();
+            g1.execute(&k1, || {
+                e1.fetch_add(1, Ordering::SeqCst);
+                thread::sleep(Duration::from_millis(50));
+                Ok("clean-ok".to_string())
+            })
+        });
+
+        let g2 = Arc::clone(&group);
+        let e2 = Arc::clone(&exec_count);
+        let b2 = Arc::clone(&barrier);
+        let k2 = clean_slot_key.clone();
+        let t2 = thread::spawn(move || {
+            b2.wait();
+            g2.execute(&k2, || {
+                e2.fetch_add(1, Ordering::SeqCst);
+                thread::sleep(Duration::from_millis(50));
+                Ok("clean-ok".to_string())
+            })
+        });
+
+        let g3 = Arc::clone(&group);
+        let e3 = Arc::clone(&exec_count);
+        let b3 = Arc::clone(&barrier);
+        let k3 = dirty_slot_key.clone();
+        let t3 = thread::spawn(move || {
+            b3.wait();
+            g3.execute(&k3, || {
+                e3.fetch_add(1, Ordering::SeqCst);
+                Ok("dirty-ok".to_string())
+            })
+        });
+
+        assert_eq!(t1.join().unwrap().unwrap().value, "clean-ok");
+        assert_eq!(t2.join().unwrap().unwrap().value, "clean-ok");
+        assert_eq!(t3.join().unwrap().unwrap().value, "dirty-ok");
+        assert_eq!(exec_count.load(Ordering::SeqCst), 2, "clean slots coalesce (1), dirty slot runs independently (1)");
+        assert_eq!(group.stats().coalesced_followers, 1);
+    }
 }

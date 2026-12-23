@@ -52,6 +52,7 @@ regex = "1"
 vt100 = "0.15"
 kite-ctx = { path = "crates/kite-ctx" }
 kite-ctx-qa = { path = "crates/kite-ctx-qa" }
+kite-graph = { path = "crates/kite-graph" }
 kite-exec = { path = "crates/kite-exec" }
 kite-acp = { path = "crates/kite-acp" }
 kite-show = { path = "crates/kite-show" }

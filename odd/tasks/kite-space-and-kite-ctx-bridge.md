@@ -1,7 +1,7 @@
 # KiteSpace <-> `kite-ctx` v1.0 Integration Bridge
 
 - **Slug**: `kite-space-and-kite-ctx-bridge`
-- **Status**: `planned`
+- **Status**: `done`
 - **Module**: `src-tauri/crates/kite-ctx/src/{hermetic.rs,graph_pool.rs,capsule.rs,epistemic.rs,swarm_kv.rs,tools/run_checks.rs}`, `src-tauri/crates/kite-graph/src/resolver.rs`, `src-tauri/src/workspace_backend/kite_space.rs`
 - **Scope Tier**: Tier 3 (Cross-crate soundness fixes and Layer-2 semantic enrichment connecting `kite-space` isolated workspace slots with `kite-ctx` v1.0 `kite-graph`, `EpistemicStore`, `HermeticCheckCache`, `Singleflight`, and `SwarmPrefixCompiler`)
 - **Branch**: `feat/linux-port-and-remote-nodes`
@@ -78,11 +78,11 @@
 
 ## Tasks
 
-- [ ] **B1** (`S1`, Risk: `item 1, item 6 (closure hash soundness)`, route: `subagent:backend`): Separate `eval_root` (`--show-toplevel`) from `cache_scope_root` (`--git-common-dir`) in `src-tauri/crates/kite-ctx/src/hermetic.rs` and add multi-slot soundness tests.
-- [ ] **B2** (`S2`, Risk: `item 1, item 4 (epistemic repo_key & GraphPool overlay)`, route: `subagent:backend`): Switch `capsule.rs` / `epistemic.rs` to logical canonical `repo_key`, implement Base+Overlay per-slot support in `graph_pool.rs`, and add `.kite-space` to `kite-graph/src/resolver.rs::SKIP_DIRS`.
-- [ ] **B3** (`S3`, Risk: `item 4 (cross-slot lock & singleflight concurrency)`, route: `subagent:backend`): Scope `HeavyCheckLockGuard` by tool isolation class (`cargo`/`rustc` common-dir vs isolated slot runners) and verify cross-slot `Singleflight` key semantics.
-- [ ] **B4** (`S4`, Risk: `item 3, item 6 (KV-prefix byte identity)`, route: `subagent:backend`): Wire `kite-space` Ambient Peer Radar strictly into the post-breakpoint worker tail of `SwarmPrefixCompiler` (`P3`) with byte-identity regression tests.
-- [ ] **B5** (`S5`, Risk: `item 3, item 6 (semantic deltas & overlap detection)`, route: `subagent:backend`): Enrich `KiteSpaceWorkspaceBackend` (`sync_peer`, `check_overlap`, `inspect_peer`) using `kite-graph` + `EpistemicStore` while keeping `kite-space-core` 100% standalone.
+- [x] **B1** (`S1`, Risk: `item 1, item 6 (closure hash soundness)`, route: `subagent:backend`): Separate `eval_root` (`--show-toplevel`) from `cache_scope_root` (`--git-common-dir`) in `src-tauri/crates/kite-ctx/src/hermetic.rs` and add multi-slot soundness tests.
+- [x] **B2** (`S2`, Risk: `item 1, item 4 (epistemic repo_key & GraphPool overlay)`, route: `subagent:backend`): Switch `capsule.rs` / `epistemic.rs` to logical canonical `repo_key`, implement Base+Overlay per-slot support in `graph_pool.rs`, and add `.kite-space` to `kite-graph/src/resolver.rs::SKIP_DIRS`.
+- [x] **B3** (`S3`, Risk: `item 4 (cross-slot lock & singleflight concurrency)`, route: `subagent:backend`): Scope `HeavyCheckLockGuard` by tool isolation class (`cargo`/`rustc` common-dir vs isolated slot runners) and verify cross-slot `Singleflight` key semantics.
+- [x] **B4** (`S4`, Risk: `item 3, item 6 (KV-prefix byte identity)`, route: `subagent:backend`): Wire `kite-space` Ambient Peer Radar strictly into the post-breakpoint worker tail of `SwarmPrefixCompiler` (`P3`) with byte-identity regression tests.
+- [x] **B5** (`S5`, Risk: `item 3, item 6 (semantic deltas & overlap detection)`, route: `subagent:backend`): Enrich `KiteSpaceWorkspaceBackend` (`sync_peer`, `check_overlap`, `inspect_peer`) using `kite-graph` + `EpistemicStore` while keeping `kite-space-core` 100% standalone.
 
 ---
 
@@ -91,3 +91,6 @@
 - **L1 (2026-12-23 — Bridge Audit & Planning)**:
   - Audited `kite-ctx-v1-p1..p4` against `kite-space` (`hermetic.rs:219-265`, `graph_pool.rs:17-118`, `capsule.rs:146,289`, `tools/run_checks.rs:547-569`, `kite-graph/src/resolver.rs:12`, `workspace_backend/kite_space.rs:365-372`).
   - Deferred code edits in `crates/kite-ctx/` and `crates/kite-graph/` until active `P2`/`P3` workstreams close cleanly; proceeding immediately with disjoint Desktop UI/IPC slice `K5` in `odd/tasks/kite-space-workspace-backend.md`.
+- **L2 (2026-12-23 — B1–B5 Implementation & Verification Closeout)**:
+  - Implemented `B1` (`hermetic.rs`, `hermetic_slot_tests.rs`), `B2` (`kite-graph/src/resolver.rs`, `epistemic.rs`, `graph_pool.rs`, `capsule.rs`, `capsule_slot_tests.rs`), `B3` (`tools/run_checks.rs`, `run_checks_slot_tests.rs`, `singleflight.rs`, `shadow_verify.rs`), `B4` (`swarm_kv.rs`, `chat/swarm/actions.rs`, `replay_v1.rs`, `wire_proxy/tests.rs`), and `B5` (`workspace_backend/{mod.rs,kite_space.rs,semantic_bridge.rs,semantic_bridge_tests.rs}`), keeping `kite-space-core` 100% standalone.
+  - Verified: `cargo test -p kite-graph -- --test-threads=1` (`11/11` passed), `cargo test -p kite-ctx -- --test-threads=1 hermetic:: graph_pool:: capsule:: epistemic:: singleflight:: shadow_verify:: swarm_kv:: tools::run_checks::` (`51/51` passed, `0` warnings), `cargo test --bin kite-code -- --test-threads=1 workspace_backend::` (`8/8` passed), `verify:ipc` PASS, `verify:design` `0` errors, `verify:agent-contracts` PASS, `audit-references.mjs --check` `[AUDIT CLEAN]`.

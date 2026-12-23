@@ -491,23 +491,31 @@ fn has_command_word(haystack_lower: &str, word: &str) -> bool {
     false
 }
 
-/// Returns `true` when `cmd` invokes a heavy build/test/typecheck tool that should
-/// serialize across concurrent worktree processes via the workspace heavy-check lock.
+/// Returns `true` when `cmd` shares the common-repo build cache (`CARGO_TARGET_DIR`)
+/// and must serialize across all slots/worktrees of the same repository.
+pub fn is_shared_target_heavy_command(cmd: &str) -> bool {
+    let lower = cmd.trim().to_ascii_lowercase();
+    lower.contains("cargo ") || lower == "cargo" || has_command_word(&lower, "rustc")
+        || lower.contains("verify:gate") || lower.contains("verify-gate.mjs")
+}
+
+/// Returns `true` when `cmd` invokes a heavy build/test/typecheck tool.
+/// Shared-target tools (`cargo`/`rustc`) lock by common repo root; isolated runners
+/// (`vitest`, `tsc`, `pytest`, `go test`) lock by slot `eval_root`.
 pub fn is_heavy_check_command(cmd: &str) -> bool {
     let lower = cmd.trim().to_ascii_lowercase();
-    if lower.is_empty() {
-        return false;
-    }
-    lower.contains("cargo ")
-        || lower == "cargo"
-        || lower.contains("vitest")
-        || has_command_word(&lower, "tsc")
-        || lower.contains("npm run build")
-        || lower.contains("npm test")
-        || lower.contains("verify:gate")
-        || lower.contains("verify-gate.mjs")
-        || lower.contains("vite build")
-        || has_command_word(&lower, "rustc")
+    !lower.is_empty() && (is_shared_target_heavy_command(&lower)
+        || lower.contains("vitest") || has_command_word(&lower, "tsc")
+        || has_command_word(&lower, "pytest") || lower.contains("go test")
+        || lower.contains("npm run build") || lower.contains("npm test")
+        || lower.contains("vite build"))
+}
+
+fn resolve_heavy_check_lock_path(cwd: &Path, command: &str) -> PathBuf {
+    let root = if is_shared_target_heavy_command(command) {
+        crate::shared_ctx::canonical_git_workspace_root(cwd)
+    } else { crate::hermetic::resolve_eval_root(cwd) };
+    heavy_check_lock_path(&crate::shared_ctx::canonical_workspace_root(&root))
 }
 
 fn heavy_check_lock_path(canonical_workspace_root: &str) -> PathBuf {
@@ -542,31 +550,21 @@ impl Drop for HeavyCheckLockGuard {
     }
 }
 
-/// Acquires the cross-process workspace heavy-check lock when `command` invokes a heavy
-/// build/test/typecheck tool (`cargo`, `vitest`, `tsc`, `verify:gate`, etc.).
-/// Returns `None` for lightweight commands or when the exact same workspace lock is already
-/// held by an ancestor process (`KITE_CTX_HEAVY_LOCK_PATH`), preventing nested self-deadlock.
+/// Acquires a tool-scoped cross-process heavy-check lock (`cargo`/`rustc` by common repo root;
+/// `vitest`/`tsc`/`pytest`/`go test` by slot `eval_root`). Returns `None` for light commands
+/// or when already held by an ancestor process (`KITE_CTX_HEAVY_LOCK_PATH`).
 pub fn acquire_workspace_heavy_check_lock(
     cwd: &Path,
     command: &str,
     max_wait: Duration,
 ) -> Option<HeavyCheckLockGuard> {
-    if !is_heavy_check_command(command) {
-        return None;
-    }
-    let canon_ws = crate::shared_ctx::canonical_git_workspace_root(cwd);
-    let canon_ws_str = crate::shared_ctx::canonical_workspace_root(&canon_ws);
-    let lock_path = heavy_check_lock_path(&canon_ws_str);
-    if std::env::var_os("KITE_CTX_HEAVY_LOCK_PATH")
-        .is_some_and(|held| Path::new(&held) == lock_path.as_path())
-    {
+    if !is_heavy_check_command(command) { return None; }
+    let lock_path = resolve_heavy_check_lock_path(cwd, command);
+    if std::env::var_os("KITE_CTX_HEAVY_LOCK_PATH").is_some_and(|h| Path::new(&h) == lock_path.as_path()) {
         return None;
     }
     Some(acquire_heavy_check_lock_with_params(
-        &lock_path,
-        max_wait,
-        Duration::from_millis(HEAVY_LOCK_POLL_MS),
-        Duration::from_secs(HEAVY_LOCK_STALE_SEC),
+        &lock_path, max_wait, Duration::from_millis(HEAVY_LOCK_POLL_MS), Duration::from_secs(HEAVY_LOCK_STALE_SEC),
     ))
 }
 
@@ -785,25 +783,15 @@ fn run_single_command(
         .unwrap_or_else(|| item.command.trim().to_string());
 
     let _heavy_lock = if is_heavy_check_command(&effective_cmd) {
-        let lock_dir = effective_cwd
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-        let canon_ws = crate::shared_ctx::canonical_git_workspace_root(&lock_dir);
-        let canon_ws_str = crate::shared_ctx::canonical_workspace_root(&canon_ws);
-        let lock_path = heavy_check_lock_path(&canon_ws_str);
+        let lock_dir = effective_cwd.map(str::trim).filter(|s| !s.is_empty())
+            .map(PathBuf::from).unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        let lock_path = resolve_heavy_check_lock_path(&lock_dir, &effective_cmd);
         let wait_budget = Duration::from_secs(HEAVY_LOCK_MAX_WAIT_SEC)
             .min(shared_deadline.saturating_duration_since(Instant::now()));
         Some(acquire_heavy_check_lock_with_params(
-            &lock_path,
-            wait_budget,
-            Duration::from_millis(HEAVY_LOCK_POLL_MS),
-            Duration::from_secs(HEAVY_LOCK_STALE_SEC),
+            &lock_path, wait_budget, Duration::from_millis(HEAVY_LOCK_POLL_MS), Duration::from_secs(HEAVY_LOCK_STALE_SEC),
         ))
-    } else {
-        None
-    };
+    } else { None };
 
     if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
         return skipped_execution(item, "skipped: cancelled by fail_fast".to_string());
@@ -1362,8 +1350,7 @@ pub fn execute_run_checks(
             if let Some(closure) = crate::hermetic::compute_hermetic_closure(
                 crate::graph_pool::global_graph_pool(), &fp_dir, &effective_cmd,
             ) {
-                let ws_root = crate::daemon::speculative_ext::canonical_ws_root_str(&fp_dir);
-                Some((ws_root, closure.fingerprint, canonical_args, Some(closure.file_count)))
+                Some((closure.cache_scope_root, closure.fingerprint, canonical_args, Some(closure.file_count)))
             } else if engine.is_some() {
                 fp_memo.entry(fp_dir.clone()).or_insert_with(|| {
                     crate::shared_ctx::resolve_workspace_tree_fingerprint(&fp_dir)
@@ -1951,6 +1938,9 @@ pub fn execute_run_checks(
     }
 }
 
+#[cfg(test)]
+#[path = "run_checks_slot_tests.rs"]
+mod run_checks_slot_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

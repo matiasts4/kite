@@ -557,7 +557,7 @@ fn execute_swarm_add(
                         if let Some(radar_block) =
                             crate::workspace_backend::ambient_peer_radar_block(&repo_root, Some(tx_id))
                         {
-                            prompt.push_str("\n\n## Active Peer Radar (KiteSpace Level 0)\n");
+                            prompt.push_str("\n\n## Active Peer Radar (KiteSpace Level 0)\n"); // post-breakpoint tail only (KV-prefix invariant)
                             prompt.push_str(&radar_block);
                         }
                     }

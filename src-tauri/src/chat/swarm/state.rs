@@ -982,11 +982,10 @@ pub(super) fn build_worker_initial_prompt(
     };
     let read_only = crate::dispatch::role::is_read_only_role(&member.role)
         || role_instructions.is_some_and(|(slug, _)| crate::dispatch::role::is_read_only_role(slug));
-    let read_only_block = if read_only {
-        "Read-Only Boundary: Do NOT edit, create, or delete workspace files.\n\n"
-    } else {
-        "- Engineering hygiene: keep production files <= 1,000 lines; extract cohesive submodules/hooks or sibling *_tests.rs instead of growing monoliths, and never delete functionality arbitrarily.\n\n"
-    };
+    let read_only_block = crate::workspace_backend::swarm_worker_peer_awareness_block(
+        member.workspace_mode.as_deref(),
+        read_only,
+    );
     let fork_block = fork_digest
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1036,7 +1035,7 @@ pub(super) fn build_coordinator_wakeup_prompt(state: &SwarmState, posts: &[Swarm
     let max_seq = posts.iter().map(|p| p.seq).max().unwrap_or(state.last_coordinator_wake_seq);
     format!(
         "[Swarm Coordinator Wakeup — \"{}\" ({}) | head #{}]\n\
-        Workers posted new updates requiring coordinator attention. Review them and use MCP `kite_swarm`: `action: \"post\"` to respond, `action: \"wait\"` (`since: {}`, `until: \"all_settled\"`) to await a wave, `action: \"merge\"` to harvest worktree edits, or `action: \"kill\"` when finished.\n\n\
+        Workers posted new updates requiring coordinator attention. Review them and use MCP `kite_swarm`: `action: \"post\"` to respond, `action: \"wait\"` (`since: {}`, `until: \"all_settled\"`) to await a wave, `action: \"radar\"` / `action: \"check_overlap\"` for live peer overlap visibility, `action: \"merge\"` to land edits (recycles clean KiteSpace slots by default; preserves slot on conflict), or `action: \"kill\"` when finished.\n\n\
         Unread Board Posts:\n{}\n\n\
         Swarm Status:\n{}",
         state.title,

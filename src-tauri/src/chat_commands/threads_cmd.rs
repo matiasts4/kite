@@ -16,18 +16,86 @@ pub(crate) fn forget_thread(request: &Option<Value>) {
     }
 }
 
+fn apply_optional_space_binding(thread_id: &str, req: Option<&Value>) -> Option<Value> {
+    let r = req?;
+    let wt = r
+        .get("worktreePath")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let tx_id = r
+        .get("workspaceTxId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let backend = r
+        .get("workspaceBackend")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let ws_mode = r
+        .get("workspaceMode")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let ws_env = r.get("workspaceEnv").filter(|v| v.is_object());
+    if wt.is_none() && tx_id.is_none() && backend.is_none() && ws_env.is_none() {
+        return None;
+    }
+    let valid_wt = wt.filter(|p| std::path::Path::new(p).is_dir());
+    let mut updated: Option<Value> = None;
+    if let Ok(mut all) = threads().lock() {
+        if let Some(t) = all
+            .iter_mut()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id))
+        {
+            if let Some(wt_path) = valid_wt {
+                t["worktreePath"] = json!(wt_path);
+                t["workingDirectory"] = json!(wt_path);
+            }
+            if let Some(tx) = tx_id {
+                t["workspaceTxId"] = json!(tx);
+            }
+            if let Some(b) = backend {
+                t["workspaceBackend"] = json!(b);
+            }
+            if let Some(m) = ws_mode.or(valid_wt.map(|_| "share")) {
+                t["workspaceMode"] = json!(m);
+            }
+            if let Some(env_val) = ws_env {
+                t["workspaceEnv"] = env_val.clone();
+            }
+            touch(t);
+            updated = Some(t.clone());
+        }
+    }
+    if updated.is_some() && !cfg!(test) {
+        persist();
+    }
+    updated
+}
+
 pub fn create_general_chat(request: Option<Value>) -> Value {
     let req = body(&request);
     let provider = req.and_then(|r| r.get("provider")).and_then(|v| v.as_str()).unwrap_or("antigravity");
     let workspace_id = req.and_then(|r| r.get("workspaceId")).and_then(|v| v.as_str());
-    let thread = create_thread(None, "New Chat", provider, workspace_id);
+    let title = req
+        .and_then(|r| r.get("title"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("New Chat");
+    let mut thread = create_thread(None, title, provider, workspace_id);
     let thread_id = thread.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
     if req.is_some_and(|r| {
         ["mode", "model", "plan", "effort", "orchestrator"]
             .iter()
             .any(|key| r.get(*key).is_some_and(|v| !v.is_null()))
     }) {
-        return configure_thread(&thread_id, req.unwrap_or(&Value::Null));
+        thread = configure_thread(&thread_id, req.unwrap_or(&Value::Null));
+    }
+    if let Some(bound) = apply_optional_space_binding(&thread_id, req) {
+        return bound;
     }
     thread
 }
@@ -79,9 +147,15 @@ pub fn create_agent_chat(request: Option<Value>) -> Value {
     };
     let effective_ws = explicit_ws.or(fallback_ws);
 
+    let title = req
+        .and_then(|r| r.get("title"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("New Agent Chat");
     let mut thread = create_thread(
         Some(agent_id),
-        "New Agent Chat",
+        title,
         &initial_provider,
         effective_ws.as_deref(),
     );
@@ -149,11 +223,13 @@ pub fn create_agent_chat(request: Option<Value>) -> Value {
         if let Some(orchestrator) = requested_orchestrator {
             patch.insert("orchestrator".into(), orchestrator.clone());
         }
-        let thread_id = thread.get("id").and_then(|v| v.as_str()).unwrap_or("");
-        return configure_thread(thread_id, &Value::Object(patch));
+        let thread_id = thread.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let configured = configure_thread(&thread_id, &Value::Object(patch));
+        return apply_optional_space_binding(&thread_id, req).unwrap_or(configured);
     }
 
-    thread
+    let thread_id = thread.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    apply_optional_space_binding(&thread_id, req).unwrap_or(thread)
 }
 
 fn parse_tail_slice_args(req: Option<&Value>) -> (Option<usize>, Option<usize>) {

@@ -1,6 +1,6 @@
 use super::{
     semantic_bridge, PeerInspectView, PeerInspectViewerScope, PeerRadarView, ProvisionScope,
-    ProvisionedWorkspace, WorkspaceBackend, WorkspaceBackendKind,
+    ProvisionedWorkspace, WorkspaceBackend, WorkspaceBackendKind, WorkspaceReleaseOutcome,
 };
 use crate::chat::subagents::{
     auto_merge_ready_mandate_into_integration, ConflictingMandateInfo, IntegrationMergeResult,
@@ -8,7 +8,7 @@ use crate::chat::subagents::{
 };
 use kite_space_core::error::ErrorCode;
 use kite_space_core::types::{
-    BeginRequest, ClaimKind, ClaimMode, DepsPolicy, InspectMode, LandMode, LandRequest,
+    BeginRequest, ClaimKind, ClaimMode, DepsPolicy, InspectMode, LandMode, LandRequest, TxState,
 };
 use kite_space_core::KiteSpaceEngine;
 use serde_json::Value;
@@ -17,6 +17,82 @@ use std::path::{Path, PathBuf};
 /// KiteSpace open-standard backend (`kite-space-core`) supporting CoW / OverlayFS / Warm Slot Pool,
 /// atomic `ref-commit` & `apply-working-tree` landing, and Levels 0-2 Peer Awareness.
 pub struct KiteSpaceWorkspaceBackend;
+
+impl KiteSpaceWorkspaceBackend {
+    /// Recycles clean or already-landed KiteSpace slots back to `warm-pool`.
+    /// When unmerged dirty files exist and `discard_dirty == false`, preserves the directory intact,
+    /// syncs touched files + marks the slot `Dirty` so the Spaces UI surfaces Land / Discard actions.
+    pub fn release_or_mark_dirty(
+        &self,
+        repo_root: Option<&Path>,
+        wt_path: &Path,
+        tx_id: Option<&str>,
+        workspace_mode: &str,
+        discard_dirty: bool,
+    ) -> Result<WorkspaceReleaseOutcome, String> {
+        let Some(tx_id) = tx_id.map(str::trim).filter(|s| !s.is_empty()) else {
+            super::NativeGitBackend.release_clean(
+                repo_root,
+                wt_path,
+                None,
+                workspace_mode,
+                discard_dirty,
+            )?;
+            return Ok(if wt_path.exists() {
+                WorkspaceReleaseOutcome::DirtyPreserved
+            } else {
+                WorkspaceReleaseOutcome::Recycled
+            });
+        };
+        let root = repo_root
+            .map(Path::to_path_buf)
+            .or_else(|| crate::chat::subagents::resolve_canonical_git_repo_root(wt_path))
+            .ok_or_else(|| {
+                "unable to resolve repository root for kite-space release".to_string()
+            })?;
+        let engine = KiteSpaceEngine::open(&root).map_err(|e| e.to_string())?;
+        if let Ok(tx) = engine.get_transaction(tx_id) {
+            if matches!(tx.state, TxState::Landed | TxState::Aborted) {
+                if let Some(ref slot_id) = tx.slot_id {
+                    let _ = kite_space_core::physical::release_slot(
+                        engine.repo_root(),
+                        engine.store(),
+                        slot_id,
+                        false,
+                        true,
+                    );
+                    let _ = engine.store().set_tx_state(
+                        tx_id,
+                        tx.state,
+                        tx.landed_sha.as_deref(),
+                        true,
+                    );
+                }
+                return Ok(WorkspaceReleaseOutcome::Recycled);
+            }
+        }
+        match engine.abort(tx_id, discard_dirty) {
+            Ok(_) => Ok(WorkspaceReleaseOutcome::Recycled),
+            Err(err) if err.code == ErrorCode::NotFound => Ok(WorkspaceReleaseOutcome::NoOp),
+            Err(err) if err.code == ErrorCode::DirtyTarget => {
+                let _ = self.sync_peer(&root, tx_id, &[]);
+                if let Ok(tx) = engine.get_transaction(tx_id) {
+                    if let Some(ref slot_id) = tx.slot_id {
+                        let _ = kite_space_core::physical::release_slot(
+                            engine.repo_root(),
+                            engine.store(),
+                            slot_id,
+                            true,
+                            false,
+                        );
+                    }
+                }
+                Ok(WorkspaceReleaseOutcome::DirtyPreserved)
+            }
+            Err(err) => Err(err.to_string()),
+        }
+    }
+}
 
 impl WorkspaceBackend for KiteSpaceWorkspaceBackend {
     fn kind(&self) -> WorkspaceBackendKind {
@@ -253,25 +329,8 @@ impl WorkspaceBackend for KiteSpaceWorkspaceBackend {
         workspace_mode: &str,
         discard_dirty: bool,
     ) -> Result<(), String> {
-        let Some(tx_id) = tx_id.map(str::trim).filter(|s| !s.is_empty()) else {
-            return super::NativeGitBackend.release_clean(
-                repo_root,
-                wt_path,
-                None,
-                workspace_mode,
-                discard_dirty,
-            );
-        };
-        let root = repo_root
-            .map(Path::to_path_buf)
-            .or_else(|| crate::chat::subagents::resolve_canonical_git_repo_root(wt_path))
-            .ok_or_else(|| "unable to resolve repository root for kite-space release".to_string())?;
-        let engine = KiteSpaceEngine::open(&root).map_err(|e| e.to_string())?;
-        match engine.abort(tx_id, discard_dirty) {
-            Ok(_) => Ok(()),
-            Err(err) if err.code == ErrorCode::DirtyTarget => Ok(()),
-            Err(err) => Err(err.to_string()),
-        }
+        let _ = self.release_or_mark_dirty(repo_root, wt_path, tx_id, workspace_mode, discard_dirty)?;
+        Ok(())
     }
 
     fn claim(
@@ -461,5 +520,29 @@ impl WorkspaceBackend for KiteSpaceWorkspaceBackend {
             obj.insert("symbolConflicts".to_string(), serde_json::json!(merged));
         }
         Ok(val)
+    }
+
+    fn pool_warm(&self, repo_root: &Path, count: usize) -> Result<Value, String> {
+        let clamped = count.clamp(1, 4);
+        let engine = KiteSpaceEngine::open(repo_root).map_err(|e| e.to_string())?;
+        let slots = engine.pool_warm(clamped).map_err(|e| e.to_string())?;
+        let pool_status = engine.pool_status().map_err(|e| e.to_string())?;
+        Ok(serde_json::json!({
+            "warmedCount": slots.len(),
+            "slots": slots,
+            "poolStatus": pool_status,
+        }))
+    }
+
+    fn pool_prune_safe(&self, repo_root: &Path, stale_secs: i64) -> Result<Value, String> {
+        let engine = KiteSpaceEngine::open(repo_root).map_err(|e| e.to_string())?;
+        let prune = engine
+            .pool_prune(stale_secs.max(0))
+            .map_err(|e| e.to_string())?;
+        let pool_status = engine.pool_status().map_err(|e| e.to_string())?;
+        Ok(serde_json::json!({
+            "prune": prune,
+            "poolStatus": pool_status,
+        }))
     }
 }

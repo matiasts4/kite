@@ -1213,7 +1213,7 @@ pub fn merge_subagent_worktree_into_current(
 }
 
 pub(crate) fn try_remove_clean_worktree(child_thread_id: &str) {
-    crate::workspace_backend::try_release_clean_workspace_for_thread(child_thread_id);
+    let _ = crate::workspace_backend::try_release_clean_workspace_for_thread(child_thread_id);
 }
 
 pub const INTEGRATION_WORKTREE_BRANCH: &str = "kite/integration";

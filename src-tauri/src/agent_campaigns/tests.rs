@@ -952,6 +952,9 @@ fn accept_slice_with_repo_preserves_worktree_on_collision_and_merges_when_clean(
             status: "ready_for_review".to_string(),
             branch_name: Some(branch.to_string()),
             worktree_path: Some(wt_path.to_string_lossy().to_string()),
+            workspace_tx_id: None,
+            workspace_backend: None,
+            workspace_env: None,
             odd_path: None,
             debate_id: None,
             debate: None,
@@ -1097,6 +1100,9 @@ fn reconcile_interrupted_campaigns_recovers_orphaned_inflight_slices() {
         status: "building".to_string(),
         branch_name: None,
         worktree_path: None,
+        workspace_tx_id: None,
+        workspace_backend: None,
+        workspace_env: None,
         odd_path: None,
         debate_id: None,
         debate: None,
@@ -1316,6 +1322,9 @@ fn media_resolver_serves_valid_evidence_and_rejects_traversal() {
         status: "ready_for_review".to_string(),
         branch_name: None,
         worktree_path: None,
+        workspace_tx_id: None,
+        workspace_backend: None,
+        workspace_env: None,
         odd_path: None,
         debate_id: None,
         debate: None,
@@ -2944,6 +2953,9 @@ fn duplicate_scout_proposals_do_not_increment_failures_and_mark_focus_solid() {
         status: "accepted".to_string(),
         branch_name: None,
         worktree_path: None,
+        workspace_tx_id: None,
+        workspace_backend: None,
+        workspace_env: None,
         odd_path: None,
         debate_id: None,
         debate: None,
@@ -3142,4 +3154,150 @@ fn estop_blocks_campaign_start_resume_and_loop_execution() {
     let loop_err = run_campaign_loop_with_store("camp-estop-1", &cancel, &executor, &mut store)
         .expect_err("run_campaign_loop_with_store must abort when ESTOP is active");
     assert!(loop_err.contains("ESTOP"));
+}
+
+#[test]
+fn kitespace_campaign_slice_accept_and_reject_recycle_warm_slots() {
+    use crate::workspace_backend::{backend_for_kind, ProvisionScope, WorkspaceBackendKind};
+
+    let tmp = std::env::temp_dir().join(format!("kite-camp-ks-{}", Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let run = |args: &[&str]| {
+        let out = crate::hidden_exec::hidden_command("git")
+            .current_dir(&tmp)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?} failed");
+    };
+    run(&["init", "-b", "main"]);
+    run(&["config", "user.email", "test@kite.local"]);
+    run(&["config", "user.name", "Test"]);
+    fs::write(tmp.join("README.md"), "base\n").unwrap();
+    run(&["add", "."]);
+    run(&["commit", "-m", "init"]);
+
+    let store = TempSqliteCampaignStore::new("camp_ks", Some(tmp.clone()));
+    let camp = make_campaign(vec![make_focus("f1", "Focus", 1, 2)]);
+    upsert_campaign_in_conn(&store.conn, &camp).unwrap();
+
+    // 1. Accept KiteSpace slice onto kite/integration (main checkout dirty) -> lands & recycles slot.
+    let prov1 = backend_for_kind(WorkspaceBackendKind::KiteSpace)
+        .provision(
+            &tmp,
+            ProvisionScope::Campaign {
+                branch_name: "auto/evolve-ks-1".to_string(),
+                dir_slug: "ks-1".to_string(),
+                slice_id: "slice-ks-1".to_string(),
+            },
+        )
+        .unwrap();
+    fs::write(prov1.worktree_path.join("ks_feature.txt"), "from kitespace\n").unwrap();
+    fs::write(tmp.join("README.md"), "dirty main\n").unwrap();
+
+    let slice1 = CampaignSlice {
+        id: "slice-ks-1".to_string(),
+        campaign_id: camp.id.clone(),
+        focus_id: "f1".to_string(),
+        title: "KiteSpace Accept".to_string(),
+        summary: "Adds ks_feature.txt".to_string(),
+        status: "ready_for_review".to_string(),
+        branch_name: Some("auto/evolve-ks-1".to_string()),
+        worktree_path: Some(prov1.worktree_path.to_string_lossy().to_string()),
+        workspace_tx_id: prov1.tx_id.clone(),
+        workspace_backend: Some("kite_space".to_string()),
+        workspace_env: Some(prov1.env.clone()),
+        odd_path: None,
+        debate_id: None,
+        debate: None,
+        evidence: Some(EvidenceBundle {
+            odd_path: None,
+            branch_name: Some("auto/evolve-ks-1".to_string()),
+            merged_branch: None,
+            commit_sha: None,
+            diff_stat: None,
+            gate_verdict: "PASS".to_string(),
+            tier: "tier1".to_string(),
+            verifier_verdict: Some("APPROVE".to_string()),
+            test_summary: None,
+            artifacts: Vec::new(),
+        }),
+        proposal: None,
+        required_guards: Vec::new(),
+        needs_you_item_id: None,
+        needs_you_question: None,
+        active_thread_id: None,
+        review_note: None,
+        refinement_pass: 1,
+        max_refinement_passes: 3,
+        refinement_history: Vec::new(),
+        created_at_unix_ms: now_ms(),
+        updated_at_unix_ms: now_ms(),
+    };
+    upsert_slice_in_conn(&store.conn, &slice1).unwrap();
+
+    let accepted = accept_slice_with_repo(&store.conn, "slice-ks-1", Some(&tmp))
+        .expect("accept kitespace slice into integration");
+    assert_eq!(accepted.status, "accepted");
+    assert!(accepted.workspace_tx_id.is_none());
+    assert_eq!(
+        accepted.evidence.as_ref().and_then(|e| e.merged_branch.as_deref()),
+        Some("kite/integration")
+    );
+    let eng = kite_space_core::KiteSpaceEngine::open(&tmp).unwrap();
+    assert_eq!(eng.pool_status().unwrap().warm, 1);
+    assert!(eng.list_actionable_transactions().unwrap().is_empty());
+
+    // 2. Reject KiteSpace slice -> aborts & recycles slot with zero orphans.
+    let prov2 = backend_for_kind(WorkspaceBackendKind::KiteSpace)
+        .provision(
+            &tmp,
+            ProvisionScope::Campaign {
+                branch_name: "auto/evolve-ks-2".to_string(),
+                dir_slug: "ks-2".to_string(),
+                slice_id: "slice-ks-2".to_string(),
+            },
+        )
+        .unwrap();
+    assert!(prov2.reused_existing, "expected warm slot reuse for slice 2");
+    fs::write(prov2.worktree_path.join("discarded.txt"), "discard me\n").unwrap();
+
+    let slice2 = CampaignSlice {
+        id: "slice-ks-2".to_string(),
+        campaign_id: camp.id.clone(),
+        focus_id: "f1".to_string(),
+        title: "KiteSpace Reject".to_string(),
+        summary: "Will be rejected".to_string(),
+        status: "ready_for_review".to_string(),
+        branch_name: Some("auto/evolve-ks-2".to_string()),
+        worktree_path: Some(prov2.worktree_path.to_string_lossy().to_string()),
+        workspace_tx_id: prov2.tx_id.clone(),
+        workspace_backend: Some("kite_space".to_string()),
+        workspace_env: Some(prov2.env.clone()),
+        odd_path: None,
+        debate_id: None,
+        debate: None,
+        evidence: None,
+        proposal: None,
+        required_guards: Vec::new(),
+        needs_you_item_id: None,
+        needs_you_question: None,
+        active_thread_id: None,
+        review_note: None,
+        refinement_pass: 1,
+        max_refinement_passes: 3,
+        refinement_history: Vec::new(),
+        created_at_unix_ms: now_ms(),
+        updated_at_unix_ms: now_ms(),
+    };
+    upsert_slice_in_conn(&store.conn, &slice2).unwrap();
+
+    let rejected = reject_slice_with_repo(&store.conn, "slice-ks-2", "not needed", Some(&tmp), None)
+        .expect("reject kitespace slice");
+    assert_eq!(rejected.status, "rejected");
+    assert!(rejected.workspace_tx_id.is_none());
+    assert_eq!(eng.pool_status().unwrap().warm, 1);
+    assert!(eng.list_actionable_transactions().unwrap().is_empty());
+
+    let _ = fs::remove_dir_all(&tmp);
 }

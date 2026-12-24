@@ -2188,6 +2188,9 @@ pub fn run_campaign_loop_with_store(
                     status: "debating".to_string(),
                     branch_name: Some(branch_name.clone()),
                     worktree_path: None,
+                    workspace_tx_id: None,
+                    workspace_backend: None,
+                    workspace_env: None,
                     odd_path: None,
                     debate_id: None,
                     debate: None,
@@ -2418,23 +2421,23 @@ pub fn run_campaign_loop_with_store(
         let slice_id = slice.id.clone();
 
         // STAGE 3 & 4: ODD_AND_BUILD + VERIFY_AND_EVIDENCE (isolated D1 worktree, max 2 fix rounds)
-        let wt_path = match ws_paths.as_ref() {
-            Some((_, repo_root)) => Some(
-                crate::workspace_backend::active_backend()
-                    .provision(
-                        repo_root,
-                        crate::workspace_backend::ProvisionScope::Campaign {
-                            branch_name: branch_name.clone(),
-                            dir_slug: slice_id.clone(),
-                            slice_id: slice_id.clone(),
-                        },
-                    )?
-                    .worktree_path,
-            ),
+        let provisioned_ws = match ws_paths.as_ref() {
+            Some((_, repo_root)) => Some(crate::workspace_backend::active_backend().provision(
+                repo_root,
+                crate::workspace_backend::ProvisionScope::Campaign {
+                    branch_name: branch_name.clone(),
+                    dir_slug: slice_id.clone(),
+                    slice_id: slice_id.clone(),
+                },
+            )?),
             None => None,
         };
-        if let Some(ref wt) = wt_path {
-            slice.worktree_path = Some(wt.to_string_lossy().to_string());
+        let wt_path = provisioned_ws.as_ref().map(|p| p.worktree_path.clone());
+        if let Some(ref prov) = provisioned_ws {
+            slice.worktree_path = Some(prov.worktree_path.to_string_lossy().to_string());
+            slice.workspace_tx_id = prov.tx_id.clone();
+            slice.workspace_backend = Some(prov.backend.as_str().to_string());
+            slice.workspace_env = (!prov.env.is_empty()).then(|| prov.env.clone());
         }
 
         let max_passes = slice.max_refinement_passes.clamp(1, 5);

@@ -256,6 +256,7 @@ pub fn init_app_lifecycle_on_setup(app: &tauri::AppHandle) {
     }
     start_power_state_watcher(app.clone());
     crate::context_monitor::v1::spawn_startup_daemon_bootstrap();
+    crate::workspace_backend::spawn_startup_kitespace_maintenance();
 }
 
 pub fn start_power_state_watcher(app: tauri::AppHandle) {

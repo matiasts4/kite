@@ -7,9 +7,12 @@ pub mod ipc;
 mod kite_space;
 mod native_git;
 mod semantic_bridge;
+pub mod spaces_ipc;
 
 #[cfg(test)]
 mod semantic_bridge_tests;
+#[cfg(test)]
+mod spaces_ipc_tests;
 #[cfg(test)]
 mod tests;
 
@@ -27,6 +30,14 @@ use std::path::{Path, PathBuf};
 
 pub const ENV_WORKSPACE_BACKEND: &str = "KITE_WORKSPACE_BACKEND";
 pub const WORKSPACE_BACKEND_KEY: &str = "workspaceBackend";
+pub const DEFAULT_WARM_POOL_TARGET: usize = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkspaceReleaseOutcome {
+    Recycled,
+    DirtyPreserved,
+    NoOp,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -208,6 +219,10 @@ pub trait WorkspaceBackend: Send + Sync {
         paths: &[String],
         pre_land: bool,
     ) -> Result<Value, String>;
+
+    fn pool_warm(&self, repo_root: &Path, count: usize) -> Result<Value, String>;
+
+    fn pool_prune_safe(&self, repo_root: &Path, stale_secs: i64) -> Result<Value, String>;
 }
 
 static NATIVE_BACKEND: NativeGitBackend = NativeGitBackend;
@@ -340,20 +355,92 @@ pub fn thread_workspace_binding(thread_id: &str) -> (WorkspaceBackendKind, Optio
         .unwrap_or_else(|| (WorkspaceBackendKind::NativeGit, None, None, "inherit".to_string()))
 }
 
-pub fn try_release_clean_workspace_for_thread(child_thread_id: &str) {
+pub fn try_release_clean_workspace_for_thread(child_thread_id: &str) -> WorkspaceReleaseOutcome {
     let (kind, tx_id, wt_opt, ws_mode) = thread_workspace_binding(child_thread_id);
     let Some(wt_str) = wt_opt else {
-        return;
+        return WorkspaceReleaseOutcome::NoOp;
     };
     let wt_path = PathBuf::from(&wt_str);
     let repo_root = crate::chat::subagents::resolve_canonical_git_repo_root(&wt_path);
-    let _ = backend_for_kind(kind).release_clean(
-        repo_root.as_deref(),
-        &wt_path,
-        tx_id.as_deref(),
-        &ws_mode,
-        false,
-    );
+    let outcome = match kind {
+        WorkspaceBackendKind::KiteSpace => KITE_SPACE_BACKEND
+            .release_or_mark_dirty(
+                repo_root.as_deref(),
+                &wt_path,
+                tx_id.as_deref(),
+                &ws_mode,
+                false,
+            )
+            .unwrap_or(WorkspaceReleaseOutcome::DirtyPreserved),
+        WorkspaceBackendKind::NativeGit => {
+            let _ = NATIVE_BACKEND.release_clean(
+                repo_root.as_deref(),
+                &wt_path,
+                tx_id.as_deref(),
+                &ws_mode,
+                false,
+            );
+            if !wt_path.exists() {
+                WorkspaceReleaseOutcome::Recycled
+            } else {
+                WorkspaceReleaseOutcome::DirtyPreserved
+            }
+        }
+    };
+    if outcome == WorkspaceReleaseOutcome::Recycled {
+        if let Ok(mut all) = threads().lock() {
+            if let Some(child) = all
+                .iter_mut()
+                .find(|t| t.get("id").and_then(Value::as_str) == Some(child_thread_id))
+            {
+                child["worktreePath"] = Value::Null;
+                child["workspaceTxId"] = Value::Null;
+                crate::chat::threads::touch(child);
+            }
+        }
+    }
+    outcome
+}
+
+/// Best-effort non-blocking startup maintenance for KiteSpace:
+/// prunes stale clean transactions (preserving dirty unmerged edits) and tops up the warm pool
+/// to `DEFAULT_WARM_POOL_TARGET` slots for the active initialized repository.
+pub fn spawn_startup_kitespace_maintenance() {
+    if cfg!(test) || active_backend_kind() != WorkspaceBackendKind::KiteSpace {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("kite-space-maint".to_string())
+        .spawn(|| {
+            let Some(repo_root) = ipc::resolve_active_initialized_kitespace_repo() else {
+                return;
+            };
+            let _ = run_safe_pool_maintenance(&repo_root, DEFAULT_WARM_POOL_TARGET);
+        });
+}
+
+pub fn run_safe_pool_maintenance(repo_root: &Path, warm_target: usize) -> Result<Value, String> {
+    let engine = kite_space_core::KiteSpaceEngine::open(repo_root).map_err(|e| e.to_string())?;
+    let prune = engine
+        .pool_prune(kite_space_core::types::DEFAULT_STALE_SECS)
+        .map_err(|e| e.to_string())?;
+    let status = engine.pool_status().map_err(|e| e.to_string())?;
+    let target = warm_target.min(4);
+    let total_slots = status.slots.len();
+    let max_total = 8usize;
+    let needed = target
+        .saturating_sub(status.warm)
+        .min(max_total.saturating_sub(total_slots));
+    let warmed = if needed > 0 {
+        engine.pool_warm(needed).map(|v| v.len()).unwrap_or(0)
+    } else {
+        0
+    };
+    Ok(serde_json::json!({
+        "prune": prune,
+        "warmed": warmed,
+        "poolStatus": engine.pool_status().ok(),
+    }))
 }
 
 /// Builds a compact Level 0 Peer Radar block (<= 240 tokens) for parallel workers
@@ -366,6 +453,99 @@ pub fn ambient_peer_radar_block(repo_root: &Path, exclude_tx: Option<&str>) -> O
         return None;
     }
     Some(view.compact_text)
+}
+
+/// Best-effort automatic KiteSpace peer sync for a thread bound to a KiteSpace transaction.
+/// Refreshes `touched_files_json`, semantic `public_deltas_json`, and `heartbeat_at`.
+pub fn try_auto_sync_peer_for_thread(thread_id: &str) -> bool {
+    let (kind, tx_id, wt_opt, _) = thread_workspace_binding(thread_id);
+    if kind != WorkspaceBackendKind::KiteSpace {
+        return false;
+    }
+    let (Some(tx_id), Some(wt_str)) = (tx_id, wt_opt) else {
+        return false;
+    };
+    let wt_path = PathBuf::from(&wt_str);
+    if !wt_path.is_dir() {
+        return false;
+    }
+    let Some(repo_root) = crate::chat::subagents::resolve_canonical_git_repo_root(&wt_path) else {
+        return false;
+    };
+    KITE_SPACE_BACKEND.sync_peer(&repo_root, &tx_id, &[]).is_ok()
+}
+
+/// Appends a refreshed Level 0 Peer Radar section to the post-breakpoint prompt tail
+/// (preserving KV-prefix byte identity) when a KiteSpace-bound thread has live sibling peers.
+pub fn append_ambient_peer_radar_for_thread(
+    prompt: &mut String,
+    thread_id: &str,
+    fallback_base_dir: Option<&Path>,
+) -> bool {
+    const HEADER: &str = "## Active Peer Radar (KiteSpace Level 0)";
+    if prompt.contains(HEADER) {
+        return false;
+    }
+    let (kind, tx_id, wt_opt, _) = thread_workspace_binding(thread_id);
+    if kind != WorkspaceBackendKind::KiteSpace {
+        return false;
+    }
+    let Some(tx_id) = tx_id else {
+        return false;
+    };
+    let repo_root = wt_opt
+        .as_deref()
+        .map(PathBuf::from)
+        .and_then(|p| crate::chat::subagents::resolve_canonical_git_repo_root(&p))
+        .or_else(|| {
+            fallback_base_dir.map(|b| {
+                crate::chat::subagents::resolve_git_repo_root(b).unwrap_or_else(|| b.to_path_buf())
+            })
+        });
+    let Some(repo_root) = repo_root else {
+        return false;
+    };
+    let Some(radar_block) = ambient_peer_radar_block(&repo_root, Some(&tx_id)) else {
+        return false;
+    };
+    prompt.push_str("\n\n");
+    prompt.push_str(HEADER);
+    prompt.push('\n');
+    prompt.push_str(&radar_block);
+    true
+}
+
+/// Syncs peer metadata and safely recycles clean/landed slots when a non-swarm subagent terminates.
+pub fn finalize_subagent_workspace_on_terminal(thread_id: &str) {
+    let is_swarm_worker = threads()
+        .lock()
+        .ok()
+        .and_then(|all| {
+            all.iter()
+                .find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id))
+                .and_then(|t| t.get("swarmMemberName").and_then(Value::as_str))
+                .map(|s| !s.trim().is_empty())
+        })
+        .unwrap_or(false);
+    if !is_swarm_worker {
+        try_auto_sync_peer_for_thread(thread_id);
+        let _ = try_release_clean_workspace_for_thread(thread_id);
+    }
+}
+
+/// Concise KiteSpace Peer Awareness guideline block for swarm worker prompts.
+pub fn swarm_worker_peer_awareness_block(
+    workspace_mode: Option<&str>,
+    read_only: bool,
+) -> &'static str {
+    if read_only {
+        "Read-Only Boundary: Do NOT edit, create, or delete workspace files.\n\n"
+    } else if matches!(workspace_mode, Some("share" | "branch")) {
+        "- Engineering hygiene: keep production files <= 1,000 lines; extract cohesive submodules/hooks or sibling *_tests.rs instead of growing monoliths, and never delete functionality arbitrarily.\n\
+        - Peer awareness (isolated KiteSpace slot): declare files/symbols you edit via MCP `kite_swarm` (`action: \"claim\"`), inspect live sibling work via `action: \"radar\"` or `action: \"inspect_peer\"`, and run `action: \"check_overlap\"` before posting `[done]`.\n\n"
+    } else {
+        "- Engineering hygiene: keep production files <= 1,000 lines; extract cohesive submodules/hooks or sibling *_tests.rs instead of growing monoliths, and never delete functionality arbitrarily.\n\n"
+    }
 }
 
 /// Extracts workspace environment variables stamped onto a thread (`workspaceEnv` object).

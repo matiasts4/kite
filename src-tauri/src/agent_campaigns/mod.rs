@@ -3,6 +3,7 @@ mod guards;
 pub mod media;
 pub mod quota_guard;
 pub mod runner;
+mod workspace_bridge;
 
 use guards::{
     check_campaign_automations_enabled, check_campaign_node_automations_allowed,
@@ -405,6 +406,12 @@ pub struct CampaignSlice {
     pub branch_name: Option<String>,
     #[serde(default)]
     pub worktree_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_tx_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_backend: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_env: Option<std::collections::BTreeMap<String, String>>,
     #[serde(default)]
     pub odd_path: Option<String>,
     #[serde(default)]
@@ -1176,18 +1183,19 @@ pub fn accept_slice_with_repo_target(
 ) -> Result<CampaignSlice, String> {
     let mut slice = get_slice_in_conn(conn, slice_id)?
         .ok_or_else(|| "Campaign slice not found.".to_string())?;
+    let is_kitespace = workspace_bridge::slice_uses_kitespace(&slice);
     let branch = slice
         .branch_name
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| "Slice has no campaign branch to merge.".to_string())?
-        .to_string();
-
+        .map(str::to_string);
+    if !is_kitespace && branch.is_none() {
+        return Err("Slice has no campaign branch to merge.".to_string());
+    }
     let root = repo_root.ok_or_else(|| {
         "Workspace repository root not found for slice merge.".to_string()
     })?;
-
     let target = match merge_target.trim().to_ascii_lowercase().as_str() {
         "" | "auto" => "auto",
         "current" => "current",
@@ -1198,44 +1206,45 @@ pub fn accept_slice_with_repo_target(
             ))
         }
     };
-
     let use_integration = match target {
         "current" => false,
         "integration" => true,
         _ => crate::chat::subagents::is_working_tree_dirty(root)?,
     };
-
-    let (merge_sha, merged_branch, auto_note) = if use_integration {
-        let res = crate::chat::subagents::merge_campaign_branch_into_integration(
-            root,
-            &slice.id,
-            &branch,
-        )?;
-        if !res.merged {
-            return Err(res.message);
-        }
-        let sha = res.merge_commit_sha.unwrap_or_default();
-        let short_sha = if sha.len() > 8 { &sha[..8] } else { sha.as_str() };
-        let note = if target == "auto" {
-            Some(format!(
-                "Merged into kite/integration ({short_sha}) because main checkout had uncommitted changes."
-            ))
-        } else {
-            Some(format!("Merged into kite/integration ({short_sha})."))
-        };
-        (sha, Some(res.integration_branch), note)
+    let (merge_sha, merged_branch, auto_note) = if is_kitespace {
+        workspace_bridge::land_kitespace_campaign_slice(root, &slice, target, use_integration)?
     } else {
-        let sha = crate::chat::subagents::merge_campaign_branch_into_current(root, &branch)?;
-        (sha, None, None)
+        let branch = branch.as_deref().unwrap_or_default();
+        if use_integration {
+            let res = crate::chat::subagents::merge_campaign_branch_into_integration(
+                root,
+                &slice.id,
+                branch,
+            )?;
+            if !res.merged {
+                return Err(res.message);
+            }
+            let sha = res.merge_commit_sha.unwrap_or_default();
+            let short_sha = if sha.len() > 8 { &sha[..8] } else { sha.as_str() };
+            let note = if target == "auto" {
+                Some(format!(
+                    "Merged into kite/integration ({short_sha}) because main checkout had uncommitted changes."
+                ))
+            } else {
+                Some(format!("Merged into kite/integration ({short_sha})."))
+            };
+            (sha, Some(res.integration_branch), note)
+        } else {
+            let sha = crate::chat::subagents::merge_campaign_branch_into_current(root, branch)?;
+            (sha, None, None)
+        }
     };
-
-    if let Some(wt_str) = slice.worktree_path.as_deref() {
-        let wt_path = Path::new(wt_str);
-        if wt_path.exists() {
-            let _ = crate::chat::subagents::remove_campaign_worktree(root, wt_path, false);
+    if !is_kitespace {
+        workspace_bridge::release_campaign_slice_workspace(root, &slice, false);
+        if let Some(ref b) = branch {
+            let _ = crate::chat::subagents::delete_campaign_branch(root, b);
         }
     }
-    let _ = crate::chat::subagents::delete_campaign_branch(root, &branch);
     if let Some(ev) = slice.evidence.as_mut() {
         if !merge_sha.is_empty() {
             ev.commit_sha = Some(merge_sha);
@@ -1247,8 +1256,8 @@ pub fn accept_slice_with_repo_target(
     if let Some(note) = auto_note {
         slice.review_note = Some(note);
     }
-
     slice.worktree_path = None;
+    slice.workspace_tx_id = None;
     slice.status = "accepted".to_string();
     slice.updated_at_unix_ms = now_ms();
     upsert_slice_in_conn(conn, &slice)?;
@@ -1265,12 +1274,11 @@ pub fn reject_slice_with_repo(
     let mut slice = get_slice_in_conn(conn, slice_id)?
         .ok_or_else(|| "Campaign slice not found.".to_string())?;
     if let Some(root) = repo_root {
-        if let Some(wt_str) = slice.worktree_path.as_deref() {
-            let wt_path = Path::new(wt_str);
-            let _ = crate::chat::subagents::remove_campaign_worktree(root, wt_path, true);
-        }
-        if let Some(branch) = slice.branch_name.as_deref() {
-            let _ = crate::chat::subagents::delete_campaign_branch(root, branch);
+        workspace_bridge::release_campaign_slice_workspace(root, &slice, true);
+        if slice.workspace_backend.as_deref() != Some("kite_space") {
+            if let Some(branch) = slice.branch_name.as_deref() {
+                let _ = crate::chat::subagents::delete_campaign_branch(root, branch);
+            }
         }
     }
 
@@ -1281,6 +1289,7 @@ pub fn reject_slice_with_repo(
     };
     let now = now_ms();
     slice.worktree_path = None;
+    slice.workspace_tx_id = None;
     slice.status = "rejected".to_string();
     slice.review_note = Some(clean_reason.clone());
     slice.updated_at_unix_ms = now;
@@ -1372,15 +1381,12 @@ pub fn delete_agent_campaign(request: Option<Value>) -> Result<Value, String> {
         .and_then(|dir| crate::chat::subagents::resolve_git_repo_root(&dir))
     {
         for s in &slices {
-            if let Some(wt_str) = s.worktree_path.as_deref() {
-                let wt_path = Path::new(wt_str);
-                if wt_path.exists() {
-                    let _ = crate::chat::subagents::remove_campaign_worktree(&root, wt_path, true);
-                }
-            }
-            if let Some(branch) = s.branch_name.as_deref() {
-                if branch.starts_with("auto/evolve-") {
-                    let _ = crate::chat::subagents::delete_campaign_branch(&root, branch);
+            workspace_bridge::release_campaign_slice_workspace(&root, s, true);
+            if s.workspace_backend.as_deref() != Some("kite_space") {
+                if let Some(branch) = s.branch_name.as_deref() {
+                    if branch.starts_with("auto/evolve-") {
+                        let _ = crate::chat::subagents::delete_campaign_branch(&root, branch);
+                    }
                 }
             }
         }

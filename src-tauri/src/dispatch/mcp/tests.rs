@@ -3207,7 +3207,7 @@ fn kite_swarm_parallel_members_fork_wait_barrier_merge_and_analytics_argv() {
             "method": "tools/call",
             "params": {
                 "name": "kite_swarm",
-                "arguments": { "action": "merge", "name": "beta", "cleanup": true }
+                "arguments": { "action": "merge", "name": "beta" }
             }
         }),
         &ctx,
@@ -3215,6 +3215,22 @@ fn kite_swarm_parallel_members_fork_wait_barrier_merge_and_analytics_argv() {
     )
     .unwrap();
     assert_eq!(merge_resp["result"]["isError"], false);
+
+    let merge_keep_resp = handle_jsonrpc_message_with_context_sync(
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 121,
+            "method": "tools/call",
+            "params": {
+                "name": "kite_swarm",
+                "arguments": { "action": "merge", "name": "alpha", "cleanup": false }
+            }
+        }),
+        &ctx,
+        &sync_runner,
+    )
+    .unwrap();
+    assert_eq!(merge_keep_resp["result"]["isError"], false);
 
     let analytics_resp = handle_jsonrpc_message_with_context_sync(
         &json!({
@@ -3254,10 +3270,21 @@ fn kite_swarm_parallel_members_fork_wait_barrier_merge_and_analytics_argv() {
 
     let merge_call = calls
         .iter()
-        .find(|a| a.get(3).map(String::as_str) == Some("merge"))
+        .find(|a| {
+            a.get(3).map(String::as_str) == Some("merge")
+                && a.windows(2).any(|w| w == ["--name", "beta"])
+        })
         .expect("merge call");
-    assert!(merge_call.windows(2).any(|w| w == ["--name", "beta"]));
     assert!(merge_call.contains(&"--cleanup".to_string()));
+
+    let merge_keep_call = calls
+        .iter()
+        .find(|a| {
+            a.get(3).map(String::as_str) == Some("merge")
+                && a.windows(2).any(|w| w == ["--name", "alpha"])
+        })
+        .expect("merge keep call");
+    assert!(merge_keep_call.contains(&"--no-cleanup".to_string()));
 
     let analytics_call = calls
         .iter()

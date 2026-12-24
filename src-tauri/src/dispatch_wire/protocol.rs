@@ -296,18 +296,12 @@ impl Port for LivePort {
         })?;
 
         clear_thread_killed(&spawned.child_thread_id);
-        let turn_prompt = match request
-            .role
-            .as_deref()
-            .map(str::trim)
-            .filter(|r| !r.is_empty())
-        {
-            Some(role) if !request.task.trim().is_empty() => {
-                format!("[Subagent Role: {role}]\n\n{}", request.task)
-            }
+        let mut turn_prompt = match request.role.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+            Some(role) if !request.task.trim().is_empty() => format!("[Subagent Role: {role}]\n\n{}", request.task),
             _ => request.task.clone(),
         };
         if !turn_prompt.trim().is_empty() {
+            crate::workspace_backend::append_ambient_peer_radar_for_thread(&mut turn_prompt, &spawned.child_thread_id, request.cwd.as_deref().map(std::path::Path::new));
             if let Err(err) = start_direct_thread_turn(&spawned.child_thread_id, &turn_prompt) {
                 crate::persist::hydrate_thread(&spawned.child_thread_id);
                 if let Ok(mut all) = crate::persist::threads().lock() {

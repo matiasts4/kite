@@ -215,4 +215,18 @@ impl WorkspaceBackend for NativeGitBackend {
     ) -> Result<Value, String> {
         Err("Overlap checks require the `kite_space` workspace backend.".to_string())
     }
+
+    fn pool_warm(&self, _repo_root: &Path, _count: usize) -> Result<Value, String> {
+        Err("Warm slot pre-warming requires the `kite_space` workspace backend.".to_string())
+    }
+
+    fn pool_prune_safe(&self, _repo_root: &Path, _stale_secs: i64) -> Result<Value, String> {
+        Ok(json!({
+            "prune": {
+                "staleTransactionsMarked": 0,
+                "slotsRemoved": 0,
+                "slotsRecycled": 0
+            }
+        }))
+    }
 }

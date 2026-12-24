@@ -304,7 +304,8 @@ pub(super) fn core_tool_definitions() -> Vec<Value> {
                     },
                     "cleanup": {
                         "type": "boolean",
-                        "description": "Remove clean worktree after merging (for action='merge'; default: false)."
+                        "default": true,
+                        "description": "Recycle/remove clean worktree or KiteSpace slot after merging (for action='merge'; default: true; set false to keep slot; on conflict slot is always preserved)."
                     },
                     "min_count": {
                         "type": "integer",

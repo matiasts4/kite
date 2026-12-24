@@ -44,7 +44,8 @@ fn launch_pending_turns(
     launcher: Option<SwarmTurnLauncher<'_>>,
     pending_launches: Vec<(String, String, String)>,
 ) {
-    for (member_name, child_id, prompt) in pending_launches {
+    let base_dir = resolve_base_dir(coord_tid, cwd);
+    for (member_name, child_id, mut prompt) in pending_launches {
         let already_killed = {
             let _guard = swarm_state_lock().lock().unwrap_or_else(|e| e.into_inner());
             let (state, _) = load_swarm_state(coord_tid, cwd);
@@ -57,6 +58,11 @@ fn launch_pending_turns(
         if already_killed {
             continue;
         }
+        crate::workspace_backend::append_ambient_peer_radar_for_thread(
+            &mut prompt,
+            &child_id,
+            base_dir.as_deref(),
+        );
         if let Err(err) = invoke_launcher(launcher, &child_id, &prompt) {
             if let Ok(mut all) = threads().lock() {
                 if let Some(child) = all
@@ -1064,6 +1070,7 @@ pub fn execute_swarm_action(
 
     let mut pending_launches: Vec<(String, String, String)> = Vec::new();
     let mut pending_kills: Vec<String> = Vec::new();
+    let mut pending_sync_child: Option<String> = None;
     let mut maybe_wake_coord = false;
     let result_text = {
         let _guard = swarm_state_lock().lock().unwrap_or_else(|e| e.into_inner());
@@ -1108,6 +1115,7 @@ pub fn execute_swarm_action(
                         poster.last_posted_seq = seq;
                         poster.failure_message = None;
                         poster.failure_kind = None;
+                        pending_sync_child = poster.child_thread_id.clone();
                     }
                 }
 
@@ -1471,6 +1479,11 @@ pub fn execute_swarm_action(
             }
         }
     }?;
+
+    // Auto-sync KiteSpace peer metadata outside swarm_state_lock before waking peers/coordinator.
+    if let Some(cid) = pending_sync_child {
+        crate::workspace_backend::try_auto_sync_peer_for_thread(&cid);
+    }
 
     // Cancel killed worker turns and launch woken/added worker turns outside all locks
     // so finish_run / start_turn / tests cannot deadlock on swarm_state_lock.

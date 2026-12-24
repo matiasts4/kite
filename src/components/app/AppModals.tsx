@@ -4,6 +4,7 @@ import type { OmniSearchThreadItem } from '../modals/OmniSearchModal';
 import type { ModRuntimeDataContext } from '../mods/DeclarativeModRenderer';
 import { ModOverlayHost } from '../mods/ModOverlayHost';
 import { AppCoreUpgradesHost } from './AppCoreUpgradesHost';
+import { LayoutPreviewHudHost } from './LayoutPreviewHudHost';
 import { PromptProjectileOverlay } from '../code/PromptProjectileOverlay';
 import type { ModWidgetAction } from '../../lib/mods/modTypes';
 import { openSettingsTab } from '../../lib/settingsNav';
@@ -264,6 +265,9 @@ export const AppModals: React.FC<AppModalsProps> = ({
 
       {/* Visual Spark Projectile Overlay for Dispatched Prompts */}
       <PromptProjectileOverlay />
+
+      {/* Non-occluding Live Layout Preview HUD (mounted at shell level for Gallery previews) */}
+      <LayoutPreviewHudHost />
 
       {/* Startup Agent Recovery Sheet */}
       <ResumeHost />

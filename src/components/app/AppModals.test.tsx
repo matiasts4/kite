@@ -1,5 +1,7 @@
-import { render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi } from 'vitest';
+import { OPEN_MARKETPLACE_EVENT, type OpenMarketplaceDetail } from '../../lib/marketplaceNav';
+import { dispatchSettingsPreviewHud } from '../views/settings/LayoutPreviewHud';
 import { AppModals } from './AppModals';
 
 // Mock inner modals that require heavy dependencies or browser APIs
@@ -113,5 +115,88 @@ describe('AppModals Component', () => {
     expect(await screen.findByTestId('whats-new-modal')).toBeInTheDocument();
     expect(await screen.findByTestId('archived-chats-modal')).toBeInTheDocument();
     expect(await screen.findByTestId('ssh-workspace-modal')).toBeInTheDocument();
+  });
+
+  it('hosts LayoutPreviewHud at shell level and routes Return/Revert/Escape back to Gallery Layouts', async () => {
+    const onConfirm = vi.fn();
+    const onRevert = vi.fn();
+    const marketplaceEvents: OpenMarketplaceDetail[] = [];
+    const onOpenMkt = (e: Event) => {
+      marketplaceEvents.push((e as CustomEvent<OpenMarketplaceDetail>).detail ?? {});
+    };
+    window.addEventListener(OPEN_MARKETPLACE_EVENT, onOpenMkt);
+
+    try {
+      render(
+        <AppModals
+          isCommandPaletteOpen={false}
+          onCloseCommandPalette={vi.fn()}
+          agents={[]}
+          workMode="chat"
+          setWorkMode={vi.fn()}
+          setSettingsOpen={vi.fn()}
+          setRoutinesOpen={vi.fn()}
+          setSelectedAgentId={vi.fn()}
+          selectedAgentId={null}
+          setSidebarVisible={vi.fn()}
+          setRightDockVisible={vi.fn()}
+          operatorOpen={false}
+          setOperatorOpen={vi.fn()}
+          platform="windows"
+          isUsageModalOpen={false}
+          onCloseUsageModal={vi.fn()}
+          isWhatsNewOpen={false}
+          onCloseWhatsNew={vi.fn()}
+          isArchivedChatsOpen={false}
+          onCloseArchivedChats={vi.fn()}
+          onRestoredArchivedChat={vi.fn()}
+          isSshModalOpen={false}
+          onCloseSshModal={vi.fn()}
+          onConnectSsh={vi.fn()}
+        />
+      );
+
+      const triggerPreview = () =>
+        act(() => {
+          dispatchSettingsPreviewHud({
+            active: true,
+            layoutId: 'focus-studio',
+            layoutName: 'Focus Studio',
+            onConfirm,
+            onRevert,
+          });
+        });
+
+      triggerPreview();
+      expect(await screen.findByTestId('layout-preview-hud')).toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId('preview-hud-return'));
+      expect(screen.queryByTestId('layout-preview-hud')).not.toBeInTheDocument();
+      expect(onRevert).not.toHaveBeenCalled();
+      expect(marketplaceEvents[0]).toEqual({ pillar: 'layouts', subTab: 'installed' });
+
+      triggerPreview();
+      await screen.findByTestId('layout-preview-hud');
+      fireEvent.click(screen.getByTestId('preview-hud-revert'));
+      expect(onRevert).toHaveBeenCalledTimes(1);
+      expect(screen.queryByTestId('layout-preview-hud')).not.toBeInTheDocument();
+      expect(marketplaceEvents[1]).toEqual({ pillar: 'layouts', subTab: 'installed' });
+
+      triggerPreview();
+      await screen.findByTestId('layout-preview-hud');
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(onRevert).toHaveBeenCalledTimes(2);
+      expect(screen.queryByTestId('layout-preview-hud')).not.toBeInTheDocument();
+
+      triggerPreview();
+      await screen.findByTestId('layout-preview-hud');
+      fireEvent.click(screen.getByTestId('preview-hud-confirm'));
+      await waitFor(() => {
+        expect(onConfirm).toHaveBeenCalledTimes(1);
+        expect(screen.queryByTestId('layout-preview-hud')).not.toBeInTheDocument();
+      });
+    } finally {
+      window.removeEventListener(OPEN_MARKETPLACE_EVENT, onOpenMkt);
+    }
   });
 });

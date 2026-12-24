@@ -1023,7 +1023,7 @@ fn reconcile_auto_heals_template_packs_and_routines_while_staging_custom() {
 
 #[test]
 fn agent_contract_v5_and_tool_prune_doctor_rules_dry_run_and_apply() {
-    assert_eq!(AGENT_CONTRACT_VERSION, 22);
+    assert_eq!(AGENT_CONTRACT_VERSION, 23);
 
     let temp_root = std::env::temp_dir().join(format!("kite-doctor-s9-{}", Uuid::new_v4()));
     let ws_root = temp_root.join("repo");
@@ -1168,7 +1168,7 @@ fn agent_contract_v5_and_tool_prune_doctor_rules_dry_run_and_apply() {
 
 #[test]
 fn autonomy_mode_contradiction_doctor_flags_fx_clamp_and_readonly_commit_routine() {
-    assert_eq!(AGENT_CONTRACT_VERSION, 22);
+    assert_eq!(AGENT_CONTRACT_VERSION, 23);
 
     let suffix = Uuid::new_v4().simple().to_string();
     let temp_root = std::env::temp_dir().join(format!("kite-doctor-autonomy-{suffix}"));
@@ -1646,7 +1646,7 @@ fn reconcile_auto_provisions_argos_without_overwriting_existing_soul_or_memory()
 fn reconcile_s6_migrates_ship_guard_merges_architects_updates_po_disables_legacy_routines_and_seeds_argos() {
     let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
     crate::persist::initial_state();
-    assert_eq!(AGENT_CONTRACT_VERSION, 22);
+    assert_eq!(AGENT_CONTRACT_VERSION, 23);
 
     let suffix = Uuid::new_v4().simple().to_string();
     let temp_root = std::env::temp_dir().join(format!("kite-reconcile-s6-{suffix}"));
@@ -2088,7 +2088,7 @@ fn reconcile_s6_preserves_secondary_overlapping_legacy_routines_with_cleanup_orp
 fn doctor_v9_checks_shared_user_model_and_trust_budget_drift() {
     let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
     crate::persist::initial_state();
-    assert_eq!(AGENT_CONTRACT_VERSION, 22);
+    assert_eq!(AGENT_CONTRACT_VERSION, 23);
 
     let suffix = Uuid::new_v4().simple().to_string();
     let temp_root = std::env::temp_dir().join(format!("kite-reconcile-v9-{suffix}"));
@@ -2213,7 +2213,7 @@ fn doctor_v9_checks_shared_user_model_and_trust_budget_drift() {
 
 #[test]
 fn doctor_flags_orphaned_remote_node_id_on_agent_routine_and_campaign() {
-    assert_eq!(AGENT_CONTRACT_VERSION, 22);
+    assert_eq!(AGENT_CONTRACT_VERSION, 23);
     let known: HashSet<String> = ["node-paired-1".to_string()].into_iter().collect();
 
     let make_agent = |id: &str, name: &str, default_node_id: Option<&str>| AgentProfile {
@@ -2278,7 +2278,7 @@ fn doctor_flags_orphaned_remote_node_id_on_agent_routine_and_campaign() {
 fn reconcile_v11_disables_noisy_starter_look_around_routines_non_destructively() {
     let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
     crate::persist::initial_state();
-    assert_eq!(AGENT_CONTRACT_VERSION, 22);
+    assert_eq!(AGENT_CONTRACT_VERSION, 23);
 
     let suffix = Uuid::new_v4().simple().to_string();
     let temp_root = std::env::temp_dir().join(format!("kite-reconcile-v11-a-{suffix}"));
@@ -2997,7 +2997,7 @@ fn reconcile_v12_disables_unmodified_noisy_routines_aligns_posture_purges_noise_
 
 #[test]
 fn agent_contract_v13_ctx_doctor_detects_and_fixes_invalid_steering_and_orphaned_fold_state() {
-    assert_eq!(AGENT_CONTRACT_VERSION, 22);
+    assert_eq!(AGENT_CONTRACT_VERSION, 23);
 
     let temp_root = std::env::temp_dir().join(format!("kite-doctor-v13-{}", Uuid::new_v4()));
     let store = kite_ctx::ContextStore::open(temp_root.join("ctx.db")).unwrap();
@@ -3128,7 +3128,7 @@ fn agent_contract_v13_ctx_doctor_detects_and_fixes_invalid_steering_and_orphaned
 #[test]
 fn agent_contract_v14_doctor_detects_split_brain_rule_budget_and_memory_conflicts() {
     let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
-    assert_eq!(AGENT_CONTRACT_VERSION, 22);
+    assert_eq!(AGENT_CONTRACT_VERSION, 23);
     crate::persist::initial_state();
 
     let suffix = Uuid::new_v4().simple().to_string();
@@ -3391,7 +3391,7 @@ fn agent_contract_v14_doctor_detects_split_brain_rule_budget_and_memory_conflict
 
 #[test]
 fn doctor_v18_flags_enabled_github_event_routine_without_workspace() {
-    assert_eq!(AGENT_CONTRACT_VERSION, 22);
+    assert_eq!(AGENT_CONTRACT_VERSION, 23);
     let routines = vec![
         json!({
             "id": "gh-missing-ws",

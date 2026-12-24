@@ -364,6 +364,8 @@ describe('SidebarAgentRow', () => {
     const tooltip = screen.getByRole('tooltip');
     expect(tooltip.textContent).toContain('gemini-2.5-pro');
     expect(tooltip.textContent).toContain('Reviewing release checks');
+    expect(row.contains(tooltip)).toBe(false);
+    expect(tooltip.parentElement).toBe(document.body);
 
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByRole('tooltip')).toBeNull();

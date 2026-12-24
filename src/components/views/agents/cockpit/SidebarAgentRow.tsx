@@ -1,5 +1,6 @@
 import React, { forwardRef, useCallback, useEffect, useRef, useState } from 'react';
 import { PauseCircle } from 'lucide-react';
+import { AgentHoverCard } from './AgentHoverCard';
 import './agent-cockpit.css';
 
 export type SidebarAgentRowStatus =
@@ -59,7 +60,7 @@ export const SidebarAgentRow = forwardRef<HTMLDivElement, SidebarAgentRowProps>(
     },
     ref,
   ) {
-    const [hoverCardOpen, setHoverCardOpen] = useState(false);
+    const [hoverCardAnchor, setHoverCardAnchor] = useState<HTMLElement | null>(null);
     const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     const clearTimer = useCallback(() => {
@@ -71,13 +72,13 @@ export const SidebarAgentRow = forwardRef<HTMLDivElement, SidebarAgentRowProps>(
 
     const dismissHoverCard = useCallback(() => {
       clearTimer();
-      setHoverCardOpen(false);
+      setHoverCardAnchor(null);
     }, [clearTimer]);
 
-    const scheduleHoverCard = useCallback(() => {
+    const scheduleHoverCard = useCallback((anchorEl: HTMLElement) => {
       clearTimer();
       timerRef.current = setTimeout(() => {
-        setHoverCardOpen(true);
+        setHoverCardAnchor(anchorEl);
         timerRef.current = null;
       }, hoverDelayMs);
     }, [clearTimer, hoverDelayMs]);
@@ -85,7 +86,7 @@ export const SidebarAgentRow = forwardRef<HTMLDivElement, SidebarAgentRowProps>(
     useEffect(() => clearTimer, [clearTimer]);
 
     useEffect(() => {
-      if (!hoverCardOpen) return undefined;
+      if (!hoverCardAnchor) return undefined;
       const onKeyDown = (event: KeyboardEvent) => {
         if (event.key === 'Escape') dismissHoverCard();
       };
@@ -96,7 +97,7 @@ export const SidebarAgentRow = forwardRef<HTMLDivElement, SidebarAgentRowProps>(
         window.removeEventListener('keydown', onKeyDown);
         window.removeEventListener('scroll', onScroll, true);
       };
-    }, [dismissHoverCard, hoverCardOpen]);
+    }, [dismissHoverCard, hoverCardAnchor]);
 
     const hasExceptionIndicator =
       status === 'needs_you' ||
@@ -113,8 +114,8 @@ export const SidebarAgentRow = forwardRef<HTMLDivElement, SidebarAgentRowProps>(
         data-agent-id={agentId}
         data-active={active ? 'true' : 'false'}
         data-status={status}
-        onPointerEnter={scheduleHoverCard}
-        onMouseEnter={scheduleHoverCard}
+        onPointerEnter={(e) => scheduleHoverCard(e.currentTarget)}
+        onMouseEnter={(e) => scheduleHoverCard(e.currentTarget)}
         onPointerLeave={dismissHoverCard}
         onMouseLeave={dismissHoverCard}
       >
@@ -160,27 +161,16 @@ export const SidebarAgentRow = forwardRef<HTMLDivElement, SidebarAgentRowProps>(
           <div className="ck-agent-row__actions">{hoverActions}</div>
         )}
 
-        {hoverCardOpen && (
-          <div role="tooltip" className="ck-hover-card">
-            <div className="ck-hover-card__title">{name}</div>
-            <div className="ck-hover-card__meta">
-              <span>{STATUS_LABELS[status]}</span>
-              <span>{needsYouCount} needs you</span>
-            </div>
-            {activeModel && (
-              <div className="ck-hover-card__meta">
-                <span>Model</span>
-                <span>{activeModel}</span>
-              </div>
-            )}
-            {lastActivityLabel && (
-              <div className="ck-hover-card__meta">
-                <span>Last active</span>
-                <span>{lastActivityLabel}</span>
-              </div>
-            )}
-            <div className="ck-hover-card__summary">{summary}</div>
-          </div>
+        {hoverCardAnchor && (
+          <AgentHoverCard
+            anchorEl={hoverCardAnchor}
+            name={name}
+            statusLabel={STATUS_LABELS[status]}
+            needsYouCount={needsYouCount}
+            activeModel={activeModel}
+            lastActivityLabel={lastActivityLabel}
+            summary={summary}
+          />
         )}
       </div>
     );

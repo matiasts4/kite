@@ -48,6 +48,7 @@ import {
   type SelectVisibleSidebarAgentsParams,
   type SelectVisibleSidebarAgentsResult,
 } from './sidebarAgentsSelection';
+import { AgentHoverCard } from '../views/agents/cockpit/AgentHoverCard';
 import { mapAgentToSidebarRowProps } from '../views/agents/cockpit/cockpitAdapter';
 import { SidebarAgentsSplit } from './SidebarAgentsSplit';
 import '../views/agents/cockpit/agent-cockpit.css';
@@ -159,7 +160,10 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
     Record<string, LazyAgentConversationsState>
   >({});
   const [pinnedOverrides, setPinnedOverrides] = useState<Record<string, boolean>>({});
-  const [hoveredAgentId, setHoveredAgentId] = useState<string | null>(null);
+  const [hoveredAgent, setHoveredAgent] = useState<{
+    id: string;
+    anchorEl: HTMLElement;
+  } | null>(null);
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clearHoverTimer = useCallback(() => {
     if (hoverTimerRef.current !== null) {
@@ -169,18 +173,18 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
   }, []);
   const dismissHover = useCallback(() => {
     clearHoverTimer();
-    setHoveredAgentId(null);
+    setHoveredAgent(null);
   }, [clearHoverTimer]);
-  const scheduleHover = useCallback((agentId: string) => {
+  const scheduleHover = useCallback((agentId: string, anchorEl: HTMLElement) => {
     clearHoverTimer();
     hoverTimerRef.current = setTimeout(() => {
-      setHoveredAgentId(agentId);
+      setHoveredAgent({ id: agentId, anchorEl });
       hoverTimerRef.current = null;
     }, 350);
   }, [clearHoverTimer]);
   useEffect(() => clearHoverTimer, [clearHoverTimer]);
   useEffect(() => {
-    if (!hoveredAgentId) return undefined;
+    if (!hoveredAgent) return undefined;
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') dismissHover(); };
     window.addEventListener('keydown', onKey);
     window.addEventListener('scroll', dismissHover, { passive: true, capture: true });
@@ -188,7 +192,7 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('scroll', dismissHover, true);
     };
-  }, [dismissHover, hoveredAgentId]);
+  }, [dismissHover, hoveredAgent]);
   const { t, locale } = useMessages(sidebarNavigationMessages);
   const { visibilityMode, hiddenSet } = useSidebarAgentPrefs();
 
@@ -644,8 +648,8 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
                       }`}
                       data-agent-id={agent.id}
                       data-status={rowModel.status}
-                      onPointerEnter={() => scheduleHover(agent.id)}
-                      onMouseEnter={() => scheduleHover(agent.id)}
+                      onPointerEnter={(e) => scheduleHover(agent.id, e.currentTarget)}
+                      onMouseEnter={(e) => scheduleHover(agent.id, e.currentTarget)}
                       onPointerLeave={dismissHover}
                       onMouseLeave={dismissHover}
                     >
@@ -726,21 +730,16 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
                         ) : null}
                       </button>
 
-                      {hoveredAgentId === agent.id && (
-                        <div role="tooltip" className="ck-hover-card">
-                          <div className="ck-hover-card__title">{rowModel.name}</div>
-                          <div className="ck-hover-card__meta">
-                            <span>{rowModel.status === 'usage_limit_paused' ? t('paused') : rowModel.status === 'needs_you' ? t('statusNeedsYou') : rowModel.status === 'running' ? t('childAttentionRunning') : rowModel.status === 'error' ? t('conversationStatusError') : 'Healthy'}</span>
-                            <span>{rowModel.needsYouCount ?? 0} needs you</span>
-                          </div>
-                          {rowModel.activeModel && (
-                            <div className="ck-hover-card__meta"><span>Model</span><span>{rowModel.activeModel}</span></div>
-                          )}
-                          {rowModel.lastActivityLabel && (
-                            <div className="ck-hover-card__meta"><span>Last active</span><span>{rowModel.lastActivityLabel}</span></div>
-                          )}
-                          <div className="ck-hover-card__summary">{rowModel.summary}</div>
-                        </div>
+                      {hoveredAgent?.id === agent.id && (
+                        <AgentHoverCard
+                          anchorEl={hoveredAgent.anchorEl}
+                          name={rowModel.name}
+                          statusLabel={rowModel.status === 'usage_limit_paused' ? t('paused') : rowModel.status === 'needs_you' ? t('statusNeedsYou') : rowModel.status === 'running' ? t('childAttentionRunning') : rowModel.status === 'error' ? t('conversationStatusError') : 'Healthy'}
+                          needsYouCount={rowModel.needsYouCount ?? 0}
+                          activeModel={rowModel.activeModel}
+                          lastActivityLabel={rowModel.lastActivityLabel}
+                          summary={rowModel.summary}
+                        />
                       )}
 
                       <RosterRowDecoratorBadges

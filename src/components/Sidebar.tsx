@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { MessagesSquare } from 'lucide-react';
+import { LayoutGrid } from 'lucide-react';
 import { SidebarTopChrome } from './chrome/SidebarTopChrome';
 
 export type { WorkMode, ChatThreadSummary, WorkspaceSessionTab, SidebarProps, MenuItem, MenuHeader, ContextMenuState } from './sidebar/types';
@@ -132,14 +132,14 @@ const SidebarInner: React.FC<
   campaignsReadyCount: _campaignsReadyCount = 0,
   onOpenCommandPalette,
   marketplaceOpen = false,
-  onOpenMarketplace: _onOpenMarketplace,
+  onOpenMarketplace,
   onOpenTemplates: _onOpenTemplates,
-  onOpenRooms,
+  onOpenRooms: _onOpenRooms,
   onOpenAgentsHub,
   onOpenNeedsYou,
   needsYouCount: _needsYouCount,
   activeAgentNav = null,
-  groupRooms,
+  groupRooms: _groupRooms,
   selectedGroupId: _selectedGroupId = null,
   onSelectGroupRoom: _onSelectGroupRoom,
   onNewGroupRoom: _onNewGroupRoom,
@@ -386,6 +386,7 @@ const SidebarInner: React.FC<
               resolvedRunningCount={resolvedRunningCount}
               resolvedUnreadAgentsCount={resolvedUnreadAgentsCount}
               routinesOpen={routinesOpen}
+              marketplaceOpen={marketplaceOpen}
               activeAgentNav={activeAgentNav}
               appearance={appearance}
               onToggleSidebar={onToggleSidebar}
@@ -399,7 +400,7 @@ const SidebarInner: React.FC<
               onOpenAgentsHub={onOpenAgentsHub}
               onOpenRoutines={onOpenRoutines}
               onOpenRoutinesClick={handleOpenRoutinesClick}
-              onOpenRooms={onOpenRooms}
+              onOpenMarketplace={onOpenMarketplace}
               onOpenArchivedChats={onOpenArchivedChats}
               onToggleAppearance={onToggleAppearance}
               onOpenSettings={onOpenSettings}
@@ -585,25 +586,20 @@ const SidebarInner: React.FC<
                   )}
                 </div>
 
-                {effectiveMode === 'chat' && onOpenRooms ? (
+                {onOpenMarketplace ? (
                   <div className="sidebar__nav-footer">
                     <button
                       type="button"
                       className={`chat-rail__more sidebar__routines-button${
-                        activeAgentNav === 'rooms' ? ' sidebar__routines-button--active' : ''
+                        marketplaceOpen ? ' sidebar__routines-button--active' : ''
                       }`}
-                      data-testid="sidebar-nav-group-rooms"
-                      aria-label={t('groupRooms')}
-                      aria-pressed={activeAgentNav === 'rooms'}
-                      onClick={onOpenRooms}
+                      data-testid="sidebar-nav-marketplace"
+                      aria-label={t('customizations')}
+                      aria-pressed={marketplaceOpen}
+                      onClick={onOpenMarketplace}
                     >
-                      <MessagesSquare size={13} aria-hidden="true" />
-                      <span>{t('groupRooms')}</span>
-                      {(groupRooms?.length ?? 0) > 0 && (
-                        <span className="chat-rail__badge" aria-hidden="true">
-                          {groupRooms?.length}
-                        </span>
-                      )}
+                      <LayoutGrid size={13} aria-hidden="true" />
+                      <span>{t('customizations')}</span>
                     </button>
                   </div>
                 ) : null}

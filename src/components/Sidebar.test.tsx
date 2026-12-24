@@ -14,6 +14,7 @@ const { mockInvokeCommand } = vi.hoisted(() => ({
 vi.mock('../lib/ipc', () => ({
   invokeCommand: mockInvokeCommand,
   isTauriEnvironment: () => true,
+  setBrowserDragPassthrough: vi.fn().mockResolvedValue(undefined),
   subscribeEvent: vi.fn().mockResolvedValue(() => {}),
 }));
 
@@ -428,6 +429,7 @@ describe('Sidebar Quick Navigation integration', () => {
       appearance: 'dark' as const,
       onToggleAppearance: vi.fn(),
       onOpenCommandPalette,
+      onOpenMarketplace: vi.fn(),
       onOpenRooms,
       onOpenAgentsHub,
       onOpenRoutines,
@@ -447,8 +449,9 @@ describe('Sidebar Quick Navigation integration', () => {
     expect(onNewAgent).toHaveBeenCalledTimes(1);
 
     expect(within(agentsBand).queryByRole('button', { name: 'Group Rooms' })).toBeNull();
-    fireEvent.click(screen.getByTestId('sidebar-nav-group-rooms'));
-    expect(onOpenRooms).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('sidebar-nav-group-rooms')).toBeNull();
+    fireEvent.click(screen.getByTestId('sidebar-nav-marketplace'));
+    expect(baseProps.onOpenMarketplace).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole('button', { name: 'Routines' }));
     expect(onOpenRoutines).toHaveBeenCalledTimes(1);
@@ -887,17 +890,16 @@ describe('Sidebar Phase 1 structural modes (right-edge resize, per-layout persis
       activeAgentNav: 'rooms' as const,
       groupRooms: [{ id: 'room-1', name: 'Release Ops', memberAgentIds: ['a-1'] }],
       onOpenRooms,
-      marketplaceOpen: false,
+      marketplaceOpen: true,
       onOpenMarketplace,
     };
 
     const { rerender } = render(<Sidebar {...props} />);
-    expect(screen.queryByTestId('sidebar-nav-marketplace')).toBeNull();
-    const navBtn = screen.getByTestId('sidebar-nav-group-rooms');
+    expect(screen.queryByTestId('sidebar-nav-group-rooms')).toBeNull();
+    const navBtn = screen.getByTestId('sidebar-nav-marketplace');
     expect(navBtn).toHaveAttribute('aria-pressed', 'true');
-    expect(navBtn).toHaveTextContent('1');
     fireEvent.click(navBtn);
-    expect(onOpenRooms).toHaveBeenCalledTimes(1);
+    expect(onOpenMarketplace).toHaveBeenCalledTimes(1);
 
     // Apply files-first layout (ide-workbench)
     act(() => {
@@ -923,7 +925,7 @@ describe('Sidebar Phase 1 structural modes (right-edge resize, per-layout persis
     fireEvent.click(returnFilesBtn);
     expect(screen.getByTestId('sidebar-files-explorer-band')).toBeInTheDocument();
 
-    // Switch to icon-rail mode and confirm Group Rooms icon button renders while fixed Gallery stays absent
+    // Switch to icon-rail mode and confirm Customizations icon button renders while Group Rooms stays absent
     act(() => {
       runtime.applyTemplateToDocument({
         ...DEFAULT_KITE_TEMPLATE,
@@ -940,11 +942,11 @@ describe('Sidebar Phase 1 structural modes (right-edge resize, per-layout persis
     });
     rerender(<Sidebar {...props} />);
 
-    expect(screen.queryByTestId('sidebar-nav-marketplace')).toBeNull();
-    const railNavBtn = screen.getByTestId('sidebar-nav-group-rooms');
+    expect(screen.queryByTestId('sidebar-nav-group-rooms')).toBeNull();
+    const railNavBtn = screen.getByTestId('sidebar-nav-marketplace');
     expect(railNavBtn).toHaveClass('icon-rail__btn--active');
     fireEvent.click(railNavBtn);
-    expect(onOpenRooms).toHaveBeenCalledTimes(2);
+    expect(onOpenMarketplace).toHaveBeenCalledTimes(2);
   });
 
   it('surfaces active/waiting/unread agent conversations from list_agent_rail_activity in SidebarAgentsBand and forwards onSelectAgentThread', async () => {

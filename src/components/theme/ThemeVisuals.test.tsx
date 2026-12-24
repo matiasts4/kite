@@ -479,7 +479,7 @@ describe('StageBackdrop & ThemeHeroFigure visual components', () => {
     expect(DIFF_SURFACE_THEME_UNSAFE_CSS).toContain('--diffs-bg-addition-override: color-mix');
   });
 
-  it('aligns Toaster, MermaidDiagram, PluginsView, and secondary modals with active theme & glass tokens', async () => {
+  it('aligns Toaster, MermaidDiagram, MarketplacePluginsPillar, and secondary modals with active theme & glass tokens', async () => {
     const fsSpecifier = ['node', 'fs'].join(':');
     const fs = (await import(/* @vite-ignore */ fsSpecifier)) as {
       readFileSync: (filePath: string, encoding: 'utf8') => string;
@@ -488,7 +488,7 @@ describe('StageBackdrop & ThemeHeroFigure visual components', () => {
     const appTsx = fs.readFileSync('src/App.tsx', 'utf8');
     const toastCss = fs.readFileSync('src/lib/toast.css', 'utf8');
     const mermaidTsx = fs.readFileSync('src/components/ui/MermaidDiagram.tsx', 'utf8');
-    const pluginsTsx = fs.readFileSync('src/components/views/PluginsView.tsx', 'utf8');
+    const pluginsTsx = fs.readFileSync('src/components/views/marketplace/MarketplacePluginsPillar.tsx', 'utf8');
     const agentResumeTsx = fs.readFileSync('src/components/modals/AgentPaneResumeModal.tsx', 'utf8');
     const resumeHostTsx = fs.readFileSync('src/components/modals/ResumeHost.tsx', 'utf8');
     const routinesTsx = fs.readFileSync('src/components/views/RoutinesView.tsx', 'utf8');

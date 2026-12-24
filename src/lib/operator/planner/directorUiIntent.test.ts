@@ -82,6 +82,9 @@ describe('directorUiIntent — deterministic L0 Director UI router (S2, S3)', ()
       ['abre rutinas', 'routines'],
       ['ir a campañas', 'campaigns'],
       ['abre el marketplace', 'marketplace'],
+      ['abre la galería', 'marketplace'],
+      ['muéstrame los mods', 'marketplace'],
+      ['abre layouts', 'marketplace'],
       ['muéstrame diffs', 'diffs'],
       ['switch to settings', 'settings'],
     ];

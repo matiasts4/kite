@@ -81,6 +81,8 @@ const pluginIpcMocks = vi.hoisted(() => ({
   listInstalledPlugins: vi.fn(),
   refreshInstalledPlugins: vi.fn(),
   getPluginRuntimeSettings: vi.fn(),
+  savePluginRuntimeSettings: vi.fn(),
+  listKiteCoreModules: vi.fn(),
 }));
 
 const wallIpcMocks = vi.hoisted(() => ({
@@ -608,6 +610,16 @@ describe('MarketplaceView', () => {
       extraPluginDirs: [],
       autoStartUiSidecars: false,
     });
+    pluginIpcMocks.savePluginRuntimeSettings.mockImplementation(async (next) => next);
+    pluginIpcMocks.listKiteCoreModules.mockResolvedValue([
+      {
+        id: 'kite-dispatch',
+        name: 'Kite Dispatch',
+        category: 'Orchestration',
+        description: 'Built-in subagent and swarm dispatch runtime.',
+        builtin: true,
+      },
+    ]);
 
     (globalThis as unknown as { IntersectionObserver?: unknown }).IntersectionObserver = undefined;
 
@@ -1024,6 +1036,94 @@ describe('MarketplaceView', () => {
     await waitFor(() => {
       expect(wallIpcMocks.uninstallWallpaperPack).toHaveBeenCalledWith('tokyo-rain', 'tokyo-rain');
       expect(readThemeCustomizations().backdrop.preset).toBe('none');
+    });
+  });
+
+  it('migrates Kite Core Modules, Shared System Roots opt-in toggle, and installed plugin search into Plugins -> Installed', async () => {
+    const user = userEvent.setup();
+    pluginIpcMocks.listInstalledPlugins.mockResolvedValue([
+      {
+        dirId: 'ext-github',
+        name: 'github',
+        displayName: 'GitHub MCP',
+        version: '1.1.0',
+        description: 'GitHub pull requests and issues',
+        author: 'GitHub',
+        homepage: null,
+        repository: null,
+        license: null,
+        keywords: ['git', 'mcp'],
+        suggestedPrompts: [],
+        logoDataUri: null,
+        source: 'globalKite',
+        format: 'native',
+        rootPath: '/plugins/github',
+        enabled: true,
+        canUninstall: true,
+        hasHooks: false,
+        skills: [],
+        ruleNames: [],
+        agentSlugs: [],
+        mcpServers: [],
+        sidecars: [],
+      },
+      {
+        dirId: 'ext-linear',
+        name: 'linear',
+        displayName: 'Linear Issues',
+        version: '1.0.0',
+        description: 'Linear issue tracker integration',
+        author: 'Linear',
+        homepage: null,
+        repository: null,
+        license: null,
+        keywords: ['tickets'],
+        suggestedPrompts: [],
+        logoDataUri: null,
+        source: 'globalKite',
+        format: 'native',
+        rootPath: '/plugins/linear',
+        enabled: true,
+        canUninstall: true,
+        hasHooks: false,
+        skills: [],
+        ruleNames: [],
+        agentSlugs: [],
+        mcpServers: [],
+        sidecars: [],
+      },
+    ]);
+
+    render(<MarketplaceView onClose={vi.fn()} />);
+
+    await user.click(screen.getByTestId('marketplace-subtab-installed'));
+
+    // Kite Core built-in modules section renders inside Gallery -> Plugins -> Installed
+    const coreSection = await screen.findByTestId('kite-core-modules-section');
+    expect(coreSection).toHaveTextContent('Kite Dispatch');
+
+    // Both installed plugins render, and Gallery search filters them client-side
+    const installedWrap = screen.getByTestId('marketplace-installed-plugins');
+    expect(await within(installedWrap).findByText('GitHub MCP')).toBeInTheDocument();
+    expect(within(installedWrap).getByText('Linear Issues')).toBeInTheDocument();
+
+    const searchInput = screen.getByTestId('marketplace-search-input');
+    await user.type(searchInput, 'linear');
+    await waitFor(() => {
+      expect(within(installedWrap).queryByText('GitHub MCP')).not.toBeInTheDocument();
+      expect(within(installedWrap).getByText('Linear Issues')).toBeInTheDocument();
+    });
+
+    // External Host Plugin Roots opt-in switch persists via savePluginRuntimeSettings
+    const rootsCard = screen.getByTestId('shared-roots-optin-card');
+    const toggle = within(rootsCard).getByRole('switch');
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    await user.click(toggle);
+    await waitFor(() => {
+      expect(pluginIpcMocks.savePluginRuntimeSettings).toHaveBeenCalled();
+      expect(pluginIpcMocks.savePluginRuntimeSettings.mock.calls[0]?.[0]).toMatchObject({
+        enableSharedSystemRoots: true,
+      });
     });
   });
 });

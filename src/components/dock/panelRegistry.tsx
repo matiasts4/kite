@@ -10,7 +10,8 @@ import type { ModRuntimeDataContext } from '../mods/DeclarativeModRenderer';
 import { RegionModHost } from '../mods/RegionModHost';
 import { BrowserView } from '../views/BrowserView';
 import { TicketsView } from '../views/TicketsView';
-import { PromptsView } from '../views/PromptsView';
+import { PromptDeckMod } from '../mods/widgets/PromptDeckMod';
+import { OFFICIAL_PROMPTS_MOD } from '../../lib/mods/modRegistry';
 import { SidecarPanelView } from '../views/SidecarPanelView';
 import { VoiceTranscriptPane } from '../views/voice/VoiceTranscriptPane';
 import { McpAppFrame } from '../views/plugins/McpAppFrame';
@@ -190,9 +191,16 @@ export const PANEL_VIEW_RENDERERS: Record<
       />
     </div>
   ),
-  prompts: () => (
+  prompts: (ctx) => (
     <div className="app-browser-sidebar__prompts">
-      <PromptsView />
+      <PromptDeckMod
+        data={ctx.modRuntimeData}
+        manifest={OFFICIAL_PROMPTS_MOD}
+        onAction={ctx.onModAction}
+        region="right-dock"
+        slot="right-dock"
+        workspaceId={ctx.effectiveWorkspaceId}
+      />
     </div>
   ),
   'voice-transcript': (ctx) => (

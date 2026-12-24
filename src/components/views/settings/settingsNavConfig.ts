@@ -3,7 +3,6 @@ import type { SettingsTabConfig, SettingsTabId } from './types';
 import {
   SettingsIcon,
   PaletteIcon,
-  LayoutTemplateIcon,
   KeyboardIcon,
   SquareTerminalIcon,
   GlobeIcon,
@@ -13,7 +12,6 @@ import {
   UsersIcon,
   MicIcon,
   AudioWaveformIcon,
-  PuzzleIcon,
   SmartphoneIcon,
   ScrollTextIcon,
 } from './icons';
@@ -43,12 +41,6 @@ export const SETTINGS_NAV_GROUPS: SettingsNavGroupDef[] = [
         labelKey: 'tabCustomizationsLabel',
         blurbKey: 'tabCustomizationsBlurb',
         icon: PaletteIcon,
-      },
-      {
-        id: 'layouts-mods',
-        labelKey: 'tabLayoutsModsLabel',
-        blurbKey: 'tabLayoutsModsBlurb',
-        icon: LayoutTemplateIcon,
       },
       {
         id: 'keybindings',
@@ -93,7 +85,6 @@ export const SETTINGS_NAV_GROUPS: SettingsNavGroupDef[] = [
     id: 'extensions-remote',
     labelKey: 'navGroupExtensionsRemote',
     tabs: [
-      { id: 'plugins', labelKey: 'tabPluginsLabel', blurbKey: 'tabPluginsBlurb', icon: PuzzleIcon },
       { id: 'remote', labelKey: 'tabRemoteLabel', blurbKey: 'tabRemoteBlurb', icon: SmartphoneIcon },
       {
         id: 'changelog',

@@ -53,11 +53,6 @@ import {
   type KiteThemeCustomizations,
 } from '../../lib/themeCustomizations';
 import {
-  LayoutPreviewHud,
-  SETTINGS_PREVIEW_HUD_EVENT,
-  type SettingsPreviewHudDetail,
-} from './settings/LayoutPreviewHud';
-import {
   SettingsNavigationContext,
   type SettingsHeaderMeta,
   type SettingsHistoryEntry,
@@ -73,7 +68,6 @@ const tabLoaders = {
   chat: () => import('./settings/ChatSettingsTab').then((m) => ({ default: m.ChatSettingsTab })),
   subagents: () => import('./settings/SubagentsTab').then((m) => ({ default: m.SubagentsTab })),
   appearance: () => import('./settings/AppearanceTab').then((m) => ({ default: m.AppearanceTab })),
-  'layouts-mods': () => import('./settings/LayoutsModsTab').then((m) => ({ default: m.LayoutsModsTab })),
   voice: () => import('./settings/VoiceTab').then((m) => ({ default: m.VoiceTab })),
   keybindings: () => import('./settings/KeybindingsTab').then((m) => ({ default: m.KeybindingsTab })),
   changelog: () => import('./settings/ChangelogTab').then((m) => ({ default: m.ChangelogTab })),
@@ -83,8 +77,6 @@ const tabLoaders = {
   browser: () => import('./settings/BrowserTab').then((m) => ({ default: m.BrowserTab })),
   notifications: () => import('./settings/NotificationsTab').then((m) => ({ default: m.NotificationsTab })),
   remote: () => import('./settings/RemoteTab').then((m) => ({ default: m.RemoteTab })),
-  plugins: () => import('./PluginsView').then((m) => ({ default: m.PluginsView })),
-  routines: () => import('./RoutinesView').then((m) => ({ default: m.RoutinesView })),
 } as const;
 
 type TabLoaderKey = keyof typeof tabLoaders;
@@ -93,7 +85,6 @@ const GeneralTab = lazy(tabLoaders.general);
 const ChatSettingsTab = lazy(tabLoaders.chat);
 const SubagentsTab = lazy(tabLoaders.subagents);
 const AppearanceTab = lazy(tabLoaders.appearance);
-const LayoutsModsTab = lazy(tabLoaders['layouts-mods']);
 const VoiceTab = lazy(tabLoaders.voice);
 const KeybindingsTab = lazy(tabLoaders.keybindings);
 const ChangelogTab = lazy(tabLoaders.changelog);
@@ -103,15 +94,12 @@ const TerminalTab = lazy(tabLoaders.terminal);
 const BrowserTab = lazy(tabLoaders.browser);
 const NotificationsTab = lazy(tabLoaders.notifications);
 const RemoteTab = lazy(tabLoaders.remote);
-const PluginsView = lazy(tabLoaders.plugins);
-const RoutinesView = lazy(tabLoaders.routines);
 
 const prefetchedTabs = new Set<TabLoaderKey>();
 
 function resolveTabLoaderKey(tabId: SettingsTabId | string): TabLoaderKey | null {
   if (tabId === 'customizations') return 'appearance';
   if (tabId === 'dictation') return 'voice';
-  if (tabId === 'integrations') return 'plugins';
   return tabId in tabLoaders ? (tabId as TabLoaderKey) : null;
 }
 
@@ -182,7 +170,6 @@ export interface SettingsViewProps {
   isOpen?: boolean;
   onClose?: () => void;
   onBack?: () => void;
-  onOpenWhatsNew?: () => void;
   accountName?: string;
   accountEmail?: string;
   accountTier?: string;
@@ -272,8 +259,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   );
   const [localMode, setLocalMode] = useState<'dark' | 'light'>('dark');
   const [localPalette, setLocalPalette] = useState<string>('kite-dark');
-  const [previewHud, setPreviewHud] = useState<SettingsPreviewHudDetail | null>(null);
-  const [previewHudBusy, setPreviewHudBusy] = useState<boolean>(false);
 
   const currentCustomizations = propCustomizations ?? localCustomizations;
   const currentAppearanceMode = propAppearanceMode ?? currentCustomizations.appearanceMode;
@@ -620,52 +605,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   }, [onClose, onBack]);
 
   useEffect(() => {
-    if (isOpen === false) {
-      setPreviewHud(null);
-      setPreviewHudBusy(false);
-      return;
-    }
-    const handlePreviewHudEvent = (e: Event) => {
-      const detail = (e as CustomEvent<SettingsPreviewHudDetail>).detail;
-      if (!detail || !detail.active) {
-        setPreviewHud(null);
-        setPreviewHudBusy(false);
-        return;
-      }
-      setPreviewHud(detail);
-    };
-    window.addEventListener(SETTINGS_PREVIEW_HUD_EVENT, handlePreviewHudEvent);
-    return () => window.removeEventListener(SETTINGS_PREVIEW_HUD_EVENT, handlePreviewHudEvent);
-  }, [isOpen]);
-
-  const handlePreviewHudReturn = useCallback(() => {
-    setPreviewHud(null);
-    handleSelectTab('layouts-mods');
-  }, [handleSelectTab]);
-
-  const handlePreviewHudRevert = useCallback(() => {
-    const revert = previewHud?.onRevert;
-    setPreviewHud(null);
-    handleSelectTab('layouts-mods');
-    revert?.();
-  }, [previewHud, handleSelectTab]);
-
-  const handlePreviewHudConfirm = useCallback(async () => {
-    if (previewHudBusy) return;
-    const confirm = previewHud?.onConfirm;
-    setPreviewHudBusy(true);
-    try {
-      await confirm?.();
-    } catch (err) {
-      console.warn('[SettingsView] Failed confirming layout preview:', err);
-    } finally {
-      setPreviewHudBusy(false);
-      setPreviewHud(null);
-      handleClose();
-    }
-  }, [previewHud, previewHudBusy, handleClose]);
-
-  useEffect(() => {
     if (isOpen === false) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
@@ -684,12 +623,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         }
       }
       if (e.key === 'Escape') {
-        if (previewHud?.active) {
-          e.preventDefault();
-          e.stopPropagation();
-          handlePreviewHudRevert();
-          return;
-        }
         // Let nested modals/drawers (native `<dialog open>` Sheets or custom `[role="dialog"]`) consume Escape first.
         if (document.querySelector('dialog[open]') || document.querySelectorAll('[role="dialog"]').length > 1) {
           return;
@@ -714,9 +647,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     goBack,
     goForward,
     handleClose,
-    handlePreviewHudRevert,
     isOpen,
-    previewHud,
   ]);
 
   const handleBackdropClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
@@ -1079,11 +1010,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div
             className={`application-settings__column${
               activeSubviewKey ||
-              activeTab === 'plugins' ||
               activeTab === 'quotas' ||
               activeTab === 'zed' ||
               activeTab === 'customizations' ||
-              activeTab === 'layouts-mods' ||
               activeTab === 'appearance'
                 ? ' application-settings__column--wide'
                 : ''
@@ -1224,8 +1153,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   />
                 )}
 
-                {activeTab === 'layouts-mods' && <LayoutsModsTab />}
-
                 {(activeTab === 'voice' || (activeTab as string) === 'dictation') && (
                   <VoiceTab
                     dictationAvailability={resolvedDictationAvailability}
@@ -1263,18 +1190,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 {activeTab === 'remote' && <RemoteTab />}
 
                 {activeTab === 'zed' && <ZedTab />}
-
-                {(activeTab === 'plugins' || (activeTab as string) === 'integrations') && (
-                  <section className="settings-group">
-                    <PluginsView embedded />
-                  </section>
-                )}
-
-                {activeTab === 'routines' && (
-                  <section className="settings-group">
-                    <RoutinesView embedded workspaceId={null} />
-                  </section>
-                )}
               </motion.div>
             </Suspense>
           </div>
@@ -1288,31 +1203,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     return dialogContent;
   }
 
-  const isPreviewHudActive = Boolean(previewHud?.active);
-
   const modalNode = (
-    <>
-      <div
-        aria-hidden={isPreviewHudActive ? 'true' : undefined}
-        className={`settings-modal-backdrop${isPreviewHudActive ? ' settings-modal-backdrop--preview-hidden' : ''}`}
-        data-palette={currentPalette}
-        data-theme={currentMode}
-        data-testid="settings-modal-backdrop"
-        hidden={isPreviewHudActive}
-        onClick={handleBackdropClick}
-      >
-        {dialogContent}
-      </div>
-      <LayoutPreviewHud
-        active={isPreviewHudActive}
-        busy={previewHudBusy}
-        layoutId={previewHud?.layoutId}
-        layoutName={previewHud?.layoutName}
-        onConfirm={() => void handlePreviewHudConfirm()}
-        onReturnToGallery={handlePreviewHudReturn}
-        onRevert={handlePreviewHudRevert}
-      />
-    </>
+    <div
+      className="settings-modal-backdrop"
+      data-palette={currentPalette}
+      data-theme={currentMode}
+      data-testid="settings-modal-backdrop"
+      onClick={handleBackdropClick}
+    >
+      {dialogContent}
+    </div>
   );
 
   if (typeof document !== 'undefined') {

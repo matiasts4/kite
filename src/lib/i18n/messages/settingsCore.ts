@@ -24,7 +24,7 @@ export const settingsCoreMessages = defineMessages({
     navGroupEnvironment: 'Environment',
     navGroupAiProviders: 'AI, Providers & Runtime',
     navGroupVoiceAssistant: 'Voice & Assistant',
-    navGroupExtensionsRemote: 'Extensions & Remote',
+    navGroupExtensionsRemote: 'Remote & Updates',
 
     // Settings tabs (sidebar & header)
     tabGeneralLabel: 'General',
@@ -277,7 +277,7 @@ export const settingsCoreMessages = defineMessages({
     navGroupEnvironment: 'Entorno',
     navGroupAiProviders: 'IA, proveedores y ejecución',
     navGroupVoiceAssistant: 'Voz y asistente',
-    navGroupExtensionsRemote: 'Extensiones y remoto',
+    navGroupExtensionsRemote: 'Remoto y novedades',
 
     // Settings tabs (sidebar & header)
     tabGeneralLabel: 'General',

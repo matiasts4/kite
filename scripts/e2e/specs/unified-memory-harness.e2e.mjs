@@ -176,21 +176,24 @@ export async function run(ctx) {
     await page.locator('[data-testid="harness-backup-drawer"]').waitFor({ state: 'visible', timeout: 8_000 });
     await captureArtifactScreenshot(page, artifactsDir, '02-settings-harness-backups-1366x840');
 
-    // Close drawer via Escape, then enable Project Roadmap mod in Layouts & Mods
+    // Close drawer and Settings via Escape, then enable Project Roadmap mod in Gallery -> Mods -> Installed
     await page.keyboard.press('Escape');
     await page.waitForTimeout(160);
+    await page.keyboard.press('Escape');
+    await backdrop.waitFor({ state: 'hidden', timeout: 8_000 });
+    await page.waitForTimeout(160);
 
-    const modsNavBtn = dialog.locator('button[data-settings-nav="layouts-mods"]');
-    await assertVisibleAndClickableRect(modsNavBtn, 'Settings Layouts & Mods nav tab');
-    await modsNavBtn.click();
-    const custPane = dialog.locator('section.application-settings-pane[data-settings-tab="layouts-mods"]');
-    await custPane.waitFor({ state: 'visible', timeout: 10_000 });
-    const modsPillarBtn = custPane.locator('[data-testid="gallery-pillar-mods"]');
+    const mktSidebarBtn = page.locator('[data-testid="sidebar-nav-marketplace"]').first();
+    await assertVisibleAndClickableRect(mktSidebarBtn, 'Sidebar Customizations button');
+    await mktSidebarBtn.click();
+    const marketplaceView = page.locator('[data-testid="marketplace-view"]');
+    await marketplaceView.waitFor({ state: 'visible', timeout: 10_000 });
+    const modsPillarBtn = marketplaceView.locator('[data-testid="marketplace-pillar-mods"]');
     await modsPillarBtn.scrollIntoViewIfNeeded();
     await modsPillarBtn.click();
-    const installedBtn = custPane.locator('button.ui-segmented__item', { hasText: /Instalados|Installed/i });
+    const installedBtn = marketplaceView.locator('[data-testid="marketplace-subtab-installed"]');
     await installedBtn.click();
-    const roadmapModCard = custPane.locator('[data-testid="mod-card-project-roadmap"]');
+    const roadmapModCard = marketplaceView.locator('[data-testid="mod-card-project-roadmap"]');
     await roadmapModCard.scrollIntoViewIfNeeded();
     await roadmapModCard.waitFor({ state: 'visible', timeout: 8_000 });
     if ((await roadmapModCard.getAttribute('data-active')) !== 'true') {
@@ -202,8 +205,8 @@ export async function run(ctx) {
       );
     }
 
-    await page.keyboard.press('Escape');
-    await backdrop.waitFor({ state: 'hidden', timeout: 8_000 });
+    await marketplaceView.locator('[data-testid="marketplace-back-btn"]').click();
+    await marketplaceView.waitFor({ state: 'hidden', timeout: 8_000 });
     await page.waitForTimeout(160);
 
     // Flow B: RightDock -> Project Roadmap -> Memoria Base v2 (scopes, timeline, conflicts, consolidate preview, git export)

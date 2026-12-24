@@ -21,8 +21,6 @@ const ShortcutHarness: React.FC<{
     setIsNotificationsOpen: vi.fn(),
     isUsageModalOpen: false,
     setIsUsageModalOpen: vi.fn(),
-    isWhatsNewOpen: false,
-    setIsWhatsNewOpen: vi.fn(),
     isArchivedChatsOpen: false,
     setIsArchivedChatsOpen: vi.fn(),
     isSshModalOpen: false,
@@ -41,7 +39,7 @@ describe('useAppShortcuts back-esc layering', () => {
     render(
       <div>
         <ShortcutHarness settingsOpen={true} setSettingsOpen={setSettingsOpen} />
-        <section data-settings-tab="plugins" data-settings-subview="installed:google-stitch" />
+        <section data-settings-tab="general" data-settings-subview="privacy" />
       </div>
     );
 
@@ -54,7 +52,7 @@ describe('useAppShortcuts back-esc layering', () => {
     render(
       <div>
         <ShortcutHarness settingsOpen={true} setSettingsOpen={setSettingsOpen} />
-        <section data-settings-tab="plugins" />
+        <section data-settings-tab="general" />
       </div>
     );
 

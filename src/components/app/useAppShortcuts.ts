@@ -21,8 +21,6 @@ export interface UseAppShortcutsOptions {
   setIsNotificationsOpen: React.Dispatch<React.SetStateAction<boolean>>;
   isUsageModalOpen: boolean;
   setIsUsageModalOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  isWhatsNewOpen: boolean;
-  setIsWhatsNewOpen: React.Dispatch<React.SetStateAction<boolean>>;
   isArchivedChatsOpen: boolean;
   setIsArchivedChatsOpen: React.Dispatch<React.SetStateAction<boolean>>;
   isSshModalOpen: boolean;
@@ -49,8 +47,6 @@ export function useAppShortcuts({
   setIsNotificationsOpen,
   isUsageModalOpen,
   setIsUsageModalOpen,
-  isWhatsNewOpen,
-  setIsWhatsNewOpen,
   isArchivedChatsOpen,
   setIsArchivedChatsOpen,
   isSshModalOpen,
@@ -90,8 +86,6 @@ export function useAppShortcuts({
           setIsNotificationsOpen(false);
         } else if (isUsageModalOpen) {
           setIsUsageModalOpen(false);
-        } else if (isWhatsNewOpen) {
-          setIsWhatsNewOpen(false);
         } else if (isArchivedChatsOpen) {
           setIsArchivedChatsOpen(false);
         } else if (isSshModalOpen) {

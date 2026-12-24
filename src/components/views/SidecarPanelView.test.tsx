@@ -81,9 +81,6 @@ vi.mock('./diffs/DiffsView', () => ({
 vi.mock('./TicketsView', () => ({
   TicketsView: () => <div data-testid="mock-tickets-view" />,
 }));
-vi.mock('./PromptsView', () => ({
-  PromptsView: () => <div data-testid="mock-prompts-view" />,
-}));
 vi.mock('./subagents/SubagentInspectorView', () => ({
   SubagentInspectorView: () => <div data-testid="mock-subagent-view" />,
 }));

@@ -15,11 +15,6 @@ vi.mock('../views/modals/UsageDashboardModal', () => ({
     isOpen ? <div data-testid="usage-dashboard-modal">Usage Modal</div> : null,
 }));
 
-vi.mock('../views/modals/WhatsNewModal', () => ({
-  WhatsNewModal: ({ isOpen }: { isOpen: boolean }) =>
-    isOpen ? <div data-testid="whats-new-modal">Whats New Modal</div> : null,
-}));
-
 vi.mock('../views/modals/ArchivedChatsModal', () => ({
   ArchivedChatsModal: ({ isOpen }: { isOpen: boolean }) =>
     isOpen ? <div data-testid="archived-chats-modal">Archived Chats Modal</div> : null,
@@ -58,8 +53,6 @@ describe('AppModals Component', () => {
         platform="windows"
         isUsageModalOpen={false}
         onCloseUsageModal={vi.fn()}
-        isWhatsNewOpen={false}
-        onCloseWhatsNew={vi.fn()}
         isArchivedChatsOpen={false}
         onCloseArchivedChats={vi.fn()}
         onRestoredArchivedChat={vi.fn()}
@@ -76,7 +69,6 @@ describe('AppModals Component', () => {
     // Modals should not be open
     expect(screen.queryByTestId('command-palette-modal')).not.toBeInTheDocument();
     expect(screen.queryByTestId('usage-dashboard-modal')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('whats-new-modal')).not.toBeInTheDocument();
     expect(screen.queryByTestId('archived-chats-modal')).not.toBeInTheDocument();
     expect(screen.queryByTestId('ssh-workspace-modal')).not.toBeInTheDocument();
 
@@ -99,8 +91,6 @@ describe('AppModals Component', () => {
         platform="windows"
         isUsageModalOpen={true}
         onCloseUsageModal={vi.fn()}
-        isWhatsNewOpen={true}
-        onCloseWhatsNew={vi.fn()}
         isArchivedChatsOpen={true}
         onCloseArchivedChats={vi.fn()}
         onRestoredArchivedChat={vi.fn()}
@@ -112,7 +102,6 @@ describe('AppModals Component', () => {
 
     expect(await screen.findByTestId('command-palette-modal')).toBeInTheDocument();
     expect(await screen.findByTestId('usage-dashboard-modal')).toBeInTheDocument();
-    expect(await screen.findByTestId('whats-new-modal')).toBeInTheDocument();
     expect(await screen.findByTestId('archived-chats-modal')).toBeInTheDocument();
     expect(await screen.findByTestId('ssh-workspace-modal')).toBeInTheDocument();
   });
@@ -145,8 +134,6 @@ describe('AppModals Component', () => {
           platform="windows"
           isUsageModalOpen={false}
           onCloseUsageModal={vi.fn()}
-          isWhatsNewOpen={false}
-          onCloseWhatsNew={vi.fn()}
           isArchivedChatsOpen={false}
           onCloseArchivedChats={vi.fn()}
           onRestoredArchivedChat={vi.fn()}

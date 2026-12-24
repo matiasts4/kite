@@ -14,16 +14,6 @@ import {
   type HarnessProfile,
 } from '../../../lib/ipc/harness';
 import {
-  DEFAULT_KITE_CORE_MODULES,
-  DEFAULT_PLUGIN_RUNTIME_SETTINGS,
-  getPluginRuntimeSettings,
-  listInstalledPlugins,
-  listKiteCoreModules,
-  type KiteCoreModuleDto,
-  type PluginRecordDto,
-  type PluginRuntimeSettings,
-} from '../../../lib/ipc/pluginRuntime';
-import {
   getRemoteGatewayStatus,
   listRemoteDevices,
   type RemoteGatewayStatus,
@@ -393,75 +383,7 @@ export async function loadRemoteSyncPolicySnapshot(options?: {
 }
 
 // ---------------------------------------------------------------------------
-// 5. Embedded PluginsView Cache
-// ---------------------------------------------------------------------------
-
-export interface PluginsHydrationSnapshot {
-  plugins: PluginRecordDto[];
-  settings: PluginRuntimeSettings;
-  coreModules: KiteCoreModuleDto[];
-}
-
-let pluginsEntry: CacheEntry<PluginsHydrationSnapshot> | null = null;
-let pluginsInFlight: Promise<PluginsHydrationSnapshot> | null = null;
-
-export function getPluginsHydrationCache(): PluginsHydrationSnapshot | null {
-  return pluginsEntry?.data ?? null;
-}
-
-export function setPluginsHydrationCache(snapshot: PluginsHydrationSnapshot): void {
-  pluginsEntry = { data: snapshot, fetchedAtMs: Date.now() };
-}
-
-export async function loadPluginsHydrationSnapshot(options?: {
-  force?: boolean;
-}): Promise<PluginsHydrationSnapshot> {
-  const force = Boolean(options?.force);
-  if (!force && pluginsEntry && isFresh(pluginsEntry)) {
-    return pluginsEntry.data;
-  }
-  if (!force && pluginsInFlight) {
-    return pluginsInFlight;
-  }
-
-  const task = (async (): Promise<PluginsHydrationSnapshot> => {
-    const [pluginsRes, settingsRes, coreRes] = await Promise.allSettled([
-      listInstalledPlugins({}),
-      getPluginRuntimeSettings(),
-      listKiteCoreModules(),
-    ]);
-
-    const prev = pluginsEntry?.data;
-    const snapshot: PluginsHydrationSnapshot = {
-      plugins:
-        pluginsRes.status === 'fulfilled' && Array.isArray(pluginsRes.value)
-          ? pluginsRes.value
-          : prev?.plugins ?? [],
-      settings:
-        settingsRes.status === 'fulfilled' && settingsRes.value
-          ? settingsRes.value
-          : prev?.settings ?? DEFAULT_PLUGIN_RUNTIME_SETTINGS,
-      coreModules:
-        coreRes.status === 'fulfilled' && Array.isArray(coreRes.value) && coreRes.value.length > 0
-          ? coreRes.value
-          : prev?.coreModules ?? [...DEFAULT_KITE_CORE_MODULES],
-    };
-    setPluginsHydrationCache(snapshot);
-    return snapshot;
-  })();
-
-  pluginsInFlight = task;
-  try {
-    return await task;
-  } finally {
-    if (pluginsInFlight === task) {
-      pluginsInFlight = null;
-    }
-  }
-}
-
-// ---------------------------------------------------------------------------
-// 6. Global Settings Prewarm Coordinator & Test Reset
+// 5. Global Settings Prewarm Coordinator & Test Reset
 // ---------------------------------------------------------------------------
 
 const externalPrewarmers = new Set<() => Promise<unknown>>();
@@ -499,7 +421,6 @@ export function prewarmSettingsData(options?: { force?: boolean }): Promise<void
     loadBackgroundLifecycleSnapshot({ force }),
     loadRemoteTabSnapshot({ force }),
     loadRemoteSyncPolicySnapshot({ force }),
-    loadPluginsHydrationSnapshot({ force }),
     import('./ModelPricingSection').then((m) => m.prewarmModelPricingCache()),
     import('./ContextEconomySection').then((m) => m.prewarmContextEconomyCache()),
     import('./BrowserTab').then((m) => m.prewarmBrowserPolicyCache()),
@@ -535,9 +456,6 @@ export function resetAllSettingsHydrationCachesForTest(): void {
   remoteSyncPolicyEntries.clear();
   remoteSyncPolicyInFlight.clear();
   remoteSyncPolicyEpochs.clear();
-
-  pluginsEntry = null;
-  pluginsInFlight = null;
 
   lastPrewarmAtMs = 0;
   prewarmInFlight = null;

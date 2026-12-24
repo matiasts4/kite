@@ -7,7 +7,7 @@ import { useStatusBarPrefs } from './components/status-bar/statusBarPrefs';
 import { Sidebar } from './components/Sidebar';
 import type { WorkspaceSessionTab, ChatThreadSummary } from './components/sidebar/types';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
-import { openSettingsTab } from './lib/settingsNav';
+import { openSettingsTab, resolveGalleryRedirectForSettingsTab } from './lib/settingsNav';
 import {
   CLOSE_MARKETPLACE_EVENT,
   OPEN_MARKETPLACE_EVENT,
@@ -597,7 +597,6 @@ export const App: React.FC = () => {
   }, []);
 
   const [isUsageModalOpen, setIsUsageModalOpen] = useState<boolean>(false);
-  const [isWhatsNewOpen, setIsWhatsNewOpen] = useState<boolean>(false);
   const [isArchivedChatsOpen, setIsArchivedChatsOpen] = useState<boolean>(false);
   const [isSshModalOpen, setIsSshModalOpen] = useState<boolean>(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState<boolean>(false);
@@ -770,7 +769,6 @@ export const App: React.FC = () => {
 
   const appOverlaysOpen =
     isUsageModalOpen ||
-    isWhatsNewOpen ||
     isArchivedChatsOpen ||
     isSshModalOpen ||
     settingsOpen ||
@@ -793,8 +791,6 @@ export const App: React.FC = () => {
     setIsNotificationsOpen,
     isUsageModalOpen,
     setIsUsageModalOpen,
-    isWhatsNewOpen,
-    setIsWhatsNewOpen,
     isArchivedChatsOpen,
     setIsArchivedChatsOpen,
     isSshModalOpen,
@@ -2011,10 +2007,13 @@ export const App: React.FC = () => {
         return;
       }
       if (action === 'settings.open:customizations' || action === 'settings.open:layouts-mods') {
-        setMarketplaceOpen(false);
         setRemoteWorkspaceTarget(null);
-        setSettingsOpen(true);
-        openSettingsTab('layouts-mods');
+        setSettingsOpen(false);
+        const redirect = resolveGalleryRedirectForSettingsTab('layouts-mods') ?? {
+          pillar: 'layouts' as const,
+          subTab: 'gallery' as const,
+        };
+        openMarketplace(redirect);
       }
     },
     [setRightDockVisible, setActiveWorkspaceStage, closeWorkspaceStage]
@@ -2073,7 +2072,7 @@ export const App: React.FC = () => {
     if (typeof bottomHeightPx === 'number') vars['--layout-bottom-height'] = `${bottomHeightPx}px`;
     return Object.keys(vars).length > 0 ? (vars as React.CSSProperties) : undefined;
   }, [effectiveLayoutManifest.id, effectiveSeededSidebarWidthPx, layoutStructure.resizeOverrides.bottomDrawerHeightPx, layoutStructure.bottomDrawer.heightPx, layoutStructure.proportions.bottomDockHeightPx]);
-  const shellOccluded = isUsageModalOpen || isWhatsNewOpen ||
+  const shellOccluded = isUsageModalOpen ||
     isArchivedChatsOpen ||
     isSshModalOpen ||
     settingsOpen ||
@@ -2469,6 +2468,7 @@ export const App: React.FC = () => {
           onModAction={handleModAction}
           onOpenFile={handleOpenModFile}
           onOpenUsage={handleOpenUsageModal}
+          onOpenLayoutSettings={() => openMarketplace({ pillar: 'layouts', subTab: 'installed' })}
           onOpenHosts={handleConnectSsh}
           onOpenRemoteNodes={handleOpenRemoteNodes}
         />
@@ -2510,8 +2510,6 @@ export const App: React.FC = () => {
             setMarketplaceOpen(false);
             setRemoteWorkspaceTarget(null);
           }}
-          isWhatsNewOpen={isWhatsNewOpen}
-          onCloseWhatsNew={() => setIsWhatsNewOpen(false)}
           isArchivedChatsOpen={isArchivedChatsOpen}
           onCloseArchivedChats={() => setIsArchivedChatsOpen(false)}
           onRestoredArchivedChat={async (threadId) => {
@@ -2548,7 +2546,6 @@ export const App: React.FC = () => {
               isOpen={settingsOpen}
               onClose={() => setSettingsOpen(false)}
               onBack={() => setSettingsOpen(false)}
-              onOpenWhatsNew={() => setIsWhatsNewOpen(true)}
               accountName={accountName}
               accountEmail={accountEmail || 'developer@kite.local'}
               accountTier={accountTier}

@@ -547,6 +547,7 @@ const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
         </div>
       );
 
+    case 'kitespace-spaces':
     case 'kitespace-slots':
     case 'peer-radar-mini':
     case 'kitespace-bridge':

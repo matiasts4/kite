@@ -2,6 +2,7 @@ import type { AgentProfile, Workspace } from '../../types';
 import type { ChatThreadSummary } from '../sidebar/types';
 import type { ModAgentItem, ModAskItem, ModThreadItem } from '../../lib/mods/modTypes';
 import type { WorkMode } from '../Sidebar';
+import { openMarketplace } from '../../lib/marketplaceNav';
 
 export const OPEN_LAYOUT_FILE_EVENT = 'kite:open-layout-file';
 export const SELECT_LAYOUT_SPEC_EVENT = 'kite:select-layout-spec';
@@ -244,8 +245,5 @@ export function sortCardsForPriorityCycle(cards: readonly LiveAgentCard[]): Live
 }
 
 export function openLayoutsSettings(): void {
-  if (typeof window === 'undefined') return;
-  window.dispatchEvent(
-    new CustomEvent('kite:open-settings', { detail: { tab: 'layouts-mods' } })
-  );
+  openMarketplace({ pillar: 'layouts', subTab: 'gallery' });
 }

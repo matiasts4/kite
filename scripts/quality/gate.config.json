@@ -18,26 +18,6 @@
     "payloadCheckSeverity": "error",
     "legacyBaseline": [
       {
-        "file": "src/components/views/WorkspacesView.tsx",
-        "command": "list_manual_worktrees",
-        "reason": "Pre-existing unimplemented worktree IPC calls in WorkspacesView."
-      },
-      {
-        "file": "src/components/views/WorkspacesView.tsx",
-        "command": "create_manual_worktree",
-        "reason": "Pre-existing unimplemented worktree IPC calls in WorkspacesView."
-      },
-      {
-        "file": "src/components/views/WorkspacesView.tsx",
-        "command": "recover_manual_worktree",
-        "reason": "Pre-existing unimplemented worktree IPC calls in WorkspacesView."
-      },
-      {
-        "file": "src/components/views/WorkspacesView.tsx",
-        "command": "remove_manual_worktree",
-        "reason": "Pre-existing unimplemented worktree IPC calls in WorkspacesView."
-      },
-      {
         "file": "src/lib/headroomMonitor.ts",
         "command": "fetch_headroom_monitor",
         "reason": "Pre-existing deprecated headroom monitor command unregistered from main.rs."
@@ -442,7 +422,6 @@
           "src/components/views/settings/QuotasTab.tsx": 1104,
           "src/components/views/settings/RemoteTab.tsx": 2260,
           "src/components/views/settings/SubagentsTab.tsx": 1968,
-          "src/components/views/settings/TemplateMarketplaceSection.tsx": 1009,
           "src/components/views/settings/quotas-tab.css": 1748,
           "src/components/views/subagents/SwarmOverviewTab.tsx": 1032,
           "src/components/views/subagents/inspector.css": 1268,

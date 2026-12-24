@@ -6,7 +6,7 @@ import {
   Columns,
   FileDiff,
   FolderKanban,
-  MessagesSquare,
+  LayoutGrid,
   PanelLeft,
   PanelRight,
   Radar,
@@ -91,6 +91,7 @@ export interface SidebarIconRailProps {
   resolvedRunningCount: number;
   resolvedUnreadAgentsCount: number;
   routinesOpen: boolean;
+  marketplaceOpen?: boolean;
   activeAgentNav?: 'needsYou' | 'routines' | 'campaigns' | 'templates' | 'rooms' | 'hub' | null;
   appearance: 'light' | 'dark';
   onToggleSidebar?: () => void;
@@ -104,7 +105,7 @@ export interface SidebarIconRailProps {
   onOpenAgentsHub?: (tab?: 'agents' | 'templates' | 'environment') => void;
   onOpenRoutines?: () => void;
   onOpenRoutinesClick: () => void;
-  onOpenRooms?: () => void;
+  onOpenMarketplace?: () => void;
   onOpenArchivedChats?: () => void;
   onToggleAppearance: () => void;
   onOpenSettings: () => void;
@@ -133,7 +134,8 @@ export const SidebarIconRail: React.FC<SidebarIconRailProps> = ({
   resolvedRunningCount,
   resolvedUnreadAgentsCount,
   routinesOpen,
-  activeAgentNav = null,
+  marketplaceOpen = false,
+  activeAgentNav: _activeAgentNav = null,
   appearance,
   onToggleSidebar,
   onAddClick,
@@ -146,7 +148,7 @@ export const SidebarIconRail: React.FC<SidebarIconRailProps> = ({
   onOpenAgentsHub,
   onOpenRoutines,
   onOpenRoutinesClick,
-  onOpenRooms,
+  onOpenMarketplace,
   onOpenArchivedChats,
   onToggleAppearance,
   onOpenSettings,
@@ -619,17 +621,17 @@ export const SidebarIconRail: React.FC<SidebarIconRailProps> = ({
             </button>
           ) : null}
 
-          {effectiveMode === 'chat' && onOpenRooms ? (
+          {onOpenMarketplace ? (
             <button
               type="button"
-              className={`icon-rail__btn${activeAgentNav === 'rooms' ? ' icon-rail__btn--active' : ''}`}
-              data-testid="sidebar-nav-group-rooms"
-              aria-label={t('groupRooms')}
-              aria-pressed={activeAgentNav === 'rooms'}
-              title={t('groupRooms')}
-              onClick={onOpenRooms}
+              className={`icon-rail__btn${marketplaceOpen ? ' icon-rail__btn--active' : ''}`}
+              data-testid="sidebar-nav-marketplace"
+              aria-label={t('customizations')}
+              aria-pressed={marketplaceOpen}
+              title={t('customizations')}
+              onClick={onOpenMarketplace}
             >
-              <MessagesSquare size={14} aria-hidden="true" />
+              <LayoutGrid size={14} aria-hidden="true" />
             </button>
           ) : null}
 

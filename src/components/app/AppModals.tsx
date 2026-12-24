@@ -18,9 +18,6 @@ const CommandPaletteModal = lazy(() =>
 const UsageDashboardModal = lazy(() =>
   import('../views/modals/UsageDashboardModal').then((m) => ({ default: m.UsageDashboardModal }))
 );
-const WhatsNewModal = lazy(() =>
-  import('../views/modals/WhatsNewModal').then((m) => ({ default: m.WhatsNewModal }))
-);
 const ArchivedChatsModal = lazy(() =>
   import('../views/modals/ArchivedChatsModal').then((m) => ({ default: m.ArchivedChatsModal }))
 );
@@ -49,9 +46,6 @@ export interface AppModalsProps {
   onCloseUsageModal: () => void;
   onOpenUsageThread?: (threadId: string) => void;
   onOpenUsageAgent?: (agentId: string) => void;
-
-  isWhatsNewOpen: boolean;
-  onCloseWhatsNew: () => void;
 
   isArchivedChatsOpen: boolean;
   onCloseArchivedChats: () => void;
@@ -92,9 +86,6 @@ export const AppModals: React.FC<AppModalsProps> = ({
   onCloseUsageModal,
   onOpenUsageThread,
   onOpenUsageAgent,
-
-  isWhatsNewOpen,
-  onCloseWhatsNew,
 
   isArchivedChatsOpen,
   onCloseArchivedChats,
@@ -196,15 +187,6 @@ export const AppModals: React.FC<AppModalsProps> = ({
             onClose={onCloseUsageModal}
             onOpenThread={onOpenUsageThread}
             onOpenAgent={onOpenUsageAgent}
-          />
-        </Suspense>
-      )}
-
-      {isWhatsNewOpen && (
-        <Suspense fallback={null}>
-          <WhatsNewModal
-            isOpen={isWhatsNewOpen}
-            onClose={onCloseWhatsNew}
           />
         </Suspense>
       )}

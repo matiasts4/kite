@@ -153,7 +153,7 @@ export const KiteSpaceSpacesMod: React.FC<ModRendererProps> = ({
       ? 'Sin espacios aislados activos'
       : 'No active isolated spaces',
     emptyHint: isEs
-      ? 'Creá un espacio para abrir un Chat o Terminal aislado del checkout principal y luego aterrizar o descartar.'
+      ? 'Crea un espacio para abrir un Chat o Terminal aislado del checkout principal y luego aterrizar o descartar.'
       : 'Create a space to open an isolated Chat or Terminal, then inspect diff, land, or discard cleanly.',
     openChat: isEs ? 'Chat' : 'Chat',
     openTerminal: isEs ? 'Terminal' : 'Terminal',

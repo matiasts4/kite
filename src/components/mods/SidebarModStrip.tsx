@@ -3,6 +3,7 @@ import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Plus, Puzzle } from 'luc
 import { useMessages } from '../../lib/i18n';
 import { modsPrimaryMessages } from '../../lib/i18n/messages/modsPrimary';
 import { dispatchModIntent } from '../../lib/mods/modIntentDispatcher';
+import { openMarketplace } from '../../lib/marketplaceNav';
 import { reorderRegionMod } from '../../lib/mods/modRuntime';
 import type { ActiveRegionMod, ModWidgetAction } from '../../lib/mods/modTypes';
 import { useLegacyModRuntimeData, useModHostSlice } from '../../lib/mods/useModHostSlice';
@@ -202,17 +203,7 @@ export const SidebarModStrip: React.FC<SidebarModStripProps> = ({
   };
 
   const handleExploreMods = () => {
-    try {
-      window.sessionStorage?.setItem('kite.gallery.initialPillar', 'mods');
-      window.sessionStorage?.setItem('kite.gallery.initialSubTab', 'gallery');
-    } catch {
-      // sessionStorage may be unavailable; the dispatched settings intent still routes cleanly.
-    }
-    dispatchModIntent('settings.open:customizations', {
-      explicitUserGesture: true,
-      sourceModId: 'sidebar-mod-dock',
-      onLegacyAction: onAction,
-    });
+    openMarketplace({ pillar: 'mods', subTab: 'gallery' });
   };
 
   return (

@@ -3,8 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n';
 import { batchPublishModHostSlices, resetModHostStoreForTests } from '../../lib/mods/modHostContext';
 import {
-  MOD_INTENT_EVENT, MOD_OPEN_SETTINGS_EVENT, type ModIntentEventDetail,
+  MOD_INTENT_EVENT, type ModIntentEventDetail,
 } from '../../lib/mods/modIntentDispatcher';
+import { OPEN_MARKETPLACE_EVENT, type OpenMarketplaceDetail } from '../../lib/marketplaceNav';
 import { registerInstalledMod, resetModRegistryForTests } from '../../lib/mods/modRegistry';
 import { enableMod, resetRegionModsState } from '../../lib/mods/modRuntime';
 import type { ModExtensionSlot, ModRuntimeDataContext } from '../../lib/mods/modTypes';
@@ -115,9 +116,10 @@ describe('Phase 2 Wave 2B Sidebar Extension Slots & Row Decorators', () => {
 
   it('SidebarModStrip bridges sidebar.mod-dock, reorders items via up/down buttons, and opens Mods gallery via + button', async () => {
     const onAction = vi.fn();
-    const settingsEvents: Array<{ tab?: string }> = [];
-    const onSettings = (e: Event) => settingsEvents.push((e as CustomEvent<{ tab?: string }>).detail);
-    window.addEventListener(MOD_OPEN_SETTINGS_EVENT, onSettings);
+    const marketplaceEvents: OpenMarketplaceDetail[] = [];
+    const onOpenMarketplace = (e: Event) =>
+      marketplaceEvents.push((e as CustomEvent<OpenMarketplaceDetail>).detail ?? {});
+    window.addEventListener(OPEN_MARKETPLACE_EVENT, onOpenMarketplace);
 
     try {
       act(() => {
@@ -143,11 +145,7 @@ describe('Phase 2 Wave 2B Sidebar Extension Slots & Row Decorators', () => {
       expect(getOrder()).toEqual(['mod-alpha', 'mod-beta']);
 
       fireEvent.click(screen.getByTitle('Explore mods'));
-      expect(sessionStorage.getItem('kite.gallery.initialPillar')).toBe('mods');
-      expect(sessionStorage.getItem('kite.gallery.initialSubTab')).toBe('gallery');
-      expect(onAction).toHaveBeenCalledWith('settings.open:customizations');
-      expect(settingsEvents).toHaveLength(1);
-      expect(settingsEvents[0].tab).toBe('layouts-mods');
+      expect(marketplaceEvents).toEqual([{ pillar: 'mods', subTab: 'gallery' }]);
 
       const fsMod = (await import(/* @vite-ignore */ ['node', 'fs'].join(':'))) as {
         readFileSync: (filePath: string, encoding: 'utf8') => string;
@@ -157,7 +155,7 @@ describe('Phase 2 Wave 2B Sidebar Extension Slots & Row Decorators', () => {
       expect(slotsCss).toContain('container-name: sidebar');
       expect(slotsCss).toMatch(/@container\s+sidebar\s*\(\s*max-width:\s*220px\s*\)/);
     } finally {
-      window.removeEventListener(MOD_OPEN_SETTINGS_EVENT, onSettings);
+      window.removeEventListener(OPEN_MARKETPLACE_EVENT, onOpenMarketplace);
     }
   });
 

@@ -70,6 +70,27 @@ export const LEGACY_MOD_REPLACEMENTS: Readonly<Record<string, LegacyModUpgradeIn
     replacementName: 'Retired',
     reason: 'Retired low-utility filler mod to keep gallery focused on developer instruments.',
   },
+  'kitespace-slots': {
+    id: 'kitespace-slots',
+    legacyName: 'KiteSpace Slots',
+    replacementId: 'kitespace-spaces',
+    replacementName: 'Spaces',
+    reason: 'Consolidated into the actionable Spaces control center with 1-click isolated Chat/Terminal, Diff, Land, and Discard.',
+  },
+  'peer-radar-mini': {
+    id: 'peer-radar-mini',
+    legacyName: 'Peer Radar Mini',
+    replacementId: 'kitespace-spaces',
+    replacementName: 'Spaces',
+    reason: 'Consolidated into Spaces with a contextual peer-conflict banner shown only when >= 2 spaces overlap.',
+  },
+  'kitespace-bridge': {
+    id: 'kitespace-bridge',
+    legacyName: 'Space × Context Pulse',
+    replacementId: 'kitespace-spaces',
+    replacementName: 'Spaces',
+    reason: 'Replaced passive bridge counters with actionable Space management in the unified Spaces mod.',
+  },
 };
 
 export function getLegacyModUpgradeInfo(id: string): LegacyModUpgradeInfo | null {

@@ -49,7 +49,7 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
     resetRegionModsState();
   });
 
-  it('registers official built-in mods (quotas, skills, odd-tracker, project-roadmap, show, prompts, kitespace-slots, peer-radar-mini, kitespace-bridge) conforming strictly to validateModManifest', () => {
+  it('registers official built-in mods (quotas, skills, odd-tracker, project-roadmap, show, prompts, kitespace-spaces) conforming strictly to validateModManifest', () => {
     expect(OFFICIAL_BUILTIN_MODS.map((m) => m.manifest.id)).toEqual([
       'quotas',
       'skills',
@@ -57,9 +57,7 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
       'project-roadmap',
       'show',
       'prompts',
-      'kitespace-slots',
-      'peer-radar-mini',
-      'kitespace-bridge',
+      'kitespace-spaces',
     ]);
     for (const entry of listBuiltInMods()) {
       expect(entry.origin).toBe('built-in');
@@ -140,16 +138,14 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
     expect(prompts?.manifest.hasBuiltInPanel).toBe(true);
     expect(prompts?.builtInPanelId).toBe('prompts');
 
-    for (const id of ['kitespace-slots', 'peer-radar-mini', 'kitespace-bridge'] as const) {
-      const mod = getRegisteredModById(id);
-      expect(mod?.origin).toBe('built-in');
-      expect(mod?.manifest.schemaVersion).toBe(2);
-      expect(mod?.manifest.defaultSlots).toEqual(['titlebar.pill']);
-      expect(mod?.manifest.allowedSlots).toEqual(
-        expect.arrayContaining(['titlebar.pill', 'status-bar', 'right-dock', 'sidebar.mod-dock'])
-      );
-      expect(getModsForSlot('titlebar.pill').map((m) => m.manifest.id)).toContain(id);
-    }
+    const spacesMod = getRegisteredModById('kitespace-spaces');
+    expect(spacesMod?.origin).toBe('built-in');
+    expect(spacesMod?.manifest.schemaVersion).toBe(2);
+    expect(spacesMod?.manifest.defaultSlots).toEqual(['titlebar.pill']);
+    expect(spacesMod?.manifest.allowedSlots).toEqual(
+      expect.arrayContaining(['titlebar.pill', 'status-bar', 'right-dock', 'sidebar.mod-dock'])
+    );
+    expect(getModsForSlot('titlebar.pill').map((m) => m.manifest.id)).toContain('kitespace-spaces');
   });
 
   it('keeps default layout untouched on clean boot (zero enabled mods in any region)', () => {
@@ -205,18 +201,14 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
       'project-roadmap',
       'show',
       'prompts',
-      'kitespace-slots',
-      'peer-radar-mini',
-      'kitespace-bridge',
+      'kitespace-spaces',
       'agent-pulse',
     ]);
     expect(getModsForRegion('status-bar').map((m) => m.manifest.id)).toEqual([
       'odd-tracker',
       'project-roadmap',
       'show',
-      'kitespace-slots',
-      'peer-radar-mini',
-      'kitespace-bridge',
+      'kitespace-spaces',
       'agent-pulse',
     ]);
     expect(getModsForRegion('sidebar').map((m) => m.manifest.id)).toEqual([
@@ -226,9 +218,7 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
       'project-roadmap',
       'show',
       'prompts',
-      'kitespace-slots',
-      'peer-radar-mini',
-      'kitespace-bridge',
+      'kitespace-spaces',
     ]);
 
     expect(unregisterInstalledMod('quotas')).toBe(false);
@@ -269,9 +259,7 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
       'odd-tracker',
       'project-roadmap',
       'show',
-      'kitespace-slots',
-      'peer-radar-mini',
-      'kitespace-bridge',
+      'kitespace-spaces',
     ]);
     expect(allHook.result.current.availableMods.map((m) => m.manifest.id)).toEqual([
       'quotas',
@@ -280,9 +268,7 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
       'project-roadmap',
       'show',
       'prompts',
-      'kitespace-slots',
-      'peer-radar-mini',
-      'kitespace-bridge',
+      'kitespace-spaces',
     ]);
 
     act(() => {
@@ -479,6 +465,9 @@ describe('modRegistry + modRuntime + useRegionMods', () => {
       'git-worktree-pulse': 'git-timeline',
       'agent-trail': 'agent-radar',
       'swarm-mini-tree': 'agent-radar',
+      'kitespace-slots': 'kitespace-spaces',
+      'peer-radar-mini': 'kitespace-spaces',
+      'kitespace-bridge': 'kitespace-spaces',
     });
 
     // Legacy localStorage with enabled retired mods (including pairs mapping to same successor) + disabled retired mod

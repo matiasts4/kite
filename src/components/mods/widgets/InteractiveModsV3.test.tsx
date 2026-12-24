@@ -419,9 +419,27 @@ describe('Interactive Mods v3 (scripts-runner, git-timeline, prompt-deck, agent-
       expect.arrayContaining([expect.objectContaining({ title: 'Check File', content: 'Inspect {{file}} on {{branch}}' })])
     );
 
+    // Search filters prompts cleanly in dock mode
+    const searchInput = within(dock).getByTestId('prompt-deck-search');
+    await user.type(searchInput, 'Check File');
+    expect(within(dock).getByText('Check File')).toBeInTheDocument();
+    expect(within(dock).queryByTestId('prompt-deck-item-builtin-diff-review')).toBeNull();
+    await user.clear(searchInput);
+
+    // Edit custom macro updates canonical store in place
+    await user.click(within(dock).getByRole('button', { name: 'Edit macro Check File' }));
+    const titleField = within(dock).getByLabelText('Macro title');
+    await user.clear(titleField);
+    await user.type(titleField, 'Audit File');
+    fireEvent.submit(within(dock).getByRole('button', { name: 'Update macro' }).closest('form')!);
+    await waitFor(() => {
+      expect(within(dock).getByText('Audit File')).toBeInTheDocument();
+      expect(within(dock).queryByText('Check File')).toBeNull();
+    });
+
     // Delete custom macro -> removed from canonical kite_user_prompts store
-    await user.click(within(dock).getByRole('button', { name: 'Delete macro Check File' }));
-    expect(screen.queryByText('Check File')).not.toBeInTheDocument();
+    await user.click(within(dock).getByRole('button', { name: 'Delete macro Audit File' }));
+    expect(screen.queryByText('Audit File')).not.toBeInTheDocument();
     const storedAfterDelete = JSON.parse(localStorage.getItem(STORAGE_PROMPTS_KEY) ?? '[]');
     expect(storedAfterDelete).toEqual([]);
 

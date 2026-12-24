@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Plus, Send, Sparkles, Trash2 } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Check, Copy, Pencil, Plus, Send, Sparkles, Trash2 } from 'lucide-react';
 import { useMessages } from '../../../lib/i18n';
 import { modsSecondaryAndArgosUiMessages } from '../../../lib/i18n/messages/modsSecondaryAndArgosUi';
 import { readModState } from '../../../lib/ipc/modCatalog';
@@ -111,10 +111,13 @@ export const PromptDeckMod: React.FC<ModRendererProps> = ({
 
   const [canonicalPrompts, setCanonicalPrompts] = useState<CanonicalPromptItem[]>([]);
   const [category, setCategory] = useState<'all' | MacroCategory>('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const [adding, setAdding] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState('');
   const [draftCategory, setDraftCategory] = useState<MacroCategory>('review');
   const [draftTemplate, setDraftTemplate] = useState('');
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -174,6 +177,12 @@ export const PromptDeckMod: React.FC<ModRendererProps> = ({
     };
   }, [workspaceId]);
 
+  useEffect(() => {
+    if (!copiedId) return undefined;
+    const timer = window.setTimeout(() => setCopiedId(null), 1800);
+    return () => window.clearTimeout(timer);
+  }, [copiedId]);
+
   const customMacros: PromptMacro[] = useMemo(
     () => canonicalPrompts.map(canonicalToPromptMacro),
     [canonicalPrompts]
@@ -196,20 +205,28 @@ export const PromptDeckMod: React.FC<ModRendererProps> = ({
     [customMacros, showBuiltInPresets, builtInMacros]
   );
 
-  const visibleMacros = useMemo(
-    () => (category === 'all' ? allMacros : allMacros.filter((m) => m.category === category)),
-    [allMacros, category]
+  const expandTemplate = useCallback(
+    (raw: string): string => {
+      const branch = git.branch || 'main';
+      const wsName = git.workspaceName || session.workspaceName || t('promptDeckFallbackWorkspace');
+      const topFile = git.modifiedFiles[0]?.path || t('promptDeckFallbackFile');
+      return raw
+        .replace(/\{\{\s*branch\s*\}\}/gi, branch)
+        .replace(/\{\{\s*workspace\s*\}\}/gi, wsName)
+        .replace(/\{\{\s*file\s*\}\}/gi, topFile);
+    },
+    [git.branch, git.workspaceName, git.modifiedFiles, session.workspaceName, t]
   );
 
-  const expandTemplate = (raw: string): string => {
-    const branch = git.branch || 'main';
-    const wsName = git.workspaceName || session.workspaceName || t('promptDeckFallbackWorkspace');
-    const topFile = git.modifiedFiles[0]?.path || t('promptDeckFallbackFile');
-    return raw
-      .replace(/\{\{\s*branch\s*\}\}/gi, branch)
-      .replace(/\{\{\s*workspace\s*\}\}/gi, wsName)
-      .replace(/\{\{\s*file\s*\}\}/gi, topFile);
-  };
+  const visibleMacros = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return allMacros.filter((m) => {
+      if (category !== 'all' && m.category !== category) return false;
+      if (!q) return true;
+      const hay = `${m.title} ${m.template} ${expandTemplate(m.template)} ${m.category}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [allMacros, category, searchQuery, expandTemplate]);
 
   const intentOpts = {
     explicitUserGesture: true,
@@ -224,30 +241,72 @@ export const PromptDeckMod: React.FC<ModRendererProps> = ({
     );
   };
 
+  const handleCopyMacro = async (macro: PromptMacro) => {
+    try {
+      await navigator.clipboard.writeText(expandTemplate(macro.template));
+      setCopiedId(macro.id);
+    } catch (err) {
+      console.warn('[PromptDeckMod] Failed copying prompt to clipboard:', err);
+    }
+  };
+
+  const resetDraft = () => {
+    setEditingId(null);
+    setDraftTitle('');
+    setDraftTemplate('');
+    setDraftCategory('review');
+    setAdding(false);
+  };
+
+  const handleStartEdit = (macro: PromptMacro) => {
+    setEditingId(macro.id);
+    setDraftTitle(macro.title);
+    setDraftCategory(macro.category);
+    setDraftTemplate(macro.template);
+    setAdding(true);
+  };
+
   const handleSaveMacro = (e: React.FormEvent) => {
     e.preventDefault();
     const title = draftTitle.trim();
     const template = draftTemplate.trim();
     if (!title || !template) return;
-    const nextItem: CanonicalPromptItem = {
-      id: `custom-${Date.now()}`,
-      title,
-      content: template,
-      category: mapMacroCategoryToCanonical(draftCategory),
-      createdAtUnixMs: Date.now(),
-    };
-    const next = [nextItem, ...canonicalPrompts];
+
+    let next: CanonicalPromptItem[];
+    if (editingId) {
+      next = canonicalPrompts.map((item) =>
+        item.id === editingId
+          ? {
+              ...item,
+              title,
+              content: template,
+              category: mapMacroCategoryToCanonical(draftCategory),
+            }
+          : item
+      );
+    } else {
+      const nextItem: CanonicalPromptItem = {
+        id: `custom-${Date.now()}`,
+        title,
+        content: template,
+        category: mapMacroCategoryToCanonical(draftCategory),
+        createdAtUnixMs: Date.now(),
+      };
+      next = [nextItem, ...canonicalPrompts];
+    }
+
     setCanonicalPrompts(next);
     persistCanonicalPrompts(next);
-    setDraftTitle('');
-    setDraftTemplate('');
-    setAdding(false);
+    resetDraft();
   };
 
   const handleDeleteMacro = (id: string) => {
     const next = canonicalPrompts.filter((m) => m.id !== id);
     setCanonicalPrompts(next);
     persistCanonicalPrompts(next);
+    if (editingId === id) {
+      resetDraft();
+    }
   };
 
   if (slot === 'composer.toolbar') {
@@ -307,7 +366,14 @@ export const PromptDeckMod: React.FC<ModRendererProps> = ({
           <button
             className="hum-btn hum-btn--accent"
             data-testid="prompt-deck-new-btn"
-            onClick={() => setAdding((prev) => !prev)}
+            onClick={() => {
+              if (adding) {
+                resetDraft();
+              } else {
+                setEditingId(null);
+                setAdding(true);
+              }
+            }}
             type="button"
           >
             <Plus aria-hidden="true" size={12} />
@@ -354,11 +420,21 @@ export const PromptDeckMod: React.FC<ModRendererProps> = ({
               ))}
             </div>
             <button className="hum-btn hum-btn--approve" type="submit">
-              {t('promptDeckSaveMacroBtn')}
+              {editingId ? t('promptDeckUpdateMacroBtn') : t('promptDeckSaveMacroBtn')}
             </button>
           </div>
         </form>
       )}
+
+      <input
+        aria-label={t('promptDeckSearchAria')}
+        className="imv3-input"
+        data-testid="prompt-deck-search"
+        onChange={(e) => setSearchQuery(e.target.value)}
+        placeholder={t('promptDeckSearchPlaceholder')}
+        type="search"
+        value={searchQuery}
+      />
 
       <div className="hum-filter-row" role="group" aria-label={t('promptDeckFilterCategoryAria')}>
         {(['all', 'review', 'tests', 'architecture', 'odd'] as const).map((cat) => (
@@ -375,39 +451,67 @@ export const PromptDeckMod: React.FC<ModRendererProps> = ({
       </div>
 
       <div className="hum-body">
-        <ul className="hum-list">
-          {visibleMacros.map((macro) => (
-            <li key={macro.id} className="hum-item" data-testid={`prompt-deck-item-${macro.id}`}>
-              <div className="hum-item__top">
-                <div className="hum-item__titles">
-                  <span className="hum-item__title">{macro.title}</span>
-                  <span className="hum-badge hum-tone--accent">{t(CATEGORY_LABEL_KEYS[macro.category])}</span>
+        {visibleMacros.length === 0 ? (
+          <p className="hum-empty" data-testid="prompt-deck-empty">
+            {t('promptDeckEmptySearch')}
+          </p>
+        ) : (
+          <ul className="hum-list">
+            {visibleMacros.map((macro) => (
+              <li key={macro.id} className="hum-item" data-testid={`prompt-deck-item-${macro.id}`}>
+                <div className="hum-item__top">
+                  <div className="hum-item__titles">
+                    <span className="hum-item__title">{macro.title}</span>
+                    <span className="hum-badge hum-tone--accent">{t(CATEGORY_LABEL_KEYS[macro.category])}</span>
+                  </div>
+                  {!macro.builtIn && (
+                    <div className="hum-item__actions">
+                      <button
+                        aria-label={t('promptDeckEditMacroAria', { title: macro.title })}
+                        className="imv3-mini-icon-btn"
+                        onClick={() => handleStartEdit(macro)}
+                        type="button"
+                      >
+                        <Pencil size={11} />
+                      </button>
+                      <button
+                        aria-label={t('promptDeckDeleteMacroAria', { title: macro.title })}
+                        className="imv3-mini-icon-btn"
+                        onClick={() => handleDeleteMacro(macro.id)}
+                        type="button"
+                      >
+                        <Trash2 size={11} />
+                      </button>
+                    </div>
+                  )}
                 </div>
-                {!macro.builtIn && (
+                <p className="hum-item__summary">{expandTemplate(macro.template)}</p>
+                <div className="hum-item__actions">
                   <button
-                    aria-label={t('promptDeckDeleteMacroAria', { title: macro.title })}
-                    className="imv3-mini-icon-btn"
-                    onClick={() => handleDeleteMacro(macro.id)}
+                    className="hum-btn hum-btn--accent"
+                    onClick={() => handleInsertMacro(macro)}
                     type="button"
                   >
-                    <Trash2 size={11} />
+                    <Send aria-hidden="true" size={11} />
+                    <span>{t('promptDeckInsertBtn')}</span>
                   </button>
-                )}
-              </div>
-              <p className="hum-item__summary">{expandTemplate(macro.template)}</p>
-              <div className="hum-item__actions">
-                <button
-                  className="hum-btn hum-btn--accent"
-                  onClick={() => handleInsertMacro(macro)}
-                  type="button"
-                >
-                  <Send aria-hidden="true" size={11} />
-                  <span>{t('promptDeckInsertBtn')}</span>
-                </button>
-              </div>
-            </li>
-          ))}
-        </ul>
+                  <button
+                    className="hum-btn"
+                    onClick={() => void handleCopyMacro(macro)}
+                    type="button"
+                  >
+                    {copiedId === macro.id ? (
+                      <Check aria-hidden="true" size={11} />
+                    ) : (
+                      <Copy aria-hidden="true" size={11} />
+                    )}
+                    <span>{copiedId === macro.id ? t('promptDeckCopiedBtn') : t('promptDeckCopyBtn')}</span>
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
     </PanelShell>
   );

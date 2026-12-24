@@ -1,0 +1,247 @@
+/* Kite Code — Unified Actionable Spaces Mod (`kitespace-spaces`)
+ * Follows AGENTS.md §1–§2 (4-tier semantic radii, 26/28/32px control heights, quiet chrome).
+ */
+
+.ks-spaces {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ks-pool-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 6px 8px;
+  border-radius: var(--control-radius, var(--vl-radius-md, 8px));
+  border: 1px solid var(--vl-stroke);
+  background: var(--vl-surface-raised, var(--block-fill, var(--pane)));
+}
+
+.ks-pool-bar__meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.ks-pool-bar__counts {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-badge, 10.5px);
+  color: var(--text-secondary);
+  font-family: var(--font-mono, monospace);
+  font-variant-numeric: tabular-nums;
+}
+
+.ks-pool-bar__actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.ks-create-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ks-create-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: var(--control-row, 28px);
+  padding: 0 8px;
+  border-radius: var(--control-radius, var(--vl-radius-md, 8px));
+  border: 1px solid var(--vl-stroke);
+  background: var(--glass-field-bg, var(--chip-fill));
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-caption, 12px);
+}
+
+.ks-create-input::placeholder {
+  color: var(--text-tertiary, var(--text-secondary));
+}
+
+.ks-create-input:focus-visible {
+  outline: 2px solid var(--vl-focus, var(--accent));
+  outline-offset: 1px;
+}
+
+.ks-conflict-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  border-radius: var(--control-radius, var(--vl-radius-md, 8px));
+  border: 1px solid color-mix(in srgb, var(--status-failed, var(--danger)) 36%, var(--vl-stroke));
+  background: color-mix(in srgb, var(--status-failed, var(--danger)) 8%, var(--vl-surface-raised, transparent));
+}
+
+.ks-conflict-banner--advisory {
+  border-color: color-mix(in srgb, var(--warning, var(--warning-text)) 36%, var(--vl-stroke));
+  background: color-mix(in srgb, var(--warning, var(--warning-text)) 8%, var(--vl-surface-raised, transparent));
+}
+
+.ks-conflict-banner__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: var(--text-badge, 10.5px);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.ks-conflict-banner__head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.ks-conflict-banner__items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.ks-space-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: var(--control-radius, var(--vl-radius-md, 8px));
+  border: 1px solid var(--vl-stroke);
+  background: var(--vl-surface-raised, var(--block-fill, var(--pane)));
+  min-width: 0;
+}
+
+.ks-space-card--needs-action {
+  border-color: color-mix(in srgb, var(--warning, var(--warning-text)) 42%, var(--vl-stroke));
+}
+
+.ks-space-card__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ks-space-card__identity {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.ks-space-card__intent {
+  font-size: var(--text-caption, 12px);
+  font-weight: 500;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ks-space-card__sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: var(--text-micro, 10px);
+  color: var(--text-secondary);
+  font-family: var(--font-mono, monospace);
+  font-variant-numeric: tabular-nums;
+}
+
+.ks-space-card__files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.ks-space-card__actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.ks-space-card__action-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.ks-diff-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: var(--vl-radius-sm, 6px);
+  border: 1px solid var(--vl-stroke);
+  background: var(--bg-canvas, var(--pane));
+  max-height: 180px;
+  overflow: auto;
+}
+
+.ks-diff-pre {
+  margin: 0;
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ks-confirm-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: var(--vl-radius-sm, 6px);
+  border: 1px solid color-mix(in srgb, var(--status-failed, var(--danger)) 38%, var(--vl-stroke));
+  background: color-mix(in srgb, var(--status-failed, var(--danger)) 10%, transparent);
+  font-size: var(--text-badge, 10.5px);
+  color: var(--text-primary);
+}
+
+.ks-notice {
+  padding: 6px 8px;
+  border-radius: var(--vl-radius-sm, 6px);
+  border: 1px solid var(--vl-stroke);
+  background: var(--glass-field-bg, var(--chip-fill));
+  font-size: var(--text-badge, 10.5px);
+  color: var(--text-secondary);
+}
+
+.ks-notice--danger {
+  border-color: color-mix(in srgb, var(--status-failed, var(--danger)) 40%, var(--vl-stroke));
+  color: var(--status-failed, var(--danger));
+}
+
+.ks-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 8px;
+  border-radius: var(--control-radius, var(--vl-radius-md, 8px));
+  border: 1px dashed var(--vl-stroke);
+  color: var(--text-secondary);
+  font-size: var(--text-meta, 11.5px);
+  line-height: 1.4;
+}

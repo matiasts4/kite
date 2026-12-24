@@ -33,7 +33,13 @@ fn catalog_has_25_repo_agnostic_templates_across_7_categories_and_17_valid_bundl
             "duplicate bundled skill id: {}",
             skill.id
         );
-        let expected_skill_version = if matches!(skill.id, "product-roadmap-steward" | "clean-diff-audit" | "project-guardian-audit" | "workspace-hygiene") { 3 } else { 2 };
+        let expected_skill_version = if skill.id == "workspace-hygiene" {
+            4
+        } else if matches!(skill.id, "product-roadmap-steward" | "clean-diff-audit" | "project-guardian-audit" | "codegraph-impact-map") {
+            3
+        } else {
+            2
+        };
         assert_eq!(
             skill.version, expected_skill_version,
             "skill {} must have version {}",
@@ -341,7 +347,13 @@ fn catalog_invariants_and_repo_agnosticism() {
         let sid = skill_json["id"].as_str().unwrap();
         let desc = skill_json["description"].as_str().unwrap();
         let md = skill_json["markdown"].as_str().unwrap();
-        let expected_skill_version = if matches!(sid, "product-roadmap-steward" | "clean-diff-audit" | "project-guardian-audit" | "workspace-hygiene") { 3 } else { 2 };
+        let expected_skill_version = if sid == "workspace-hygiene" {
+            4
+        } else if matches!(sid, "product-roadmap-steward" | "clean-diff-audit" | "project-guardian-audit" | "codegraph-impact-map") {
+            3
+        } else {
+            2
+        };
         assert_eq!(skill_json["version"], expected_skill_version);
         assert!(
             desc.chars().count() <= 80,

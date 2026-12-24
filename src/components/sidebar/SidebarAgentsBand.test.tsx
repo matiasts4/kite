@@ -1039,4 +1039,39 @@ describe('SidebarAgentsBand', () => {
       String(AGENTS_SPLIT_DEFAULT_HEIGHT + 48),
     );
   });
+
+  it('portals the agent hover summary card outside the split scroll container so it cannot clip or trigger a spurious scrollbar', () => {
+    vi.useFakeTimers();
+    try {
+      render(
+        <SidebarAgentsBand
+          agents={[makeAgent({ id: 'argos', name: 'Argos', purpose: 'Primary system agent' })]}
+          selectedAgentId="argos"
+          isAgentSurfaceActive
+          onSelectAgent={vi.fn()}
+          onNewAgent={vi.fn()}
+          resizableSplit
+        />,
+      );
+
+      const scrollEl = screen.getByTestId('sidebar-agents-split-scroll');
+      const row = document.querySelector('.sidebar-agent-row') as HTMLElement;
+      expect(row).toBeTruthy();
+
+      fireEvent.mouseEnter(row);
+      act(() => {
+        vi.advanceTimersByTime(350);
+      });
+
+      const tooltip = screen.getByRole('tooltip');
+      expect(tooltip).toHaveClass('ck-hover-card');
+      expect(scrollEl.contains(tooltip)).toBe(false);
+      expect(tooltip.parentElement).toBe(document.body);
+
+      fireEvent.mouseLeave(row);
+      expect(screen.queryByRole('tooltip')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

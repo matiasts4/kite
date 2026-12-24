@@ -651,7 +651,7 @@ context_mode: inline
         id: "workspace-hygiene",
         name: "Workspace Hygiene",
         description: "Audit merged or abandoned worktrees safely before proposing removal.",
-        version: 3,
+        version: 4,
         context_mode: "inline",
         markdown: r#"---
 name: Workspace Hygiene
@@ -674,14 +674,15 @@ context_mode: inline
 2. For every non-active candidate, check **uncommitted changes** (staged, unstaged, or untracked files).
 3. Check **unpushed commits** relative to the upstream or default branch.
 4. Check **active runtime usage** (running agent session, terminal process, or active peer overlap via `kite_swarm action="check_overlap"`) before proposing cleanup.
+5. Prefer transactional `kite_swarm action="merge"` (which recycles clean KiteSpace slots to the warm pool by default while preserving slots on conflict) and safe stale-slot pruning so dirty unmerged work is never discarded silently.
 
 ## Hard Rules
-- Never remove dirty or unpushed worktrees without explicit owner confirmation.
-- Act autonomously on read-only audits and status summaries; ask explicit owner confirmation only for irreversible actions such as branch deletion, worktree removal, or `git push`.
-- Report concrete branch names, paths, last-commit age, and exact guard results for every flagged worktree.
+- Never remove or discard dirty or unpushed worktrees or KiteSpace slots without explicit owner confirmation.
+- Act autonomously on read-only audits and status summaries; ask explicit owner confirmation only for irreversible actions such as branch deletion, worktree removal, dirty-slot discard, or `git push`.
+- Report concrete branch names, paths, last-commit age, and exact guard results for every flagged worktree or slot.
 
 ## Verification & Output Contract
-- Output `HEARTBEAT_OK` when all worktrees are active or clean, or a categorized summary (`safe_to_remove`, `needs_review_dirty_or_unpushed`, `active_keep`) with explicit confirmation prompts for any removal candidates.
+- Output `HEARTBEAT_OK` when all worktrees and slots are active or clean, or a categorized summary (`safe_to_remove`, `needs_review_dirty_or_unpushed`, `active_keep`) with explicit confirmation prompts for any removal candidates.
 "#,
     },
 ];

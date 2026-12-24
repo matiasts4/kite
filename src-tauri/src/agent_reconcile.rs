@@ -43,7 +43,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// v21: `WorkspaceBackend`, `kite_swarm` Peer Awareness, and `workspace-hygiene` v3.
 /// v22: Native semantic graph `kite_ctx` actions (`capsule`, `explore`, `impact`, `affected`),
 /// `kite_batch_search` `graph`/`explore` modes, routing rule update, and `codegraph-impact-map` v3.
-pub const AGENT_CONTRACT_VERSION: u32 = 22;
+/// v23: KiteSpace warm-pool auto-recycling, default-cleanup `kite_swarm merge`, auto `sync_peer`
+/// & post-breakpoint peer-radar wakeup injection, and `workspace-hygiene` v4.
+pub const AGENT_CONTRACT_VERSION: u32 = 23;
 pub const APP_STATE_RECONCILED_CONTRACT_KEY: &str = "last_reconciled_contract_version";
 pub const APP_STATE_RECONCILED_APP_VERSION_KEY: &str = "last_reconciled_app_version";
 

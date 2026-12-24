@@ -380,7 +380,7 @@
 .ck-agent-row:focus-within .ck-agent-row__actions { opacity: 1; }
 
 .ck-hover-card {
-  position: absolute; left: calc(100% + 8px); top: 0; z-index: 40; width: 240px;
+  position: fixed; z-index: 950; width: 240px;
   padding: 10px 12px; border-radius: var(--card-radius); border: 1px solid var(--vl-stroke);
   background: var(--glass-popover-bg); box-shadow: var(--vl-shadow-overlay);
   color: var(--text-primary); display: flex; flex-direction: column; gap: 6px; pointer-events: none;

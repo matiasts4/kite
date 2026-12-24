@@ -141,7 +141,7 @@ Commands:
   kite dispatch interrupt <address>
   kite dispatch keys <address> <key...>
   kite dispatch attach <address>
-  kite dispatch swarm <title|add|post|read|wait|status|model|kill|channel|view|merge|analytics> ...
+  kite dispatch swarm <title|add|post|read|wait|status|model|kill|channel|view|merge|analytics|radar|claim|inspect-peer|check-overlap> ...
   kite dispatch mcp
   kite dispatch hook-subagent [--agent <name>]
   kite dispatch skill
@@ -194,7 +194,11 @@ Cross-provider swarm (`kite dispatch swarm`):
   kite dispatch swarm status
   kite dispatch swarm model --name <role> [--provider <provider>] --model <new_model> [--effort <level>] [--override-stack]
   kite dispatch swarm kill <role>
-  kite dispatch swarm merge <role>
+  kite dispatch swarm merge <role> [--no-cleanup]   # recycles clean KiteSpace slot by default; preserves on conflict
+  kite dispatch swarm radar [--since-seq <n>] [--max-tokens <n>] [--json]
+  kite dispatch swarm claim --target <path|glob|symbol> [--kind path|glob|symbol] [--mode write|read_dep|contract]
+  kite dispatch swarm inspect-peer --tx-id <tx> [--mode summary|diff|file] [--file <path>]
+  kite dispatch swarm check-overlap [--paths <csv>] [--pre-land]
   kite dispatch swarm analytics [--min-count <n>] [--json]
   kite dispatch swarm channel <create|subscribe|unsubscribe|archive|list> [--channel <name>] [--topic \"<text>\"] [--name <role>]
 - Extensible Pack roles (`--role <slug>`): built-in specialists (`tracker`, `researcher`, `architect`, `analyst`, `hunter`, `frontend`, `backend`, `debugger`, `refactorer`, `tester`, `docs`, `sentinel`, `security`, `perf`, `scout`, `watcher`) plus custom `.kite/agents/<slug>.md` overrides or unrestricted ad-hoc workers (patterns tracked via `analytics`).
@@ -401,7 +405,7 @@ pub fn compose_thread_rules_markdown_with(
 <!-- kite-dispatch:start -->
 ## Kite Subagents & Swarms (`kite-dispatch`)
 When `KITE_DISPATCH=1` or `KITE_THREAD_MODE=1` (even if `KITE_ADDRESS` is empty), use Kite; never `invoke_subagent`. Omit `provider`/`model` for defaults; use `override_stack: true` for explicit models.
-- MCP (`mcp/kite-dispatch/`): `kite_subagent_run` (`task|tasks`, `n`, `title|titles`, `role`, `host`, `workspace`, `wait`, `effort`, `override_stack`), `kite_subagent_send`, `kite_subagent_wait`, `kite_subagent_read`, `kite_subagent_stop`, `kite_swarm` (`fork`, `wait_for`/`until`, `merge`, `analytics`; Pack roles). Pass a concise mission `title` per worker. On `/swarm`, use `swarm`/`post_message`/`read_board`/`swarm_wait` instead of `kite_swarm`.
+- MCP (`mcp/kite-dispatch/`): `kite_subagent_run` (`task|tasks`, `n`, `title|titles`, `role`, `host`, `workspace`, `wait`, `effort`, `override_stack`), `kite_subagent_send`, `kite_subagent_wait`, `kite_subagent_read`, `kite_subagent_stop`, `kite_swarm` (`fork`, `wait_for`/`until`, `merge` [recycles clean slot by default], `radar`/`claim`/`inspect_peer`/`check_overlap`, `analytics`; Pack roles). Pass a concise mission `title` per worker. On `/swarm`, use `swarm`/`post_message`/`read_board`/`swarm_wait` instead of `kite_swarm`.
 - Tools: `kite_ctx` (`share_put`/`share_get`, `<<ccr:HASH>>`), `kite_thread`, `kite_memory`, `kite_tasks`, `kite_diff`, `kite_bg_task`, `kite_browser`, `kite_android`, `kite_show`.
 - CLI: `kite dispatch run --via thread` (`--title`/`--task`/`--count`) | `kite dispatch send thread:<id>` | `kite dispatch swarm`. UI QA: `kite-browser`/`kite-android`, cite `hostFacts`.
 - Economy: keep 1-2 file edits inline on warm parent cache; reuse workers via `kite_subagent_send`; pass large context via `share_put`/`share_get`.{config_section}

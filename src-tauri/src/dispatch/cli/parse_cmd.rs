@@ -685,7 +685,7 @@ pub(super) fn parse_swarm_rest<'a>(
         }
         "merge" => {
             let mut name = None;
-            let mut cleanup = false;
+            let mut cleanup = true;
             let mut positionals: Vec<String> = Vec::new();
             while let Some(next) = items.next() {
                 let (flag, inline_val) = parse_run::split_flag(next);
@@ -4130,6 +4130,23 @@ mod swarm_parse_tests {
             .expect("swarm merge positional");
         assert_eq!(
             cmd_merge_default,
+            Command::Swarm(SwarmCommand::Merge {
+                name: "hunter-1".to_string(),
+                cleanup: true,
+            })
+        );
+        let cmd_merge_no_cleanup = parse_args(&owned(&[
+            "kite",
+            "dispatch",
+            "swarm",
+            "merge",
+            "--name",
+            "@hunter-1",
+            "--no-cleanup",
+        ]))
+        .expect("swarm merge --no-cleanup");
+        assert_eq!(
+            cmd_merge_no_cleanup,
             Command::Swarm(SwarmCommand::Merge {
                 name: "hunter-1".to_string(),
                 cleanup: false,

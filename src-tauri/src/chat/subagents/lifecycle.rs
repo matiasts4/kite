@@ -1115,6 +1115,7 @@ fn sync_child_thread_to_parent_inner(
     }
     if is_terminal {
         crate::agent_items::complete_work_link_for_subagent(child_thread_id);
+        crate::workspace_backend::finalize_subagent_workspace_on_terminal(child_thread_id);
     }
     if parent_has_parent {
         sync_child_thread_to_parent_inner(&parent_tid, depth + 1, visited);
@@ -1419,17 +1420,12 @@ fn cancel_standalone_subagent_thread(cid: &str) -> Result<Value, String> {
     if should_clear_killed {
         crate::chat::kill_registry::clear_thread_killed(cid);
     } else {
+        let _ = crate::workspace_backend::try_release_clean_workspace_for_thread(cid);
         persist();
         if let Some(ref run) = updated_run {
             let mut list_run = run.clone();
             list_run["items"] = json!([]);
-            emit_subagent_event(json!({
-                "kind": "subagentRunUpdated",
-                "threadId": cid,
-                "subagentId": cid,
-                "childThreadId": cid,
-                "run": list_run,
-            }));
+            emit_subagent_event(json!({ "kind": "subagentRunUpdated", "threadId": cid, "subagentId": cid, "childThreadId": cid, "run": list_run }));
             emit_subagent_steps_event(cid, cid, run);
         }
     }
@@ -1638,6 +1634,9 @@ pub fn cancel_subagent_thread(thread_id: &str, subagent_id: &str) -> Result<Valu
     }
 
     if !already_settled_in_race {
+        if let Some(ref cid) = child_tid {
+            let _ = crate::workspace_backend::try_release_clean_workspace_for_thread(cid);
+        }
         persist();
         if !updated_items.is_empty() {
             if let Ok(mut live) = live_turns().lock() {

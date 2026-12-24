@@ -61,6 +61,9 @@ pub(super) struct WorktreeRunContext {
     pub(super) worktree_path: PathBuf,
     pub(super) worktree_branch: String,
     pub(super) base_sha: String,
+    pub(super) workspace_backend: crate::workspace_backend::WorkspaceBackendKind,
+    pub(super) workspace_tx_id: Option<String>,
+    pub(super) workspace_env: std::collections::BTreeMap<String, String>,
 }
 
 pub(super) fn classify_thread_settlement_status<F>(
@@ -220,7 +223,7 @@ pub(super) fn launch_routine_chat_turn(
     workspace: Option<&str>,
     permission_mode: &str,
     agent_profile: Option<&crate::persist::AgentProfile>,
-    worktree_path: Option<&Path>,
+    worktree_ctx: Option<&WorktreeRunContext>,
 ) -> RoutineResult<(String, String)> {
     let resolved_cwd = resolve_routine_cwd_for_agent(Some(agent_id), workspace);
     let explicit_place_roots = agent_profile
@@ -294,11 +297,18 @@ pub(super) fn launch_routine_chat_turn(
                 t["routineId"] = json!(routine_id);
                 t["titleOrigin"] = json!("routine");
                 t["ephemeral"] = json!(true);
-                if let Some(wt) = worktree_path {
-                    let wt_str = wt.to_string_lossy().to_string();
+                if let Some(wt) = worktree_ctx {
+                    let wt_str = wt.worktree_path.to_string_lossy().to_string();
                     t["workspaceMode"] = json!("branch");
                     t["worktreePath"] = json!(wt_str);
                     t["workingDirectory"] = json!(wt_str);
+                    t["workspaceBackend"] = json!(wt.workspace_backend.as_str());
+                    if let Some(ref tx_id) = wt.workspace_tx_id {
+                        t["workspaceTxId"] = json!(tx_id);
+                    }
+                    if !wt.workspace_env.is_empty() {
+                        t["workspaceEnv"] = json!(wt.workspace_env);
+                    }
                 } else if let Some(cwd) = resolved_cwd.clone() {
                     if t.get("workingDirectory")
                         .and_then(Value::as_str)

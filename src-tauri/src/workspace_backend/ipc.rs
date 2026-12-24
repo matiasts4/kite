@@ -15,13 +15,13 @@ use kite_space_core::KiteSpaceEngine;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
-fn env_override_kind() -> Option<WorkspaceBackendKind> {
+pub(super) fn env_override_kind() -> Option<WorkspaceBackendKind> {
     std::env::var(ENV_WORKSPACE_BACKEND)
         .ok()
         .and_then(|raw| WorkspaceBackendKind::parse_opt(&raw))
 }
 
-fn state_dir_for(git_common_dir: &Path) -> PathBuf {
+pub(super) fn state_dir_for(git_common_dir: &Path) -> PathBuf {
     match std::env::var_os("KITE_SPACE_ROOT") {
         Some(custom) if !custom.is_empty() => normalize_native_path(Path::new(&custom)),
         _ => normalize_native_path(&git_common_dir.join("kite-space")),
@@ -83,7 +83,19 @@ fn resolve_fallback_workspace_path() -> Option<PathBuf> {
     None
 }
 
-fn resolve_target_path(request: Option<&Value>, allow_fallback: bool) -> Option<PathBuf> {
+pub(super) fn resolve_active_initialized_kitespace_repo() -> Option<PathBuf> {
+    let target = resolve_fallback_workspace_path()?;
+    let git_common_dir = resolve_git_common_dir(&target).ok()?;
+    let canonical_root = resolve_canonical_repo_root(&target).ok()?;
+    let state_dir = state_dir_for(&git_common_dir);
+    if state_dir.join("state.db").exists() {
+        Some(canonical_root)
+    } else {
+        None
+    }
+}
+
+pub(super) fn resolve_target_path(request: Option<&Value>, allow_fallback: bool) -> Option<PathBuf> {
     if let Some(req) = request {
         for key in ["workspacePath", "repoPath", "path"] {
             if let Some(raw) = req
@@ -116,7 +128,7 @@ fn resolve_target_path(request: Option<&Value>, allow_fallback: bool) -> Option<
     }
 }
 
-fn empty_pool_status() -> PoolStatus {
+pub(super) fn empty_pool_status() -> PoolStatus {
     PoolStatus {
         warm: 0,
         leased: 0,
@@ -126,7 +138,7 @@ fn empty_pool_status() -> PoolStatus {
     }
 }
 
-fn probe_repo_readonly_or_live(
+pub(super) fn probe_repo_readonly_or_live(
     target: &Path,
 ) -> Result<(PathBuf, bool, Value, PoolStatus), String> {
     let git_common_dir = resolve_git_common_dir(target).map_err(|e| e.to_string())?;

@@ -590,7 +590,84 @@ pub(super) fn read_git_head_sha(dir: &Path) -> Result<String, String> {
 }
 
 pub(super) fn cleanup_routine_worktree_ctx(wt: &WorktreeRunContext, force: bool) {
+    if wt.workspace_backend == crate::workspace_backend::WorkspaceBackendKind::KiteSpace
+        && wt
+            .workspace_tx_id
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty())
+    {
+        let _ = crate::workspace_backend::backend_for_kind(
+            crate::workspace_backend::WorkspaceBackendKind::KiteSpace,
+        )
+        .release_clean(
+            Some(&wt.repo_root),
+            &wt.worktree_path,
+            wt.workspace_tx_id.as_deref(),
+            "branch",
+            force,
+        );
+        return;
+    }
     let _ = crate::chat::subagents::remove_routine_worktree(&wt.repo_root, &wt.worktree_path, force);
     let _ = crate::chat::subagents::delete_routine_branch(&wt.repo_root, &wt.worktree_branch);
+}
+
+#[cfg(test)]
+mod kitespace_routine_cleanup_tests {
+    use super::*;
+    use crate::workspace_backend::{backend_for_kind, ProvisionScope, WorkspaceBackendKind};
+    use std::fs;
+    use uuid::Uuid;
+
+    struct CleanupDir(std::path::PathBuf);
+    impl Drop for CleanupDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn routine_kitespace_cleanup_recycles_warm_slot_with_zero_orphaned_txs() {
+        let tmp = std::env::temp_dir().join(format!("kite-routine-ks-{}", Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+        let _guard = CleanupDir(tmp.clone());
+
+        assert!(crate::git::run_git(&tmp, &["init", "-b", "main"]).unwrap().status.success());
+        assert!(crate::git::run_git(&tmp, &["config", "user.email", "t@kite.local"]).unwrap().status.success());
+        assert!(crate::git::run_git(&tmp, &["config", "user.name", "T"]).unwrap().status.success());
+        fs::write(tmp.join("README.md"), "base\n").unwrap();
+        assert!(crate::git::run_git(&tmp, &["add", "."]).unwrap().status.success());
+        assert!(crate::git::run_git(&tmp, &["commit", "-m", "init"]).unwrap().status.success());
+
+        let base_sha = read_git_head_sha(&tmp).unwrap();
+        let prov = backend_for_kind(WorkspaceBackendKind::KiteSpace)
+            .provision(
+                &tmp,
+                ProvisionScope::Routine {
+                    branch_name: "auto/routine-demo".to_string(),
+                    dir_slug: "demo-1".to_string(),
+                },
+            )
+            .unwrap();
+        assert!(prov.tx_id.is_some());
+
+        let ctx = WorktreeRunContext {
+            repo_root: tmp.clone(),
+            worktree_path: prov.worktree_path.clone(),
+            worktree_branch: "auto/routine-demo".to_string(),
+            base_sha,
+            workspace_backend: prov.backend,
+            workspace_tx_id: prov.tx_id.clone(),
+            workspace_env: prov.env.clone(),
+        };
+
+        // Clean routine finish recycles warm slot and leaves 0 live txs.
+        cleanup_routine_worktree_ctx(&ctx, false);
+        let eng = kite_space_core::KiteSpaceEngine::open(&tmp).unwrap();
+        assert_eq!(eng.pool_status().unwrap().warm, 1);
+        assert_eq!(eng.pool_status().unwrap().leased, 0);
+        assert!(eng.list_actionable_transactions().unwrap().is_empty());
+    }
 }
 

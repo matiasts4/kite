@@ -551,6 +551,9 @@ pub(super) fn on_worker_turn_settled_with_settings(
         return;
     };
 
+    // Refresh KiteSpace touched_files, public_deltas, and heartbeat before waking peers/coordinator.
+    crate::workspace_backend::try_auto_sync_peer_for_thread(child_thread_id);
+
     let mut settle_telemetry: Option<crate::chat::swarm::telemetry::SwarmWorkerTelemetryEvent> =
         None;
     let mut failover_sync_child = false;
@@ -801,7 +804,13 @@ pub(super) fn on_worker_turn_settled_with_settings(
         crate::chat::swarm::telemetry::record_swarm_worker_event(base_dir.as_deref(), &ev);
     }
 
-    if let Some((cid, prompt)) = follow_up {
+    if let Some((cid, mut prompt)) = follow_up {
+        let base_dir = resolve_base_dir(&coord_tid, None);
+        crate::workspace_backend::append_ambient_peer_radar_for_thread(
+            &mut prompt,
+            &cid,
+            base_dir.as_deref(),
+        );
         if let Err(err) = invoke_launcher(launcher, &cid, &prompt) {
             if let Ok(mut all) = threads().lock() {
                 if let Some(child) = all

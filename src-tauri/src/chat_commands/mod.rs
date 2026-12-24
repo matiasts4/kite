@@ -10,6 +10,7 @@ pub(crate) use threads_cmd::forget_thread;
 pub(crate) use threads_cmd::mark_chat_thread_read as mark_chat_thread_read_direct;
 pub(crate) use threads_cmd::{
     create_agent_chat as create_agent_chat_sync,
+    create_general_chat as create_general_chat_sync,
     rename_agent_chat_thread as rename_agent_chat_thread_sync,
 };
 pub(crate) use turns_cmd::start_agent_chat_turn as start_agent_chat_turn_sync;

@@ -84,6 +84,7 @@ pub(super) fn execute_swarm_merge(
                 .find(|t| t.get("id").and_then(Value::as_str) == Some(child_tid.as_str()))
             {
                 child["worktreePath"] = Value::Null;
+                child["workspaceTxId"] = Value::Null;
                 touch(child);
             }
         }

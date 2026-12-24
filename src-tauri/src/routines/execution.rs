@@ -688,14 +688,14 @@ pub(super) fn execute_routine_record_with_meta(
             &Uuid::new_v4().simple().to_string()[..8]
         );
         let branch_name = format!("auto/routine-{slug}");
-        let wt_path = match crate::workspace_backend::active_backend().provision(
+        let provisioned = match crate::workspace_backend::active_backend().provision(
             &repo_root,
             crate::workspace_backend::ProvisionScope::Routine {
                 branch_name: branch_name.clone(),
                 dir_slug: slug.clone(),
             },
         ) {
-            Ok(p) => p.worktree_path,
+            Ok(p) => p,
             Err(msg) => {
                 let err = RoutineCommandError::new("routine_worktree_failed", &msg);
                 update_routine_run_metadata(
@@ -710,9 +710,12 @@ pub(super) fn execute_routine_record_with_meta(
         };
         Some(WorktreeRunContext {
             repo_root,
-            worktree_path: wt_path,
+            worktree_path: provisioned.worktree_path,
             worktree_branch: branch_name,
             base_sha,
+            workspace_backend: provisioned.backend,
+            workspace_tx_id: provisioned.tx_id,
+            workspace_env: provisioned.env,
         })
     } else {
         None
@@ -811,7 +814,7 @@ pub(super) fn execute_routine_record_with_meta(
         workspace.as_deref(),
         &permission_mode,
         Some(&agent_profile),
-        worktree_ctx.as_ref().map(|w| w.worktree_path.as_path()),
+        worktree_ctx.as_ref(),
     ) {
         Ok(pair) => pair,
         Err(err) => {

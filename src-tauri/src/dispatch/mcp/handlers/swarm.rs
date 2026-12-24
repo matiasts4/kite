@@ -620,12 +620,14 @@ pub(crate) fn handle_swarm(
                 "--name".to_string(),
                 name.to_string(),
             ];
-            if args
+            let cleanup = args
                 .get("cleanup")
                 .and_then(Value::as_bool)
-                .unwrap_or(false)
-            {
+                .unwrap_or(true);
+            if cleanup {
                 argv.push("--cleanup".to_string());
+            } else {
+                argv.push("--no-cleanup".to_string());
             }
             let (code, out) = runner(&argv);
             tool_result(extract_text_from_cli_output(&out), code != 0)

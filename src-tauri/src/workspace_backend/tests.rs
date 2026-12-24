@@ -342,4 +342,221 @@ fn swarm_peer_cli_parsing_mcp_dispatch_and_thread_env_propagation() {
             "expected kite_swarm action '{expected}'"
         );
     }
+    let cleanup_default = swarm_tool["inputSchema"]["properties"]["cleanup"]["default"]
+        .as_bool();
+    assert_eq!(
+        cleanup_default,
+        Some(true),
+        "kite_swarm merge cleanup must default to true"
+    );
+}
+
+#[test]
+fn kite_space_warm_pool_recycling_dirty_protection_and_maintenance() {
+    let (repo, _guard) = init_temp_repo("kitespace-lifecycle");
+    let backend = backend_for_kind(WorkspaceBackendKind::KiteSpace);
+
+    // 1. Pre-warm 2 slots and verify subsequent provision reuses a warm slot.
+    let warmed = backend.pool_warm(&repo, 2).expect("pool_warm");
+    assert_eq!(warmed["warmedCount"], 2);
+    assert_eq!(warmed["poolStatus"]["warm"], 2);
+
+    let clean_prov = backend
+        .provision(
+            &repo,
+            ProvisionScope::Subagent {
+                mode: "share".to_string(),
+                short_id: "clean1".to_string(),
+                agent_id: "worker-clean".to_string(),
+                intent: "Read-only check".to_string(),
+                role: Some("tracker".to_string()),
+                scope_dirs: Vec::new(),
+            },
+        )
+        .expect("provision clean");
+    assert!(clean_prov.reused_existing, "expected warm slot reuse");
+    let clean_tx = clean_prov.tx_id.as_deref().unwrap();
+
+    // 2. Releasing a clean slot immediately recycles it back to warm.
+    let rel_clean = KITE_SPACE_BACKEND
+        .release_or_mark_dirty(
+            Some(&repo),
+            &clean_prov.worktree_path,
+            Some(clean_tx),
+            "share",
+            false,
+        )
+        .expect("release clean");
+    assert_eq!(rel_clean, WorkspaceReleaseOutcome::Recycled);
+    let eng = kite_space_core::KiteSpaceEngine::open(&repo).unwrap();
+    assert_eq!(eng.pool_status().unwrap().warm, 2);
+    assert_eq!(eng.pool_status().unwrap().leased, 0);
+
+    // 3. Releasing a dirty unmerged slot preserves edits and marks slot Dirty.
+    let dirty_prov = backend
+        .provision(
+            &repo,
+            ProvisionScope::Subagent {
+                mode: "share".to_string(),
+                short_id: "dirty1".to_string(),
+                agent_id: "worker-dirty".to_string(),
+                intent: "Unsaved feature".to_string(),
+                role: Some("hunter".to_string()),
+                scope_dirs: Vec::new(),
+            },
+        )
+        .expect("provision dirty");
+    assert!(dirty_prov.reused_existing);
+    let dirty_tx = dirty_prov.tx_id.as_deref().unwrap();
+    fs::write(dirty_prov.worktree_path.join("precious.txt"), "do not lose\n").unwrap();
+
+    let rel_dirty = KITE_SPACE_BACKEND
+        .release_or_mark_dirty(
+            Some(&repo),
+            &dirty_prov.worktree_path,
+            Some(dirty_tx),
+            "share",
+            false,
+        )
+        .expect("preserve dirty");
+    assert_eq!(rel_dirty, WorkspaceReleaseOutcome::DirtyPreserved);
+    assert!(dirty_prov.worktree_path.join("precious.txt").is_file());
+    let st_after_dirty = eng.pool_status().unwrap();
+    assert_eq!(st_after_dirty.dirty, 1);
+    let dirty_rec = eng.get_transaction(dirty_tx).unwrap();
+    assert!(dirty_rec.touched_files.contains(&"precious.txt".to_string()));
+
+    // 4. Landing with cleanup=false keeps slot, then subsequent kill/release recycles the already-landed slot!
+    let landed_keep = backend
+        .land_subagent_into_current(
+            &repo,
+            &dirty_prov.worktree_path,
+            Some(dirty_tx),
+            "worker-dirty",
+            "share",
+            false,
+        )
+        .expect("land keep_slot");
+    assert!(!landed_keep.cleaned_up);
+    assert_eq!(
+        fs::read_to_string(repo.join("precious.txt"))
+            .unwrap()
+            .replace("\r\n", "\n"),
+        "do not lose\n"
+    );
+    let rel_landed = KITE_SPACE_BACKEND
+        .release_or_mark_dirty(
+            Some(&repo),
+            &dirty_prov.worktree_path,
+            Some(dirty_tx),
+            "share",
+            false,
+        )
+        .expect("recycle already-landed slot");
+    assert_eq!(rel_landed, WorkspaceReleaseOutcome::Recycled);
+    assert_eq!(eng.pool_status().unwrap().warm, 2);
+    assert_eq!(eng.pool_status().unwrap().dirty, 0);
+
+    // 5. Maintenance helper keeps warm pool topped up safely.
+    let maint = run_safe_pool_maintenance(&repo, DEFAULT_WARM_POOL_TARGET).expect("maintenance");
+    assert_eq!(maint["poolStatus"]["warm"], 2);
+}
+
+#[test]
+fn auto_sync_peer_and_post_breakpoint_radar_injection_for_threads() {
+    let (repo, _guard) = init_temp_repo("kitespace-autosync");
+    fs::create_dir_all(repo.join("src")).unwrap();
+    fs::write(
+        repo.join("src/api.rs"),
+        "pub fn greet(name: &str) -> String { name.to_string() }\n",
+    )
+    .unwrap();
+    assert!(crate::git::run_git(&repo, &["add", "."]).unwrap().status.success());
+    assert!(
+        crate::git::run_git(&repo, &["commit", "-m", "feat: add api"])
+            .unwrap()
+            .status
+            .success()
+    );
+
+    let backend = backend_for_kind(WorkspaceBackendKind::KiteSpace);
+    let p1 = backend
+        .provision(
+            &repo,
+            ProvisionScope::Subagent {
+                mode: "share".to_string(),
+                short_id: "sync1".to_string(),
+                agent_id: "worker-a".to_string(),
+                intent: "Change greet signature".to_string(),
+                role: Some("backend".to_string()),
+                scope_dirs: Vec::new(),
+            },
+        )
+        .unwrap();
+    let p2 = backend
+        .provision(
+            &repo,
+            ProvisionScope::Subagent {
+                mode: "share".to_string(),
+                short_id: "sync2".to_string(),
+                agent_id: "worker-b".to_string(),
+                intent: "Consume greet".to_string(),
+                role: Some("frontend".to_string()),
+                scope_dirs: Vec::new(),
+            },
+        )
+        .unwrap();
+
+    fs::write(
+        p1.worktree_path.join("src/api.rs"),
+        "pub fn greet(name: &str, loud: bool) -> String { format!(\"{name}:{loud}\") }\n",
+    )
+    .unwrap();
+
+    let tid1 = format!("test-sync-a-{}", Uuid::new_v4().simple());
+    let tid2 = format!("test-sync-b-{}", Uuid::new_v4().simple());
+    {
+        let mut all = threads().lock().unwrap();
+        all.push(serde_json::json!({
+            "id": tid1,
+            "workspaceBackend": "kite_space",
+            "workspaceTxId": p1.tx_id,
+            "worktreePath": p1.worktree_path.to_string_lossy(),
+            "workspaceMode": "share",
+        }));
+        all.push(serde_json::json!({
+            "id": tid2,
+            "workspaceBackend": "kite_space",
+            "workspaceTxId": p2.tx_id,
+            "worktreePath": p2.worktree_path.to_string_lossy(),
+            "workspaceMode": "share",
+        }));
+    }
+
+    assert!(try_auto_sync_peer_for_thread(&tid1));
+    let eng = kite_space_core::KiteSpaceEngine::open(&repo).unwrap();
+    let rec1 = eng.get_transaction(p1.tx_id.as_deref().unwrap()).unwrap();
+    assert!(rec1.touched_files.contains(&"src/api.rs".to_string()));
+    assert!(
+        rec1.public_deltas
+            .iter()
+            .any(|d| d.contains("src/api.rs::greet")),
+        "expected semantic public_deltas to auto-populate, got: {:?}",
+        rec1.public_deltas
+    );
+
+    let mut prompt = "[Wakeup] continue work".to_string();
+    assert!(append_ambient_peer_radar_for_thread(&mut prompt, &tid2, Some(&repo)));
+    assert!(prompt.starts_with("[Wakeup] continue work"));
+    assert!(prompt.contains("## Active Peer Radar (KiteSpace Level 0)"));
+    assert!(prompt.contains("worker-a"));
+    // Idempotent: calling twice never duplicates the radar tail.
+    assert!(!append_ambient_peer_radar_for_thread(&mut prompt, &tid2, Some(&repo)));
+
+    if let Ok(mut all) = threads().lock() {
+        all.retain(|t| {
+            let id = t.get("id").and_then(Value::as_str);
+            id != Some(tid1.as_str()) && id != Some(tid2.as_str())
+        });
+    }
 }

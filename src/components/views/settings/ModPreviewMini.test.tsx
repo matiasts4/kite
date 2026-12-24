@@ -395,6 +395,7 @@ describe('ModPreviewMini', () => {
     expect(mcpPreview.querySelector('[data-preview-titlebar="mcp-hub"]')).not.toBeNull();
 
     for (const [id, name, expected] of [
+      ['kitespace-spaces', 'Espacios', /2w\/1a|Warm Pool|Espacios/i],
       ['kitespace-slots', 'Slots KiteSpace', /3w\/2l|Warm Pool/i],
       ['peer-radar-mini', 'Radar de Pares Mini', /2tx|advisory/i],
       ['kitespace-bridge', 'Puente Space × Context', /KS × CTX|-34%/i],

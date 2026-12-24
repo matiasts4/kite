@@ -557,7 +557,10 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
               onRefreshPlugins={() => void installedPluginsRuntime.refresh(true)}
               onSummaryChange={setPluginCatalogSummary}
               onTogglePluginEnabled={installedPluginsRuntime.toggleEnabled}
+              onUpdatePluginRuntimeSettings={installedPluginsRuntime.updateSettings}
               pluginRefreshToken={pluginRefreshToken}
+              pluginRuntimeError={installedPluginsRuntime.error}
+              pluginRuntimeSettings={installedPluginsRuntime.settings}
               query={query}
               subTab={state.subTab}
               workspaceId={state.workspaceContext.currentWorkspaceId}

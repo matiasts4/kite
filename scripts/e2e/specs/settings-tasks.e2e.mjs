@@ -133,8 +133,18 @@ async function openRightDockTabByKind(page, kind, menuTitlePattern, label) {
     .locator('[role="menuitem"]')
     .filter({ has: page.locator('.ui-menu__row-title', { hasText: menuTitlePattern }) })
     .first();
-  await assertVisibleAndClickableRect(menuItem, `RightDock New tab -> ${label} menu item`);
-  await menuItem.click();
+  if (await menuItem.isVisible().catch(() => false)) {
+    await assertVisibleAndClickableRect(menuItem, `RightDock New tab -> ${label} menu item`);
+    await menuItem.click();
+  } else {
+    // Secondary built-in panels default to showInNewTabMenu: false; open via canonical dispatchPanelCommand.
+    await page.keyboard.press('Escape');
+    await newTabMenu.waitFor({ state: 'hidden', timeout: 4_000 }).catch(() => {});
+    await page.evaluate(async (panelId) => {
+      const mod = await import('/src/lib/panels/panelCommands.ts');
+      mod.dispatchPanelCommand({ type: 'panel.open', panelId, region: 'right-dock' });
+    }, kind);
+  }
 
   await tabSelect.waitFor({ state: 'visible', timeout: 10_000 });
   if ((await tabSelect.getAttribute('aria-selected')) !== 'true') {
@@ -264,17 +274,23 @@ export async function run(ctx) {
   await backdrop.waitFor({ state: 'visible', timeout: 25_000 });
   await dialog.waitFor({ state: 'visible', timeout: 10_000 });
 
-  // 2. Verify Settings tabs switch cleanly via genuine clicks with zero overlap/overflow.
+  // 2. Verify Settings tabs switch cleanly via genuine clicks with zero overlap/overflow,
+  //    and confirm duplicated Gallery/Routines tabs are absent from Settings.
+  for (const retiredTab of ['layouts-mods', 'plugins', 'routines']) {
+    const retiredCount = await dialog.locator(`button[data-settings-nav="${retiredTab}"]`).count();
+    if (retiredCount !== 0) {
+      throw new Error(`Expected "${retiredTab}" to be removed from Settings nav, found ${retiredCount}`);
+    }
+  }
+
   const tabsToVerify = [
     { id: 'general', screenshot: '01-settings-general-1366x840' },
     { id: 'quotas', screenshot: '01b-settings-quotas-1366x840' },
     { id: 'appearance', screenshot: '02-settings-customizations-1366x840' },
-    { id: 'layouts-mods', screenshot: null },
     { id: 'notifications', screenshot: '03-settings-notifications-1366x840' },
     { id: 'remote', screenshot: '03b-settings-remote-1366x840' },
     { id: 'zed', screenshot: null },
     { id: 'subagents', screenshot: null },
-    { id: 'plugins', screenshot: null },
     { id: 'changelog', screenshot: '04d-settings-changelog-1366x840' },
   ];
 
@@ -455,439 +471,6 @@ export async function run(ctx) {
       await figureHeading.scrollIntoViewIfNeeded();
       await page.waitForTimeout(220);
       await captureArtifactScreenshot(page, artifactsDir, '02d-settings-hero-figures-1366x840');
-
-      const misplacedMarketplaceCount = await pane.locator('[data-testid="settings-layouts-mods-tab"]').count();
-      if (misplacedMarketplaceCount !== 0) {
-        throw new Error(`Expected Layouts y Mods to live in its own tab, not inside Personalización`);
-      }
-    }
-
-    if (tab.id === 'layouts-mods') {
-      await pane.locator('[data-testid="settings-layouts-mods-tab"]').waitFor({ state: 'visible', timeout: 8_000 });
-      // Exercise dedicated Layouts y Mods tab (TemplateMarketplaceSection) at 1366x840 and 960x680
-      const templatesHeading = pane.locator('h2#visual-templates-heading');
-      await templatesHeading.waitFor({ state: 'visible', timeout: 5_000 });
-      await templatesHeading.scrollIntoViewIfNeeded();
-      await page.waitForTimeout(200);
-      await pane.locator('[data-testid="template-memory-strip"]').waitFor({ state: 'visible', timeout: 5_000 });
-      await pane.locator('[data-testid="template-installed-card-default"]').waitFor({ state: 'visible', timeout: 5_000 });
-      await assertLoadedRealPreviewImages(
-        page,
-        '[data-testid="template-installed-card-default"]',
-        'img[data-testid^="layout-preview-img-"]',
-        'Settings Layouts Installed default real thumbnail (02e)'
-      );
-      await assertNoHorizontalOverflow(page, 'Settings Layouts Installed (1366x840)', [
-        '.application-settings-pane',
-        '.tpl-marketplace',
-      ]);
-      await captureArtifactScreenshot(page, artifactsDir, '02e-settings-templates-installed-1366x840');
-
-      const gallerySubTabBtn = pane.locator('button.ui-segmented__item', { hasText: /^(Gallery|Galería)$/i });
-      await assertVisibleAndClickableRect(gallerySubTabBtn, 'Settings Layouts Gallery tab');
-      await gallerySubTabBtn.click();
-      await pane
-        .locator(
-          '[data-testid="template-marketplace-grid"], [data-testid="template-marketplace-offline-notice"]'
-        )
-        .first()
-        .waitFor({ state: 'visible', timeout: 18_000 });
-      await page.evaluate(() => {
-        const scrollEl = document.querySelector(
-          'section.application-settings-pane[data-settings-tab="layouts-mods"] .application-settings'
-        );
-        const gridEl = document.querySelector('[data-testid="template-marketplace-grid"]');
-        if (scrollEl && gridEl) {
-          const scrollRect = scrollEl.getBoundingClientRect();
-          const gridRect = gridEl.getBoundingClientRect();
-          if (gridRect.bottom > scrollRect.bottom - 12) {
-            scrollEl.scrollTop += gridRect.bottom - scrollRect.bottom + 24;
-          }
-        }
-      });
-      await assertLoadedRealPreviewImages(
-        page,
-        '[data-testid="template-marketplace-grid"]',
-        'img[data-testid^="layout-preview-img-"]',
-        'Settings Layouts Gallery real thumbnails (02f)'
-      );
-      await page.waitForTimeout(180);
-      await assertNoHorizontalOverflow(page, 'Settings Layouts Gallery (1366x840)', [
-        '.application-settings-pane',
-        '.tpl-marketplace',
-      ]);
-      await captureArtifactScreenshot(page, artifactsDir, '02f-settings-templates-marketplace-1366x840');
-
-      // Exercise instant Layout Quick Preview ("Vista rápida") without downloading or mutating live shell
-      const layoutQuickBtn = pane
-        .locator('[data-testid="template-marketplace-grid"] button[data-action="quick-preview"]')
-        .first();
-      await layoutQuickBtn.scrollIntoViewIfNeeded();
-      await page.waitForTimeout(100);
-      await assertVisibleAndClickableRect(layoutQuickBtn, 'Layout Quick Preview button');
-      await layoutQuickBtn.click();
-      const quickModal = page.locator('[data-testid="gallery-quick-preview-modal"]');
-      await quickModal.waitFor({ state: 'visible', timeout: 5_000 });
-      await quickModal.locator('[data-testid="gallery-layout-preview-stage"]').waitFor({
-        state: 'visible',
-        timeout: 5_000,
-      });
-      await assertLoadedRealPreviewImages(
-        page,
-        '[data-testid="gallery-quick-preview-modal"]',
-        'img[data-testid="layout-real-preview-img"]',
-        'Layout Quick Preview Modal default real image (02m)'
-      );
-      const layoutSchematicBtn = quickModal.locator('[data-testid="layout-preview-view-schematic"]');
-      await assertVisibleAndClickableRect(layoutSchematicBtn, 'Layout Quick Preview schematic view toggle');
-      await layoutSchematicBtn.click();
-      await quickModal.locator('.gqp-shell-frame').waitFor({ state: 'visible', timeout: 5_000 });
-      await quickModal.locator('[data-testid="layout-real-preview-img"]').waitFor({ state: 'hidden', timeout: 5_000 });
-
-      const layoutImageBtn = quickModal.locator('[data-testid="layout-preview-view-image"]');
-      await assertVisibleAndClickableRect(layoutImageBtn, 'Layout Quick Preview real image view toggle');
-      await layoutImageBtn.click();
-      await assertLoadedRealPreviewImages(
-        page,
-        '[data-testid="gallery-quick-preview-modal"]',
-        'img[data-testid="layout-real-preview-img"]',
-        'Layout Quick Preview Modal restored real image (02m)'
-      );
-      await page.waitForTimeout(160);
-      await assertNoHorizontalOverflow(page, 'Layout Quick Preview Modal (1366x840)', [
-        '[data-testid="gallery-quick-preview-modal"]',
-      ]);
-      await captureArtifactScreenshot(page, artifactsDir, '02m-layout-quick-preview-1366x840');
-      await page.keyboard.press('Escape');
-      await quickModal.waitFor({ state: 'hidden', timeout: 5_000 });
-      await page.waitForTimeout(120);
-
-      // Exercise non-occluding LayoutPreviewHud + live applied structural layout (Threads Inbox) then cleanly revert to Default
-      const threadsInboxCard = pane.locator('[data-testid="template-marketplace-card-threads"]');
-      if (await threadsInboxCard.isVisible().catch(() => false)) {
-        await threadsInboxCard.scrollIntoViewIfNeeded();
-        await page.waitForTimeout(120);
-        const previewActionBtn = threadsInboxCard
-          .locator('button[data-action="download-preview"], button[data-action="preview"]')
-          .first();
-        await assertVisibleAndClickableRect(previewActionBtn, 'Threads Inbox Preview button');
-        await previewActionBtn.click();
-
-        const previewHud = page.locator('[data-testid="layout-preview-hud"]');
-        try {
-          await previewHud.waitFor({ state: 'visible', timeout: 15_000 });
-        } catch (previewErr) {
-          const actionErrText = await pane
-            .locator('[data-testid="template-action-error"]')
-            .innerText()
-            .catch(() => '');
-          const offlineText = await pane
-            .locator('[data-testid="template-marketplace-offline-notice"]')
-            .innerText()
-            .catch(() => '');
-          const threadsBtns = await threadsInboxCard
-            .locator('button')
-            .allInnerTexts()
-            .catch(() => []);
-          throw new Error(
-            `${previewErr instanceof Error ? previewErr.message : String(previewErr)} | actionError=${JSON.stringify(actionErrText)} | offline=${JSON.stringify(offlineText)} | threadsButtons=${JSON.stringify(threadsBtns)}`
-          );
-        }
-        await backdrop.waitFor({ state: 'hidden', timeout: 8_000 });
-        await page
-          .locator('[data-testid="layout-shell-composer"][data-layout-composer-id="threads"]')
-          .waitFor({ state: 'visible', timeout: 8_000 });
-        await page.locator('[data-testid="layout-band-threads-header"]').waitFor({ state: 'visible', timeout: 8_000 });
-        await page.locator('[data-testid="layout-live-workspace-slot"]').waitFor({ state: 'visible', timeout: 8_000 });
-        await page.waitForTimeout(220);
-        await assertNoHorizontalOverflow(page, 'Layout Preview HUD Threads Inbox (1366x840)', [
-          '[data-testid="center-shell-header"]',
-          '[data-testid="layout-band-threads-header"]',
-          '[data-testid="layout-live-workspace-slot"]',
-          '[data-testid="layout-preview-hud"]',
-        ]);
-        await captureArtifactScreenshot(page, artifactsDir, '02h-layout-preview-hud-1366x840');
-
-        const revertBtn = previewHud.locator('[data-testid="preview-hud-revert"]');
-        await assertVisibleAndClickableRect(revertBtn, 'Layout Preview HUD Revertir button');
-        await revertBtn.click();
-        await previewHud.waitFor({ state: 'hidden', timeout: 8_000 });
-        await dialog.waitFor({ state: 'visible', timeout: 8_000 });
-        await page.locator('[data-testid="layout-shell-composer"]').waitFor({ state: 'hidden', timeout: 8_000 });
-        await page.waitForTimeout(140);
-
-        // Apply Threads Inbox live, inspect reshaped shell (triage sidebar + breadcrumb header + live workspace), then restore Default cleanly
-        const applyThreadsBtn = threadsInboxCard.locator('button[data-action="apply"]');
-        await applyThreadsBtn.waitFor({ state: 'visible', timeout: 8_000 });
-        await applyThreadsBtn.scrollIntoViewIfNeeded();
-        await assertVisibleAndClickableRect(applyThreadsBtn, 'Threads Inbox Aplicar button');
-        await applyThreadsBtn.click();
-        await page
-          .locator('[data-testid="layout-shell-composer"][data-layout-composer-id="threads"]')
-          .waitFor({ state: 'visible', timeout: 8_000 });
-
-        await page.evaluate(() => {
-          const scrollEl = document.querySelector(
-            'section.application-settings-pane[data-settings-tab="layouts-mods"] .application-settings'
-          );
-          if (scrollEl) scrollEl.scrollTop = 0;
-        });
-        await page.waitForTimeout(120);
-        const tempCloseBtn = dialog.locator('button.settings-modal-close');
-        await assertVisibleAndClickableRect(tempCloseBtn, 'Settings close button for live layout screenshot');
-        await tempCloseBtn.click();
-        await backdrop.waitFor({ state: 'hidden', timeout: 8_000 });
-        await page.waitForTimeout(220);
-        await page.locator('[data-testid="sidebar"][data-sidebar-mode="triage-inbox"]').waitFor({ state: 'visible', timeout: 8_000 });
-        await page.locator('[data-testid="layout-live-workspace-slot"]').waitFor({ state: 'visible', timeout: 8_000 });
-        await assertNoHorizontalOverflow(page, 'Live Threads Inbox structural layout (1366x840)', [
-          '[data-testid="center-shell-header"]',
-          '[data-testid="layout-band-threads-header"]',
-          '[data-testid="layout-live-workspace-slot"]',
-        ]);
-        await captureArtifactScreenshot(page, artifactsDir, '02l-layout-threads-inbox-1366x840');
-
-        // Re-open Settings -> Layouts & Mods via header layout button and restore Default layout
-        const layoutOpenSettingsBtn = page.locator('[data-testid="layout-open-settings-btn"]').first();
-        await assertVisibleAndClickableRect(layoutOpenSettingsBtn, 'Threads header Layouts settings button');
-        await layoutOpenSettingsBtn.click();
-        await dialog.waitFor({ state: 'visible', timeout: 8_000 });
-        await pane.waitFor({ state: 'visible', timeout: 8_000 });
-        const resetDefaultBtn = pane.getByRole('button', { name: /^(Reset to Default|Restablecer a Default)$/i }).first();
-        await resetDefaultBtn.scrollIntoViewIfNeeded();
-        await assertVisibleAndClickableRect(resetDefaultBtn, 'Reset to Default button');
-        await resetDefaultBtn.click();
-        await page.locator('[data-testid="layout-shell-composer"]').waitFor({ state: 'hidden', timeout: 8_000 });
-        await page.waitForTimeout(140);
-      }
-
-      // Exercise unified Mods pillar (Installed official mods + Gallery region mods)
-      const modsPillarBtn = pane.locator('[data-testid="gallery-pillar-mods"]');
-      await modsPillarBtn.scrollIntoViewIfNeeded();
-      await page.waitForTimeout(120);
-      await assertVisibleAndClickableRect(modsPillarBtn, 'Settings Gallery Mods pillar');
-      await modsPillarBtn.click();
-      await pane
-        .locator('[data-testid="mods-installed-grid"]')
-        .first()
-        .waitFor({ state: 'visible', timeout: 10_000 });
-      await pane.locator('[data-testid="mod-card-quotas"]').waitFor({ state: 'visible', timeout: 5_000 });
-      await pane.locator('[data-testid="mod-card-skills"]').waitFor({ state: 'visible', timeout: 5_000 });
-      await pane.locator('[data-testid="mod-card-odd-tracker"]').waitFor({ state: 'visible', timeout: 5_000 });
-      await pane.locator('[data-testid="mod-card-project-roadmap"]').waitFor({ state: 'visible', timeout: 5_000 });
-      await page.evaluate(() => {
-        const scrollEl = document.querySelector(
-          'section.application-settings-pane[data-settings-tab="layouts-mods"] .application-settings'
-        );
-        const gridEl = document.querySelector('[data-testid="mods-installed-grid"]');
-        if (scrollEl && gridEl) {
-          const scrollRect = scrollEl.getBoundingClientRect();
-          const gridRect = gridEl.getBoundingClientRect();
-          if (gridRect.bottom > scrollRect.bottom - 12) {
-            scrollEl.scrollTop += gridRect.bottom - scrollRect.bottom + 24;
-          }
-        }
-      });
-      await assertLoadedRealPreviewImages(
-        page,
-        '[data-testid="mods-installed-grid"]',
-        'img[data-testid^="mod-preview-img-"]',
-        'Settings Mods Installed real thumbnails (02k)'
-      );
-      await page.waitForTimeout(180);
-      await assertNoHorizontalOverflow(page, 'Settings Mods Installed (1366x840)', [
-        '.application-settings-pane',
-        '.tpl-marketplace',
-      ]);
-      await captureArtifactScreenshot(page, artifactsDir, '02k-settings-mods-installed-1366x840');
-
-      // Exercise instant Mod Quick Preview ("Vista rápida") on Show Canvas (real screenshot default + interactive toggle) at 1366x840 & 960x680
-      const showQuickBtn = pane.locator('[data-testid="mod-quick-preview-btn-show"]').first();
-      await showQuickBtn.scrollIntoViewIfNeeded();
-      await page.waitForTimeout(100);
-      await assertVisibleAndClickableRect(showQuickBtn, 'Show Mod Quick Preview button');
-      await showQuickBtn.click();
-      const modQuickModal = page.locator('[data-testid="gallery-quick-preview-modal"]');
-      await modQuickModal.waitFor({ state: 'visible', timeout: 5_000 });
-      await modQuickModal.locator('[data-testid="gallery-mod-preview-stage"]').waitFor({
-        state: 'visible',
-        timeout: 5_000,
-      });
-      await assertLoadedRealPreviewImages(
-        page,
-        '[data-testid="gallery-quick-preview-modal"]',
-        'img[data-testid="mod-real-preview-img"]',
-        'Mod Quick Preview Show Canvas default real image (02n)'
-      );
-      await page.waitForTimeout(160);
-      await assertNoHorizontalOverflow(page, 'Mod Quick Preview Show Canvas (1366x840)', [
-        '[data-testid="gallery-quick-preview-modal"]',
-      ]);
-      await captureArtifactScreenshot(page, artifactsDir, '02n-mod-show-quick-preview-1366x840');
-
-      await page.setViewportSize({ width: 960, height: 680 });
-      await page.waitForTimeout(180);
-      await assertLoadedRealPreviewImages(
-        page,
-        '[data-testid="gallery-quick-preview-modal"]',
-        'img[data-testid="mod-real-preview-img"]',
-        'Mod Quick Preview Show Canvas real image compact (02o)'
-      );
-      await assertNoHorizontalOverflow(page, 'Mod Quick Preview Show Canvas (960x680)', [
-        '[data-testid="gallery-quick-preview-modal"]',
-      ]);
-      await captureArtifactScreenshot(page, artifactsDir, '02o-mod-quick-preview-compact-960x680');
-      await page.setViewportSize({ width: 1366, height: 840 });
-      await page.waitForTimeout(160);
-
-      const modInteractiveBtn = modQuickModal.locator('[data-testid="mod-preview-view-interactive"]');
-      await assertVisibleAndClickableRect(modInteractiveBtn, 'Mod Quick Preview interactive view toggle');
-      await modInteractiveBtn.click();
-      await modQuickModal.locator('[data-testid="show-stats-block"]').first().waitFor({
-        state: 'visible',
-        timeout: 5_000,
-      });
-      const modImageBtn = modQuickModal.locator('[data-testid="mod-preview-view-image"]');
-      await assertVisibleAndClickableRect(modImageBtn, 'Mod Quick Preview real image view toggle');
-      await modImageBtn.click();
-      await assertLoadedRealPreviewImages(
-        page,
-        '[data-testid="gallery-quick-preview-modal"]',
-        'img[data-testid="mod-real-preview-img"]',
-        'Mod Quick Preview Show Canvas restored real image'
-      );
-
-      const nextModBtn = modQuickModal.locator('[data-testid="gallery-preview-next"]');
-      if (await nextModBtn.isEnabled().catch(() => false)) {
-        await nextModBtn.click();
-        await page.waitForTimeout(120);
-      }
-      await page.keyboard.press('Escape');
-      await modQuickModal.waitFor({ state: 'hidden', timeout: 5_000 });
-      await page.waitForTimeout(120);
-      const modsGallerySubTabBtn = pane.locator('button.ui-segmented__item', { hasText: /^(Gallery|Galería)$/i });
-      await modsGallerySubTabBtn.scrollIntoViewIfNeeded();
-      await page.waitForTimeout(100);
-      await assertVisibleAndClickableRect(modsGallerySubTabBtn, 'Settings Mods Gallery sub-tab');
-      await modsGallerySubTabBtn.click();
-      await pane
-        .locator(
-          '[data-testid="mods-catalog-grid"], [data-testid="mods-catalog-offline-notice"], [data-testid="template-marketplace-offline-notice"]'
-        )
-        .first()
-        .waitFor({ state: 'visible', timeout: 18_000 });
-      const modsCatalogGrid = pane.locator('[data-testid="mods-catalog-grid"]');
-      if (await modsCatalogGrid.isVisible().catch(() => false)) {
-        for (const modId of ['focus-timer', 'scratchpad', 'approvals-triage', 'git-timeline', 'kite-verse']) {
-          const card = modsCatalogGrid.locator(`[data-testid="mod-card-${modId}"]`);
-          await card.waitFor({ state: 'visible', timeout: 5_000 });
-          const installEnableBtn = card.locator('button[data-action="install-enable"]');
-          if ((await installEnableBtn.count()) === 0) {
-            throw new Error(`Expected optional catalog mod "${modId}" to be uninstalled by default.`);
-          }
-        }
-        for (const retiredId of ['bomb-sprint', 'focus-hud', 'review-radar', 'workspace-vitals']) {
-          const retiredCount = await modsCatalogGrid.locator(`[data-testid="mod-card-${retiredId}"]`).count();
-          if (retiredCount !== 0) {
-            throw new Error(`Expected retired mod "${retiredId}" to be absent from v2 catalog, found ${retiredCount}.`);
-          }
-        }
-      }
-      await page.evaluate(() => {
-        const scrollEl = document.querySelector(
-          'section.application-settings-pane[data-settings-tab="layouts-mods"] .application-settings'
-        );
-        const gridEl = document.querySelector('[data-testid="mods-catalog-grid"]');
-        if (scrollEl && gridEl) {
-          const scrollRect = scrollEl.getBoundingClientRect();
-          const gridRect = gridEl.getBoundingClientRect();
-          scrollEl.scrollTop += gridRect.top - scrollRect.top - 12;
-        }
-      });
-      await assertLoadedRealPreviewImages(
-        page,
-        '[data-testid="mods-catalog-grid"]',
-        'img[data-testid^="mod-preview-img-"]',
-        'Settings Mods Gallery real thumbnails (02i)'
-      );
-      await page.waitForTimeout(180);
-      await assertNoHorizontalOverflow(page, 'Settings Mods Gallery (1366x840)', [
-        '.application-settings-pane',
-        '.tpl-marketplace',
-      ]);
-      await captureArtifactScreenshot(page, artifactsDir, '02i-settings-mods-gallery-1366x840');
-
-      const layoutsPillarBtn = pane.locator('[data-testid="gallery-pillar-layouts"]');
-      await layoutsPillarBtn.scrollIntoViewIfNeeded();
-      await layoutsPillarBtn.click();
-      await page.waitForTimeout(140);
-
-      // Confirm removed "Estructura y componentes por área" section is absent (ODD 5 S3/L5)
-      const removedSlotsCount = await pane.locator('[data-testid="surface-slots-section"]').count();
-      if (removedSlotsCount !== 0) {
-        throw new Error(`Expected surface-slots-section to be removed, found ${removedSlotsCount}`);
-      }
-
-      const installedBtn = pane.locator('button.ui-segmented__item', { hasText: /^(Installed|Instalados)$/i });
-      await installedBtn.scrollIntoViewIfNeeded();
-      await installedBtn.click();
-      await page.setViewportSize({ width: 960, height: 680 });
-      await page.evaluate(() => {
-        window.scrollTo(0, 0);
-        const scrollEl = document.querySelector(
-          'section.application-settings-pane[data-settings-tab="layouts-mods"] .application-settings'
-        );
-        const headingEl = document.getElementById('visual-templates-heading');
-        if (scrollEl && headingEl) {
-          const scrollRect = scrollEl.getBoundingClientRect();
-          const headingRect = headingEl.getBoundingClientRect();
-          scrollEl.scrollTop += headingRect.top - scrollRect.top - 16;
-        }
-      });
-      await page.waitForTimeout(200);
-      await assertNoHorizontalOverflow(page, 'Settings Layouts Installed (960x680)', [
-        '.application-settings-pane',
-        '.tpl-marketplace',
-      ]);
-      await captureArtifactScreenshot(page, artifactsDir, '02g-settings-templates-compact-960x680');
-
-      await modsPillarBtn.scrollIntoViewIfNeeded();
-      await modsPillarBtn.click();
-      const modsInstalledCompactBtn = pane.locator('button.ui-segmented__item', { hasText: /^(Installed|Instalados)$/i });
-      await modsInstalledCompactBtn.scrollIntoViewIfNeeded();
-      await modsInstalledCompactBtn.click();
-      await pane.locator('[data-testid="mod-card-quotas"]').waitFor({ state: 'visible', timeout: 5_000 });
-      await pane.locator('[data-testid="mod-card-skills"]').waitFor({ state: 'visible', timeout: 5_000 });
-      await pane.locator('[data-testid="mod-card-odd-tracker"]').waitFor({ state: 'visible', timeout: 5_000 });
-      await pane.locator('[data-testid="mod-card-project-roadmap"]').waitFor({ state: 'visible', timeout: 5_000 });
-      await page.evaluate(() => {
-        const scrollEl = document.querySelector(
-          'section.application-settings-pane[data-settings-tab="layouts-mods"] .application-settings'
-        );
-        const cardEl = document.querySelector('[data-testid="mod-card-odd-tracker"]');
-        if (scrollEl && cardEl) {
-          const scrollRect = scrollEl.getBoundingClientRect();
-          const cardRect = cardEl.getBoundingClientRect();
-          if (cardRect.bottom > scrollRect.bottom - 12) {
-            scrollEl.scrollTop += cardRect.bottom - scrollRect.bottom + 24;
-          }
-        }
-      });
-      await page.waitForTimeout(200);
-      await assertNoHorizontalOverflow(page, 'Settings Mods Installed (960x680)', [
-        '.application-settings-pane',
-        '.tpl-marketplace',
-      ]);
-      await captureArtifactScreenshot(page, artifactsDir, '02j-settings-mods-compact-960x680');
-      await layoutsPillarBtn.scrollIntoViewIfNeeded();
-      await layoutsPillarBtn.click();
-      await page.setViewportSize({ width: 1366, height: 840 });
-      await page.evaluate(() => {
-        window.scrollTo(0, 0);
-        const scrollEl = document.querySelector('.application-settings-pane .application-settings');
-        if (scrollEl) scrollEl.scrollTop = 0;
-      });
-      await page.waitForTimeout(150);
     }
 
     if (tab.id === 'subagents') {
@@ -1010,153 +593,6 @@ export async function run(ctx) {
 
       await page.setViewportSize({ width: 1366, height: 840 });
       await page.waitForTimeout(180);
-    }
-
-    if (tab.id === 'plugins') {
-      // 1. Default Installed tab: Kite Core built-in modules + 0 third-party plugins installed + external roots opt-in OFF
-      const coreSection = pane.locator('[data-testid="kite-core-modules-section"]');
-      await coreSection.waitFor({ state: 'visible', timeout: 10_000 });
-      const coreCardsCount = await coreSection.locator('.plugin-core-card').count();
-      if (coreCardsCount < 5) {
-        throw new Error(`Expected >= 5 built-in Kite Core module cards, got ${coreCardsCount}`);
-      }
-      await coreSection.getByText('KiteSpace', { exact: true }).waitFor({ state: 'visible', timeout: 5_000 });
-
-      const installedSection = pane.locator('[data-testid="installed-plugins-section"]');
-      await installedSection.waitFor({ state: 'visible', timeout: 10_000 });
-      const emptyState = pane.locator('[data-testid="plugins-empty-state"]');
-      await emptyState.waitFor({ state: 'visible', timeout: 10_000 });
-      const legacyStubTextCount = await pane.locator('text=@kite_agent').count();
-      if (legacyStubTextCount > 0) {
-        throw new Error('Fresh PluginsView must not render legacy @kite_agent hardcoded connector stubs');
-      }
-
-      const sharedRootsCard = pane.locator('[data-testid="shared-roots-optin-card"]');
-      await sharedRootsCard.waitFor({ state: 'visible', timeout: 8_000 });
-      const sharedRootsSwitch = sharedRootsCard.locator('button[role="switch"]');
-      const sharedRootsChecked = await sharedRootsSwitch.getAttribute('aria-checked');
-      if (sharedRootsChecked !== 'false') {
-        throw new Error(
-          `Expected external host plugin roots opt-in switch to default to "false", got "${sharedRootsChecked}"`
-        );
-      }
-
-      await assertNoHorizontalOverflow(page, 'Settings Plugins Installed empty state (1366x840)', [
-        '.application-settings-pane',
-        '.plugin-catalogue',
-      ]);
-      await captureArtifactScreenshot(page, artifactsDir, '04e0-settings-plugins-installed-1366x840');
-
-      await page.setViewportSize({ width: 960, height: 680 });
-      await page.waitForTimeout(180);
-      await assertNoHorizontalOverflow(page, 'Settings Plugins Installed compact (960x680)', [
-        '.application-settings-pane',
-        '.plugin-catalogue',
-      ]);
-      await captureArtifactScreenshot(page, artifactsDir, '04e1-settings-plugins-installed-960x680');
-      await page.setViewportSize({ width: 1366, height: 840 });
-      await page.waitForTimeout(160);
-
-      // 2. Verify streamlined Settings -> Plugins deep-links (Explore in Marketplace + Add Custom MCP)
-      //    and zero duplicate Catalog tab inside Settings.
-      const exploreMktBtn = pane.locator('[data-testid="plugins-explore-marketplace-btn"]');
-      await assertVisibleAndClickableRect(exploreMktBtn, 'Settings Plugins Explore in Marketplace button');
-      const addCustomBtn = pane.locator('[data-testid="plugins-add-custom-mcp-btn"]');
-      await assertVisibleAndClickableRect(addCustomBtn, 'Settings Plugins Add Custom MCP button');
-
-      // Install Google Stitch from local official catalog via IPC to exercise Settings inline config view,
-      // generic configSchema + MCP test probe + Back/Forward nav, then uninstall cleanly.
-      await page.evaluate(async () => {
-        const invoke = window.__TAURI_INTERNALS__.invoke;
-        const catalog = await invoke('plugin_catalog_fetch', { request: {} });
-        const entries = Array.isArray(catalog?.entries) ? catalog.entries : [];
-        const stitch = entries.find((e) => e.id === 'google-stitch' || /Google Stitch/i.test(e.displayName || ''));
-        if (!stitch) {
-          throw new Error(`Google Stitch not found in local catalog (${entries.length} entries)`);
-        }
-        await invoke('plugin_catalog_install', {
-          request: {
-            sourceId: stitch.sourceId,
-            entryId: stitch.id,
-          },
-        });
-        window.dispatchEvent(new CustomEvent('kite:plugins-updated'));
-      });
-
-      const installedStitchCard = pane
-        .locator('article.installed-plugin-card', { hasText: /Google Stitch/i })
-        .first();
-      await installedStitchCard.waitFor({ state: 'visible', timeout: 12_000 });
-      await installedStitchCard.scrollIntoViewIfNeeded();
-      await page.waitForTimeout(100);
-      await installedStitchCard.click();
-
-      // Verify plugin config reuses the Settings modal inline (zero nested dialog overlay)
-      const inlinePluginView = pane.locator('[data-testid="installed-plugin-inline-view"]');
-      await inlinePluginView.waitFor({ state: 'visible', timeout: 8_000 });
-      const nestedDialogCounts = await page.evaluate(() => ({
-        openNativeDialogs: document.querySelectorAll('dialog[open]').length,
-        ariaDialogs: document.querySelectorAll('[role="dialog"]').length,
-      }));
-      if (nestedDialogCounts.openNativeDialogs !== 0 || nestedDialogCounts.ariaDialogs !== 1) {
-        throw new Error(
-          `Expected inline plugin view inside Settings with 0 native dialogs and 1 aria dialog, got ${JSON.stringify(nestedDialogCounts)}`
-        );
-      }
-
-      const apiKeyInput = pane.locator('[data-testid="plugin-cfg-input-STITCH_API_KEY"]');
-      await apiKeyInput.waitFor({ state: 'visible', timeout: 8_000 });
-      const inputType = await apiKeyInput.getAttribute('type');
-      if (inputType !== 'password') {
-        throw new Error(`Expected STITCH_API_KEY input type="password", got "${inputType}"`);
-      }
-      await pane.locator('[data-testid="plugin-cfg-input-STITCH_ENDPOINT"]').waitFor({
-        state: 'visible',
-        timeout: 5_000,
-      });
-      await pane.locator('[data-testid="plugin-mcp-needs-config-google-stitch_stitch"]').waitFor({
-        state: 'visible',
-        timeout: 5_000,
-      });
-      await pane.locator('[data-testid="plugin-mcp-test-google-stitch_stitch"]').waitFor({
-        state: 'visible',
-        timeout: 5_000,
-      });
-      await assertNoHorizontalOverflow(page, 'Settings Inline Plugin Config (1366x840)', [
-        '.application-settings-pane',
-        '[data-testid="installed-plugin-inline-view"]',
-      ]);
-      await page.waitForTimeout(160);
-      await captureArtifactScreenshot(page, artifactsDir, '04f-settings-plugin-stitch-drawer-1366x840');
-
-      await page.setViewportSize({ width: 960, height: 680 });
-      await page.waitForTimeout(180);
-      await assertNoHorizontalOverflow(page, 'Settings Inline Plugin Config compact (960x680)', [
-        '.application-settings-pane',
-        '[data-testid="installed-plugin-inline-view"]',
-      ]);
-      await captureArtifactScreenshot(page, artifactsDir, '04g-settings-plugin-stitch-inline-960x680');
-      await page.setViewportSize({ width: 1366, height: 840 });
-      await page.waitForTimeout(160);
-
-      // Exercise header Back/Forward history navigation inside Settings
-      const navBackBtn = dialog.locator('[data-testid="settings-nav-back"]');
-      const navForwardBtn = dialog.locator('[data-testid="settings-nav-forward"]');
-      await assertVisibleAndClickableRect(navBackBtn, 'Settings header Back button');
-      await navBackBtn.click();
-      await inlinePluginView.waitFor({ state: 'hidden', timeout: 5_000 });
-      await assertVisibleAndClickableRect(navForwardBtn, 'Settings header Forward button');
-      await navForwardBtn.click();
-      await inlinePluginView.waitFor({ state: 'visible', timeout: 5_000 });
-      await apiKeyInput.waitFor({ state: 'visible', timeout: 5_000 });
-
-      await page.keyboard.press('Escape');
-      await inlinePluginView.waitFor({ state: 'hidden', timeout: 5_000 });
-      await page.evaluate(async () => {
-        const invoke = window.__TAURI_INTERNALS__.invoke;
-        await invoke('plugin_runtime_uninstall', { request: { dirId: 'google-stitch' } }).catch(() => {});
-      });
-      await page.waitForTimeout(160);
     }
 
     if (tab.id === 'changelog') {
@@ -1307,6 +743,21 @@ export async function run(ctx) {
   ]);
   await captureArtifactScreenshot(page, artifactsDir, '06-dock-skills-1366x840');
 
+  // Verify unified Prompts panel renders canonical PromptDeckMod (S5)
+  await openRightDockTabByKind(page, 'prompts', /^(Prompts|Biblioteca de Prompts)$/i, 'Prompts');
+  await page.locator('[data-testid="prompt-deck-dock"]').first().waitFor({ state: 'visible', timeout: 8_000 });
+  await page.locator('[data-testid="prompt-deck-search"]').first().waitFor({ state: 'visible', timeout: 5_000 });
+  await assertNoHorizontalOverflow(page, 'Unified Prompts Dock panel (1366x840)', [
+    '[data-testid="app-browser-sidebar"]',
+    '[data-testid="prompt-deck-dock"]',
+  ]);
+  await captureArtifactScreenshot(page, artifactsDir, '06a-dock-prompts-unified-1366x840');
+  const promptsCloseBtn = page.locator('.side-panel-tab[data-kind="prompts"] button.side-panel-tab__close').first();
+  if (await promptsCloseBtn.isVisible().catch(() => false)) {
+    await promptsCloseBtn.click();
+    await page.waitForTimeout(100);
+  }
+
   await openRightDockTabByKind(page, 'odd-tracker', /^(ODD Tracker|Seguimiento ODD)$/, 'ODD Tracker');
   await page.locator('[data-testid="odd-tracker-summary"]').first().waitFor({ state: 'visible', timeout: 8_000 });
   await page.locator('[data-testid="odd-card-auth-session-refresh"]').waitFor({ state: 'visible', timeout: 8_000 });
@@ -1393,64 +844,48 @@ export async function run(ctx) {
   await page.setViewportSize({ width: 1366, height: 840 });
   await page.waitForTimeout(150);
 
-  // 6b. Install 4 optional v2 interactive Mods from Settings -> Layouts y Mods -> Mods -> Galería and verify live in RightDock
-  await assertVisibleAndClickableRect(settingsBtn, 'Sidebar Footer Settings button (reopen for Mod install)');
-  await settingsBtn.click();
-  await dialog.waitFor({ state: 'visible', timeout: 10_000 });
-  const custNavBtn = dialog.locator('button[data-settings-nav="layouts-mods"]');
-  await custNavBtn.click();
-  const custPane = dialog.locator('section.application-settings-pane[data-settings-tab="layouts-mods"]');
-  await custPane.waitFor({ state: 'visible', timeout: 10_000 });
-  const modsPillarReopen = custPane.locator('[data-testid="gallery-pillar-mods"]');
+  // 6b. Install 4 optional v2 interactive Mods from Sidebar Customizations (Gallery) -> Mods and verify live in RightDock
+  const sidebarCustomizationsBtn = page.locator('[data-testid="sidebar-nav-marketplace"]').first();
+  await assertVisibleAndClickableRect(sidebarCustomizationsBtn, 'Sidebar Customizations button (open for Mod install)');
+  await sidebarCustomizationsBtn.click();
+  const galleryForMods = page.locator('[data-testid="marketplace-view"]');
+  await galleryForMods.waitFor({ state: 'visible', timeout: 10_000 });
+  const modsPillarReopen = galleryForMods.locator('[data-testid="marketplace-pillar-mods"]');
   await modsPillarReopen.scrollIntoViewIfNeeded();
   await modsPillarReopen.click();
   await page.waitForTimeout(140);
-  const modsGalleryReopen = custPane.locator('button.ui-segmented__item', { hasText: /^(Gallery|Galería)$/i });
-  await modsGalleryReopen.scrollIntoViewIfNeeded();
-  await modsGalleryReopen.click();
-  const catalogGridReopen = custPane.locator('[data-testid="mods-catalog-grid"]');
-  await catalogGridReopen.waitFor({ state: 'visible', timeout: 18_000 });
+  const mktModsGridReopen = galleryForMods.locator('[data-testid="marketplace-mods-grid"]');
+  await mktModsGridReopen.waitFor({ state: 'visible', timeout: 18_000 });
 
   const interactiveModsToVerify = [
     {
-      id: 'focus-timer',
-      label: /^(Focus Timer & Sprints|Focus Timer y Sprints)$/,
-      testId: 'mod-focus-timer',
-      shot: '06e-dock-mod-focus-timer-1366x840',
-    },
-    {
-      id: 'scratchpad',
-      label: /^(Workspace Scratchpad|Workspace Pinboard|Tablero del Workspace)$/,
-      testId: 'mod-scratchpad',
-      shot: '06f-dock-mod-scratchpad-1366x840',
-    },
-    {
-      id: 'approvals-triage',
-      label: /^(Approvals Queue|Approvals Triage|Cola de Aprobaciones)$/,
-      testId: 'approvals-triage-dock',
-      shot: '06g-dock-mod-approvals-triage-1366x840',
-    },
-    {
       id: 'kite-verse',
-      label: /^KiteVerse \(Showcase\)$/,
+      label: /^KiteVerse/i,
       testId: 'mod-kite-verse',
       shot: '06h-dock-mod-kite-verse-1366x840',
     },
   ];
 
   for (const modSpec of interactiveModsToVerify) {
-    const card = catalogGridReopen.locator(`[data-testid="mod-card-${modSpec.id}"]`);
-    await card.scrollIntoViewIfNeeded();
-    const installBtn = card.locator('button[data-action="install-enable"]');
+    const tileTrigger = mktModsGridReopen
+      .locator(`[data-testid="marketplace-mod-tile-${modSpec.id}"] .mkt-tile__trigger`)
+      .first();
+    await tileTrigger.scrollIntoViewIfNeeded();
+    await tileTrigger.click();
+    const modModal = page.locator('[data-testid="gallery-quick-preview-modal"]');
+    await modModal.waitFor({ state: 'visible', timeout: 8_000 });
+    const installBtn = modModal.locator('[data-testid="gallery-preview-action-install-enable"]');
     if (await installBtn.isVisible().catch(() => false)) {
       await installBtn.click();
-      await card.locator('button[data-action="toggle"]').waitFor({ state: 'visible', timeout: 12_000 });
+      await modModal.locator('[data-testid="gallery-preview-action-toggle"]').waitFor({ state: 'visible', timeout: 12_000 });
     }
+    await page.keyboard.press('Escape');
+    await modModal.waitFor({ state: 'hidden', timeout: 5_000 });
   }
 
-  // Close Settings cleanly
-  await page.keyboard.press('Escape');
-  await backdrop.waitFor({ state: 'hidden', timeout: 8_000 });
+  // Close Gallery cleanly
+  await galleryForMods.locator('[data-testid="marketplace-back-btn"]').click();
+  await galleryForMods.waitFor({ state: 'hidden', timeout: 8_000 });
   await page.waitForTimeout(160);
 
   for (const modSpec of interactiveModsToVerify) {
@@ -1573,16 +1008,13 @@ export async function run(ctx) {
   });
   await page.locator('[data-testid="workspace-stage-layer"]').waitFor({ state: 'hidden', timeout: 5_000 });
 
-  // 8. Exercise standalone visual-first MarketplaceView (S2), Split Detail Modal (S3),
-  //    new structural layout Agent Board (S4), and new interactive mods (S5).
-  //    Gallery is no longer fixed in the Sidebar footer (replaced by Group Rooms); open via marketplace nav event.
-  const fixedGalleryCount = await page.locator('[data-testid="sidebar-nav-marketplace"]').count();
-  if (fixedGalleryCount !== 0) {
-    throw new Error(`Expected fixed Sidebar Gallery button removed, found ${fixedGalleryCount}`);
-  }
-  await page.evaluate(() => {
-    window.dispatchEvent(new CustomEvent('kite:open-marketplace', { detail: {} }));
-  });
+  // 8. Exercise standalone visual-first MarketplaceView via Left Sidebar Customizations button,
+  //    migrated Plugins Installed runtime controls, Split Detail Modal, Live LayoutPreviewHud,
+  //    new structural layout Agent Board, and interactive mods.
+  const openGallerySidebarBtn = page.locator('[data-testid="sidebar-nav-marketplace"]').first();
+  await openGallerySidebarBtn.waitFor({ state: 'visible', timeout: 8_000 });
+  await assertVisibleAndClickableRect(openGallerySidebarBtn, 'Sidebar Customizations button');
+  await openGallerySidebarBtn.click();
 
   const marketplaceView = page.locator('[data-testid="marketplace-view"]');
   await marketplaceView.waitFor({ state: 'visible', timeout: 10_000 });
@@ -1590,6 +1022,28 @@ export async function run(ctx) {
   // 8a-plugins. Unified 5-pillar Marketplace defaults to Plugins & MCPs (19 curated verified plugins + brand logos + guided setup)
   const mktPluginsPillarBtn = marketplaceView.locator('[data-testid="marketplace-pillar-plugins"]');
   await mktPluginsPillarBtn.waitFor({ state: 'visible', timeout: 8_000 });
+  await mktPluginsPillarBtn.click();
+  await marketplaceView.locator('[data-testid="marketplace-subtab-gallery"]').click();
+
+  // Verify migrated Plugins -> Installed controls (Kite Core modules + Shared System Roots opt-in OFF)
+  await marketplaceView.locator('[data-testid="marketplace-subtab-installed"]').click();
+  const mktCoreSection = marketplaceView.locator('[data-testid="kite-core-modules-section"]');
+  await mktCoreSection.waitFor({ state: 'visible', timeout: 10_000 });
+  if ((await mktCoreSection.locator('.plugin-core-card').count()) < 5) {
+    throw new Error('Expected >= 5 built-in Kite Core module cards inside Gallery -> Plugins -> Installed');
+  }
+  const mktSharedRootsSwitch = marketplaceView.locator('[data-testid="shared-roots-optin-card"] button[role="switch"]');
+  await mktSharedRootsSwitch.waitFor({ state: 'visible', timeout: 8_000 });
+  if ((await mktSharedRootsSwitch.getAttribute('aria-checked')) !== 'false') {
+    throw new Error('Expected Shared System Roots switch to default to false');
+  }
+  await assertNoHorizontalOverflow(page, 'MarketplaceView Plugins Installed (1366x840)', [
+    '[data-testid="center-shell-header"]',
+    '[data-testid="marketplace-view"]',
+    '[data-testid="marketplace-installed-plugins"]',
+  ]);
+  await captureArtifactScreenshot(page, artifactsDir, '09a0-marketplace-plugins-installed-1366x840');
+  await marketplaceView.locator('[data-testid="marketplace-subtab-gallery"]').click();
   const mktStitchCard = marketplaceView
     .locator('article.plugin-catalog__card', { hasText: /Google Stitch/i })
     .first();
@@ -1648,7 +1102,7 @@ export async function run(ctx) {
   const mktLayoutsGrid = marketplaceView.locator('[data-testid="marketplace-layouts-grid"]');
   await mktLayoutsGrid.waitFor({ state: 'visible', timeout: 18_000 });
 
-  for (const newLayoutId of ['board', 'mission', 'threads', 'zen', 'workbench', 'review', 'plans']) {
+  for (const newLayoutId of ['board', 'threads', 'zen', 'workbench', 'plans']) {
     const tile = mktLayoutsGrid.locator(`[data-testid="marketplace-layout-tile-${newLayoutId}"]`);
     await tile.waitFor({ state: 'visible', timeout: 12_000 });
     await tile.scrollIntoViewIfNeeded();
@@ -1771,7 +1225,7 @@ export async function run(ctx) {
   const mktModsGrid = marketplaceView.locator('[data-testid="marketplace-mods-grid"]');
   await mktModsGrid.waitFor({ state: 'visible', timeout: 18_000 });
 
-  for (const newModId of ['agent-radar', 'context-radar', 'local-ports-watcher', 'mcp-hub', 'prompt-deck', 'scripts-runner']) {
+  for (const newModId of ['mcp-hub', 'kite-verse', 'quick-notes', 'decisions-inbox', 'git-workbench', 'usage-insights']) {
     const modTile = mktModsGrid.locator(`[data-testid="marketplace-mod-tile-${newModId}"]`);
     await modTile.waitFor({ state: 'visible', timeout: 12_000 });
     await modTile.scrollIntoViewIfNeeded();
@@ -1822,89 +1276,13 @@ export async function run(ctx) {
   await page.setViewportSize({ width: 1366, height: 840 });
   await page.waitForTimeout(140);
 
-  // Verify Composer variant tab + Spotlight / En contexto toggle at 1366x840 & 960x680 on prompt-deck
-  const promptDeckTrigger = mktModsGrid
-    .locator('[data-testid="marketplace-mod-tile-prompt-deck"] .mkt-tile__trigger')
+  const quickNotesTrigger = mktModsGrid
+    .locator('[data-testid="marketplace-mod-tile-quick-notes"] .mkt-tile__trigger')
     .first();
-  await promptDeckTrigger.scrollIntoViewIfNeeded();
+  await quickNotesTrigger.scrollIntoViewIfNeeded();
   await page.waitForTimeout(120);
-  await assertVisibleAndClickableRect(promptDeckTrigger, 'Marketplace prompt-deck tile');
-  await promptDeckTrigger.click();
-
-  await mktDetailModal.waitFor({ state: 'visible', timeout: 8_000 });
-  await mktDetailModal.locator('[data-testid="gallery-detail-inspector-mod"]').waitFor({
-    state: 'visible',
-    timeout: 8_000,
-  });
-  const composerTab = mktDetailModal.locator('[data-testid="gallery-mod-region-composer"]');
-  await composerTab.waitFor({ state: 'visible', timeout: 5_000 });
-  await assertVisibleAndClickableRect(composerTab, 'Mod Quick Preview Compositor tab');
-  await composerTab.click();
-  await page.waitForTimeout(180);
-  await assertLoadedRealPreviewImages(
-    page,
-    '[data-testid="gallery-quick-preview-modal"]',
-    'img[data-testid="mod-real-preview-img"]',
-    'Marketplace Detail Modal Mod (prompt-deck) Compositor Spotlight (09h)'
-  );
-  await assertAllVisiblePreviewImagesHealthy(
-    page,
-    '[data-testid="gallery-quick-preview-modal"]',
-    'img[data-testid="mod-real-preview-img"]',
-    'Marketplace Detail Modal Mod (prompt-deck) Compositor Spotlight unclipped (1366x840)'
-  );
-  const contextToggleBtn = mktDetailModal.locator('[data-testid="mod-preview-frame-context"]');
-  if (await contextToggleBtn.isVisible().catch(() => false)) {
-    await assertVisibleAndClickableRect(contextToggleBtn, 'Mod Quick Preview En contexto toggle');
-    await contextToggleBtn.click();
-    await page.waitForTimeout(180);
-    await assertLoadedRealPreviewImages(
-      page,
-      '[data-testid="gallery-quick-preview-modal"]',
-      'img[data-testid="mod-real-preview-img"]',
-      'Marketplace Detail Modal Mod (prompt-deck) En contexto capture'
-    );
-    const spotlightToggleBtn = mktDetailModal.locator('[data-testid="mod-preview-frame-spotlight"]');
-    await assertVisibleAndClickableRect(spotlightToggleBtn, 'Mod Quick Preview Primer plano toggle');
-    await spotlightToggleBtn.click();
-    await page.waitForTimeout(160);
-  }
-  await assertNoHorizontalOverflow(page, 'Marketplace Detail Modal Mod Compositor Spotlight (1366x840)', [
-    '[data-testid="gallery-quick-preview-modal"]',
-  ]);
-  await captureArtifactScreenshot(page, artifactsDir, '09h-marketplace-detail-mod-composer-1366x840');
-
-  await page.setViewportSize({ width: 960, height: 680 });
-  await page.waitForTimeout(180);
-  await assertLoadedRealPreviewImages(
-    page,
-    '[data-testid="gallery-quick-preview-modal"]',
-    'img[data-testid="mod-real-preview-img"]',
-    'Marketplace Detail Modal Mod (prompt-deck) Compositor Spotlight compact (09i)'
-  );
-  await assertAllVisiblePreviewImagesHealthy(
-    page,
-    '[data-testid="gallery-quick-preview-modal"]',
-    'img[data-testid="mod-real-preview-img"]',
-    'Marketplace Detail Modal Mod (prompt-deck) Compositor Spotlight unclipped (960x680)'
-  );
-  await assertNoHorizontalOverflow(page, 'Marketplace Detail Modal Mod Compositor Spotlight (960x680)', [
-    '[data-testid="gallery-quick-preview-modal"]',
-  ]);
-  await captureArtifactScreenshot(page, artifactsDir, '09i-marketplace-detail-mod-composer-960x680');
-  await page.setViewportSize({ width: 1366, height: 840 });
-  await page.waitForTimeout(140);
-  await page.keyboard.press('Escape');
-  await mktDetailModal.waitFor({ state: 'hidden', timeout: 5_000 });
-  await page.waitForTimeout(120);
-
-  const agentRadarTrigger = mktModsGrid
-    .locator('[data-testid="marketplace-mod-tile-agent-radar"] .mkt-tile__trigger')
-    .first();
-  await agentRadarTrigger.scrollIntoViewIfNeeded();
-  await page.waitForTimeout(120);
-  await assertVisibleAndClickableRect(agentRadarTrigger, 'Marketplace agent-radar tile');
-  await agentRadarTrigger.click();
+  await assertVisibleAndClickableRect(quickNotesTrigger, 'Marketplace quick-notes tile');
+  await quickNotesTrigger.click();
 
   await mktDetailModal.waitFor({ state: 'visible', timeout: 8_000 });
   await mktDetailModal.locator('[data-testid="gallery-detail-inspector-mod"]').waitFor({
@@ -1915,7 +1293,7 @@ export async function run(ctx) {
     page,
     '[data-testid="gallery-quick-preview-modal"]',
     'img[data-testid="mod-real-preview-img"]',
-    'Marketplace Detail Modal Mod (agent-radar) real image (09e)'
+    'Marketplace Detail Modal Mod (quick-notes) real image (09e)'
   );
   await page.waitForTimeout(160);
   await assertNoHorizontalOverflow(page, 'Marketplace Detail Modal Mod (1366x840)', [
@@ -2043,30 +1421,47 @@ export async function run(ctx) {
   await page.setViewportSize({ width: 1366, height: 840 });
   await page.waitForTimeout(160);
 
-  // Cleanly restore default layout via AgentBoardBand Layouts button -> Settings -> Layouts y Mods -> Restablecer a Default
+  // Cleanly restore default layout via AgentBoardBand Layouts button -> Gallery -> Layouts -> Installed -> Reset to Default
   const restoreLayoutsBtn = page.locator('[data-testid="layout-open-settings-btn"]').first();
-  await assertVisibleAndClickableRect(restoreLayoutsBtn, 'Agent Board Layouts settings button (restore default)');
+  await assertVisibleAndClickableRect(restoreLayoutsBtn, 'Agent Board Layouts button (restore default)');
   await restoreLayoutsBtn.click();
-  await dialog.waitFor({ state: 'visible', timeout: 8_000 });
-  const restoreCustPane = dialog.locator('section.application-settings-pane[data-settings-tab="layouts-mods"]');
-  await restoreCustPane.waitFor({ state: 'visible', timeout: 8_000 });
-  const restoreDefaultBtn = restoreCustPane.getByRole('button', {
+  await marketplaceView.waitFor({ state: 'visible', timeout: 8_000 });
+  const installedLayoutsTab = marketplaceView.locator('[data-testid="marketplace-subtab-installed"]');
+  await assertVisibleAndClickableRect(installedLayoutsTab, 'Gallery Layouts Installed tab (teardown)');
+  await installedLayoutsTab.click();
+  const installedLayoutsGrid = marketplaceView.locator('[data-testid="marketplace-installed-layouts-grid"]');
+  await installedLayoutsGrid.waitFor({ state: 'visible', timeout: 8_000 });
+
+  // Verify shell-level LayoutPreviewHud works directly from Gallery without Settings open
+  const boardInstalledCard = installedLayoutsGrid.locator('[data-testid="template-installed-card-board"]');
+  if (await boardInstalledCard.isVisible().catch(() => false)) {
+    const previewBtn = boardInstalledCard.locator('button[data-action="preview"]').first();
+    if (await previewBtn.isVisible().catch(() => false)) {
+      await previewBtn.click();
+      const previewHud = page.locator('[data-testid="layout-preview-hud"]');
+      await previewHud.waitFor({ state: 'visible', timeout: 8_000 });
+      await captureArtifactScreenshot(page, artifactsDir, '09l-gallery-layout-preview-hud-1366x840');
+      await previewHud.locator('[data-testid="preview-hud-revert"]').click();
+      await previewHud.waitFor({ state: 'hidden', timeout: 8_000 });
+      await marketplaceView.waitFor({ state: 'visible', timeout: 8_000 });
+    }
+  }
+
+  const restoreDefaultBtn = marketplaceView.getByRole('button', {
     name: /^(Reset to Default|Restablecer a Default)$/i,
   }).first();
   await restoreDefaultBtn.scrollIntoViewIfNeeded();
   await assertVisibleAndClickableRect(restoreDefaultBtn, 'Reset to Default button (teardown)');
   await restoreDefaultBtn.click();
   await page.locator('[data-testid="layout-shell-composer"]').waitFor({ state: 'hidden', timeout: 8_000 });
-  await page.evaluate(() => {
-    const scrollEl = document.querySelector('.application-settings-pane .application-settings');
-    if (scrollEl) scrollEl.scrollTop = 0;
-  });
   await page.waitForTimeout(120);
-  const restoreCloseBtn = dialog.locator('button.settings-modal-close');
-  await assertVisibleAndClickableRect(restoreCloseBtn, 'Settings modal close button (teardown)');
+  const restoreCloseBtn = marketplaceView.locator('[data-testid="marketplace-back-btn"]');
+  await restoreCloseBtn.scrollIntoViewIfNeeded();
+  await page.waitForTimeout(100);
+  await assertVisibleAndClickableRect(restoreCloseBtn, 'Gallery back button (teardown)');
   await restoreCloseBtn.click();
-  await backdrop.waitFor({ state: 'hidden', timeout: 8_000 });
-  await marketplaceView.waitFor({ state: 'hidden', timeout: 5_000 });
+  await marketplaceView.waitFor({ state: 'hidden', timeout: 8_000 });
+  await backdrop.waitFor({ state: 'hidden', timeout: 5_000 });
 
   if (pageErrors.length > 0) {
     throw new Error(`Uncaught page errors during SETTINGS-TASKS-01:\n${pageErrors.join('\n')}`);

@@ -27,6 +27,8 @@ vi.mock('../../../lib/ipc', async (importOriginal) => {
 
 import { SettingsView, SettingsModal, resetSettingsDictationCache } from '../SettingsView';
 import { resetAllSettingsHydrationCachesForTest } from './settingsHydrationCache';
+import { OPEN_SETTINGS_EVENT, openSettingsTab } from '../../../lib/settingsNav';
+import { OPEN_MARKETPLACE_EVENT, type OpenMarketplaceDetail } from '../../../lib/marketplaceNav';
 
 const DICTATION_COMMANDS = new Set([
   'read_dictation_availability',
@@ -302,90 +304,45 @@ describe('SettingsModal / SettingsView as Modal', () => {
     expect(localStorage.getItem('kite_default_follow_up')).toBe('steer');
   });
 
-  it('hides modal backdrop/dialog and renders non-occluding LayoutPreviewHud on kite:settings-preview-hud with Volver, Revertir, Escape, and Confirmar', async () => {
-    const user = userEvent.setup();
-    const onClose = vi.fn();
-    const onConfirm = vi.fn();
-    const onRevert = vi.fn();
-
-    render(<SettingsModal isOpen={true} onClose={onClose} initialTab="customizations" />);
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
-
-    const openPreview = () => {
-      fireEvent(
-        window,
-        new CustomEvent('kite:settings-preview-hud', {
-          detail: {
-            active: true,
-            layoutId: 'focus-studio',
-            layoutName: 'Focus Studio',
-            onConfirm,
-            onRevert,
-          },
-        })
-      );
+  it('omits Layouts & Mods, Plugins, and Routines from Settings and redirects legacy openSettingsTab calls to Gallery', async () => {
+    const marketplaceEvents: OpenMarketplaceDetail[] = [];
+    const settingsEvents: unknown[] = [];
+    const onMkt = (e: Event) => {
+      marketplaceEvents.push((e as CustomEvent<OpenMarketplaceDetail>).detail ?? {});
     };
+    const onSettings = (e: Event) => {
+      settingsEvents.push((e as CustomEvent).detail);
+    };
+    window.addEventListener(OPEN_MARKETPLACE_EVENT, onMkt);
+    window.addEventListener(OPEN_SETTINGS_EVENT, onSettings);
 
-    // 1. Activate preview HUD -> modal hidden, HUD visible
-    openPreview();
-    const hud = await screen.findByTestId('layout-preview-hud');
-    expect(hud).toHaveTextContent(/Vista previa:\s*Focus Studio/i);
-    expect(screen.getByTestId('settings-modal-backdrop')).toHaveAttribute('hidden');
-    expect(screen.queryByRole('dialog')).toBeNull();
+    try {
+      localStorage.setItem('kite.settingsTab', 'plugins');
+      render(<SettingsModal isOpen={true} onClose={vi.fn()} />);
 
-    // 2. Volver a Galería restores modal without reverting or closing
-    await user.click(screen.getByRole('button', { name: /^Volver a Galería$/i }));
-    expect(screen.queryByTestId('layout-preview-hud')).not.toBeInTheDocument();
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
-    expect(onRevert).not.toHaveBeenCalled();
-    expect(onClose).not.toHaveBeenCalled();
+      // Stale saved 'plugins' tab normalizes safely to General
+      expect(await screen.findByRole('heading', { level: 2, name: 'General' })).toBeInTheDocument();
 
-    // 3. Revertir reverts preview and restores modal without closing
-    openPreview();
-    await screen.findByTestId('layout-preview-hud');
-    await user.click(screen.getByRole('button', { name: /^Revertir$/i }));
-    expect(onRevert).toHaveBeenCalledTimes(1);
-    expect(screen.queryByTestId('layout-preview-hud')).not.toBeInTheDocument();
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
-    expect(onClose).not.toHaveBeenCalled();
+      // Duplicated Gallery/Routines tabs are absent from Settings navigation
+      expect(document.querySelector('[data-settings-nav="layouts-mods"]')).toBeNull();
+      expect(document.querySelector('[data-settings-nav="plugins"]')).toBeNull();
+      expect(document.querySelector('[data-settings-nav="routines"]')).toBeNull();
 
-    // 4. Escape key while preview HUD is active reverts and restores modal (does NOT close SettingsModal)
-    openPreview();
-    await screen.findByTestId('layout-preview-hud');
-    fireEvent.keyDown(window, { key: 'Escape' });
-    expect(onRevert).toHaveBeenCalledTimes(2);
-    expect(screen.queryByTestId('layout-preview-hud')).not.toBeInTheDocument();
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
-    expect(onClose).not.toHaveBeenCalled();
+      // Legacy openSettingsTab calls route straight to Gallery without opening Settings
+      openSettingsTab('layouts-mods');
+      openSettingsTab('plugins');
+      openSettingsTab('integrations');
 
-    // 5. Confirmar applies layout, closes preview HUD, and closes SettingsModal
-    openPreview();
-    await screen.findByTestId('layout-preview-hud');
-    await user.click(screen.getByRole('button', { name: /^Confirmar$/i }));
-    await waitFor(() => {
-      expect(onConfirm).toHaveBeenCalledTimes(1);
-      expect(screen.queryByTestId('layout-preview-hud')).not.toBeInTheDocument();
-      expect(onClose).toHaveBeenCalledTimes(1);
-    });
-  });
-
-  it('exposes dedicated Layouts y Mods tab separately from Personalización (S8)', async () => {
-    const user = userEvent.setup();
-    render(<SettingsModal isOpen={true} onClose={vi.fn()} initialTab="customizations" />);
-
-    expect(
-      await screen.findByText('Paquetes de tema oscuro', {}, { timeout: 8000 })
-    ).toBeInTheDocument();
-    expect(screen.queryByTestId('settings-layouts-mods-tab')).not.toBeInTheDocument();
-
-    const layoutsModsNavBtn = screen.getByRole('button', { name: /Layouts y Mods/i });
-    expect(layoutsModsNavBtn).toHaveAttribute('data-settings-nav', 'layouts-mods');
-    await user.click(layoutsModsNavBtn);
-
-    expect(
-      await screen.findByTestId('settings-layouts-mods-tab', {}, { timeout: 8000 })
-    ).toBeInTheDocument();
-    expect(screen.getByText('Galería de Layouts y Mods')).toBeInTheDocument();
+      expect(settingsEvents).toHaveLength(0);
+      expect(marketplaceEvents).toEqual([
+        { pillar: 'layouts', subTab: 'gallery' },
+        { pillar: 'plugins', subTab: 'installed' },
+        { pillar: 'plugins', subTab: 'installed' },
+      ]);
+    } finally {
+      window.removeEventListener(OPEN_MARKETPLACE_EVENT, onMkt);
+      window.removeEventListener(OPEN_SETTINGS_EVENT, onSettings);
+    }
   });
 
   it('switches Settings tabs, headings, close labels, and GeneralTab content live between English and Spanish', async () => {
@@ -468,47 +425,6 @@ describe('SettingsModal / SettingsView as Modal', () => {
     expect(screen.getByRole('heading', { level: 2, name: 'General' })).toBeInTheDocument();
   });
 
-  it('reuses SettingsModal inline for plugin connector configuration and install flows with Back/Forward navigation', async () => {
-    const user = userEvent.setup();
-    const onClose = vi.fn();
-    resetAppLocaleForTests('en');
-
-    render(<SettingsModal isOpen={true} onClose={onClose} initialTab="plugins" />);
-
-    const githubCard = await screen.findByText('GitHub', {}, { timeout: 10000 });
-    await user.click(githubCard);
-
-    // Connector details render inline inside Settings (no stacked <dialog open> or second dialog)
-    expect(await screen.findByTestId('plugin-details-inline-view')).toBeInTheDocument();
-    expect(document.querySelectorAll('dialog[open]')).toHaveLength(0);
-    expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
-    expect(screen.getByTestId('settings-breadcrumb-parent')).toHaveTextContent('Plugins');
-
-    // Back returns to Plugins list, Forward restores GitHub inline view
-    const backBtn = screen.getByTestId('settings-nav-back');
-    const forwardBtn = screen.getByTestId('settings-nav-forward');
-    await user.click(backBtn);
-    expect(screen.queryByTestId('plugin-details-inline-view')).not.toBeInTheDocument();
-    expect(forwardBtn).toBeEnabled();
-
-    await user.click(forwardBtn);
-    expect(await screen.findByTestId('plugin-details-inline-view')).toBeInTheDocument();
-
-    // Breadcrumb returns to Plugins, then Install extension also renders inline
-    await user.click(screen.getByTestId('settings-breadcrumb-parent'));
-    expect(screen.queryByTestId('plugin-details-inline-view')).not.toBeInTheDocument();
-
-    const installBtn = screen.getByRole('button', { name: /Install extension/i });
-    await user.click(installBtn);
-    expect(await screen.findByTestId('install-plugin-inline-view')).toBeInTheDocument();
-    expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
-
-    // Escape exits install subview without closing Settings
-    fireEvent.keyDown(window, { key: 'Escape' });
-    expect(screen.queryByTestId('install-plugin-inline-view')).not.toBeInTheDocument();
-    expect(onClose).not.toHaveBeenCalled();
-  });
-
   it('renders 5 grouped sidebar sections, routes legacy aliases, and links General to Appearance', async () => {
     const user = userEvent.setup();
     resetAppLocaleForTests('en');
@@ -525,7 +441,7 @@ describe('SettingsModal / SettingsView as Modal', () => {
     expect(screen.getByText('Environment')).toBeInTheDocument();
     expect(screen.getByText('AI, Providers & Runtime')).toBeInTheDocument();
     expect(screen.getByText('Voice & Assistant')).toBeInTheDocument();
-    expect(screen.getByText('Extensions & Remote')).toBeInTheDocument();
+    expect(screen.getByText('Remote & Updates')).toBeInTheDocument();
 
     // GeneralTab links directly to Appearance instead of duplicating Light/Dark toggle
     await user.click(screen.getByRole('button', { name: 'General' }));

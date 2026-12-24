@@ -28,7 +28,7 @@ import {
   subscribePanelCommands,
   type ResolvedPanelCommand,
 } from '../../lib/panels/panelCommands';
-import { dispatchModIntent } from '../../lib/mods/modIntentDispatcher';
+import { openMarketplace } from '../../lib/marketplaceNav';
 import { MOD_REGISTRY_CHANGED_EVENT, getRegisteredModById } from '../../lib/mods/modRegistry';
 import type { ActiveRegionMod, ModWidgetAction } from '../../lib/mods/modTypes';
 import { OPEN_MOD_TAB_EVENT } from '../mods/RegionModHost';
@@ -98,7 +98,6 @@ export function useDockCommands({
   lastReportedSubagentThreadRef,
   setRequestedVoiceCallId,
   setRequestedVoiceThreadId,
-  resolvedModAction,
 }: UseDockCommandsParams) {
   const handleOpenFile = useCallback(() => {
     setTabs((prev) => {
@@ -726,19 +725,8 @@ export function useDockCommands({
 
   const handleExploreMods = useCallback(() => {
     setIsNewTabMenuOpen(false);
-    try {
-      localStorage.setItem('kite.settingsTab', 'layouts-mods');
-      localStorage.setItem('kite.gallery.initialPillar', 'mods');
-      localStorage.setItem('kite.gallery.initialSubTab', 'gallery');
-    } catch {
-      // localStorage may be unavailable; the dispatched settings intent still routes cleanly.
-    }
-    dispatchModIntent('settings.open:customizations', {
-      explicitUserGesture: true,
-      sourceModId: 'dock-new-tab-menu',
-      onLegacyAction: resolvedModAction,
-    });
-  }, [resolvedModAction, setIsNewTabMenuOpen]);
+    openMarketplace({ pillar: 'mods', subTab: 'gallery' });
+  }, [setIsNewTabMenuOpen]);
 
   useEffect(() => {
     const onOpenModRequest = (event: Event) => {

@@ -234,34 +234,25 @@ export async function run(ctx) {
       await page.waitForTimeout(140);
     }
 
-    // Flow B: Settings -> Layouts y Mods -> Mods (Instalados) -> project-roadmap card
-    const settingsBtn = page.locator('.sidebar__footer button[aria-label="Settings"]');
-    await assertVisibleAndClickableRect(settingsBtn, 'Sidebar Footer Settings button');
-    await settingsBtn.click();
+    // Flow B: Sidebar Customizations (Gallery) -> Mods -> Installed -> project-roadmap card
+    const mktSidebarBtn = page.locator('[data-testid="sidebar-nav-marketplace"]').first();
+    await assertVisibleAndClickableRect(mktSidebarBtn, 'Sidebar Customizations button');
+    await mktSidebarBtn.click();
 
-    const backdrop = page.locator('[data-testid="settings-modal-backdrop"]');
-    const dialog = page.locator('div[role="dialog"][aria-labelledby="settings-heading"]');
-    await backdrop.waitFor({ state: 'visible', timeout: 10_000 });
-    await dialog.waitFor({ state: 'visible', timeout: 10_000 });
+    const marketplaceView = page.locator('[data-testid="marketplace-view"]');
+    await marketplaceView.waitFor({ state: 'visible', timeout: 10_000 });
 
-    const modsNavBtn = dialog.locator('button[data-settings-nav="layouts-mods"]');
-    await assertVisibleAndClickableRect(modsNavBtn, 'Settings Layouts y Mods nav item');
-    await modsNavBtn.click();
-
-    const custPane = dialog.locator('section.application-settings-pane[data-settings-tab="layouts-mods"]');
-    await custPane.waitFor({ state: 'visible', timeout: 10_000 });
-
-    const modsPillarBtn = custPane.locator('[data-testid="gallery-pillar-mods"]');
+    const modsPillarBtn = marketplaceView.locator('[data-testid="marketplace-pillar-mods"]');
     await modsPillarBtn.scrollIntoViewIfNeeded();
-    await assertVisibleAndClickableRect(modsPillarBtn, 'Settings Mods pillar button');
+    await assertVisibleAndClickableRect(modsPillarBtn, 'Gallery Mods pillar button');
     await modsPillarBtn.click();
     await page.waitForTimeout(140);
 
-    const installedBtn = custPane.locator('button.ui-segmented__item', { hasText: /Instalados|Installed/i });
+    const installedBtn = marketplaceView.locator('[data-testid="marketplace-subtab-installed"]');
     await installedBtn.scrollIntoViewIfNeeded();
     await installedBtn.click();
 
-    const installedGrid = custPane.locator('[data-testid="mods-installed-grid"]');
+    const installedGrid = marketplaceView.locator('[data-testid="mods-installed-grid"]');
     await installedGrid.waitFor({ state: 'visible', timeout: 8_000 });
     const roadmapModCard = installedGrid.locator('[data-testid="mod-card-project-roadmap"]');
     await roadmapModCard.scrollIntoViewIfNeeded();
@@ -279,14 +270,16 @@ export async function run(ctx) {
     }
 
     await page.waitForTimeout(160);
-    await assertNoHorizontalOverflow(page, 'Settings Mod Project Roadmap (1366x840)', [
-      '.application-settings-pane',
-      '.tpl-marketplace',
+    await assertNoHorizontalOverflow(page, 'Gallery Mod Project Roadmap (1366x840)', [
+      '[data-testid="marketplace-view"]',
+      '[data-testid="mods-installed-grid"]',
     ]);
     await captureArtifactScreenshot(page, artifactsDir, '02-settings-mod-project-roadmap-1366x840');
 
-    await page.keyboard.press('Escape');
-    await backdrop.waitFor({ state: 'hidden', timeout: 8_000 });
+    const mktBackBtn = marketplaceView.locator('[data-testid="marketplace-back-btn"]');
+    await assertVisibleAndClickableRect(mktBackBtn, 'Gallery back button');
+    await mktBackBtn.click();
+    await marketplaceView.waitFor({ state: 'hidden', timeout: 8_000 });
     await page.waitForTimeout(160);
 
     // Flow C: RightDock -> project-roadmap panel -> real odd/ROADMAP.md + Memoria Base SQLite sync

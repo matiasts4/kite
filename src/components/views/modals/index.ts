@@ -1,9 +1,6 @@
 export { UsageDashboardModal } from './UsageDashboardModal';
 export type { UsageDashboardModalProps } from './UsageDashboardModal';
 
-export { WhatsNewModal } from './WhatsNewModal';
-export type { WhatsNewModalProps } from './WhatsNewModal';
-
 export { SshWorkspaceModal } from './SshWorkspaceModal';
 export type { SshWorkspaceModalProps, SavedSshEndpoint } from './SshWorkspaceModal';
 

@@ -13,7 +13,6 @@ import {
   type LayoutQuickPreviewItem,
   type ModQuickPreviewItem,
 } from './GalleryQuickPreviewModal';
-import { TemplateMarketplaceSection } from './TemplateMarketplaceSection';
 import { clearGalleryPreviewImageCacheForTests } from './useGalleryPreviewImage';
 
 const galleryPreviewMocks = vi.hoisted(() => ({
@@ -370,50 +369,6 @@ describe('GalleryQuickPreviewModal', () => {
 
     await user.click(screen.getByTestId('gallery-preview-action-download'));
     expect(onInstallLayout).toHaveBeenCalledWith(SAMPLE_LAYOUT_ENTRY, false);
-  });
-
-  it('opens Quick Preview from both Layouts and Mods galleries without downloading or mutating shell', async () => {
-    const user = userEvent.setup();
-    templateIpcMocks.listTemplateCatalog.mockResolvedValue({
-      sourceUrl: 'https://templates.kitecode.dev/v2/catalog.json',
-      entries: [SAMPLE_LAYOUT_ENTRY],
-      offline: false,
-      error: null,
-      fetchedAtUnixMs: 1700000000000,
-    });
-    modIpcMocks.listModCatalog.mockResolvedValue({
-      sourceUrl: 'https://templates.kitecode.dev/v2/mods.json',
-      fetchedAtMs: 1700000000000,
-      entries: [SAMPLE_MOD_CATALOG_ENTRY],
-      offlineFallback: false,
-      warning: null,
-    });
-
-    render(<TemplateMarketplaceSection />);
-    await waitFor(() => expect(templateIpcMocks.listInstalledTemplates).toHaveBeenCalledTimes(1));
-
-    // Layouts -> Galería -> Vista rápida on uninstalled card
-    await user.click(screen.getByRole('button', { name: /^Galería$/i }));
-    const quickLayoutBtn = await screen.findByTestId('layout-quick-preview-btn-mission-control');
-    await user.click(quickLayoutBtn);
-
-    const layoutModal = screen.getByTestId('gallery-quick-preview-modal');
-    expect(layoutModal).toHaveTextContent('Mission Control');
-    expect(templateIpcMocks.installTemplatePack).not.toHaveBeenCalled();
-
-    await user.click(within(layoutModal).getByTestId('gallery-preview-close'));
-    expect(screen.queryByTestId('gallery-quick-preview-modal')).toBeNull();
-
-    // Mods -> Instalados -> filter -> Vista rápida -> step with →
-    await user.click(screen.getByTestId('gallery-pillar-mods'));
-    await waitFor(() => expect(modIpcMocks.listInstalledMods).toHaveBeenCalledTimes(1));
-
-    const showQuickBtn = screen.getByTestId('mod-quick-preview-btn-show');
-    await user.click(showQuickBtn);
-
-    const modModal = screen.getByTestId('gallery-quick-preview-modal');
-    expect(modModal).toHaveTextContent('Show Canvas');
-    expect(within(modModal).getByTestId('quick-preview-show-native')).toBeInTheDocument();
   });
 
   it('renders Layout real screenshot by default, switches Thread/Code variants, toggles zoom, and switches to schematic', async () => {

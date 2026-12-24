@@ -7,7 +7,6 @@ export type SettingsTabId =
   | 'general'
   | 'appearance'
   | 'customizations'
-  | 'layouts-mods'
   | 'voice'
   | 'models'
   | 'keybindings'
@@ -19,13 +18,11 @@ export type SettingsTabId =
   | 'subagents'
   | 'zed'
   | 'agents'
-  | 'plugins'
   | 'remote'
   | 'import'
   | 'account'
   | 'providers'
-  | 'quotas'
-  | 'routines';
+  | 'quotas';
 
 export interface SettingsTabConfig {
   id: SettingsTabId;

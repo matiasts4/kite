@@ -912,7 +912,7 @@ const VIEW_ALIASES: Array<{
   { view: 'routines', pattern: /^(?:rutinas|routines)$/i, labelEs: 'Routines' },
   { view: 'campaigns', pattern: /^(?:campa[ñn]as|campaigns)$/i, labelEs: 'Campaigns' },
   { view: 'settings', pattern: /^(?:ajustes|configuraci[oó]n|settings|preferencias)$/i, labelEs: 'Settings' },
-  { view: 'marketplace', pattern: /^(?:marketplace|tienda|plugins|extensiones)$/i, labelEs: 'Marketplace' },
+  { view: 'marketplace', pattern: /^(?:marketplace|tienda|galer[ií]a|gallery|plugins|extensiones|mods|layouts)$/i, labelEs: 'Marketplace' },
 ];
 
 function matchNavigateView(

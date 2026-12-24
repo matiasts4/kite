@@ -1,7 +1,13 @@
 import { useEffect, useRef } from 'react';
 import type React from 'react';
 import { listen } from '@tauri-apps/api/event';
-import { OPEN_SETTINGS_EVENT, openSettingsTab } from '../../lib/settingsNav';
+import {
+  OPEN_SETTINGS_EVENT,
+  openSettingsTab,
+  resolveGalleryRedirectForSettingsTab,
+  type OpenSettingsDetail,
+} from '../../lib/settingsNav';
+import { openMarketplace } from '../../lib/marketplaceNav';
 import { OPEN_RIGHT_DOCK_BROWSER_EVENT, openBrowserInRightDock } from '../../lib/terminalLinkNav';
 import { openSidecarInRightDock } from '../../lib/sidecarNav';
 import {
@@ -115,7 +121,15 @@ export function useAppGlobalEvents({
   }, []);
 
   useEffect(() => {
-    const openSettings = () => setSettingsOpen(true);
+    const openSettings = (event: Event) => {
+      const requestedTab = (event as CustomEvent<OpenSettingsDetail | undefined>).detail?.tab;
+      const galleryRedirect = resolveGalleryRedirectForSettingsTab(requestedTab);
+      if (galleryRedirect) {
+        openMarketplace(galleryRedirect);
+        return;
+      }
+      setSettingsOpen(true);
+    };
     window.addEventListener(OPEN_SETTINGS_EVENT, openSettings);
     return () => window.removeEventListener(OPEN_SETTINGS_EVENT, openSettings);
   }, [setSettingsOpen]);

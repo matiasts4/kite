@@ -173,6 +173,28 @@ function getCuratedPreviewSpec(modId: string, locale: AppLocale): PreviewSpec | 
         },
         locale
       );
+    case 'kitespace-spaces':
+      return pickLocale(
+        {
+          en: {
+            badge: '2w/1a spaces',
+            tone: 'ok',
+            dockRows: [['+ New Space · Chat / Terminal', 'Warm +2', 'accent'], ['Solo refactor · 2 files', 'Land', 'ok']],
+            sidebarLine: 'Spaces · 2w/1a · Land / Diff',
+            sidebarPill: 'Spaces',
+            statusText: 'Spaces 2w/1a · Warm Pool',
+          },
+          es: {
+            badge: '2w/1a espacios',
+            tone: 'ok',
+            dockRows: [['+ Nuevo Espacio · Chat / Terminal', 'Warm +2', 'accent'], ['Solo refactor · 2 archivos', 'Land', 'ok']],
+            sidebarLine: 'Espacios · 2w/1a · Land / Diff',
+            sidebarPill: 'Espacios',
+            statusText: 'Espacios 2w/1a · Warm Pool',
+          },
+        },
+        locale
+      );
     case 'kitespace-slots':
       return pickLocale(
         {

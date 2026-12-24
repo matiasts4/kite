@@ -369,8 +369,11 @@ export async function assertFullHeightShellChrome(page, label) {
     );
   }
   if (audit.lscTopBand) {
-    if (audit.lscTopBand.top > 2) {
-      throw new Error(`[${label}] LayoutShellComposer top band must sit at y=0, got ${JSON.stringify(audit.lscTopBand)}`);
+    const expectedLscTop = audit.centerHeader && audit.centerHeader.top <= 2 ? 36 : 0;
+    if (Math.abs(audit.lscTopBand.top - expectedLscTop) > 2) {
+      throw new Error(
+        `[${label}] LayoutShellComposer top band must sit at y=${expectedLscTop}, got ${JSON.stringify(audit.lscTopBand)}`,
+      );
     }
   } else if (audit.topBandHeader.top > 2) {
     throw new Error(

@@ -19,8 +19,8 @@ vi.mock('./views/diffs/DiffsView', () => ({
 vi.mock('./views/TicketsView', () => ({
   TicketsView: () => <div data-testid="mock-tickets-view">Tickets View</div>,
 }));
-vi.mock('./views/PromptsView', () => ({
-  PromptsView: () => <div data-testid="mock-prompts-view">Prompts View</div>,
+vi.mock('./mods/widgets/PromptDeckMod', () => ({
+  PromptDeckMod: () => <div data-testid="mock-prompts-view">Prompts View</div>,
 }));
 vi.mock('./views/subagents/SubagentInspectorView', () => ({
   SubagentInspectorView: ({
@@ -1433,13 +1433,13 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
     localStorage.clear();
     const { registerInstalledMod, resetModRegistryForTests } = await import('../lib/mods/modRegistry');
     const { enableMod, resetRegionModsState, setModRegions } = await import('../lib/mods/modRuntime');
-    const { OPEN_SETTINGS_EVENT } = await import('../lib/settingsNav');
+    const { OPEN_MARKETPLACE_EVENT } = await import('../lib/marketplaceNav');
     resetModRegistryForTests();
     resetRegionModsState();
 
-    const settingsEvents: Array<{ tab?: string }> = [];
-    const onOpenSettings = (ev: Event) => settingsEvents.push((ev as CustomEvent).detail ?? {});
-    window.addEventListener(OPEN_SETTINGS_EVENT, onOpenSettings);
+    const marketplaceEvents: Array<{ pillar?: string; subTab?: string }> = [];
+    const onOpenMarketplace = (ev: Event) => marketplaceEvents.push((ev as CustomEvent).detail ?? {});
+    window.addEventListener(OPEN_MARKETPLACE_EVENT, onOpenMarketplace);
 
     try {
       act(() => {
@@ -1480,16 +1480,15 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
       const pinboardItem = screen.getByRole('menuitem', { name: 'Workspace Pinboard' });
       expect(pinboardItem).toBeInTheDocument();
 
-      // "Explore mods..." opens Settings -> Layouts y Mods -> Galería -> Mods
+      // "Explore mods..." opens Gallery -> Mods -> Explore directly
       const exploreItem = screen.getByRole('menuitem', { name: /^(?:Explore mods…|Explorar mods…|Explore mods\.\.\.|Explorar mods\.\.\.)$/i });
       expect(exploreItem).toBeInTheDocument();
       fireEvent.click(exploreItem);
 
-      expect(onModAction).toHaveBeenCalledWith('settings.open:customizations');
-      expect(settingsEvents.some((e) => e.tab === 'layouts-mods')).toBe(true);
+      expect(marketplaceEvents).toContainEqual({ pillar: 'mods', subTab: 'gallery' });
       expect(screen.queryByRole('menu', { name: 'New tab' })).toBeNull();
     } finally {
-      window.removeEventListener(OPEN_SETTINGS_EVENT, onOpenSettings);
+      window.removeEventListener(OPEN_MARKETPLACE_EVENT, onOpenMarketplace);
       resetModRegistryForTests();
       resetRegionModsState();
     }

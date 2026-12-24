@@ -128,6 +128,7 @@ export default defineConfig(({ command, mode }) => ({
         '**/crates/**/target/**',
         '**/.codegraph/**',
         '**/.kite/**',
+        '**/.git/kite-space/**',
         '**/test-results/**',
         '**/bench-results/**',
         '**/releases/**',
@@ -275,6 +276,6 @@ export default defineConfig(({ command, mode }) => ({
     testTimeout: 15000,
     minWorkers: 1,
     maxWorkers: resolveVitestMaxWorkers(),
-    exclude: ['**/node_modules/**', '**/dist/**', '**/.kite/**', '**/scratch/**', '**/scripts/**'],
+    exclude: ['**/node_modules/**', '**/dist/**', '**/.git/**', '**/.kite/**', '**/scratch/**', '**/scripts/**'],
   },
 }));

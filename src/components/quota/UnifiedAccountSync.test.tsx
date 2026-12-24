@@ -5,7 +5,6 @@ import { resetAccountVaultStoreForTest } from '../../lib/accounts/accountVaultSt
 import { DEFAULT_QUOTA_PREFERENCES, PROVIDERS, QUOTA_SETUP_VERSION } from '../../lib/quota/types';
 import type { SavedAccountProfile } from '../../types';
 import { AccountVault } from '../views/settings/AccountVault';
-import { AccountTab } from '../views/settings/AccountTab';
 import { QuotasTab } from '../views/settings/QuotasTab';
 import { AccountSwitcherModal } from './AccountSwitcherModal';
 import { SubscriptionQuotaPopover } from './SubscriptionQuotaPopover';
@@ -273,7 +272,7 @@ describe('Unified Multi-Account Lifecycle & Cross-Surface Sync (S6.1 & S6.2)', (
     resetScenario();
   });
 
-  it('synchronizes AccountVault, SubscriptionQuotaPopover, QuotasTab, AccountTab, and CodePaneHeader after switching', async () => {
+  it('synchronizes AccountVault, SubscriptionQuotaPopover, QuotasTab, and CodePaneHeader after switching', async () => {
     const user = userEvent.setup();
     const occupant: PaneOccupantTerminal = {
       kind: 'terminal',
@@ -287,9 +286,6 @@ describe('Unified Multi-Account Lifecycle & Cross-Surface Sync (S6.1 & S6.2)', (
       <div>
         <div data-testid="quotas-tab-wrap">
           <QuotasTab />
-        </div>
-        <div data-testid="account-tab-wrap">
-          <AccountTab />
         </div>
         <SubscriptionQuotaPopover
           allQuotas={{
@@ -362,12 +358,10 @@ describe('Unified Multi-Account Lifecycle & Cross-Surface Sync (S6.1 & S6.2)', (
     );
 
     const quotasWrap = screen.getByTestId('quotas-tab-wrap');
-    const accountWrap = screen.getByTestId('account-tab-wrap');
     const popoverDialog = screen.getByRole('dialog', { name: /AI subscription quotas/i });
 
     expect(await within(quotasWrap).findByText('Personal')).toBeInTheDocument();
     expect(screen.queryByTestId('pane-account-pill')).toBeNull();
-    expect(await within(accountWrap).findByText('personal@kite.local')).toBeInTheDocument();
     expect(within(popoverDialog).getAllByText('personal@kite.local').length).toBeGreaterThanOrEqual(1);
 
     // Inactive card in AccountVault does NOT copy active account's 90% quota
@@ -383,10 +377,9 @@ describe('Unified Multi-Account Lifecycle & Cross-Surface Sync (S6.1 & S6.2)', (
       expect(screen.queryByTestId('pane-account-pill')).toBeNull();
       expect(within(popoverDialog).getAllByText('work@kite.local').length).toBeGreaterThanOrEqual(1);
     });
-    expect(await within(accountWrap).findByText('work@kite.local')).toBeInTheDocument();
     expect(within(popoverDialog).queryByText('personal@kite.local')).not.toBeInTheDocument();
     expect(within(quotasWrap).getAllByText('work@kite.local').length).toBeGreaterThanOrEqual(2);
-    expect(screen.getAllByText('work@kite.local').length).toBeGreaterThanOrEqual(3);
+    expect(screen.getAllByText('work@kite.local').length).toBeGreaterThanOrEqual(2);
     expect(popoverDialog.textContent).not.toMatch(/[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/u);
   });
 

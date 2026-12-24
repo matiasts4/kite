@@ -126,6 +126,14 @@ export function getCuratedSummary(
         },
         locale
       );
+    case 'kitespace-spaces':
+      return pickLocale(
+        {
+          en: { sidebarLine: 'Spaces · 2w/1a · + Chat / Terminal', sidebarPill: 'Spaces', statusText: 'Spaces 2w/1a · Land' },
+          es: { sidebarLine: 'Espacios · 2w/1a · + Chat / Terminal', sidebarPill: 'Espacios', statusText: 'Espacios 2w/1a · Land' },
+        },
+        locale
+      );
     case 'kitespace-slots':
       return pickLocale(
         {
@@ -161,6 +169,29 @@ export function renderKiteSpaceModDockPreview(
 ): React.ReactNode | null {
   const isEs = locale === 'es';
   switch (modId) {
+    case 'kitespace-spaces':
+      return (
+        <div className="gqp-mod-list">
+          <div className="gqp-mod-row">
+            <div className="gqp-mod-row__copy">
+              <span className="gqp-mod-row__title">KiteSpace · Warm Pool</span>
+              <span className="gqp-mod-row__sub">
+                {isEs ? '2 warm · 1 activo · + Chat / Terminal' : '2 warm · 1 active · + Chat / Terminal'}
+              </span>
+            </div>
+            <span className="gqp-meta-chip gqp-meta-chip--accent">Warm +2</span>
+          </div>
+          <div className="gqp-mod-row">
+            <div className="gqp-mod-row__copy">
+              <span className="gqp-mod-row__title">
+                {isEs ? 'Solo refactor · 2 archivos' : 'Solo refactor · 2 files'}
+              </span>
+              <span className="gqp-mod-row__sub">Diff · Land · Discard</span>
+            </div>
+            <span className="gqp-meta-chip">Land</span>
+          </div>
+        </div>
+      );
     case 'kitespace-slots':
       return (
         <div className="gqp-mod-list">

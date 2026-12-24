@@ -87,15 +87,15 @@ export async function run(ctx) {
     const sidebar = page.locator('[data-testid="sidebar"]');
     await sidebar.waitFor({ state: 'visible', timeout: 15_000 });
 
-    // 2. Verify S6 Sidebar Declutter: Group Rooms lives in the lower sidebar footer replacing fixed Gallery,
+    // 2. Verify Unified Customizations entry in lower sidebar footer (replacing Group Rooms),
     //    and neither standalone Campaigns nor upper-band Group Rooms clutter the sidebar.
-    const footerGroupRoomsBtn = sidebar.locator('[data-testid="sidebar-nav-group-rooms"]');
-    await footerGroupRoomsBtn.waitFor({ state: 'visible', timeout: 10_000 });
-    await assertVisibleAndClickableRect(footerGroupRoomsBtn, 'Sidebar footer Group Rooms button');
+    const footerMarketplaceBtn = sidebar.locator('[data-testid="sidebar-nav-marketplace"]');
+    await footerMarketplaceBtn.waitFor({ state: 'visible', timeout: 10_000 });
+    await assertVisibleAndClickableRect(footerMarketplaceBtn, 'Sidebar footer Customizations button');
 
-    const fixedGalleryCount = await sidebar.locator('[data-testid="sidebar-nav-marketplace"]').count();
-    if (fixedGalleryCount !== 0) {
-      throw new Error(`Expected fixed Gallery button removed from Sidebar, found ${fixedGalleryCount}`);
+    const footerGroupRoomsCount = await sidebar.locator('[data-testid="sidebar-nav-group-rooms"]').count();
+    if (footerGroupRoomsCount !== 0) {
+      throw new Error(`Expected Group Rooms button replaced by Customizations in Sidebar footer, found ${footerGroupRoomsCount}`);
     }
     const sidebarCampaignsCount = await sidebar
       .locator('button[aria-label="Campaigns"], button[aria-label="Campañas"]')

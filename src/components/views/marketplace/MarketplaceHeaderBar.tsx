@@ -246,7 +246,7 @@ export const MarketplaceHeaderBar: React.FC<MarketplaceHeaderBarProps> = ({
           </button>
         </div>
 
-        {subTab === 'gallery' && (
+        {(subTab === 'gallery' || pillar === 'plugins') && (
           <div className="mkt-controls">
             <label className="mkt-search">
               <Search aria-hidden="true" className="mkt-search__icon" size={13} />

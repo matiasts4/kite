@@ -144,24 +144,10 @@ const HIGH_UTILITY_RENDERER_SPECS: ReadonlyArray<{
       })),
   },
   {
-    id: 'kitespace-slots',
+    id: 'kitespace-spaces',
     load: () =>
-      import('./widgets/KiteSpaceSlotsMiniMod').then((m) => ({
-        default: m.KiteSpaceSlotsMiniMod,
-      })),
-  },
-  {
-    id: 'peer-radar-mini',
-    load: () =>
-      import('./widgets/PeerRadarMiniMod').then((m) => ({
-        default: m.PeerRadarMiniMod,
-      })),
-  },
-  {
-    id: 'kitespace-bridge',
-    load: () =>
-      import('./widgets/KiteSpaceBridgeMiniMod').then((m) => ({
-        default: m.KiteSpaceBridgeMiniMod,
+      import('./widgets/KiteSpaceSpacesMod').then((m) => ({
+        default: m.KiteSpaceSpacesMod,
       })),
   },
 ];

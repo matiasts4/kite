@@ -162,6 +162,234 @@ export async function pruneWorkspaceSlots(
   return res ?? null;
 }
 
+export interface WorkspaceSpaceItem {
+  txId: string;
+  slotId?: string | null;
+  slotState?: 'warm' | 'leased' | 'dirty' | 'broken' | null;
+  agentId: string;
+  role?: string | null;
+  intent: string;
+  state: 'active' | 'verifying' | 'landing' | 'landed' | 'aborted' | 'stale';
+  strategy: KiteSpaceStrategy;
+  baseSha: string;
+  targetRef: string;
+  workspacePath?: string | null;
+  linkedThreadId?: string | null;
+  linkedThreadTitle?: string | null;
+  linkedThreadStatus?: string | null;
+  dirtyCount: number;
+  topPaths: string[];
+  publicDeltas: string[];
+  claims: string[];
+  overlapSeverity: 'none' | 'advisory' | 'conflict_likely';
+  pathOverlaps: PeerPathOverlap[];
+  contractOverlaps: PeerContractOverlap[];
+  symbolConflicts: string[];
+  needsAction: boolean;
+  createdAt: number;
+  updatedAt: number;
+  heartbeatAt: number;
+}
+
+export interface WorkspaceSpacesSnapshot {
+  ok: boolean;
+  configuredBackend: WorkspaceBackendKind;
+  activeBackend: WorkspaceBackendKind;
+  envOverride?: WorkspaceBackendKind | null;
+  workspacePath?: string | null;
+  initialized: boolean;
+  probe?: WorkspaceBackendProbe | null;
+  poolStatus?: WorkspacePoolStatus | null;
+  spaces: WorkspaceSpaceItem[];
+  overlaps: PeerOverlapAlert[];
+  probeError?: string | null;
+}
+
+export interface BeginWorkspaceSpaceResult {
+  ok: boolean;
+  space: {
+    txId: string;
+    slotId?: string | null;
+    agentId: string;
+    intent: string;
+    workspacePath: string;
+    reusedWarmSlot: boolean;
+    hydratedDeps: string[];
+    env: Record<string, string>;
+  };
+  threadId?: string | null;
+  thread?: Record<string, unknown> | null;
+  poolStatus?: WorkspacePoolStatus | null;
+}
+
+export interface LandWorkspaceSpaceResult {
+  ok: boolean;
+  conflict: boolean;
+  error?: string | null;
+  details?: Record<string, unknown> | null;
+  landed?: {
+    txId: string;
+    landed: boolean;
+    mode: string;
+    targetRef: string;
+    landedSha?: string | null;
+    filesChanged: string[];
+    slotRecycled: boolean;
+    slotRemoved: boolean;
+    summary: string;
+  } | null;
+  status?: WorkspaceBackendStatus | null;
+}
+
+export interface AbortWorkspaceSpaceResult {
+  ok: boolean;
+  dirtyBlocked: boolean;
+  error?: string | null;
+  aborted?: {
+    txId: string;
+    state: string;
+    slotRecycled: boolean;
+    slotRemoved: boolean;
+  } | null;
+  poolStatus?: WorkspacePoolStatus | null;
+}
+
+export interface WarmWorkspaceSlotsResult {
+  ok: boolean;
+  warmedCount: number;
+  slots: WorkspaceSlotRecord[];
+  poolStatus?: WorkspacePoolStatus | null;
+  status?: WorkspaceBackendStatus | null;
+}
+
+export interface InspectWorkspaceSpaceResult {
+  ok: boolean;
+  inspect: {
+    txId: string;
+    agentId: string;
+    kind: string;
+    path?: string | null;
+    totalLines?: number | null;
+    truncated: boolean;
+    content: string;
+  };
+}
+
+export async function listWorkspaceSpaces(
+  workspacePath?: string | null,
+): Promise<WorkspaceSpacesSnapshot | null> {
+  if (!isTauriEnvironment()) return null;
+  const payload = workspacePath?.trim() ? { workspacePath: workspacePath.trim() } : {};
+  const res = await invokeCommand<WorkspaceSpacesSnapshot | undefined>(
+    'list_workspace_spaces',
+    payload,
+  );
+  return res ?? null;
+}
+
+export async function beginWorkspaceSpace(params: {
+  workspacePath?: string | null;
+  workspaceId?: string | null;
+  intent?: string;
+  role?: string;
+  mode?: 'chat' | 'terminal' | 'space';
+  provider?: string;
+  model?: string;
+}): Promise<BeginWorkspaceSpaceResult | null> {
+  if (!isTauriEnvironment()) return null;
+  const payload: Record<string, unknown> = {};
+  if (params.workspacePath?.trim()) payload.workspacePath = params.workspacePath.trim();
+  if (params.workspaceId?.trim()) payload.workspaceId = params.workspaceId.trim();
+  if (params.intent?.trim()) payload.intent = params.intent.trim();
+  if (params.role?.trim()) payload.role = params.role.trim();
+  if (params.mode) payload.mode = params.mode;
+  if (params.provider?.trim()) payload.provider = params.provider.trim();
+  if (params.model?.trim()) payload.model = params.model.trim();
+  const res = await invokeCommand<BeginWorkspaceSpaceResult | undefined>(
+    'begin_workspace_space',
+    payload,
+  );
+  return res ?? null;
+}
+
+export async function landWorkspaceSpace(params: {
+  txId: string;
+  workspacePath?: string | null;
+  mode?: 'apply-working-tree' | 'ref-commit';
+  targetRef?: string;
+  message?: string;
+  keepSlot?: boolean;
+}): Promise<LandWorkspaceSpaceResult | null> {
+  if (!isTauriEnvironment()) return null;
+  const payload: Record<string, unknown> = { txId: params.txId };
+  if (params.workspacePath?.trim()) payload.workspacePath = params.workspacePath.trim();
+  if (params.mode) payload.mode = params.mode;
+  if (params.targetRef?.trim()) payload.targetRef = params.targetRef.trim();
+  if (params.message?.trim()) payload.message = params.message.trim();
+  if (typeof params.keepSlot === 'boolean') payload.keepSlot = params.keepSlot;
+  const res = await invokeCommand<LandWorkspaceSpaceResult | undefined>(
+    'land_workspace_space',
+    payload,
+  );
+  return res ?? null;
+}
+
+export async function abortWorkspaceSpace(params: {
+  txId: string;
+  workspacePath?: string | null;
+  discardDirty?: boolean;
+}): Promise<AbortWorkspaceSpaceResult | null> {
+  if (!isTauriEnvironment()) return null;
+  const payload: Record<string, unknown> = {
+    txId: params.txId,
+    discardDirty: Boolean(params.discardDirty),
+  };
+  if (params.workspacePath?.trim()) payload.workspacePath = params.workspacePath.trim();
+  const res = await invokeCommand<AbortWorkspaceSpaceResult | undefined>(
+    'abort_workspace_space',
+    payload,
+  );
+  return res ?? null;
+}
+
+export async function warmWorkspaceSlots(
+  workspacePath?: string | null,
+  count = 2,
+): Promise<WarmWorkspaceSlotsResult | null> {
+  if (!isTauriEnvironment()) return null;
+  const payload: Record<string, unknown> = {
+    count: Math.max(1, Math.min(4, Math.floor(count))),
+  };
+  if (workspacePath?.trim()) payload.workspacePath = workspacePath.trim();
+  const res = await invokeCommand<WarmWorkspaceSlotsResult | undefined>(
+    'warm_workspace_slots',
+    payload,
+  );
+  return res ?? null;
+}
+
+export async function inspectWorkspaceSpaceDiff(params: {
+  txId: string;
+  workspacePath?: string | null;
+  mode?: 'diff' | 'summary';
+  maxBytes?: number;
+}): Promise<InspectWorkspaceSpaceResult | null> {
+  if (!isTauriEnvironment()) return null;
+  const payload: Record<string, unknown> = {
+    txId: params.txId,
+    mode: params.mode ?? 'diff',
+  };
+  if (params.workspacePath?.trim()) payload.workspacePath = params.workspacePath.trim();
+  if (typeof params.maxBytes === 'number' && Number.isFinite(params.maxBytes)) {
+    payload.maxBytes = Math.max(1024, Math.min(65536, Math.floor(params.maxBytes)));
+  }
+  const res = await invokeCommand<InspectWorkspaceSpaceResult | undefined>(
+    'inspect_workspace_space_diff',
+    payload,
+  );
+  return res ?? null;
+}
+
 export async function getWorkspacePeerRadar(params: {
   workspacePath?: string | null;
   threadId?: string | null;

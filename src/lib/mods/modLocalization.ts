@@ -186,6 +186,16 @@ const MOD_LOCALIZED_COPY: Readonly<Record<string, Record<AppLocale, LocalizedMod
       description: 'Descubre scripts de npm, Cargo y el workspace con ejecución en un clic desde dock, barra lateral o compositor.',
     },
   },
+  'kitespace-spaces': {
+    en: {
+      name: 'Spaces',
+      description: 'Create warm-pool isolated Chat or Terminal Spaces, inspect diffs, land or discard safely, and surface peer conflicts only when multiple spaces overlap.',
+    },
+    es: {
+      name: 'Espacios',
+      description: 'Creá espacios aislados para Chat o Terminal desde el warm-pool, inspeccioná diffs, aterrizá o descartá con seguridad y detectá conflictos entre espacios.',
+    },
+  },
   'kitespace-slots': {
     en: {
       name: 'KiteSpace Slots',
@@ -313,6 +323,10 @@ const MOD_WIDGET_LOCALIZED_COPY: Readonly<
   'scratchpad:workspace-scratchpad': {
     en: { label: 'Scratchpad notes' },
     es: { label: 'Tablero de notas' },
+  },
+  'kitespace-spaces:kitespace-spaces-pill': {
+    en: { label: 'Spaces', actionLabel: 'Spaces' },
+    es: { label: 'Espacios', actionLabel: 'Espacios' },
   },
   'kitespace-slots:kitespace-slots-pill': {
     en: { label: 'KiteSpace Slots', actionLabel: 'Slots' },

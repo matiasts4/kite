@@ -14,9 +14,9 @@ import {
   MOD_OPEN_FILE_EVENT, MOD_OPEN_STAGE_EVENT, MOD_RESOLVE_APPROVAL_EVENT,
 } from '../../lib/mods/modIntentDispatcher';
 import type {
-  ModAgentItem, ModAskItem, ModDataSliceKey, ModGitModifiedFile, ModHostSliceMap,
-  ModOddSpecItem, ModPortItem, ModQuotasSlice, ModRuntimeDataContext, ModSkillItem,
-  ModTaskItem, ModThreadItem, ModTone,
+  ModAgentItem, ModAskItem, ModDataSliceKey, ModGitModifiedFile, ModGitWorktreeItem,
+  ModHostSliceMap, ModOddSpecItem, ModPortItem, ModQuotasSlice, ModRuntimeDataContext,
+  ModSkillItem, ModTaskItem, ModThreadItem, ModTone,
 } from '../../lib/mods/modTypes';
 import { useModHostSnapshot, useRequiredModDataSlices } from '../../lib/mods/useModHostSlice';
 import { ODD_TRACKER_REFRESH_EVENT } from '../../lib/panels/oddTrackerData';
@@ -153,6 +153,41 @@ function buildAgentSlice(liveRuns: readonly SharedLiveChatRun[], agents: readonl
   return items;
 }
 
+export function buildGitWorktreesSlice(
+  mainWorkspacePath: string | null,
+  branch: string,
+  dirtyCount: number,
+  threads: readonly ChatThreadSummary[],
+  activeWorkspaceId: string | null,
+): ModGitWorktreeItem[] {
+  const items: ModGitWorktreeItem[] = [];
+  const seen = new Set<string>();
+  const cleanMain = mainWorkspacePath?.trim() ?? '';
+  if (cleanMain) {
+    seen.add(cleanMain.toLowerCase());
+    items.push({
+      path: cleanMain,
+      branch: branch || 'HEAD',
+      isMain: true,
+      dirtyCount,
+    });
+  }
+  for (const thread of threads) {
+    if (activeWorkspaceId && thread.workspaceId && thread.workspaceId !== activeWorkspaceId) continue;
+    const wt = (thread as { worktreePath?: string | null }).worktreePath?.trim();
+    if (!wt) continue;
+    const key = wt.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    items.push({
+      path: wt,
+      branch: (thread as { gitBranch?: string | null }).gitBranch?.trim() || 'detached',
+      isMain: false,
+    });
+  }
+  return items;
+}
+
 export function buildAskSlice(
   threads: readonly ChatThreadSummary[],
   showAsks: readonly ModAskItem[],
@@ -277,11 +312,19 @@ export function useModHostDataPublisher(params: UseModHostDataPublisherParams): 
   }, [needsAgents, needsAsks]);
 
   const [gitFiles, setGitFiles] = useState<ModGitModifiedFile[]>([]);
+  const [activeWorkspacePath, setActiveWorkspacePath] = useState<string | null>(null);
   useLazyCollector(needsGit && Boolean(activeWorkspaceId) && isTauriEnvironment(), async (isCancelled) => {
     if (!activeWorkspaceId) return;
     try {
-      const c = await readWorkspaceChanges(activeWorkspaceId);
-      if (!isCancelled()) setGitFiles((c.files ?? []).slice(0, 12).map((f) => ({ path: f.path, status: f.status })));
+      const [c, resolvedPath] = await Promise.all([
+        readWorkspaceChanges(activeWorkspaceId),
+        copyWorkspacePath(activeWorkspaceId).catch(() => ''),
+      ]);
+      if (!isCancelled()) {
+        setGitFiles((c.files ?? []).slice(0, 12).map((f) => ({ path: f.path, status: f.status })));
+        const trimmed = (resolvedPath || '').trim();
+        setActiveWorkspacePath(trimmed || null);
+      }
     } catch (err) {
       if (!isCancelled()) console.warn('[useModHostDataPublisher] git changes failed:', err);
     }
@@ -319,9 +362,13 @@ export function useModHostDataPublisher(params: UseModHostDataPublisherParams): 
       };
     }
     if (needsGit) {
+      const fallbackPath = (activeWorkspace as { path?: string | null } | null)?.path?.trim() || null;
+      const resolvedMainPath = activeWorkspacePath ?? fallbackPath;
       partial.git = {
         workspaceId: activeWorkspaceId, workspaceName: activeWorkspaceName, branch: gitBranch, ahead: gitAhead,
-        behind: gitBehind, changedCount: gitChangedCount, stagedCount: gitStagedCount, modifiedFiles: gitFiles, worktrees: [], updatedAtMs: now,
+        behind: gitBehind, changedCount: gitChangedCount, stagedCount: gitStagedCount, modifiedFiles: gitFiles,
+        worktrees: buildGitWorktreesSlice(resolvedMainPath, gitBranch, gitChangedCount, threads, activeWorkspaceId),
+        updatedAtMs: now,
       };
     }
     if (needsAgents) partial.agents = buildAgentSlice(liveRuns, agents, activeWorkspaceId, now);
@@ -335,7 +382,7 @@ export function useModHostDataPublisher(params: UseModHostDataPublisherParams): 
     }
     if (needsAsks) partial.asks = buildAskSlice(threads, showAsks, liveRuns, now);
     publishSlicesIfChanged(partial);
-  }, [locale, needsSession, needsGit, needsAgents, needsThreads, needsAsks, activeWorkspaceId, activeWorkspaceName, selectedThreadId, activeThreadTitle, workMode, sessionMinutes, gitBranch, gitAhead, gitBehind, gitChangedCount, gitStagedCount, gitFiles, liveRuns, agents, threads, showAsks]);
+  }, [locale, needsSession, needsGit, needsAgents, needsThreads, needsAsks, activeWorkspace, activeWorkspaceId, activeWorkspaceName, activeWorkspacePath, selectedThreadId, activeThreadTitle, workMode, sessionMinutes, gitBranch, gitAhead, gitBehind, gitChangedCount, gitStagedCount, gitFiles, liveRuns, agents, threads, showAsks]);
 
   useLazyCollector(needsQuotas, async (isCancelled) => {
     const cached = readQuotaCache();

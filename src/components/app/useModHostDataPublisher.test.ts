@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { SharedLiveChatRun } from '../../lib/liveChatRunsStore';
 import type { ModAskItem } from '../../lib/mods/modTypes';
 import type { ChatThreadSummary } from '../sidebar/types';
-import { buildAskSlice } from './useModHostDataPublisher';
+import { buildAskSlice, buildGitWorktreesSlice } from './useModHostDataPublisher';
 
 function makeThread(overrides: Partial<ChatThreadSummary> = {}): ChatThreadSummary {
   return {
@@ -112,5 +112,28 @@ describe('useModHostDataPublisher — buildAskSlice', () => {
     ]);
     const liveApproval = asks.find((a) => a.id === 'live-approval:run-orion');
     expect(liveApproval?.threadTitle).toBe('Release Pipeline');
+  });
+});
+
+describe('useModHostDataPublisher — buildGitWorktreesSlice', () => {
+  it('populates main workspace path and deduplicates thread-attached Space worktrees', () => {
+    const threads = [
+      makeThread({ id: 't1', workspaceId: 'ws-1', worktreePath: 'C:/repo/.git/kite-space/slots/slot-1' } as Partial<ChatThreadSummary>),
+      makeThread({ id: 't2', workspaceId: 'ws-1', worktreePath: 'C:/repo/.git/kite-space/slots/slot-1' } as Partial<ChatThreadSummary>),
+      makeThread({ id: 't3', workspaceId: 'ws-other', worktreePath: 'C:/other/slot-2' } as Partial<ChatThreadSummary>),
+    ];
+    const worktrees = buildGitWorktreesSlice('C:/repo', 'feat/spaces', 3, threads, 'ws-1');
+    expect(worktrees).toHaveLength(2);
+    expect(worktrees[0]).toEqual({
+      path: 'C:/repo',
+      branch: 'feat/spaces',
+      isMain: true,
+      dirtyCount: 3,
+    });
+    expect(worktrees[1]).toEqual({
+      path: 'C:/repo/.git/kite-space/slots/slot-1',
+      branch: 'detached',
+      isMain: false,
+    });
   });
 });

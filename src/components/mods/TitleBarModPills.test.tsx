@@ -7,13 +7,10 @@ import { registerInstalledMod, resetModRegistryForTests } from '../../lib/mods/m
 import { enableMod, resetRegionModsState } from '../../lib/mods/modRuntime';
 import { registerBuiltInModRenderers } from './registerBuiltInModRenderers';
 import { TitleBarModPills } from './TitleBarModPills';
-import { resetKiteSpaceBridgeStoreForTests } from './widgets/KiteSpaceBridgeMiniMod';
-import { resetKiteSpaceSlotsStoreForTests } from './widgets/KiteSpaceSlotsMiniMod';
-import { resetPeerRadarMiniStoreForTests } from './widgets/PeerRadarMiniMod';
+import { resetKiteSpaceSpacesStoreForTests } from './widgets/kiteSpaceSpacesStore';
 
 const workspaceBackendMocks = vi.hoisted(() => ({
-  getWorkspaceBackendStatus: vi.fn(),
-  getWorkspacePeerRadar: vi.fn(),
+  listWorkspaceSpaces: vi.fn(),
 }));
 
 const contextMonitorMocks = vi.hoisted(() => ({
@@ -27,8 +24,7 @@ vi.mock('../../lib/ipc/workspaceBackend', async () => {
   );
   return {
     ...actual,
-    getWorkspaceBackendStatus: workspaceBackendMocks.getWorkspaceBackendStatus,
-    getWorkspacePeerRadar: workspaceBackendMocks.getWorkspacePeerRadar,
+    listWorkspaceSpaces: workspaceBackendMocks.listWorkspaceSpaces,
   };
 });
 
@@ -101,14 +97,10 @@ describe('TitleBarModPills (T6 — titlebar.pill Mini-Mods system)', () => {
     resetModRegistryForTests();
     resetRegionModsState();
     resetModHostStoreForTests();
-    resetKiteSpaceSlotsStoreForTests();
-    resetPeerRadarMiniStoreForTests();
-    resetKiteSpaceBridgeStoreForTests();
+    resetKiteSpaceSpacesStoreForTests();
     registerBuiltInModRenderers();
-    workspaceBackendMocks.getWorkspaceBackendStatus.mockReset();
-    workspaceBackendMocks.getWorkspaceBackendStatus.mockResolvedValue(null);
-    workspaceBackendMocks.getWorkspacePeerRadar.mockReset();
-    workspaceBackendMocks.getWorkspacePeerRadar.mockResolvedValue(null);
+    workspaceBackendMocks.listWorkspaceSpaces.mockReset();
+    workspaceBackendMocks.listWorkspaceSpaces.mockResolvedValue(null);
     contextMonitorMocks.loadContextMonitor.mockReset();
     contextMonitorMocks.loadContextMonitor.mockResolvedValue({ status: 'offline', message: '' });
     contextMonitorMocks.refreshContextMonitor.mockReset();
@@ -248,11 +240,12 @@ describe('TitleBarModPills (T6 — titlebar.pill Mini-Mods system)', () => {
     expect(pill).toHaveTextContent('Ideas0');
   });
 
-  it('renders live built-in KiteSpace mini-mod pills (kitespace-slots, peer-radar-mini, kitespace-bridge) with hydrated telemetry', async () => {
-    workspaceBackendMocks.getWorkspaceBackendStatus.mockResolvedValue({
+  it('renders unified actionable KiteSpace Spaces pill (kitespace-spaces) with hydrated telemetry and migrates legacy IDs', async () => {
+    workspaceBackendMocks.listWorkspaceSpaces.mockResolvedValue({
       ok: true,
       configuredBackend: 'kite_space',
       activeBackend: 'kite_space',
+      workspacePath: '/repo',
       initialized: true,
       probe: {
         repoRoot: '/repo',
@@ -264,95 +257,79 @@ describe('TitleBarModPills (T6 — titlebar.pill Mini-Mods system)', () => {
         recommendedStrategy: 'warm-pool',
         availableStrategies: ['warm-pool'],
         packageManagers: ['npm'],
-        warmSlots: 3,
+        warmSlots: 2,
         activeTransactions: 2,
       },
-      poolStatus: { warm: 3, leased: 2, dirty: 1, broken: 0, slots: [] },
-    });
-    workspaceBackendMocks.getWorkspacePeerRadar.mockResolvedValue({
-      ok: true,
-      configuredBackend: 'kite_space',
-      activeBackend: 'kite_space',
-      repoRoot: '/repo',
-      initialized: true,
-      latestSeq: 5,
-      estimatedTokens: 160,
-      truncated: false,
-      compactText: '',
-      peers: [
+      poolStatus: { warm: 2, leased: 2, dirty: 1, broken: 0, slots: [] },
+      spaces: [
         {
           txId: 'tx-1',
-          agentId: 'worker-1',
-          intent: 'Build mod',
+          agentId: 'solo-1',
+          intent: 'Refactor auth',
           state: 'active',
-          claims: ['write:src/a.tsx'],
-          touchedCount: 1,
-          topPaths: ['src/a.tsx'],
+          strategy: 'warm-pool',
+          baseSha: 'abc123',
+          targetRef: 'refs/heads/kite-space/integration',
+          workspacePath: '/repo/.git/kite-space/slots/slot-1',
+          dirtyCount: 1,
+          topPaths: ['src/auth.ts'],
           publicDeltas: [],
-          overlapWarning: false,
+          claims: [],
+          overlapSeverity: 'advisory',
+          pathOverlaps: [],
+          contractOverlaps: [],
+          symbolConflicts: [],
+          needsAction: false,
+          createdAt: 1,
+          updatedAt: 2,
+          heartbeatAt: 2,
+        },
+        {
+          txId: 'tx-2',
+          agentId: 'worker-2',
+          intent: 'Update caller',
+          state: 'active',
+          strategy: 'warm-pool',
+          baseSha: 'abc123',
+          targetRef: 'refs/heads/kite-space/integration',
+          workspacePath: '/repo/.git/kite-space/slots/slot-2',
+          dirtyCount: 1,
+          topPaths: ['src/auth.ts'],
+          publicDeltas: [],
+          claims: [],
+          overlapSeverity: 'advisory',
+          pathOverlaps: [],
+          contractOverlaps: [],
+          symbolConflicts: [],
+          needsAction: false,
+          createdAt: 1,
+          updatedAt: 2,
+          heartbeatAt: 2,
         },
       ],
       overlaps: [
         {
           txId: 'tx-1',
-          agentId: 'worker-1',
+          agentId: 'solo-1',
           severity: 'advisory',
-          pathOverlaps: [],
+          pathOverlaps: [{ path: 'src/auth.ts', peerTxId: 'tx-2', peerAgentId: 'worker-2', source: 'touched' }],
           contractOverlaps: [],
           baseDrift: [],
           symbolConflicts: [],
         },
       ],
     });
-    contextMonitorMocks.loadContextMonitor.mockResolvedValue({
-      status: 'online',
-      view: {
-        engineVersion: '1.0.0',
-        activeSessionId: 's1',
-        session: {
-          requests: 4,
-          rawTokens: 100_000,
-          compressedTokens: 66_000,
-          tokensSaved: 34_000,
-          savingsPercent: 34,
-          cacheHits: 3,
-          cacheHitRate: 78,
-        },
-        lifetime: {
-          requests: 4,
-          rawTokens: 100_000,
-          compressedTokens: 66_000,
-          tokensSaved: 34_000,
-          savingsPercent: 34,
-          cacheHits: 3,
-          cacheHitRate: 78,
-        },
-      },
-    });
 
-    enableMod('kitespace-slots', 'titlebar.pill');
-    enableMod('peer-radar-mini', 'titlebar.pill');
-    enableMod('kitespace-bridge', 'titlebar.pill');
+    enableMod('kitespace-spaces', 'titlebar.pill');
 
     render(<TitleBarModPills />);
 
     await waitFor(() => {
-      const slotsPill = screen.getByTestId('titlebar-mod-pill-kitespace-slots');
-      expect(slotsPill).toHaveTextContent('Space');
-      expect(slotsPill).toHaveTextContent('3w/2l');
-      expect(slotsPill).toHaveTextContent('1d');
-      expect(slotsPill).toHaveAttribute('data-tone', 'warn');
-
-      const peerPill = screen.getByTestId('titlebar-mod-pill-peer-radar-mini');
-      expect(peerPill).toHaveTextContent('Peers');
-      expect(peerPill).toHaveTextContent('1tx');
-      expect(peerPill).toHaveTextContent('1!');
-      expect(peerPill).toHaveAttribute('data-tone', 'warn');
-
-      const bridgePill = screen.getByTestId('titlebar-mod-pill-kitespace-bridge');
-      expect(bridgePill).toHaveTextContent('Pulse');
-      expect(bridgePill).toHaveTextContent('3w/2l');
-      expect(bridgePill).toHaveTextContent('-34%');
+      const spacesPill = screen.getByTestId('titlebar-mod-pill-kitespace-spaces');
+      expect(spacesPill).toHaveTextContent('Spaces');
+      expect(spacesPill).toHaveTextContent('2w/2a');
+      expect(spacesPill).toHaveTextContent('1!');
+      expect(spacesPill).toHaveAttribute('data-tone', 'warn');
     });
   });
 

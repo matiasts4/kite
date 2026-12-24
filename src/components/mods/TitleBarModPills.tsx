@@ -28,18 +28,10 @@ import { DeclarativeModRenderer, getModIconComponent } from './DeclarativeModRen
 import { openInstalledModInDock } from './RegionModHost';
 import { refreshContextRadarTelemetry } from './widgets/ContextRadarMiniMod';
 import {
-  refreshKiteSpaceBridgeTelemetry,
-  useKiteSpaceBridgeSnapshot,
-} from './widgets/KiteSpaceBridgeMiniMod';
-import {
-  refreshKiteSpaceSlotsTelemetry,
-  useKiteSpaceSlotsSnapshot,
-} from './widgets/KiteSpaceSlotsMiniMod';
+  refreshKiteSpaceSpaces,
+  useKiteSpaceSpacesSnapshot,
+} from './widgets/kiteSpaceSpacesStore';
 import { refreshMcpHubSlice } from './widgets/McpHubMiniMod';
-import {
-  refreshPeerRadarMiniTelemetry,
-  usePeerRadarMiniSnapshot,
-} from './widgets/PeerRadarMiniMod';
 import { refreshQuickNotes, useQuickNotesStore } from './widgets/quickNotesStore';
 import './titlebar-mod-pills.css';
 
@@ -81,9 +73,7 @@ const TitleBarPillButton: React.FC<{
   const git = useModHostSlice('git');
   const timerState = useFocusTimerStore();
   const quickNotes = useQuickNotesStore();
-  const kiteSpaceSlots = useKiteSpaceSlotsSnapshot();
-  const peerRadarMini = usePeerRadarMiniSnapshot();
-  const kiteSpaceBridge = useKiteSpaceBridgeSnapshot();
+  const kiteSpaceSpaces = useKiteSpaceSpacesSnapshot();
 
   const activeThread = useMemo(
     () =>
@@ -117,20 +107,8 @@ const TitleBarPillButton: React.FC<{
         activeThreadId,
       });
     }
-    if (mod.manifest.id === 'kitespace-slots') {
-      void refreshKiteSpaceSlotsTelemetry(activeWorkspacePath);
-    }
-    if (mod.manifest.id === 'peer-radar-mini') {
-      void refreshPeerRadarMiniTelemetry({
-        workspacePath: activeWorkspacePath,
-        threadId: activeThreadId,
-      });
-    }
-    if (mod.manifest.id === 'kitespace-bridge') {
-      void refreshKiteSpaceBridgeTelemetry({
-        forceRefresh: false,
-        workspacePath: activeWorkspacePath,
-      });
+    if (mod.manifest.id === 'kitespace-spaces') {
+      void refreshKiteSpaceSpaces(activeWorkspacePath);
     }
     if (mod.manifest.id === 'quick-notes') {
       void refreshQuickNotes();
@@ -250,101 +228,41 @@ const TitleBarPillButton: React.FC<{
           tone,
         };
       }
-      case 'kitespace-slots': {
-        const status = kiteSpaceSlots.status;
-        const isKiteSpace = status?.activeBackend === 'kite_space';
-        const warm = status?.poolStatus?.warm ?? status?.probe?.warmSlots ?? 0;
-        const leased = status?.poolStatus?.leased ?? 0;
-        const dirty = status?.poolStatus?.dirty ?? 0;
-        const tone: ModTone = kiteSpaceSlots.error
-          ? 'danger'
-          : dirty > 0
-            ? 'warn'
-            : isKiteSpace
-              ? 'ok'
-              : 'neutral';
-        const backendLabel = isKiteSpace ? 'KiteSpace' : 'Native Git';
-        const tooltip =
-          locale === 'es'
-            ? `${localizedTitle} · ${backendLabel} · ${warm} warm / ${leased} en uso / ${dirty} sucios`
-            : `${localizedTitle} · ${backendLabel} · ${warm} warm / ${leased} leased / ${dirty} dirty`;
-        return {
-          label: isKiteSpace ? 'Space' : 'Git',
-          value: `${warm}w/${leased}l`,
-          ...(dirty > 0 ? { suffix: `${dirty}d` } : {}),
-          tooltip,
-          tone,
-        };
-      }
-      case 'peer-radar-mini': {
-        const radar = peerRadarMini.radar;
-        const peerCount = radar?.peers.length ?? 0;
-        const overlapCount = radar?.overlaps.length ?? 0;
+      case 'kitespace-spaces': {
+        const snap = kiteSpaceSpaces.data;
+        const isKiteSpace = snap?.activeBackend === 'kite_space';
+        const warm = snap?.poolStatus?.warm ?? snap?.probe?.warmSlots ?? 0;
+        const activeCount = snap?.spaces.length ?? snap?.poolStatus?.leased ?? 0;
+        const dirtyCount = snap?.poolStatus?.dirty ?? 0;
+        const overlapCount = activeCount >= 2 ? (snap?.overlaps.length ?? 0) : 0;
         const hasConflictLikely = Boolean(
-          radar?.overlaps.some(
-            (alert) => alert.severity === 'conflict_likely' || alert.symbolConflicts.length > 0
-          )
+          activeCount >= 2 &&
+            snap?.overlaps.some(
+              (ov) => ov.severity === 'conflict_likely' || ov.symbolConflicts.length > 0
+            )
         );
-        const hasAdvisory = Boolean(
-          radar?.overlaps.some((alert) => alert.severity === 'advisory') ||
-            radar?.peers.some((peer) => peer.overlapWarning)
-        );
-        const tone: ModTone = hasConflictLikely
-          ? 'danger'
-          : hasAdvisory
-            ? 'warn'
-            : peerCount > 0 || radar?.activeBackend === 'kite_space'
-              ? 'ok'
-              : 'neutral';
-        const estimatedTokens = radar?.estimatedTokens ?? 0;
-        const tooltip =
-          locale === 'es'
-            ? `${localizedTitle} · ${peerCount} txs · ${overlapCount} solapamientos${estimatedTokens > 0 ? ` (~${estimatedTokens} tok)` : ''}`
-            : `${localizedTitle} · ${peerCount} txs · ${overlapCount} overlaps${estimatedTokens > 0 ? ` (~${estimatedTokens} tok)` : ''}`;
-        return {
-          label: locale === 'es' ? 'Pares' : 'Peers',
-          value: `${peerCount}tx`,
-          ...(overlapCount > 0
-            ? { suffix: `${overlapCount}!` }
-            : estimatedTokens > 0
-              ? { suffix: `~${estimatedTokens}t` }
-              : {}),
-          tooltip,
-          tone,
-        };
-      }
-      case 'kitespace-bridge': {
-        const backend = kiteSpaceBridge.backendStatus;
-        const isKiteSpace = backend?.activeBackend === 'kite_space';
-        const warm = backend?.poolStatus?.warm ?? backend?.probe?.warmSlots ?? 0;
-        const leased = backend?.poolStatus?.leased ?? 0;
-        const dirty = backend?.poolStatus?.dirty ?? 0;
-        const broken = backend?.poolStatus?.broken ?? 0;
-        const ctxOnline = kiteSpaceBridge.ctxOnline;
-        const totals =
-          kiteSpaceBridge.contextView?.session && kiteSpaceBridge.contextView.session.requests > 0
-            ? kiteSpaceBridge.contextView.session
-            : kiteSpaceBridge.contextView?.lifetime ?? kiteSpaceBridge.contextView?.session ?? null;
-        const savedPct = Math.round(totals?.savingsPercent ?? 0);
-        const cacheHitPct = Math.round(
-          totals?.cacheHitRate ?? kiteSpaceBridge.contextView?.cacheLedger?.cacheHitPct ?? 0
-        );
+        const hasNeedsAction = Boolean(snap?.spaces.some((s) => s.needsAction)) || dirtyCount > 0;
         const tone: ModTone =
-          broken > 0
+          kiteSpaceSpaces.error || hasConflictLikely
             ? 'danger'
-            : !ctxOnline || dirty > 0
+            : hasNeedsAction || overlapCount > 0
               ? 'warn'
               : isKiteSpace
                 ? 'ok'
-                : 'accent';
+                : 'neutral';
+        const backendLabel = isKiteSpace ? 'KiteSpace' : 'Native Git';
         const tooltip =
           locale === 'es'
-            ? `${localizedTitle} · ${warm}w/${leased}l · kite-ctx ${ctxOnline ? `en línea (-${savedPct}%, caché ${cacheHitPct}%)` : 'desconectado'}`
-            : `${localizedTitle} · ${warm}w/${leased}l · kite-ctx ${ctxOnline ? `online (-${savedPct}%, cache ${cacheHitPct}%)` : 'offline'}`;
+            ? `${localizedTitle} · ${backendLabel} · ${warm} warm / ${activeCount} activos${overlapCount > 0 ? ` · ${overlapCount} conflictos` : ''}`
+            : `${localizedTitle} · ${backendLabel} · ${warm} warm / ${activeCount} active${overlapCount > 0 ? ` · ${overlapCount} overlaps` : ''}`;
         return {
-          label: locale === 'es' ? 'Pulso' : 'Pulse',
-          value: `${warm}w/${leased}l`,
-          suffix: ctxOnline ? (savedPct > 0 ? `-${savedPct}%` : `${cacheHitPct}%`) : 'off',
+          label: locale === 'es' ? 'Espacios' : 'Spaces',
+          value: `${warm}w/${activeCount}a`,
+          ...(overlapCount > 0
+            ? { suffix: `${overlapCount}!` }
+            : dirtyCount > 0
+              ? { suffix: `${dirtyCount}d` }
+              : {}),
           tooltip,
           tone,
         };
@@ -363,11 +281,8 @@ const TitleBarPillButton: React.FC<{
     git.ahead,
     git.branch,
     git.changedCount,
-    kiteSpaceBridge.backendStatus,
-    kiteSpaceBridge.contextView,
-    kiteSpaceBridge.ctxOnline,
-    kiteSpaceSlots.error,
-    kiteSpaceSlots.status,
+    kiteSpaceSpaces.data,
+    kiteSpaceSpaces.error,
     locale,
     localizedTitle,
     mcp.errorCount,
@@ -376,7 +291,6 @@ const TitleBarPillButton: React.FC<{
     mcp.servers,
     mcp.totalCount,
     mod.manifest,
-    peerRadarMini.radar,
     ports,
     quickNotes.counts.investigating,
     quickNotes.counts.open,

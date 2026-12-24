@@ -37,6 +37,9 @@ export const RETIRED_MOD_MIGRATIONS: Readonly<Record<string, string>> = {
   'git-worktree-pulse': 'git-timeline',
   'agent-trail': 'agent-radar',
   'swarm-mini-tree': 'agent-radar',
+  'kitespace-slots': 'kitespace-spaces',
+  'peer-radar-mini': 'kitespace-spaces',
+  'kitespace-bridge': 'kitespace-spaces',
 };
 
 export interface RegionModsChangedEventDetail {

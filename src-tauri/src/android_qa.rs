@@ -508,27 +508,19 @@ fn reveal_sidecar_if_needed(
     sidecar_id: &str,
     device_serial: Option<&str>,
 ) {
-    if background {
+    if background { return; }
+    if let Err(diag) = crate::plugin_runtime::availability::ensure_sidecar_started_if_available(sidecar_id) {
+        crate::logger::log_trace(&format!("[android_qa] Skipping reveal for '{sidecar_id}': {}", diag.reason));
         return;
     }
-    let _ = global_sidecar_supervisor().start_sidecar(sidecar_id);
     if let Some(handle) = app {
-        let payload = json!({
-            "namespacedId": sidecar_id,
-            "deviceSerial": device_serial,
-        });
+        let payload = json!({ "namespacedId": sidecar_id, "deviceSerial": device_serial });
         let _ = handle.emit("android:reveal-sidecar", payload.clone());
-        if sidecar_id == DEVICE_HUB_SIDECAR_ID {
-            let _ = handle.emit("android:reveal-device-hub", payload);
-        }
+        if sidecar_id == DEVICE_HUB_SIDECAR_ID { let _ = handle.emit("android:reveal-device-hub", payload); }
     }
 }
 
-fn reveal_device_hub_if_needed(
-    app: Option<&tauri::AppHandle>,
-    background: bool,
-    device_serial: Option<&str>,
-) {
+fn reveal_device_hub_if_needed(app: Option<&tauri::AppHandle>, background: bool, device_serial: Option<&str>) {
     reveal_sidecar_if_needed(app, background, DEVICE_HUB_SIDECAR_ID, device_serial);
 }
 
@@ -541,10 +533,12 @@ async fn ensure_sidecar_http_base(namespaced_id: &str) -> Result<String, String>
             }
         }
         if snap.state != SidecarStateKind::Starting {
-            let _ = supervisor.start_sidecar(namespaced_id)?;
+            crate::plugin_runtime::availability::ensure_sidecar_started_if_available(namespaced_id)
+                .map_err(|diag| diag.reason)?;
         }
     } else {
-        let _ = supervisor.start_sidecar(namespaced_id)?;
+        crate::plugin_runtime::availability::ensure_sidecar_started_if_available(namespaced_id)
+            .map_err(|diag| diag.reason)?;
     }
 
     let deadline = Instant::now() + Duration::from_secs(6);
@@ -2186,6 +2180,8 @@ pub async fn execute_android_action(app: Option<&tauri::AppHandle>, request: &Va
                 "avds": emulators,
                 "deviceHubSidecar": device_hub_status,
                 "composePreviewSidecar": compose_preview_status,
+                "deviceHubAvailability": crate::plugin_runtime::availability::diagnose_sidecar_availability(DEVICE_HUB_SIDECAR_ID, None),
+                "composePreviewAvailability": crate::plugin_runtime::availability::diagnose_sidecar_availability(COMPOSE_PREVIEW_SIDECAR_ID, None),
                 "appAtlas": app_atlas,
                 "recipeCount": recipe_count,
             })

@@ -384,7 +384,6 @@
           "src/components/sidebar/sidebar-pro.css": 2141,
           "src/components/telemetry/telemetry-popover.css": 1359,
           "src/components/ui/primitives.css": 1203,
-          "src/components/views/BrowserView.tsx": 1072,
           "src/components/views/FilesView.tsx": 1841,
           "src/components/views/RoutinesView.tsx": 1248,
           "src/components/views/SettingsView.tsx": 1394,
@@ -445,6 +444,20 @@
           "src/lib/templates/templateSchema.ts": 1066,
           "src/lib/terminalRegistry.ts": 1304
         }
+      },
+      {
+        "id": "no-unchecked-sidecar-start",
+        "enabled": true,
+        "severity": "error",
+        "include": [
+          "src-tauri/src/**/*.rs"
+        ],
+        "exclude": [
+          "src-tauri/src/**/*_tests.rs",
+          "src-tauri/src/**/tests.rs"
+        ],
+        "message": "Discarding start_sidecar() Result via `let _ = ...` can silently reveal broken panels when a plugin is disabled, uninstalled, or hidden behind disabled external host roots.",
+        "fixHint": "Use crate::plugin_runtime::availability::ensure_sidecar_started_if_available(...) or explicitly handle the Result before emitting UI reveal events."
       },
       {
         "id": "no-unhidden-rust-command",
@@ -901,6 +914,33 @@
         ],
         "e2eSpecs": [
           "show-canvas",
+          "settings-tasks"
+        ],
+        "visualReview": true
+      },
+      {
+        "id": "plugin-runtime-and-sidecars",
+        "patterns": [
+          "src-tauri/src/plugin_runtime/**",
+          "src-tauri/src/android_qa.rs",
+          "src/components/views/SidecarPanelView*",
+          "src/components/views/SidecarUnavailableState*",
+          "src/components/views/useSidecarIframeBridge*",
+          "src/components/views/sidecar-panel.css",
+          "src/components/views/plugins/**",
+          "src/lib/ipc/pluginRuntime.ts",
+          "src/lib/ipc/androidQa.ts"
+        ],
+        "vitestPaths": [
+          "src/components/views/SidecarPanelView.test.tsx",
+          "src/components/views/plugins",
+          "src/components/views/marketplace/MarketplaceView.test.tsx"
+        ],
+        "cargoFilters": [
+          "--bin kite-code plugin_runtime::",
+          "--bin kite-code android_qa::"
+        ],
+        "e2eSpecs": [
           "settings-tasks"
         ],
         "visualReview": true

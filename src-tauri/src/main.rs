@@ -752,7 +752,7 @@ fn main() {
                     }
                     tauri::WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                         use tauri::Emitter;
-                        crate::browser::set_cached_window_scale_factor(*scale_factor);
+                        crate::browser::handle_main_window_scale_factor_changed(window.app_handle(), *scale_factor);
                         let minimized = window.is_minimized().unwrap_or(false);
                         let visible = window.is_visible().unwrap_or(true);
                         let focused = window.is_focused().unwrap_or(!minimized);
@@ -1234,7 +1234,7 @@ fn main() {
             plugin_runtime::commands::plugin_runtime_pick_folder,
             plugin_runtime::commands::plugin_runtime_sidecar_action,
             plugin_runtime::commands::plugin_runtime_sidecar_logs,
-            plugin_runtime::commands::plugin_runtime_list_sidecars,
+            plugin_runtime::commands::plugin_runtime_list_sidecars, plugin_runtime::commands::plugin_runtime_diagnose_sidecar, plugin_runtime::commands::plugin_runtime_preview_shared_roots,
             plugin_runtime::commands::plugin_mcp_app_list_entrypoints,
             plugin_runtime::commands::plugin_mcp_app_read_resource,
             plugin_runtime::commands::plugin_mcp_app_call_tool,

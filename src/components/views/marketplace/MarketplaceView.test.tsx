@@ -83,6 +83,7 @@ const pluginIpcMocks = vi.hoisted(() => ({
   getPluginRuntimeSettings: vi.fn(),
   savePluginRuntimeSettings: vi.fn(),
   listKiteCoreModules: vi.fn(),
+  previewSharedRootPlugins: vi.fn(),
 }));
 
 const wallIpcMocks = vi.hoisted(() => ({
@@ -611,6 +612,7 @@ describe('MarketplaceView', () => {
       autoStartUiSidecars: false,
     });
     pluginIpcMocks.savePluginRuntimeSettings.mockImplementation(async (next) => next);
+    pluginIpcMocks.previewSharedRootPlugins.mockResolvedValue([]);
     pluginIpcMocks.listKiteCoreModules.mockResolvedValue([
       {
         id: 'kite-dispatch',
@@ -1125,5 +1127,77 @@ describe('MarketplaceView', () => {
         enableSharedSystemRoots: true,
       });
     });
+  });
+
+  it('surfaces detected external host plugins preview and 1-click import CTA when shared roots are off', async () => {
+    const user = userEvent.setup();
+    pluginIpcMocks.listInstalledPlugins.mockResolvedValue([]);
+    pluginIpcMocks.previewSharedRootPlugins.mockResolvedValue([
+      {
+        dirId: 'android-cli-plugin',
+        name: 'android-cli-plugin',
+        displayName: 'Android CLI',
+        description: 'Android Device Hub and Compose Preview',
+        rootPath: 'C:/Users/dev/.gemini/config/plugins/android-cli-plugin',
+        sidecarCount: 2,
+        mcpServerCount: 0,
+        skillCount: 3,
+      },
+      {
+        dirId: 'chrome-devtools-plugin',
+        name: 'chrome-devtools-plugin',
+        displayName: 'Chrome DevTools',
+        description: 'Browser DevTools extension',
+        rootPath: 'C:/Users/dev/.gemini/config/plugins/chrome-devtools-plugin',
+        sidecarCount: 0,
+        mcpServerCount: 1,
+        skillCount: 2,
+      },
+    ]);
+
+    render(<MarketplaceView onClose={vi.fn()} />);
+    await user.click(screen.getByTestId('marketplace-subtab-installed'));
+
+    const detected = await screen.findByTestId('shared-roots-detected-preview');
+    expect(detected).toHaveTextContent('Android CLI');
+    expect(detected).toHaveTextContent('Chrome DevTools');
+
+    const importBtn = await screen.findByTestId('plugins-empty-import-shared-btn');
+    expect(importBtn).toHaveTextContent(
+      /^(Import 2 external host plugins|Importar 2 plugins de hosts externos)$/,
+    );
+    await user.click(importBtn);
+    await waitFor(() => {
+      expect(pluginIpcMocks.savePluginRuntimeSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ enableSharedSystemRoots: true }),
+        undefined,
+      );
+    });
+  });
+
+  it('uses singular grammar when exactly 1 external host plugin is detected', async () => {
+    const user = userEvent.setup();
+    pluginIpcMocks.listInstalledPlugins.mockResolvedValue([]);
+    pluginIpcMocks.previewSharedRootPlugins.mockResolvedValue([
+      {
+        dirId: 'android-cli-plugin',
+        name: 'android-cli-plugin',
+        displayName: 'Android CLI',
+        description: 'Android Device Hub and Compose Preview',
+        rootPath: 'C:/Users/dev/.gemini/config/plugins/android-cli-plugin',
+        sidecarCount: 2,
+        mcpServerCount: 0,
+        skillCount: 3,
+      },
+    ]);
+
+    render(<MarketplaceView onClose={vi.fn()} />);
+    await user.click(screen.getByTestId('marketplace-subtab-installed'));
+
+    const importBtn = await screen.findByTestId('plugins-empty-import-shared-btn');
+    expect(importBtn).toHaveTextContent(
+      /^(Import 1 external host plugin|Importar 1 plugin de host externo)$/,
+    );
+    expect(importBtn).not.toHaveTextContent(/plugins/i);
   });
 });

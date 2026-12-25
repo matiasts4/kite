@@ -2381,3 +2381,39 @@ test('computeLayoutStructuralSignature includes canonical surfaceTreeSignature a
   assert.equal(v3Sig.surfaceTreeSignature, 'row(surface:diffs,surface:workspace)');
   assert.equal(computeSurfaceTreeSignature(null), 'none');
 });
+
+test('no-unchecked-sidecar-start flags discarded start_sidecar() in production Rust and allows checked/test code', () => {
+  const badRust = `
+fn reveal_sidecar(sidecar_id: &str) {
+    let _ = global_sidecar_supervisor().start_sidecar(sidecar_id);
+}
+`;
+  const badFindings = lintFileContent('src-tauri/src/android_qa.rs', badRust, GATE_CONFIG.design);
+  assert.equal(
+    badFindings.some((f) => f.ruleId === 'no-unchecked-sidecar-start' && f.severity === 'error'),
+    true,
+  );
+
+  const goodRust = `
+fn reveal_sidecar(sidecar_id: &str) -> Result<(), String> {
+    if let Err(diag) = crate::plugin_runtime::availability::ensure_sidecar_started_if_available(sidecar_id) {
+        return Err(diag.reason);
+    }
+    let _ = supervisor.start_sidecar(sidecar_id)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn smoke() {
+        let _ = supervisor.start_sidecar("demo/ui");
+    }
+}
+`;
+  const goodFindings = lintFileContent('src-tauri/src/android_qa.rs', goodRust, GATE_CONFIG.design);
+  assert.equal(
+    goodFindings.some((f) => f.ruleId === 'no-unchecked-sidecar-start'),
+    false,
+  );
+});

@@ -896,6 +896,16 @@
   color: var(--text-secondary);
 }
 
+.plugin-roots-card__detected {
+  margin: 4px 0 0;
+  padding: 4px 8px;
+  border-radius: var(--vl-radius-sm, 6px);
+  background-color: var(--chip-fill);
+  color: var(--text-primary);
+  font-size: var(--text-caption, 11px);
+  line-height: 1.4;
+}
+
 .plugin-legacy-card {
   display: flex;
   flex-direction: column;

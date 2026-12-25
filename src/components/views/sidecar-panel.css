@@ -56,6 +56,10 @@
   background: var(--status-idle);
 }
 
+.sidecar-status-dot--unavailable {
+  background: var(--warning);
+}
+
 @keyframes sidecar-dot-pulse {
   0%,
   100% {
@@ -109,6 +113,7 @@ html[data-window-state='minimized'] .sidecar-status-dot--starting {
 }
 
 .sidecar-panel__icon-btn {
+  position: relative;
   height: var(--vl-control-sm, 26px);
   min-width: var(--vl-control-sm, 26px);
   padding: 0 6px;
@@ -211,6 +216,19 @@ html[data-window-state='minimized'] .sidecar-status-dot--starting {
 .sidecar-panel__state--crashed .sidecar-panel__state-glyph,
 .sidecar-panel__state--unhealthy .sidecar-panel__state-glyph {
   color: var(--status-failed);
+}
+
+.sidecar-panel__state--unavailable .sidecar-panel__state-glyph {
+  color: var(--warning);
+}
+
+.sidecar-panel__state-meta {
+  font-family: var(--font-mono);
+  font-size: var(--text-badge, 10px);
+  color: var(--text-faint);
+  padding: 2px 8px;
+  border-radius: var(--vl-radius-sm, 6px);
+  background: var(--chip-fill);
 }
 
 .sidecar-panel__state-title {
@@ -316,10 +334,6 @@ html[data-window-state='minimized'] .sidecar-status-dot--starting {
 }
 
 /* Android Agent Control UX (Browser parity inside RightDock) */
-.sidecar-panel__icon-btn {
-  position: relative;
-}
-
 .sidecar-panel__icon-btn--active {
   background: var(--accent-tint);
   color: var(--accent);

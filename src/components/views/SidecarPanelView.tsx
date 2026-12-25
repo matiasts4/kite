@@ -2,14 +2,10 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import type { BrowserCostSummaryView } from '../../types';
 import { isTauriEnvironment } from '../../lib/ipc/core';
-import { openFileInCenterWorkbench } from '../../lib/filePreviewNav';
-import {
-  buildSidecarThemeCssVariables,
-  fileUriToLocalPath,
-  getThreadNativeSwarmInfo,
-  isNativeSwarmSidecar,
-  openNativeSwarmConversation,
-} from '../../lib/ipc/nativeSwarm';
+import { openMarketplace, type MarketplaceSubTab } from '../../lib/marketplaceNav';
+import { dispatchPanelCommand } from '../../lib/panels/panelCommands';
+import { isNativeSwarmSidecar } from '../../lib/ipc/nativeSwarm';
+import { useSidecarIframeBridge } from './useSidecarIframeBridge';
 import {
   getAndroidCostMetrics,
   getAndroidQaState,
@@ -20,15 +16,25 @@ import {
   type AndroidQaStateResponse,
 } from '../../lib/ipc/androidQa';
 import {
+  diagnoseSidecarAvailability,
   fetchSidecarLogs,
+  getPluginRuntimeSettings,
   listUiSidecars,
   runSidecarAction,
+  savePluginRuntimeSettings,
+  setInstalledPluginEnabled,
+  type SidecarAvailabilityDto,
   type SidecarStateKind,
   type SidecarStatusSnapshot,
 } from '../../lib/ipc/pluginRuntime';
-import { HandIcon, PlayIcon, RotateCcwIcon, RotateCwIcon, TriangleAlertIcon } from './browser/browserIcons';
+import { HandIcon, PlayIcon, RotateCcwIcon, RotateCwIcon } from './browser/browserIcons';
 import { BrowserCostStrip } from './browser/BrowserCostStrip';
-import { PuzzleIcon, XIcon } from './plugins/pluginIcons';
+import { XIcon } from './plugins/pluginIcons';
+import { PLUGINS_UPDATED_EVENT } from './plugins/useInstalledPlugins';
+import {
+  SidecarUnavailableState,
+  type SidecarDisplayState,
+} from './SidecarUnavailableState';
 import { useMessages } from '../../lib/i18n';
 import {
   browserMarketplacePanelsMessages,
@@ -48,20 +54,25 @@ export interface SidecarPanelViewProps {
   isResizing?: boolean;
   selectedThreadId?: string | null;
   onOpenFileInEditor?: (filePath: string) => void;
+  onCloseTab?: () => void;
 }
 
-type NormalizedDotState = 'running' | 'starting' | 'stopped' | 'crashed';
-
-const DOT_STATE_KEYS: Record<NormalizedDotState, BrowserMarketplacePanelsMessageKey> = {
+const DOT_STATE_KEYS: Record<SidecarDisplayState, BrowserMarketplacePanelsMessageKey> = {
   running: 'sidecarStateRunning',
   starting: 'sidecarStateStarting',
   stopped: 'sidecarStateStopped',
+  unavailable: 'sidecarStateUnavailable',
   crashed: 'sidecarStateCrashed',
 };
 
-function normalizeDotState(state: SidecarStateKind | null | undefined, hasError: boolean): NormalizedDotState {
+function normalizeDotState(
+  state: SidecarStateKind | null | undefined,
+  hasError: boolean,
+  availability: SidecarAvailabilityDto | null,
+): SidecarDisplayState {
   if (state === 'running') return 'running';
   if (state === 'starting') return 'starting';
+  if (!state && availability && availability.status !== 'active') return 'unavailable';
   if (state === 'crashed' || state === 'unhealthy' || (hasError && !state)) return 'crashed';
   return 'stopped';
 }
@@ -111,10 +122,13 @@ export const SidecarPanelView: React.FC<SidecarPanelViewProps> = ({
   isResizing = false,
   selectedThreadId = null,
   onOpenFileInEditor,
+  onCloseTab,
 }) => {
   const { t } = useMessages(browserMarketplacePanelsMessages);
   const [snapshot, setSnapshot] = useState<SidecarStatusSnapshot | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [availability, setAvailability] = useState<SidecarAvailabilityDto | null>(null);
+  const [recovering, setRecovering] = useState(false);
   const [busyAction, setBusyAction] = useState<'open' | 'start' | 'stop' | 'restart' | null>('open');
   const [reloadNonce, setReloadNonce] = useState(0);
   const [logsOpen, setLogsOpen] = useState(false);
@@ -128,231 +142,17 @@ export const SidecarPanelView: React.FC<SidecarPanelViewProps> = ({
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const snapshotRef = useRef<SidecarStatusSnapshot | null>(null);
   snapshotRef.current = snapshot;
-  const selectedThreadIdRef = useRef<string | null>(selectedThreadId);
-  selectedThreadIdRef.current = selectedThreadId;
-  const workspaceIdRef = useRef<string | null>(workspaceId);
-  workspaceIdRef.current = workspaceId;
-  const onOpenFileInEditorRef = useRef(onOpenFileInEditor);
-  onOpenFileInEditorRef.current = onOpenFileInEditor;
-  const nativeConversationIdRef = useRef<string | null>(null);
-  const hasResolvedNativeConvRef = useRef(false);
   const isAndroidSidecar = isAndroidPluginSidecar(sidecarId);
   const isNativeSwarm = isNativeSwarmSidecar(sidecarId);
 
-  const postThemeToIframe = useCallback(() => {
-    const win = iframeRef.current?.contentWindow;
-    if (!win) return;
-    win.postMessage(
-      {
-        type: 'theme-change',
-        payload: { cssVariables: buildSidecarThemeCssVariables() },
-      },
-      '*',
-    );
-  }, []);
-
-  const postConversationToIframe = useCallback(
-    (conversationId: string | null) => {
-      if (!isNativeSwarm) return;
-      const win = iframeRef.current?.contentWindow;
-      if (!win) return;
-      win.postMessage(
-        {
-          type: 'conversation-change',
-          payload: { conversationId },
-        },
-        '*',
-      );
-    },
-    [isNativeSwarm],
-  );
-
-  const refreshNativeSwarmInfo = useCallback(async () => {
-    if (!isNativeSwarm) return;
-    const tid = selectedThreadIdRef.current?.trim() || null;
-    if (!tid) {
-      hasResolvedNativeConvRef.current = true;
-      if (nativeConversationIdRef.current !== null) {
-        nativeConversationIdRef.current = null;
-        postConversationToIframe(null);
-      }
-      return;
-    }
-    try {
-      const info = await getThreadNativeSwarmInfo(tid);
-      if ((selectedThreadIdRef.current?.trim() || null) !== tid) return;
-      const nextId = info?.ok ? (info.providerSessionId ?? null) : null;
-      const changed =
-        !hasResolvedNativeConvRef.current || nativeConversationIdRef.current !== nextId;
-      hasResolvedNativeConvRef.current = true;
-      nativeConversationIdRef.current = nextId;
-      if (changed) {
-        postConversationToIframe(nextId);
-      }
-    } catch (err) {
-      console.warn('[SidecarPanelView] Failed to resolve thread native swarm info:', err);
-    }
-  }, [isNativeSwarm, postConversationToIframe]);
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const handleThemeChanged = () => {
-      postThemeToIframe();
-    };
-    window.addEventListener('kite:theme-changed', handleThemeChanged);
-    let observer: MutationObserver | null = null;
-    if (typeof MutationObserver !== 'undefined' && document.documentElement) {
-      observer = new MutationObserver(() => {
-        postThemeToIframe();
-      });
-      observer.observe(document.documentElement, {
-        attributes: true,
-        attributeFilter: ['class', 'data-theme', 'style'],
-      });
-    }
-    return () => {
-      window.removeEventListener('kite:theme-changed', handleThemeChanged);
-      observer?.disconnect();
-    };
-  }, [postThemeToIframe]);
-
-  useEffect(() => {
-    if (!isNativeSwarm) {
-      nativeConversationIdRef.current = null;
-      hasResolvedNativeConvRef.current = false;
-      return;
-    }
-    hasResolvedNativeConvRef.current = false;
-    void refreshNativeSwarmInfo();
-
-    const onThreadsChanged = () => {
-      void refreshNativeSwarmInfo();
-    };
-    window.addEventListener('kite:threads-changed', onThreadsChanged);
-
-    let cancelled = false;
-    const unlisteners: Array<() => void> = [];
-    if (isTauriEnvironment()) {
-      const events = [
-        'chat-swarm-event',
-        'chat-thread-event',
-        'chat-turn-event',
-        'kite:thread-settled',
-      ] as const;
-      for (const eventName of events) {
-        void listen<{ threadId?: string }>(eventName, (ev) => {
-          if (cancelled) return;
-          const eventThreadId = ev.payload?.threadId;
-          if (eventThreadId && eventThreadId !== selectedThreadIdRef.current) return;
-          void refreshNativeSwarmInfo();
-        })
-          .then((stop) => {
-            if (cancelled) stop();
-            else unlisteners.push(stop);
-          })
-          .catch((err) => {
-            if (!cancelled) {
-              console.warn(`[SidecarPanelView] Failed subscribing to ${eventName}:`, err);
-            }
-          });
-      }
-    }
-
-    return () => {
-      cancelled = true;
-      window.removeEventListener('kite:threads-changed', onThreadsChanged);
-      for (const stop of unlisteners) stop();
-    };
-  }, [isNativeSwarm, selectedThreadId, refreshNativeSwarmInfo]);
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const handleIframeMessage = (event: MessageEvent) => {
-      const iframeWin = iframeRef.current?.contentWindow;
-      if (!iframeWin || event.source !== iframeWin) return;
-      const proxyUrl = snapshotRef.current?.proxyUrl;
-      if (proxyUrl && event.origin) {
-        try {
-          if (event.origin !== new URL(proxyUrl).origin) return;
-        } catch {
-          return;
-        }
-      }
-      const data = event.data as
-        | { type?: string; payload?: Record<string, unknown> }
-        | null
-        | undefined;
-      if (!data || typeof data.type !== 'string') return;
-
-      if (data.type === 'sidecar-preload-ready') {
-        postThemeToIframe();
-        if (isNativeSwarm && hasResolvedNativeConvRef.current) {
-          postConversationToIframe(nativeConversationIdRef.current);
-        }
-        return;
-      }
-
-      if (data.type === 'toggle-conversation') {
-        const conversationId =
-          typeof data.payload?.conversationId === 'string'
-            ? data.payload.conversationId.trim()
-            : '';
-        if (!conversationId) return;
-        void openNativeSwarmConversation({
-          conversationId,
-          parentThreadId: selectedThreadIdRef.current ?? null,
-          workspaceId: workspaceIdRef.current ?? null,
-        })
-          .then((res) => {
-            if (res?.ok && res.threadId) {
-              window.dispatchEvent(
-                new CustomEvent('kite:select-thread', {
-                  detail: { threadId: res.threadId },
-                }),
-              );
-            } else if (res && !res.ok && res.error) {
-              console.warn('[SidecarPanelView] Failed to open native swarm conversation:', res.error);
-            }
-          })
-          .catch((err) => {
-            console.warn('[SidecarPanelView] openNativeSwarmConversation failed:', err);
-          });
-        return;
-      }
-
-      if (data.type === 'toggle-aux-pane') {
-        if (
-          data.payload?.tabType === 'fileView' &&
-          typeof data.payload?.uri === 'string'
-        ) {
-          const localPath = fileUriToLocalPath(data.payload.uri);
-          if (!localPath) {
-            console.warn('[SidecarPanelView] Rejected invalid file URI from sidecar:', data.payload.uri);
-            return;
-          }
-          if (onOpenFileInEditorRef.current) {
-            onOpenFileInEditorRef.current(localPath);
-          } else {
-            openFileInCenterWorkbench({
-              path: localPath,
-              workspaceId: workspaceIdRef.current ?? null,
-              preview: true,
-            });
-          }
-        }
-      }
-    };
-
-    window.addEventListener('message', handleIframeMessage);
-    return () => window.removeEventListener('message', handleIframeMessage);
-  }, [isNativeSwarm, postThemeToIframe, postConversationToIframe]);
-
-  const handleIframeLoad = useCallback(() => {
-    postThemeToIframe();
-    if (isNativeSwarm && hasResolvedNativeConvRef.current) {
-      postConversationToIframe(nativeConversationIdRef.current);
-    }
-  }, [isNativeSwarm, postThemeToIframe, postConversationToIframe]);
+  const { handleIframeLoad } = useSidecarIframeBridge({
+    iframeRef,
+    snapshotRef,
+    isNativeSwarm,
+    selectedThreadId,
+    workspaceId,
+    onOpenFileInEditor,
+  });
 
   const refreshAndroidCost = useCallback(async () => {
     if (!isAndroidSidecar || !isTauriEnvironment()) return;
@@ -479,6 +279,20 @@ export const SidecarPanelView: React.FC<SidecarPanelViewProps> = ({
     [],
   );
 
+  const probeUnavailableReason = useCallback(
+    async (targetSidecarId: string): Promise<SidecarAvailabilityDto | null> => {
+      if (typeof diagnoseSidecarAvailability !== 'function') return null;
+      try {
+        const diag = await diagnoseSidecarAvailability(targetSidecarId, { workspaceId });
+        return diag && diag.status !== 'active' ? diag : null;
+      } catch (err) {
+        console.warn(`[SidecarPanelView] Failed diagnosing sidecar availability for ${targetSidecarId}:`, err);
+        return null;
+      }
+    },
+    [workspaceId],
+  );
+
   const executeAction = useCallback(
     async (action: 'open' | 'start' | 'stop' | 'restart') => {
       setBusyAction(action);
@@ -492,25 +306,94 @@ export const SidecarPanelView: React.FC<SidecarPanelViewProps> = ({
             : { viewPath, workspaceId },
         );
         setSnapshot(next);
+        setAvailability(null);
         if (action === 'restart') {
           setReloadNonce((n) => n + 1);
         }
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         console.warn(`[SidecarPanelView] Action '${action}' failed for ${sidecarId}:`, err);
-        setActionError(message);
+        const diag = await probeUnavailableReason(sidecarId);
+        setAvailability(diag);
+        setActionError(diag ? null : message);
       } finally {
         setBusyAction(null);
       }
     },
-    [sidecarId, viewPath, workspaceId],
+    [probeUnavailableReason, sidecarId, viewPath, workspaceId],
   );
+
+  const handleEnableSharedRoots = useCallback(async () => {
+    if (recovering) return;
+    setRecovering(true);
+    setActionError(null);
+    try {
+      const current = await getPluginRuntimeSettings();
+      await savePluginRuntimeSettings(
+        { ...current, enableSharedSystemRoots: true },
+        workspaceId,
+      );
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent(PLUGINS_UPDATED_EVENT));
+      }
+      setAvailability(null);
+      await executeAction('open');
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.warn('[SidecarPanelView] Failed enabling external host plugins:', err);
+      setActionError(message);
+    } finally {
+      setRecovering(false);
+    }
+  }, [executeAction, recovering, workspaceId]);
+
+  const handleEnablePlugin = useCallback(
+    async (pluginId: string) => {
+      if (recovering) return;
+      setRecovering(true);
+      setActionError(null);
+      try {
+        await setInstalledPluginEnabled(pluginId, true, workspaceId);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent(PLUGINS_UPDATED_EVENT));
+        }
+        setAvailability(null);
+        await executeAction('open');
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        console.warn(`[SidecarPanelView] Failed enabling plugin '${pluginId}':`, err);
+        setActionError(message);
+      } finally {
+        setRecovering(false);
+      }
+    },
+    [executeAction, recovering, workspaceId],
+  );
+
+  const handleOpenPlugins = useCallback((subTab: MarketplaceSubTab) => {
+    openMarketplace({ pillar: 'plugins', subTab });
+  }, []);
+
+  const handleCloseSidecarTab = useCallback(() => {
+    if (onCloseTab) {
+      onCloseTab();
+      return;
+    }
+    dispatchPanelCommand({
+      type: 'panel.close',
+      panelId: 'sidecar',
+      tabId: `sidecar:${sidecarId}`,
+      region: 'right-dock',
+      source: 'sidecar-unavailable',
+    });
+  }, [onCloseTab, sidecarId]);
 
   // Open sidecar on mount or target change
   useEffect(() => {
     let cancelled = false;
     setSnapshot(null);
     setActionError(null);
+    setAvailability(null);
     setLogs([]);
     setLogsError(null);
     setBusyAction('open');
@@ -519,12 +402,16 @@ export const SidecarPanelView: React.FC<SidecarPanelViewProps> = ({
       .then((next) => {
         if (cancelled) return;
         setSnapshot(next);
+        setAvailability(null);
       })
-      .catch((err) => {
+      .catch(async (err) => {
         if (cancelled) return;
         const message = err instanceof Error ? err.message : String(err);
         console.warn(`[SidecarPanelView] Failed to open sidecar ${sidecarId}:`, err);
-        setActionError(message);
+        const diag = await probeUnavailableReason(sidecarId);
+        if (cancelled) return;
+        setAvailability(diag);
+        setActionError(diag ? null : message);
       })
       .finally(() => {
         if (!cancelled) setBusyAction(null);
@@ -533,7 +420,21 @@ export const SidecarPanelView: React.FC<SidecarPanelViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [sidecarId, viewPath, workspaceId]);
+  }, [probeUnavailableReason, sidecarId, viewPath, workspaceId]);
+
+  // Auto-recover open unavailable/errored sidecar panels when plugins or runtime settings change.
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    if (snapshot?.state === 'running' || snapshot?.state === 'starting') return undefined;
+    if (!availability && !actionError) return undefined;
+
+    const handlePluginsUpdated = () => {
+      if (recovering || busyAction !== null) return;
+      void executeAction('open');
+    };
+    window.addEventListener(PLUGINS_UPDATED_EVENT, handlePluginsUpdated);
+    return () => window.removeEventListener(PLUGINS_UPDATED_EVENT, handlePluginsUpdated);
+  }, [actionError, availability, busyAction, executeAction, recovering, snapshot?.state]);
 
   const currentState = snapshot?.state ?? null;
 
@@ -650,12 +551,14 @@ export const SidecarPanelView: React.FC<SidecarPanelViewProps> = ({
   }, [snapshot?.entryUrl]);
 
   const effectiveError = actionError || snapshot?.lastError || null;
-  const dotState = normalizeDotState(snapshot?.state, Boolean(actionError));
+  const dotState = normalizeDotState(snapshot?.state, Boolean(actionError), availability);
   const dotStateLabel = t(DOT_STATE_KEYS[dotState]);
+  const isUnavailable = dotState === 'unavailable';
   const resolvedTitle =
     title?.trim() ||
     snapshot?.views[0]?.title?.trim() ||
     snapshot?.displayName?.trim() ||
+    availability?.sidecarDisplayName?.trim() ||
     sidecarId;
   const isActive =
     snapshot?.state === 'running' ||
@@ -761,7 +664,7 @@ export const SidecarPanelView: React.FC<SidecarPanelViewProps> = ({
             className="sidecar-panel__icon-btn"
             aria-label={t('sidecarRestart')}
             title={t('sidecarRestart')}
-            disabled={busyAction !== null}
+            disabled={busyAction !== null || isUnavailable}
             onClick={() => void executeAction('restart')}
           >
             <RotateCwIcon size={12} />
@@ -772,7 +675,7 @@ export const SidecarPanelView: React.FC<SidecarPanelViewProps> = ({
             className="sidecar-panel__icon-btn"
             aria-label={isActive ? t('sidecarStopSidecar') : t('sidecarStartSidecar')}
             title={isActive ? t('sidecarStopSidecar') : t('sidecarStartSidecar')}
-            disabled={busyAction !== null}
+            disabled={busyAction !== null || isUnavailable}
             onClick={() => void executeAction(isActive ? 'stop' : 'start')}
           >
             {isActive ? <StopGlyph /> : <PlayGlyph />}
@@ -860,90 +763,32 @@ export const SidecarPanelView: React.FC<SidecarPanelViewProps> = ({
               />
             )}
           </div>
-        ) : dotState === 'starting' || (busyAction === 'open' && !effectiveError) ? (
-          <div className="sidecar-panel__state sidecar-panel__state--starting" role="status">
-            <span className="loading-spinner" aria-hidden="true" />
-            <p className="sidecar-panel__state-title">
-              {t('sidecarStartingTitle', { title: resolvedTitle })}
-            </p>
-            <p className="sidecar-panel__state-message">{t('sidecarStartingMessage')}</p>
-            <div className="sidecar-panel__state-actions">
-              <button
-                type="button"
-                className="secondary-button sidecar-panel__state-btn"
-                onClick={() => {
-                  setLogsOpen(true);
-                  void loadLogs(sidecarId);
-                }}
-              >
-                {t('sidecarViewLogs')}
-              </button>
-            </div>
-          </div>
-        ) : dotState === 'crashed' ? (
-          <div className="sidecar-panel__state sidecar-panel__state--crashed" role="alert">
-            <span className="sidecar-panel__state-glyph" aria-hidden="true">
-              <TriangleAlertIcon size={24} />
-            </span>
-            <p className="sidecar-panel__state-title">
-              {t('sidecarCrashedTitle', { title: resolvedTitle })}
-            </p>
-            <p className="sidecar-panel__state-error">
-              {effectiveError || t('sidecarCrashedFallback')}
-            </p>
-            <div className="sidecar-panel__state-actions">
-              <button
-                type="button"
-                className="primary-button sidecar-panel__state-btn"
-                disabled={busyAction !== null}
-                onClick={() => void executeAction(snapshot ? 'restart' : 'open')}
-              >
-                {t('commonRetry')}
-              </button>
-              <button
-                type="button"
-                className="secondary-button sidecar-panel__state-btn"
-                onClick={() => {
-                  setLogsOpen(true);
-                  void loadLogs(sidecarId);
-                }}
-              >
-                {t('sidecarViewLogs')}
-              </button>
-            </div>
-          </div>
         ) : (
-          <div className="sidecar-panel__state sidecar-panel__state--stopped">
-            <span className="sidecar-panel__state-glyph" aria-hidden="true">
-              <PuzzleIcon size={24} strokeWidth={1.5} />
-            </span>
-            <p className="sidecar-panel__state-title">
-              {t('sidecarStoppedTitle', { title: resolvedTitle })}
-            </p>
-            <p className="sidecar-panel__state-message">
-              {effectiveError || t('sidecarStoppedFallback')}
-            </p>
-            <div className="sidecar-panel__state-actions">
-              <button
-                type="button"
-                className="primary-button sidecar-panel__state-btn"
-                disabled={busyAction !== null}
-                onClick={() => void executeAction('start')}
-              >
-                {t('sidecarStart')}
-              </button>
-              <button
-                type="button"
-                className="secondary-button sidecar-panel__state-btn"
-                onClick={() => {
-                  setLogsOpen(true);
-                  void loadLogs(sidecarId);
-                }}
-              >
-                {t('sidecarViewLogs')}
-              </button>
-            </div>
-          </div>
+          <SidecarUnavailableState
+            dotState={
+              dotState === 'running'
+                ? 'stopped'
+                : busyAction === 'open' && !effectiveError && !availability
+                  ? 'starting'
+                  : dotState
+            }
+            resolvedTitle={resolvedTitle}
+            sidecarId={sidecarId}
+            effectiveError={effectiveError}
+            availability={availability}
+            busyAction={busyAction}
+            recovering={recovering}
+            onRetryOrRestart={() => void executeAction(snapshot ? 'restart' : 'open')}
+            onStart={() => void executeAction('start')}
+            onOpenLogs={() => {
+              setLogsOpen(true);
+              void loadLogs(sidecarId);
+            }}
+            onEnableSharedRoots={() => void handleEnableSharedRoots()}
+            onEnablePlugin={(pluginId) => void handleEnablePlugin(pluginId)}
+            onOpenPlugins={handleOpenPlugins}
+            onCloseTab={handleCloseSidecarTab}
+          />
         )}
 
         {logsOpen && (

@@ -55,6 +55,10 @@ vi.mock('../../lib/ipc/pluginRuntime', () => ({
   runSidecarAction: vi.fn(),
   fetchSidecarLogs: vi.fn(),
   listUiSidecars: vi.fn(),
+  diagnoseSidecarAvailability: vi.fn(),
+  getPluginRuntimeSettings: vi.fn(),
+  savePluginRuntimeSettings: vi.fn(),
+  setInstalledPluginEnabled: vi.fn(),
   pluginMcpAppListEntrypoints: vi.fn(),
   pluginMcpAppReadResource: vi.fn(),
   pluginMcpAppCallTool: vi.fn(),
@@ -94,6 +98,10 @@ vi.mock('../../lib/terminalRegistry', () => ({
 const mockedRunSidecarAction = vi.mocked(pluginRuntime.runSidecarAction);
 const mockedFetchSidecarLogs = vi.mocked(pluginRuntime.fetchSidecarLogs);
 const mockedListUiSidecars = vi.mocked(pluginRuntime.listUiSidecars);
+const mockedDiagnoseSidecarAvailability = vi.mocked(pluginRuntime.diagnoseSidecarAvailability);
+const mockedGetPluginRuntimeSettings = vi.mocked(pluginRuntime.getPluginRuntimeSettings);
+const mockedSavePluginRuntimeSettings = vi.mocked(pluginRuntime.savePluginRuntimeSettings);
+const mockedSetInstalledPluginEnabled = vi.mocked(pluginRuntime.setInstalledPluginEnabled);
 const mockedListMcpAppEntrypoints = vi.mocked(pluginRuntime.pluginMcpAppListEntrypoints);
 const mockedGetAndroidQaState = vi.mocked(androidQaIpc.getAndroidQaState);
 const mockedTakeoverAndroidQa = vi.mocked(androidQaIpc.takeoverAndroidQa);
@@ -1004,5 +1012,119 @@ describe('Native Swarm bridge & helpers', () => {
         win.__TAURI_INTERNALS__ = prevTauri;
       }
     }
+  });
+});
+
+describe('SidecarPanelView unavailable recovery states', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockedFetchSidecarLogs.mockResolvedValue([]);
+    mockedListUiSidecars.mockResolvedValue([]);
+    mockedGetPluginRuntimeSettings.mockResolvedValue({
+      enableSharedSystemRoots: false,
+      extraPluginDirs: [],
+      autoStartUiSidecars: false,
+    });
+    mockedSavePluginRuntimeSettings.mockImplementation(async (next) => next);
+    mockedSetInstalledPluginEnabled.mockResolvedValue([]);
+  });
+
+  it('renders calm sharedRootsDisabled state (not Crashed) and recovers in 1 click', async () => {
+    mockedRunSidecarAction
+      .mockRejectedValueOnce(new Error("Sidecar 'android-cli-plugin/device-hub' was not found among active plugins."))
+      .mockResolvedValueOnce(makeSnapshot({ state: 'running' }));
+    mockedDiagnoseSidecarAvailability.mockResolvedValueOnce({
+      requestedId: 'android-cli-plugin/device-hub',
+      resolvedNamespacedId: 'android-cli-plugin/device-hub',
+      status: 'sharedRootsDisabled',
+      pluginId: 'android-cli-plugin',
+      pluginName: 'android-cli-plugin',
+      pluginDisplayName: 'Android CLI',
+      sidecarDisplayName: 'Device Hub',
+      source: 'sharedSystem',
+      rootPath: 'C:/Users/dev/.gemini/config/plugins/android-cli-plugin',
+      sharedRootsEnabled: false,
+      reason: 'Hidden because external host plugins are disabled.',
+    });
+
+    render(<SidecarPanelView sidecarId="android-cli-plugin/device-hub" workspaceId="ws-1" />);
+
+    const unavailable = await screen.findByTestId('sidecar-unavailable-state');
+    expect(unavailable).toHaveAttribute('data-availability-status', 'sharedRootsDisabled');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByTestId('sidecar-status-dot')).toHaveAttribute('data-state', 'unavailable');
+
+    fireEvent.click(screen.getByTestId('sidecar-enable-shared-roots-btn'));
+
+    await waitFor(() => {
+      expect(mockedSavePluginRuntimeSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ enableSharedSystemRoots: true }),
+        'ws-1',
+      );
+    });
+    expect(await screen.findByTitle('Device Hub')).toBeInTheDocument();
+  });
+
+  it('renders pluginDisabled state and recovers via 1-click Enable plugin', async () => {
+    mockedRunSidecarAction
+      .mockRejectedValueOnce(new Error("Plugin 'Android CLI' is disabled."))
+      .mockResolvedValueOnce(makeSnapshot({ state: 'running' }));
+    mockedDiagnoseSidecarAvailability.mockResolvedValueOnce({
+      requestedId: 'android-cli-plugin/device-hub',
+      resolvedNamespacedId: 'android-cli-plugin/device-hub',
+      status: 'pluginDisabled',
+      pluginId: 'android-cli-plugin',
+      pluginName: 'android-cli-plugin',
+      pluginDisplayName: 'Android CLI',
+      sidecarDisplayName: 'Device Hub',
+      source: 'sharedSystem',
+      rootPath: 'C:/Users/dev/.gemini/config/plugins/android-cli-plugin',
+      sharedRootsEnabled: true,
+      reason: "Plugin 'Android CLI' is disabled.",
+    });
+
+    render(<SidecarPanelView sidecarId="android-cli-plugin/device-hub" workspaceId="ws-2" />);
+
+    const unavailable = await screen.findByTestId('sidecar-unavailable-state');
+    expect(unavailable).toHaveAttribute('data-availability-status', 'pluginDisabled');
+
+    fireEvent.click(screen.getByTestId('sidecar-enable-plugin-btn'));
+
+    await waitFor(() => {
+      expect(mockedSetInstalledPluginEnabled).toHaveBeenCalledWith('android-cli-plugin', true, 'ws-2');
+    });
+    expect(await screen.findByTitle('Device Hub')).toBeInTheDocument();
+  });
+
+  it('renders notInstalled state with Browse Plugins and Close tab actions, and auto-recovers on kite:plugins-updated', async () => {
+    const onCloseTab = vi.fn();
+    mockedRunSidecarAction
+      .mockRejectedValueOnce(new Error("Sidecar 'missing-plugin/ui' was not found among active plugins."))
+      .mockResolvedValueOnce(makeSnapshot({ namespacedId: 'missing-plugin/ui', sidecarId: 'ui', state: 'running' }));
+    mockedDiagnoseSidecarAvailability.mockResolvedValueOnce({
+      requestedId: 'missing-plugin/ui',
+      status: 'notInstalled',
+      sharedRootsEnabled: true,
+      reason: "Sidecar 'missing-plugin/ui' was not found in any installed plugin.",
+    });
+
+    render(<SidecarPanelView sidecarId="missing-plugin/ui" onCloseTab={onCloseTab} />);
+
+    const unavailable = await screen.findByTestId('sidecar-unavailable-state');
+    expect(unavailable).toHaveAttribute('data-availability-status', 'notInstalled');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('sidecar-close-tab-btn'));
+    expect(onCloseTab).toHaveBeenCalledTimes(1);
+
+    // Simulating an external plugin install/toggle in Marketplace revives the open sidecar automatically.
+    act(() => {
+      window.dispatchEvent(new CustomEvent('kite:plugins-updated'));
+    });
+
+    await waitFor(() => {
+      expect(mockedRunSidecarAction).toHaveBeenCalledTimes(2);
+    });
+    expect(await screen.findByTitle('Device Hub')).toBeInTheDocument();
   });
 });

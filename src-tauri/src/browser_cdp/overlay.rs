@@ -139,11 +139,12 @@ pub async fn clear_auto_background_viewport_emulation(
     surface_id: &str,
     webview: &tauri::Webview,
 ) {
-    let should_clear = auto_emulated_surfaces()
+    let tracked_in_set = auto_emulated_surfaces()
         .lock()
         .ok()
         .is_some_and(|mut set| set.remove(surface_id));
-    if should_clear {
+    let dirty_without_explicit = browser::surface_needs_auto_viewport_clear(surface_id);
+    if tracked_in_set || dirty_without_explicit {
         let _ = call_cdp(
             webview,
             "Emulation.clearDeviceMetricsOverride",
@@ -151,6 +152,7 @@ pub async fn clear_auto_background_viewport_emulation(
             2500,
         )
         .await;
+        browser::set_surface_cdp_viewport_override_active(surface_id, false);
     }
 }
 
@@ -170,6 +172,7 @@ pub async fn clear_viewport_emulation(
         2500,
     )
     .await;
+    browser::set_surface_cdp_viewport_override_active(surface_id, false);
     browser::set_surface_emulated_viewport(app, surface_id, None);
 }
 
@@ -365,7 +368,7 @@ pub(super) async fn animate_agent_cursor_for_step(
     )
     .await;
     if target_point.is_some() && browser::is_surface_visible(surface_id) {
-        tokio::time::sleep(Duration::from_millis(140)).await;
+        tokio::time::sleep(Duration::from_millis(35)).await;
     }
 }
 

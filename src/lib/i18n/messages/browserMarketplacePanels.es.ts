@@ -736,6 +736,7 @@ export const browserMarketplacePanelsEs: { readonly [K in keyof typeof browserMa
     sidecarStateRunning: 'en ejecución',
     sidecarStateStarting: 'iniciando',
     sidecarStateStopped: 'detenido',
+    sidecarStateUnavailable: 'no disponible',
     sidecarStateCrashed: 'falló',
     sidecarToolbarAria: 'Controles del panel de extensión',
     sidecarStatusTitle: 'Estado: {state}',
@@ -771,6 +772,21 @@ export const browserMarketplacePanelsEs: { readonly [K in keyof typeof browserMa
     sidecarStoppedTitle: '{title} está detenido',
     sidecarStoppedFallback:
       'Inicia este sidecar de extensión para mostrar su interfaz.',
+    sidecarUnavailableSharedRootsTitle: '{title} está en plugins de hosts externos',
+    sidecarUnavailableSharedRootsMessage:
+      'Lo provee “{plugin}” en tu carpeta de plugins de hosts externos, que actualmente está desactivada.',
+    sidecarEnableSharedRootsBtn: 'Activar plugins externos',
+    sidecarUnavailableDisabledTitle: '“{plugin}” está desactivado',
+    sidecarUnavailableDisabledMessage:
+      'Activa este plugin para iniciar {title}.',
+    sidecarEnablePluginBtn: 'Activar plugin',
+    sidecarUnavailableNotInstalledTitle: '{title} no está instalado',
+    sidecarUnavailableNotInstalledMessage:
+      'El plugin que provee este panel no está instalado o fue eliminado.',
+    sidecarBrowsePluginsBtn: 'Explorar Plugins',
+    sidecarOpenPluginsBtn: 'Abrir Plugins',
+    sidecarCloseTabBtn: 'Cerrar pestaña',
+    sidecarEnabling: 'Activando…',
     sidecarLogsDrawerAria: 'Registros del sidecar',
     sidecarRefreshLogsAria: 'Actualizar registros',
     sidecarCloseLogsAria: 'Cerrar registros',
@@ -824,6 +840,8 @@ export const browserMarketplacePanelsEs: { readonly [K in keyof typeof browserMa
     browserViewportPresetIphone: 'iPhone 15',
     browserViewportPresetPixel: 'Pixel 8',
     browserViewportPresetIpad: 'iPad Air',
+    browserViewportPresetLaptop: 'Portátil (Ajuste)',
+    browserViewportPresetDesktopHd: 'Escritorio HD (Ajuste)',
     browserViewportCustom: 'Tamaño personalizado',
     browserViewportWidth: 'An',
     browserViewportHeight: 'Al',

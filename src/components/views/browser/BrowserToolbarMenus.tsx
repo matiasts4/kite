@@ -86,7 +86,8 @@ export const BrowserViewportMenu: React.FC<BrowserViewportMenuProps> = ({
   const TriggerIcon =
     viewport.mode === 'phone' || (customDimensions && customDimensions.width < 600)
       ? Smartphone
-      : viewport.mode === 'tablet' || (customDimensions && customDimensions.width >= 600)
+      : viewport.mode === 'tablet' ||
+          (customDimensions && customDimensions.width >= 600 && customDimensions.width < 1024)
         ? Tablet
         : Monitor;
 
@@ -172,6 +173,32 @@ export const BrowserViewportMenu: React.FC<BrowserViewportMenuProps> = ({
             <Tablet size={12} aria-hidden="true" />
             <span>{t('browserViewportPresetIpad')}</span>
             <span className="browser-popover-menu__meta">820×1180</span>
+          </button>
+
+          <button
+            type="button"
+            className={`browser-popover-menu__item${customDimensions?.width === 1280 && customDimensions?.height === 800 ? ' browser-popover-menu__item--active' : ''}`}
+            onClick={() => {
+              onSelectCustomSize?.(1280, 800, false);
+              setOpen(false);
+            }}
+          >
+            <Monitor size={12} aria-hidden="true" />
+            <span>{t('browserViewportPresetLaptop')}</span>
+            <span className="browser-popover-menu__meta">1280×800</span>
+          </button>
+
+          <button
+            type="button"
+            className={`browser-popover-menu__item${customDimensions?.width === 1440 && customDimensions?.height === 900 ? ' browser-popover-menu__item--active' : ''}`}
+            onClick={() => {
+              onSelectCustomSize?.(1440, 900, false);
+              setOpen(false);
+            }}
+          >
+            <Monitor size={12} aria-hidden="true" />
+            <span>{t('browserViewportPresetDesktopHd')}</span>
+            <span className="browser-popover-menu__meta">1440×900</span>
           </button>
 
           <button

@@ -116,6 +116,7 @@ pub(crate) fn format_compact_browser_mcp_output(action: &str, parsed: &Value) ->
         "open" => {
             let ready = parsed.get("navigatedReady").and_then(Value::as_bool).unwrap_or(false);
             let iso = parsed.get("isolated").and_then(Value::as_bool).unwrap_or(false);
+            let revealed = parsed.get("revealed").and_then(Value::as_bool);
             let url = parsed
                 .get("surface")
                 .and_then(|s| s.get("url"))
@@ -123,6 +124,24 @@ pub(crate) fn format_compact_browser_mcp_output(action: &str, parsed: &Value) ->
                 .and_then(Value::as_str)
                 .unwrap_or("");
             let mut out = format!("[browser:open] surface={sid} ready={ready} isolated={iso} url={url}");
+            if revealed == Some(false) {
+                out.push_str(" revealed=false");
+            }
+            if let Some(nav_err) = parsed.get("navigationError").and_then(Value::as_object) {
+                let code = nav_err.get("code").and_then(Value::as_str).unwrap_or("ERR_NAVIGATION_FAILED");
+                let msg = nav_err.get("message").and_then(Value::as_str).unwrap_or("");
+                if msg.is_empty() {
+                    out.push_str(&format!("\nnavigationError: {code}"));
+                } else {
+                    out.push_str(&format!("\nnavigationError: {code} — {msg}"));
+                }
+            }
+            if let Some(servers) = parsed.get("discoveredServers").and_then(Value::as_array) {
+                let urls: Vec<&str> = servers.iter().filter_map(Value::as_str).collect();
+                if !urls.is_empty() {
+                    out.push_str(&format!("\nreachableLocalServers: {}", urls.join(", ")));
+                }
+            }
             if let Some(recipes) = parsed.get("availableRecipes").and_then(Value::as_array) {
                 if !recipes.is_empty() {
                     let parts: Vec<String> = recipes
@@ -675,4 +694,40 @@ pub(crate) fn handle_browser(
         }
     }
     tool_result(extracted, code != 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_open_output_surfaces_revealed_false_nav_error_and_discovered_servers() {
+        let payload = json!({
+            "ok": true,
+            "action": "open",
+            "surfaceId": "agent-tab-1",
+            "isolated": false,
+            "revealed": false,
+            "navigatedReady": false,
+            "surface": { "url": "http://localhost:3000/login" },
+            "navigationError": {
+                "code": "ERR_CONNECTION_REFUSED",
+                "title": "Local server isn't running",
+                "message": "Nothing is responding at http://localhost:3000/login.",
+                "url": "http://localhost:3000/login",
+                "isLocalhost": true,
+                "occurredAtMs": 12345
+            },
+            "discoveredServers": ["http://localhost:5173", "http://127.0.0.1:4173"]
+        });
+        let compact = format_compact_browser_mcp_output("open", &payload)
+            .expect("compact open output");
+        assert!(compact.contains("revealed=false"), "got: {compact}");
+        assert!(compact.contains("ERR_CONNECTION_REFUSED"), "got: {compact}");
+        assert!(compact.contains("Nothing is responding"), "got: {compact}");
+        assert!(
+            compact.contains("reachableLocalServers: http://localhost:5173, http://127.0.0.1:4173"),
+            "got: {compact}"
+        );
+    }
 }

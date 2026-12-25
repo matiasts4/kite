@@ -8,6 +8,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, Manager};
 use uuid::Uuid;
 
+#[path = "browser_viewport.rs"]
+mod viewport_helpers;
+pub use viewport_helpers::*;
+
 /// Error codes returned to the UI. A rejected command is shown as an honest
 /// error state; no surface or page data is ever fabricated for a missing id.
 pub const ERR_INVALID: &str = "browser_invalid_request";
@@ -333,8 +337,11 @@ pub struct SurfaceRecord {
     pub takeover_requested: bool,
     pub isolated: bool,
     pub emulated_viewport: Option<(u32, u32, bool)>,
+    pub cdp_viewport_override_active: bool,
     pub navigation_error: Option<NavigationErrorInfo>,
     pub zoom_factor: f64,
+    pub viewport_zoom_override: Option<f64>,
+    pub applied_zoom: Option<f64>,
     pub spawned_popups: Vec<String>,
     pub applied_position: Option<(f64, f64)>,
     pub applied_size: Option<(f64, f64)>,
@@ -616,6 +623,9 @@ pub fn record_surface_navigation_error(
             record.height,
         )
     };
+    if error.is_some() {
+        crate::browser_cdp::nav_wait_state(surface_id).notify.notify_waiters();
+    }
     if let Some(handle) = app {
         if let Some(webview) = handle.get_webview(&label) {
             if !should_park_offscreen {
@@ -658,19 +668,7 @@ fn label_for(surface_id: &str) -> String {
 }
 
 fn read_bounds(bounds: Option<&Value>) -> Result<(f64, f64, f64, f64), String> {
-    let bounds = bounds.ok_or_else(|| ERR_INVALID.to_string())?;
-    let field = |key: &str| {
-        bounds
-            .get(key)
-            .and_then(Value::as_f64)
-            .filter(|value| value.is_finite())
-            .ok_or_else(|| ERR_INVALID.to_string())
-    };
-    let (x, y, width, height) = (field("x")?, field("y")?, field("width")?, field("height")?);
-    let in_range = |value: f64, min: f64| value >= min && value <= MAX_BOUNDS_VALUE;
-    if !(in_range(x, 0.0) && in_range(y, 0.0) && in_range(width, 1.0) && in_range(height, 1.0)) {
-        return Err(ERR_INVALID.to_string());
-    }
+    let (x, y, width, height, _) = read_bounds_with_zoom(bounds)?;
     Ok((x, y, width, height))
 }
 
@@ -740,7 +738,7 @@ pub fn open_surface(request: &Value) -> Result<SurfacePlacement, String> {
         .unwrap_or_else(|| Uuid::new_v4().to_string());
     let url = required_url(request)?;
     let visible = request.get("visible").and_then(Value::as_bool).unwrap_or(true);
-    let (x, y, width, height) = read_bounds(request.get("bounds"))?;
+    let (x, y, width, height, viewport_zoom_override) = read_bounds_with_zoom(request.get("bounds"))?;
     let workspace_id = owner
         .get("workspaceId")
         .or_else(|| request.get("workspaceId"))
@@ -806,8 +804,11 @@ pub fn open_surface(request: &Value) -> Result<SurfacePlacement, String> {
         takeover_requested: false,
         isolated,
         emulated_viewport: None,
+        cdp_viewport_override_active: false,
         navigation_error: None,
         zoom_factor: 1.0,
+        viewport_zoom_override,
+        applied_zoom: None,
         spawned_popups: Vec::new(),
         applied_position: None,
         applied_size: None,
@@ -855,7 +856,7 @@ pub fn present_surface(request: &Value) -> Result<SurfacePlacement, String> {
         .get("visible")
         .and_then(Value::as_bool)
         .ok_or_else(|| ERR_INVALID.to_string())?;
-    let (x, y, width, height) = read_bounds(request.get("bounds"))?;
+    let (x, y, width, height, zoom) = read_bounds_with_zoom(request.get("bounds"))?;
     let mut map = surfaces().lock().unwrap();
     let record = existing_record_mut(&mut map, &surface_id, &descriptor_id)?;
     record.visible = visible;
@@ -863,6 +864,7 @@ pub fn present_surface(request: &Value) -> Result<SurfacePlacement, String> {
     record.y = y;
     record.width = width;
     record.height = height;
+    record.viewport_zoom_override = zoom;
     record.last_active_ms = now_epoch_ms();
     record.bounds_seq = record.bounds_seq.saturating_add(1);
     record.revision = record.revision.saturating_add(1);
@@ -870,19 +872,20 @@ pub fn present_surface(request: &Value) -> Result<SurfacePlacement, String> {
 }
 
 /// Fast-path geometry update for live splitter/container resize.
-/// Updates `x/y/width/height` and increments `bounds_seq` without bumping
+/// Updates `x/y/width/height` and optional device-preview `zoom` without bumping
 /// `record.revision` or triggering full presentation serialization.
 pub fn update_surface_bounds_fast(
     request: &Value,
 ) -> Result<(String, String, f64, f64, f64, f64, bool, u64), String> {
     let (surface_id, descriptor_id) = target_ids(request)?;
-    let (x, y, width, height) = read_bounds(request.get("bounds"))?;
+    let (x, y, width, height, zoom) = read_bounds_with_zoom(request.get("bounds"))?;
     let mut map = surfaces().lock().unwrap();
     let record = existing_record_mut(&mut map, &surface_id, &descriptor_id)?;
     record.x = x;
     record.y = y;
     record.width = width;
     record.height = height;
+    record.viewport_zoom_override = zoom;
     record.last_active_ms = now_epoch_ms();
     record.bounds_seq = record.bounds_seq.saturating_add(1);
     let can_show = record.visible && record.navigation_error.is_none();
@@ -1909,7 +1912,7 @@ fn apply_webview_bounds_coalesced(
             notify_parent_pos,
         };
         let dispatched = webview.with_webview(move |platform_wv| {
-            let (target, prev_pos, prev_size, prev_scale, prev_cutouts, cdp_inflight) = {
+            let (target, prev_pos, prev_size, prev_scale, prev_cutouts, cdp_inflight, target_zoom, prev_zoom) = {
                 let mut map = surfaces().lock().unwrap();
                 match map.get_mut(&sid_owned) {
                     Some(record) => {
@@ -1922,9 +1925,11 @@ fn apply_webview_bounds_coalesced(
                             record.applied_scale,
                             record.applied_cutouts.clone(),
                             record.cdp_inflight_count,
+                            effective_surface_zoom(record),
+                            record.applied_zoom,
                         )
                     }
-                    None => (fallback_target, None, None, None, None, 0),
+                    None => (fallback_target, None, None, None, None, 0, 1.0, None),
                 }
             };
 
@@ -1991,12 +1996,14 @@ fn apply_webview_bounds_coalesced(
             };
             let prev_onscreen = prev_pos.is_some_and(|(px, py)| px > -5000.0 && py > -5000.0);
             let visibility_changed = prev_pos.is_none() || prev_onscreen != onscreen;
+            let zoom_changed = prev_zoom.is_none_or(|pz| (pz - target_zoom).abs() > 1e-4);
 
             if !moved
                 && !resized
                 && !scale_changed
                 && !cutouts_changed
                 && !visibility_changed
+                && !zoom_changed
                 && !target.notify_parent_pos
             {
                 return;
@@ -2078,16 +2085,22 @@ fn apply_webview_bounds_coalesced(
                     }
                 }
 
+                if zoom_changed {
+                    let _ = unsafe { controller.SetZoomFactor(target_zoom) };
+                }
+
                 if onscreen {
-                    unsafe {
-                        if !win32_passthrough::is_window_visible(child_hwnd) {
-                            let _ = win32_passthrough::ShowWindow(
-                                child_hwnd,
-                                win32_passthrough::SW_SHOWNA,
-                            );
+                    if visibility_changed || target.notify_parent_pos {
+                        unsafe {
+                            if !win32_passthrough::is_window_visible(child_hwnd) {
+                                let _ = win32_passthrough::ShowWindow(
+                                    child_hwnd,
+                                    win32_passthrough::SW_SHOWNA,
+                                );
+                            }
                         }
+                        let _ = unsafe { controller.SetIsVisible(true) };
                     }
-                    let _ = unsafe { controller.SetIsVisible(true) };
                 } else if cdp_inflight == 0 {
                     let _ = unsafe { controller.SetIsVisible(false) };
                     unsafe {
@@ -2108,8 +2121,13 @@ fn apply_webview_bounds_coalesced(
                         })
                     };
                 }
+                if zoom_changed {
+                    let _ = unsafe { controller.SetZoomFactor(target_zoom) };
+                }
                 if onscreen {
-                    let _ = unsafe { controller.SetIsVisible(true) };
+                    if visibility_changed || target.notify_parent_pos {
+                        let _ = unsafe { controller.SetIsVisible(true) };
+                    }
                 } else if cdp_inflight == 0 {
                     let _ = unsafe { controller.SetIsVisible(false) };
                 }
@@ -2126,6 +2144,7 @@ fn apply_webview_bounds_coalesced(
                     record.applied_size = Some((target.width, target.height));
                     record.applied_scale = Some(scale);
                     record.applied_cutouts = Some(local_cutouts);
+                    record.applied_zoom = Some(target_zoom);
                 }
             }
         });
@@ -2146,7 +2165,7 @@ fn apply_webview_bounds_coalesced(
     #[cfg(not(windows))]
     {
         let _ = (app, _expected_seq, notify_parent_pos);
-        let (needs_move, needs_resize) = {
+        let (needs_move, needs_resize, target_zoom, needs_zoom) = {
             let map = surfaces().lock().unwrap();
             match map.get(surface_id) {
                 Some(record) => {
@@ -2158,12 +2177,14 @@ fn apply_webview_bounds_coalesced(
                         Some((aw, ah)) => (aw - width).abs() >= 0.5 || (ah - height).abs() >= 0.5,
                         None => true,
                     };
-                    (moved, resized)
+                    let tz = effective_surface_zoom(record);
+                    let zc = record.applied_zoom.is_none_or(|pz| (pz - tz).abs() > 1e-4);
+                    (moved, resized, tz, zc)
                 }
-                None => (true, true),
+                None => (true, true, 1.0, false),
             }
         };
-        if !needs_move && !needs_resize {
+        if !needs_move && !needs_resize && !needs_zoom {
             return;
         }
         let is_offscreen = x <= OFFSCREEN.0 + 1.0 || y <= OFFSCREEN.1 + 1.0;
@@ -2176,6 +2197,9 @@ fn apply_webview_bounds_coalesced(
         if needs_resize {
             let _ = webview.set_size(tauri::LogicalSize::new(width, height));
         }
+        if needs_zoom {
+            let _ = webview.set_zoom(target_zoom);
+        }
         if !is_offscreen {
             let _ = webview.show();
         }
@@ -2183,6 +2207,7 @@ fn apply_webview_bounds_coalesced(
             if let Some(record) = map.get_mut(surface_id) {
                 record.applied_position = Some((x, y));
                 record.applied_size = Some((width, height));
+                record.applied_zoom = Some(target_zoom);
             }
         }
     }
@@ -2250,7 +2275,7 @@ fn reload_webview_native(webview: &tauri::Webview, fallback_url: &str, prefer_na
 
 #[cfg(windows)]
 fn set_webview_zoom_factor(webview: &tauri::Webview, zoom: f64) {
-    let clamped = zoom.clamp(MIN_ZOOM_FACTOR, MAX_ZOOM_FACTOR);
+    let clamped = zoom.clamp(MIN_DEVICE_ZOOM_FACTOR, MAX_ZOOM_FACTOR);
     let _ = webview.with_webview(move |platform_wv| {
         let _ = unsafe { platform_wv.controller().SetZoomFactor(clamped) };
     });
@@ -2258,7 +2283,7 @@ fn set_webview_zoom_factor(webview: &tauri::Webview, zoom: f64) {
 
 #[cfg(not(windows))]
 fn set_webview_zoom_factor(webview: &tauri::Webview, zoom: f64) {
-    let clamped = zoom.clamp(MIN_ZOOM_FACTOR, MAX_ZOOM_FACTOR);
+    let clamped = zoom.clamp(MIN_DEVICE_ZOOM_FACTOR, MAX_ZOOM_FACTOR);
     let _ = webview.set_zoom(clamped);
 }
 
@@ -3134,7 +3159,7 @@ pub async fn control_browser_surface(app: tauri::AppHandle, request: Option<Valu
         .lock()
         .unwrap()
         .get(&placement.surface_id)
-        .map(|r| r.zoom_factor)
+        .map(effective_surface_zoom)
         .unwrap_or(1.0);
     match app.get_webview(&placement.label) {
         Some(webview) => match action.as_str() {
@@ -3184,6 +3209,11 @@ pub async fn control_browser_surface(app: tauri::AppHandle, request: Option<Valu
             }
             "zoomIn" | "zoomOut" | "zoomReset" => {
                 set_webview_zoom_factor(&webview, zoom_factor);
+                if let Ok(mut map) = surfaces().lock() {
+                    if let Some(rec) = map.get_mut(&placement.surface_id) {
+                        rec.applied_zoom = Some(zoom_factor);
+                    }
+                }
             }
             "quoteSelection" => {
                 crate::browser_cdp::quote_page_selection(&app, &placement.surface_id, &webview)
@@ -3593,105 +3623,6 @@ fn evict_excess_agent_surfaces_before_open(
     evicted
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ReapPlan {
-    close_ids: Vec<String>,
-    released_visible: Vec<(String, String, Value)>,
-}
-
-fn plan_reap_settled_subagent_surfaces(
-    map: &mut HashMap<String, SurfaceRecord>,
-    subagent_thread_id: &str,
-) -> ReapPlan {
-    let tid = subagent_thread_id.trim();
-    if tid.is_empty() {
-        return ReapPlan {
-            close_ids: Vec::new(),
-            released_visible: Vec::new(),
-        };
-    }
-    let mut candidate_ids: Vec<String> = Vec::new();
-    let mut queue: std::collections::VecDeque<String> = map
-        .values()
-        .filter(|r| r.creator_thread_id.as_deref() == Some(tid))
-        .map(|r| r.surface_id.clone())
-        .collect();
-    let mut seen = std::collections::HashSet::new();
-    while let Some(sid) = queue.pop_front() {
-        if !seen.insert(sid.clone()) {
-            continue;
-        }
-        candidate_ids.push(sid.clone());
-        if let Some(record) = map.get(&sid) {
-            for popup_id in &record.spawned_popups {
-                if !seen.contains(popup_id) {
-                    queue.push_back(popup_id.clone());
-                }
-            }
-        }
-    }
-    candidate_ids.sort();
-
-    let mut close_ids = Vec::new();
-    let mut released_visible = Vec::new();
-    for sid in candidate_ids {
-        let Some(record) = map.get_mut(&sid) else {
-            continue;
-        };
-        if record.paused_for_auth || record.takeover_requested || record.owner_kind == "user" {
-            continue;
-        }
-        if record.visible {
-            record.agent_active = false;
-            record.owner_kind = "user".to_string();
-            record.status_pill = None;
-            record.revision = record.revision.saturating_add(1);
-            released_visible.push((
-                record.surface_id.clone(),
-                record.label.clone(),
-                surface_view(record),
-            ));
-        } else {
-            close_ids.push(sid);
-        }
-    }
-
-    ReapPlan {
-        close_ids,
-        released_visible,
-    }
-}
-
-/// Reaps hidden browser surfaces (and spawned popups) created by a settled subagent while
-/// preserving any tab currently visible onscreen by releasing agent ownership cleanly.
-pub fn reap_settled_subagent_surfaces(
-    app: &tauri::AppHandle,
-    subagent_thread_id: &str,
-) -> usize {
-    let plan = {
-        let mut map = surfaces().lock().unwrap();
-        plan_reap_settled_subagent_surfaces(&mut map, subagent_thread_id)
-    };
-    let mut closed = 0usize;
-    for sid in plan.close_ids {
-        if close_surface_by_id(app, &sid).unwrap_or(false) {
-            closed += 1;
-        }
-    }
-    for (sid, label, view) in plan.released_visible {
-        let _ = app.emit("browser:surface-updated", view);
-        if let Some(webview) = app.get_webview(&label) {
-            let _ = webview.eval(kite_browser_core::cdp_dom::REMOVE_LIVE_AGENT_OVERLAY_JS);
-        }
-        let app_clone = app.clone();
-        let sid_clone = sid.clone();
-        tauri::async_runtime::spawn(async move {
-            crate::browser_cdp::clear_live_agent_overlay(&app_clone, &sid_clone).await;
-        });
-    }
-    closed
-}
-
 /// Opens a new agent-owned tab or navigates an existing tab safely offscreen.
 ///
 /// Agent-opened tabs ALWAYS mount hidden (`visible: false`) and never steal whole-window
@@ -3724,6 +3655,8 @@ pub async fn open_or_navigate_agent_surface_for_creator(
                 }
                 record.url = stored_url.clone();
                 record.navigation_error = None;
+                record.loading = true;
+                record.load_seq = record.load_seq.saturating_add(1);
                 record.owner_kind = "agent".to_string();
                 if let Some(cid) = norm_creator {
                     record.creator_thread_id = Some(cid.to_string());
@@ -4244,6 +4177,8 @@ pub async fn inspect_native_webview_geometry(
         let _ = unsafe { controller.Bounds(&mut ctrl_rect) };
         let mut is_ctrl_visible = windows::core::BOOL(0);
         let _ = unsafe { controller.IsVisible(&mut is_ctrl_visible) };
+        let mut ctrl_zoom = 1.0f64;
+        let _ = unsafe { controller.ZoomFactor(&mut ctrl_zoom) };
 
         let mut hwnd_x = 0.0f64;
         let mut hwnd_y = 0.0f64;
@@ -4313,6 +4248,7 @@ pub async fn inspect_native_webview_geometry(
             "regionType": region_type,
             "cutoutCount": active_cutout_count,
             "scaleFactor": scale,
+            "zoomFactor": ctrl_zoom,
         });
         if let Ok(mut guard) = tx_cell.lock() {
             if let Some(sender) = guard.take() {
@@ -6084,3 +6020,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "browser_resize_tests.rs"]
+mod resize_tests;

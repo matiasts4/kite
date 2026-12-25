@@ -146,17 +146,32 @@ pub async fn wait_for_navigation_ready(
     wait_until: &str,
     timeout_ms: u64,
 ) -> bool {
+    wait_for_navigation_ready_from(webview, surface_id, target_url, wait_until, timeout_ms, None).await
+}
+
+pub(crate) async fn wait_for_navigation_ready_from(
+    webview: &tauri::Webview,
+    surface_id: &str,
+    target_url: &str,
+    wait_until: &str,
+    timeout_ms: u64,
+    prior_state: Option<(u64, String)>,
+) -> bool {
     let mode = wait_until.trim().to_ascii_lowercase();
     if mode == "none" {
         return true;
     }
-    let deadline = Instant::now() + Duration::from_millis(timeout_ms.clamp(200, 30_000));
+    let started = Instant::now();
+    let deadline = started + Duration::from_millis(timeout_ms.clamp(200, 30_000));
     let target_is_blank = target_url.trim().eq_ignore_ascii_case("about:blank");
     let nav_state = nav_wait_state(surface_id);
     let mut idle_since: Option<Instant> = None;
+    let mut nav_transition_observed = prior_state.is_none();
 
     while Instant::now() < deadline {
-        if browser::is_agent_takeover_requested(surface_id) {
+        if browser::is_agent_takeover_requested(surface_id)
+            || browser::surface_navigation_error(surface_id).is_some()
+        {
             return false;
         }
         // Arm the Notify future BEFORE checking document.readyState so no CDP event is missed.
@@ -173,7 +188,11 @@ pub async fn wait_for_navigation_ready(
             2000,
         )
         .await;
+        if browser::surface_navigation_error(surface_id).is_some() {
+            return false;
+        }
         let mut waiting_network_idle = false;
+        let mut waiting_nav_start = false;
         if let Ok(val) = eval {
             if let Some(raw) = val
                 .get("result")
@@ -189,11 +208,27 @@ pub async fn wait_for_navigation_ready(
                         .get("href")
                         .and_then(Value::as_str)
                         .unwrap_or("");
-                    let loading_flag = browser::surface_loading_state(surface_id)
-                        .map(|(loading, _, _)| loading)
-                        .unwrap_or(false);
+                    let (loading_flag, cur_load_seq) = browser::surface_loading_state(surface_id)
+                        .map(|(loading, seq, _)| (loading, seq))
+                        .unwrap_or((false, 0));
+                    if let Some((prev_seq, ref prev_url)) = prior_state {
+                        let target_differs = prev_url.trim_end_matches('/') != target_url.trim_end_matches('/');
+                        let href_changed = !href.is_empty()
+                            && href.trim_end_matches('/') != prev_url.trim_end_matches('/');
+                        if loading_flag
+                            || cur_load_seq > prev_seq
+                            || href_changed
+                            || !target_differs
+                        {
+                            nav_transition_observed = true;
+                        } else if started.elapsed() < Duration::from_millis(800) {
+                            waiting_nav_start = true;
+                        } else {
+                            nav_transition_observed = true;
+                        }
+                    }
                     let url_ready = target_is_blank || (!href.is_empty() && href != "about:blank");
-                    if url_ready {
+                    if url_ready && nav_transition_observed && !waiting_nav_start {
                         if mode == "domcontentloaded"
                             && (ready == "interactive" || ready == "complete")
                         {
@@ -228,11 +263,14 @@ pub async fn wait_for_navigation_ready(
         if remaining.is_zero() {
             break;
         }
-        if waiting_network_idle {
+        if waiting_nav_start {
+            let step = remaining.min(Duration::from_millis(80));
+            let _ = tokio::time::timeout(step, notified).await;
+        } else if waiting_network_idle {
             let step = remaining.min(Duration::from_millis(120));
             tokio::time::sleep(step).await;
         } else {
-            let step = remaining.min(Duration::from_millis(1500));
+            let step = remaining.min(Duration::from_millis(400));
             let _ = tokio::time::timeout(step, notified).await;
         }
     }

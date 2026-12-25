@@ -89,6 +89,10 @@ export function useBrowserAttachAndBackdrop({
       const wasDragging = isDraggingResizeRef.current;
       isDraggingResizeRef.current = nextDragging;
       setIsDraggingResize(nextDragging);
+      if (nextDragging && postDragCaptureTimerRef.current) {
+        clearTimeout(postDragCaptureTimerRef.current);
+        postDragCaptureTimerRef.current = null;
+      }
       if (wasDragging && !nextDragging) {
         const sid = viewSurfaceIdRef.current;
         if (sid) {
@@ -102,7 +106,7 @@ export function useBrowserAttachAndBackdrop({
             if (!isDraggingResizeRef.current && viewSurfaceIdRef.current === sid) {
               void captureFreezeFrameRef.current(sid);
             }
-          }, 220);
+          }, 1200);
         }
       }
     };

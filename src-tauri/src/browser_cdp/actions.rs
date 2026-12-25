@@ -668,6 +668,7 @@ pub async fn execute_single_step_with_overlay(
                 .unwrap_or(DEFAULT_EMULATED_HEIGHT as u64) as u32;
             let mobile = step.get("mobile").and_then(Value::as_bool).unwrap_or(width <= 500);
             set_viewport_emulation(webview, width, height, mobile).await?;
+            browser::set_surface_cdp_viewport_override_active(surface_id, true);
             browser::set_surface_emulated_viewport(app, surface_id, Some((width, height, mobile)));
             Ok(json!({ "op": "resize", "ok": true, "width": width, "height": height, "mobile": mobile }))
         }

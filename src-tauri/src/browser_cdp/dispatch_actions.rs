@@ -44,6 +44,53 @@ use crate::browser_policy::{
 #[allow(unused_imports)]
 use super::*;
 
+/// Normalizes agent-supplied browser URLs before policy & navigation checks.
+/// Adds `http://` for scheme-less loopback hosts (`localhost:3000`, `127.0.0.1:5173`, `[::1]:8080`)
+/// and `https://` for valid domain hosts while rejecting dangerous schemes, userinfo, and control chars.
+pub(crate) fn normalize_agent_open_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("Invalid URL: empty or contains whitespace/control characters".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return Ok(trimmed.to_string());
+    }
+    // Reject explicit non-http(s) schemes (javascript:, data:, file:, ftp:, chrome:, about:, etc.).
+    if let Some(colon_idx) = trimmed.find(':') {
+        let before_colon = &trimmed[..colon_idx];
+        let after_colon = &trimmed[colon_idx + 1..];
+        let is_port_suffix = !after_colon.is_empty()
+            && after_colon
+                .split(['/', '?', '#'])
+                .next()
+                .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+        let is_bracketed_ipv6 = trimmed.starts_with('[');
+        if !is_port_suffix && !is_bracketed_ipv6 && !before_colon.contains('/') {
+            return Err(format!("Unsupported URL scheme `{before_colon}:`"));
+        }
+    }
+    let authority = trimmed.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return Err("Invalid URL authority".to_string());
+    }
+    let host = if let Some(inner) = authority.strip_prefix('[') {
+        inner.split(']').next().unwrap_or("").to_ascii_lowercase()
+    } else {
+        authority.split(':').next().unwrap_or("").to_ascii_lowercase()
+    };
+    if host.is_empty() {
+        return Err("Invalid URL host".to_string());
+    }
+    if browser_policy::is_loopback_host(&host) {
+        return Ok(format!("http://{trimmed}"));
+    }
+    if host.contains('.') && !host.starts_with('.') && !host.ends_with('.') {
+        return Ok(format!("https://{trimmed}"));
+    }
+    Err(format!("Invalid URL `{trimmed}`: include http:// or https://"))
+}
+
 /// Unified high-level dispatcher shared by `kite_browser` MCP, `kite browser` CLI,
 /// `dispatch_wire` GUI handler, and Tauri IPC commands.
 pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Value) -> Value {
@@ -169,9 +216,14 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
             }
         }
         "open" => {
-            let Some(url) = request.get("url").and_then(Value::as_str) else {
+            let Some(raw_url) = request.get("url").and_then(Value::as_str) else {
                 return json!({ "ok": false, "error": "`open` requires `url`" });
             };
+            let normalized_url = match normalize_agent_open_url(raw_url) {
+                Ok(u) => u,
+                Err(reason) => return json!({ "ok": false, "error": reason }),
+            };
+            let url = normalized_url.as_str();
             let policy = cached_browser_policy();
             match evaluate_navigation_url(url, &policy, &[]) {
                 PolicyDecision::Allow => {}
@@ -251,6 +303,10 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
 
+            let prior_nav_state = requested_sid.as_deref().and_then(|sid| {
+                browser::surface_loading_state(sid).map(|(_, seq, prev_url)| (seq, prev_url))
+            });
+
             let _cdp_permit = browser_cdp_concurrency_semaphore().acquire().await.ok();
             match browser::open_or_navigate_agent_surface_for_creator(
                 app_handle,
@@ -273,11 +329,10 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                     let _ = ensure_telemetry_attached(&placement.surface_id, &webview).await;
                     let explicit_viewport =
                         request.get("width").is_some() || request.get("height").is_some();
-                    if background
-                        || !actually_revealed
-                        || explicit_viewport
-                        || !browser::is_surface_attached_visible(&placement.surface_id)
-                    {
+                    let needs_fallback_bg_viewport = !explicit_viewport
+                        && !browser::is_surface_attached_visible(&placement.surface_id)
+                        && !browser::surface_has_usable_offscreen_bounds(&placement.surface_id);
+                    if explicit_viewport || needs_fallback_bg_viewport {
                         let w = request
                             .get("width")
                             .and_then(Value::as_u64)
@@ -292,45 +347,43 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                             .get("mobile")
                             .and_then(Value::as_bool)
                             .unwrap_or(w <= 500);
-                        let is_auto_bg = !background
-                            && !explicit_viewport
-                            && (!actually_revealed
-                                || !browser::is_surface_attached_visible(&placement.surface_id));
-                        if is_auto_bg {
+                        if !explicit_viewport {
                             if let Ok(mut set) = auto_emulated_surfaces().lock() {
                                 set.insert(placement.surface_id.clone());
                             }
                         }
-                        let _ = set_viewport_emulation(&webview, w, h, mobile).await;
-                        if is_auto_bg {
-                            let still_tracked = auto_emulated_surfaces()
-                                .lock()
-                                .ok()
-                                .is_some_and(|s| s.contains(&placement.surface_id));
-                            if browser::is_surface_attached_visible(&placement.surface_id)
-                                || !still_tracked
-                            {
-                                clear_viewport_emulation(
-                                    &placement.surface_id,
-                                    &webview,
-                                    Some(app_handle),
-                                )
-                                .await;
-                            }
-                        } else if explicit_viewport {
+                        if set_viewport_emulation(&webview, w, h, mobile).await.is_ok() {
+                            browser::set_surface_cdp_viewport_override_active(
+                                &placement.surface_id,
+                                true,
+                            );
+                        }
+                        if explicit_viewport {
                             browser::set_surface_emulated_viewport(
                                 Some(app_handle),
                                 &placement.surface_id,
                                 Some((w, h, mobile)),
                             );
+                        } else if browser::is_surface_attached_visible(&placement.surface_id) {
+                            clear_auto_background_viewport_emulation(
+                                &placement.surface_id,
+                                &webview,
+                            )
+                            .await;
                         }
+                    } else if actually_revealed
+                        && browser::surface_needs_auto_viewport_clear(&placement.surface_id)
+                    {
+                        clear_auto_background_viewport_emulation(&placement.surface_id, &webview)
+                            .await;
                     }
-                    let navigated_ready = wait_for_navigation_ready(
+                    let navigated_ready = wait_for_navigation_ready_from(
                         &webview,
                         &placement.surface_id,
                         url,
                         wait_until,
                         wait_timeout_ms,
+                        prior_nav_state,
                     )
                     .await;
                     if quiet_overlay {
@@ -412,17 +465,35 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                         "action": "open",
                         "surfaceId": placement.surface_id,
                         "isolated": placement.isolated,
+                        "revealed": actually_revealed,
                         "navigatedReady": navigated_ready,
                         "surface": refreshed_view,
                         "availableRecipes": available_recipes,
                         "snapshot": snapshot,
                         "hostFacts": build_tab_host_facts(&placement.surface_id, &effective_url)
                     });
-                    if let (Some(nav_err), Some(obj)) = (
-                        browser::surface_navigation_error(&placement.surface_id),
-                        open_resp.as_object_mut(),
-                    ) {
-                        obj.insert("navigationError".to_string(), json!(nav_err));
+                    if let Some(nav_err) = browser::surface_navigation_error(&placement.surface_id) {
+                        let is_local = nav_err.is_localhost;
+                        if let Some(obj) = open_resp.as_object_mut() {
+                            obj.insert("navigationError".to_string(), json!(nav_err));
+                        }
+                        if is_local {
+                            let open_urls = browser::all_open_surface_urls();
+                            let discovered: Vec<String> = tokio::task::spawn_blocking(move || {
+                                browser_discovery::discover_local_servers(&[], &[], &open_urls)
+                                    .into_iter()
+                                    .filter(|s| s.reachable)
+                                    .map(|s| s.url)
+                                    .collect()
+                            })
+                            .await
+                            .unwrap_or_default();
+                            if !discovered.is_empty() {
+                                if let Some(obj) = open_resp.as_object_mut() {
+                                    obj.insert("discoveredServers".to_string(), json!(discovered));
+                                }
+                            }
+                        }
                     }
                     if let (Some(atlas), Some(obj)) = (origin_atlas, open_resp.as_object_mut()) {
                         obj.insert("originAtlas".to_string(), atlas);

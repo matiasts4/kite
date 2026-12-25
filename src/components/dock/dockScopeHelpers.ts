@@ -145,7 +145,8 @@ export function threadIdFromDockScopeKey(scopeKey: DockScopeKey): string | null 
 
 export function resolveScopedDockWidth(
   state: Pick<DockScopeState, 'width' | 'widthRatio'>,
-  viewportWidth: number
+  viewportWidth: number,
+  sidebarWidthPx?: number
 ): number {
   const ratio = state.widthRatio;
   if (
@@ -156,9 +157,9 @@ export function resolveScopedDockWidth(
     Number.isFinite(viewportWidth) &&
     viewportWidth > 0
   ) {
-    return computeResponsiveDockWidth(Math.round(ratio * viewportWidth), viewportWidth);
+    return computeResponsiveDockWidth(Math.round(ratio * viewportWidth), viewportWidth, sidebarWidthPx);
   }
-  return computeResponsiveDockWidth(state.width, viewportWidth);
+  return computeResponsiveDockWidth(state.width, viewportWidth, sidebarWidthPx);
 }
 
 export function sanitizeFilesState(raw: unknown): DockFilesScopeState | undefined {

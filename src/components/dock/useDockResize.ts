@@ -14,7 +14,11 @@ import {
 import { useEffectiveLayoutStructure } from '../../lib/templates/useSurfaceSlot';
 import { setTerminalDividerDragging } from '../../lib/terminalViewport';
 import { prefersReducedMotion } from '../../motion/contract';
-import { computeResponsiveDockWidth, type DockTabItem } from './dockConfig';
+import {
+  computeResponsiveDockWidth,
+  readVisibleLeftSidebarWidth,
+  type DockTabItem,
+} from './dockConfig';
 import {
   DEFAULT_SIDE_DOCK_SPLIT_RATIO_PCT,
   MAX_SIDE_DOCK_SPLIT_RATIO_PCT,
@@ -86,18 +90,20 @@ export function useDockResize({
   const effectiveSeedRatioPct = seededDockRatioPct ?? layoutStructure.proportions.dockRatioPct;
   const effectiveResizeWidthPx = layoutResizeWidthPx ?? layoutStructure.resizeOverrides.sideDockWidthPx;
   const effectivePanelWidth = (() => {
+    const sidebarWidthPx = readVisibleLeftSidebarWidth();
     if (effectiveLayoutId !== 'default') {
       if (typeof effectiveResizeWidthPx === 'number' && Number.isFinite(effectiveResizeWidthPx)) {
-        return computeResponsiveDockWidth(effectiveResizeWidthPx, viewportWidth);
+        return computeResponsiveDockWidth(effectiveResizeWidthPx, viewportWidth, sidebarWidthPx);
       }
       if (typeof effectiveSeedRatioPct === 'number' && Number.isFinite(effectiveSeedRatioPct)) {
         return computeResponsiveDockWidth(
           Math.round((effectiveSeedRatioPct / 100) * viewportWidth),
-          viewportWidth
+          viewportWidth,
+          sidebarWidthPx
         );
       }
     }
-    return resolveScopedDockWidth(scopeState, viewportWidth);
+    return resolveScopedDockWidth(scopeState, viewportWidth, sidebarWidthPx);
   })();
 
   const [dragging, setDragging] = useState(false);
@@ -336,6 +342,7 @@ export function useDockResize({
     const startX = event.clientX;
     const startWidth = widthRef.current;
     const dragScopeKey = effectiveScopeKeyRef.current;
+    const dragSidebarWidth = readVisibleLeftSidebarWidth();
     let dragRafId: number | null = null;
     let finished = false;
 
@@ -364,7 +371,11 @@ export function useDockResize({
     setDragging(true);
 
     const onMove = (ev: PointerEvent) => {
-      const next = computeResponsiveDockWidth(startWidth - (ev.clientX - startX), window.innerWidth);
+      const next = computeResponsiveDockWidth(
+        startWidth - (ev.clientX - startX),
+        window.innerWidth,
+        dragSidebarWidth
+      );
       if (next === widthRef.current) return;
       widthRef.current = next;
       if (typeof requestAnimationFrame === 'function') {
@@ -409,9 +420,15 @@ export function useDockResize({
           window.dispatchEvent(new Event(BROWSER_DRAG_BOUNDS_EVENT));
         });
       }
-      void setBrowserDragPassthrough(false).catch((err) => {
-        console.warn('[RightDock] Failed to disable browser drag passthrough:', err);
-      });
+      void setBrowserDragPassthrough(false)
+        .catch((err) => {
+          console.warn('[RightDock] Failed to disable browser drag passthrough:', err);
+        })
+        .finally(() => {
+          window.dispatchEvent(
+            new CustomEvent(BROWSER_DRAG_BOUNDS_EVENT, { detail: { forceFullPresent: true } })
+          );
+        });
       if (typeof gripEl.hasPointerCapture === 'function' && gripEl.hasPointerCapture(event.pointerId)) {
         try {
           gripEl.releasePointerCapture(event.pointerId);
@@ -522,9 +539,15 @@ export function useDockResize({
           window.dispatchEvent(new Event(BROWSER_DRAG_BOUNDS_EVENT));
         });
       }
-      void setBrowserDragPassthrough(false).catch((err) => {
-        console.warn('[RightDock] Failed to disable split drag passthrough:', err);
-      });
+      void setBrowserDragPassthrough(false)
+        .catch((err) => {
+          console.warn('[RightDock] Failed to disable split drag passthrough:', err);
+        })
+        .finally(() => {
+          window.dispatchEvent(
+            new CustomEvent(BROWSER_DRAG_BOUNDS_EVENT, { detail: { forceFullPresent: true } })
+          );
+        });
       if (
         typeof dividerEl.hasPointerCapture === 'function' &&
         dividerEl.hasPointerCapture(event.pointerId)

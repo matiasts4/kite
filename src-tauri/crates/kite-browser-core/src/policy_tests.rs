@@ -210,6 +210,24 @@ fn pauses_for_user_on_sensitive_pages_even_when_domain_allowed() {
         ),
         Some(SensitivePageKind::Payment)
     );
+    // Localhost dev login pages with social auth buttons must NOT falsely pause the agent,
+    // while external domains displaying the same OAuth text still pause.
+    assert_eq!(
+        detect_sensitive_page(
+            "http://localhost:3000/login",
+            Some("Conecta Logistica CRM"),
+            Some("Sign in with Google or continue with email")
+        ),
+        None
+    );
+    assert_eq!(
+        detect_sensitive_page(
+            "https://app.example.com/login",
+            Some("Example CRM"),
+            Some("Sign in with Google")
+        ),
+        Some(SensitivePageKind::SignIn)
+    );
 }
 
 #[test]

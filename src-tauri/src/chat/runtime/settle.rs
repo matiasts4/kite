@@ -934,9 +934,13 @@ pub fn finish_run_with_options(
                 review_eligibility.clone(),
             );
         }
-        if settled_is_subagent && !thread_id.is_empty() {
+        if !thread_id.is_empty() {
             if let Some(app) = crate::get_app_handle() {
-                let _ = crate::browser::reap_settled_subagent_surfaces(app, &thread_id);
+                if settled_is_subagent {
+                    let _ = crate::browser::reap_settled_subagent_surfaces(app, &thread_id);
+                } else if !waiting_for_permission {
+                    let _ = crate::browser::release_settled_thread_agent_surfaces(app, &thread_id);
+                }
             }
         }
         if !thread_id.is_empty() && !settled_is_subagent {

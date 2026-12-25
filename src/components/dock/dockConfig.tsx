@@ -87,12 +87,37 @@ export function persistTabs(tabs: DockTabItem[], selectedId: string) {
   } catch {}
 }
 
-export function computeResponsiveDockWidth(preferredWidth: number, viewportWidth: number): number {
+export function readVisibleLeftSidebarWidth(): number | undefined {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return undefined;
+  const sidebar = document.querySelector<HTMLElement>('.sidebar');
+  if (!sidebar) return undefined;
+  const style = window.getComputedStyle(sidebar);
+  if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+    return 0;
+  }
+  const rect = sidebar.getBoundingClientRect();
+  if (rect.width <= 1 || rect.right <= 1) return 0;
+  if (rect.left >= window.innerWidth / 2) return 0;
+  return Math.round(rect.width);
+}
+
+export function computeResponsiveDockWidth(
+  preferredWidth: number,
+  viewportWidth: number,
+  sidebarWidthPx?: number
+): number {
   const safePreferred = Number.isFinite(preferredWidth) ? preferredWidth : 440;
   if (!Number.isFinite(viewportWidth) || viewportWidth <= 0) {
     return Math.round(Math.max(280, Math.min(safePreferred, 720)));
   }
   const minWidth = viewportWidth < 900 ? 260 : 320;
+  if (typeof sidebarWidthPx === 'number' && Number.isFinite(sidebarWidthPx)) {
+    const safeSidebar = Math.max(0, sidebarWidthPx);
+    const maxByRatio = Math.round(viewportWidth * (safeSidebar < 20 ? 0.8 : 0.75));
+    const maxLeavingCenter = Math.max(minWidth, viewportWidth - (safeSidebar + 348));
+    const maxWidth = Math.max(minWidth, Math.min(maxByRatio, maxLeavingCenter));
+    return Math.round(Math.max(minWidth, Math.min(safePreferred, maxWidth)));
+  }
   const maxByRatio = Math.round(viewportWidth * 0.72);
   // Reserve space for Sidebar (~232px) + usable center thread pane (>=320px).
   const maxLeavingCenter = Math.max(minWidth, viewportWidth - 580);

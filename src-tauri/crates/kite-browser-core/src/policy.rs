@@ -526,16 +526,17 @@ pub fn detect_sensitive_page(
             || lower_url.contains("/sign-in")
             || lower_url.contains("/sso/login"));
 
-    let has_sensitive_auth_text = combined_text.contains("sign in with google")
-        || combined_text.contains("sign in with github")
-        || combined_text.contains("sign in with microsoft")
-        || combined_text.contains("sign in with apple")
-        || combined_text.contains("continue with google")
-        || combined_text.contains("single sign-on")
-        || combined_text.contains("two-factor authentication")
-        || combined_text.contains("multi-factor authentication")
-        || combined_text.contains("one-time password")
-        || combined_text.contains("enter verification code");
+    let has_sensitive_auth_text = !is_loopback_host(&host)
+        && (combined_text.contains("sign in with google")
+            || combined_text.contains("sign in with github")
+            || combined_text.contains("sign in with microsoft")
+            || combined_text.contains("sign in with apple")
+            || combined_text.contains("continue with google")
+            || combined_text.contains("single sign-on")
+            || combined_text.contains("two-factor authentication")
+            || combined_text.contains("multi-factor authentication")
+            || combined_text.contains("one-time password")
+            || combined_text.contains("enter verification code"));
 
     if is_idp_host
         || is_known_portal_auth

@@ -216,6 +216,32 @@ export function useBrowserAttachAndBackdrop({
   const viewDisplayUrl = view?.displayUrl ?? null;
   const viewLoading = view?.loading ?? false;
   const viewAgentActive = view?.agentActive ?? false;
+  const viewAgentControlled = Boolean(
+    view && view.ownerKind === 'agent' && !view.takeoverRequested && !view.pausedForAuth
+  );
+  const prevControlStateRef = useRef<{ surfaceId: string | null; agentControlled: boolean }>({
+    surfaceId: viewSurfaceId,
+    agentControlled: viewAgentControlled,
+  });
+
+  // Immediately evict cached freeze-frames when agent control toggles (takeover/resume/turn settle)
+  // so manual control never reveals a stale "Agent is controlling this page" backdrop.
+  useEffect(() => {
+    const prev = prevControlStateRef.current;
+    prevControlStateRef.current = {
+      surfaceId: viewSurfaceId,
+      agentControlled: viewAgentControlled,
+    };
+    if (
+      viewSurfaceId &&
+      prev.surfaceId === viewSurfaceId &&
+      prev.agentControlled !== viewAgentControlled
+    ) {
+      if (invalidateBrowserFreezeFrame(viewSurfaceId)) {
+        setCacheVersion((v) => v + 1);
+      }
+    }
+  }, [viewSurfaceId, viewAgentControlled]);
 
   // Warm the freeze-frame underlay after navigation settles while visibly unoccluded and idle.
   useEffect(() => {

@@ -160,3 +160,125 @@ export function preparePrototypeSrcDoc(rawHtml: string, allowExternalAssets = fa
   const policy = buildPrototypeCspPolicy(allowExternalAssets);
   return injectPolicyMetaTag(stripped, policy);
 }
+
+export interface HtmlExternalAssetReport {
+  /** Curated HTTPS origins referenced by the HTML (subset of `PROTOTYPE_EXTERNAL_ASSET_ORIGINS`). */
+  curatedOrigins: string[];
+  /** Non-curated http(s) origins referenced by scripts, stylesheets, images, or CSS `url()`. */
+  blockedExternalOrigins: string[];
+  /** True when the HTML references relative local stylesheet/script/image assets that `srcDoc` cannot resolve. */
+  hasRelativeAssets: boolean;
+}
+
+const CURATED_ORIGIN_SET = new Set<string>(PROTOTYPE_EXTERNAL_ASSET_ORIGINS);
+const RESOURCE_LINK_REL_TOKENS = new Set([
+  'stylesheet',
+  'preload',
+  'modulepreload',
+  'icon',
+  'shortcut',
+  'apple-touch-icon',
+]);
+
+function readTagAttr(tag: string, attrName: string): string | null {
+  const re = new RegExp(`\\b${attrName}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i');
+  const match = re.exec(tag);
+  if (!match) return null;
+  const raw = match[1] ?? match[2] ?? match[3] ?? '';
+  return raw.replace(/&amp;/gi, '&').trim();
+}
+
+/**
+ * Statically inspects an HTML document's asset references (`<script src>`, `<link href>`,
+ * `<img src>`, `<source src>`, and inline `<style>` `url()` / `@import`) to determine whether
+ * it requires curated external CDN origins, non-curated external origins, or relative local files.
+ */
+export function inspectHtmlExternalAssets(rawHtml: string): HtmlExternalAssetReport {
+  if (!rawHtml) {
+    return { curatedOrigins: [], blockedExternalOrigins: [], hasRelativeAssets: false };
+  }
+
+  const withoutComments = rawHtml.replace(/<!--[\s\S]*?-->/g, '');
+  const curated = new Set<string>();
+  const blocked = new Set<string>();
+  let hasRelativeAssets = false;
+
+  const classifyUrl = (raw: string | null, allowBlockedAndRelative: boolean): void => {
+    if (!raw) return;
+    const trimmed = raw.trim();
+    if (
+      !trimmed ||
+      trimmed.startsWith('#') ||
+      /^(?:data|blob|about|javascript|mailto|tel):/i.test(trimmed)
+    ) {
+      return;
+    }
+    const candidate = trimmed.startsWith('//') ? `https:${trimmed}` : trimmed;
+    if (/^https?:\/\//i.test(candidate)) {
+      try {
+        const origin = new URL(candidate).origin.toLowerCase();
+        if (CURATED_ORIGIN_SET.has(origin)) {
+          curated.add(origin);
+        } else if (allowBlockedAndRelative) {
+          blocked.add(origin);
+        }
+      } catch {
+        // Ignore malformed URLs.
+      }
+      return;
+    }
+    if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) {
+      return;
+    }
+    if (allowBlockedAndRelative) {
+      hasRelativeAssets = true;
+    }
+  };
+
+  for (const match of withoutComments.matchAll(/<script\b[^>]*>/gi)) {
+    classifyUrl(readTagAttr(match[0], 'src'), true);
+  }
+
+  for (const match of withoutComments.matchAll(/<link\b[^>]*>/gi)) {
+    const tag = match[0];
+    const href = readTagAttr(tag, 'href');
+    if (!href) continue;
+    const relRaw = readTagAttr(tag, 'rel');
+    const relTokens = relRaw
+      ? relRaw
+          .toLowerCase()
+          .split(/\s+/)
+          .filter(Boolean)
+      : [];
+    const isResourceLink =
+      relTokens.length === 0 || relTokens.some((tok) => RESOURCE_LINK_REL_TOKENS.has(tok));
+    const isPreconnectOnly =
+      !isResourceLink &&
+      relTokens.some((tok) => tok === 'preconnect' || tok === 'dns-prefetch');
+    if (isResourceLink) {
+      classifyUrl(href, true);
+    } else if (isPreconnectOnly) {
+      classifyUrl(href, false);
+    }
+  }
+
+  for (const match of withoutComments.matchAll(/<(?:img|source)\b[^>]*>/gi)) {
+    classifyUrl(readTagAttr(match[0], 'src'), true);
+  }
+
+  for (const styleMatch of withoutComments.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)) {
+    const css = styleMatch[1] ?? '';
+    for (const urlMatch of css.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]+))\s*\)/gi)) {
+      classifyUrl(urlMatch[1] ?? urlMatch[2] ?? urlMatch[3] ?? null, true);
+    }
+    for (const importMatch of css.matchAll(/@import\s+(?:"([^"]*)"|'([^']*)')/gi)) {
+      classifyUrl(importMatch[1] ?? importMatch[2] ?? null, true);
+    }
+  }
+
+  return {
+    curatedOrigins: Array.from(curated).sort(),
+    blockedExternalOrigins: Array.from(blocked).sort(),
+    hasRelativeAssets,
+  };
+}

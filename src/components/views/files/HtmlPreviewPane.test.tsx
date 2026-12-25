@@ -107,4 +107,76 @@ describe('HtmlPreviewPane', () => {
     expect(alert).toHaveTextContent('Preview port failed');
     expect(navMocks.openBrowserInRightDock).not.toHaveBeenCalled();
   });
+
+  it('auto-enables curated CDN origins for Tailwind/Google Fonts prototypes and shows a notice if strict mode is forced', () => {
+    const tailwindHtml = `<!doctype html>
+<html>
+  <head>
+    <script src="https://cdn.tailwindcss.com?plugins=forms"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Geist&display=swap" rel="stylesheet" />
+  </head>
+  <body><div class="flex p-4">Styled</div></body>
+</html>`;
+
+    const { rerender } = render(
+      <HtmlPreviewPane
+        html={tailwindHtml}
+        title="index.html"
+        relativePath="C:/Users/dev/AppData/Roaming/Kite Code/plugin_data/google-stitch/index.html"
+        workspaceId="ws-1"
+      />
+    );
+
+    const iframe = screen.getByTestId('html-preview-iframe') as HTMLIFrameElement;
+    expect(iframe.getAttribute('srcdoc') ?? '').toContain('https://cdn.tailwindcss.com');
+    expect(screen.getByTestId('html-preview-external-cdn-toggle')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByTestId('html-preview-notice')).toBeNull();
+
+    // User manually disables external CDN -> strict sandbox CSP + actionable notice appears
+    fireEvent.click(screen.getByTestId('html-preview-external-cdn-toggle'));
+    const strictCspMatch = (iframe.getAttribute('srcdoc') ?? '').match(
+      /<meta http-equiv="Content-Security-Policy" content="([^"]+)">/i
+    );
+    expect(strictCspMatch?.[1] ?? '').toContain("script-src 'unsafe-inline';");
+    expect(strictCspMatch?.[1] ?? '').not.toContain('https://cdn.tailwindcss.com');
+    expect(screen.getByTestId('html-preview-notice')).toBeInTheDocument();
+
+    // Switching to another plain HTML file resets override cleanly to strict offline sandbox
+    rerender(
+      <HtmlPreviewPane
+        html="<html><body><h1>Offline</h1></body></html>"
+        title="offline.html"
+        relativePath="designs/offline.html"
+        workspaceId="ws-1"
+      />
+    );
+    expect(screen.getByTestId('html-preview-external-cdn-toggle')).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.queryByTestId('html-preview-notice')).toBeNull();
+  });
+
+  it('shows an inline notice offering Kite Browser when HTML references relative local assets or non-curated CDNs', async () => {
+    render(
+      <HtmlPreviewPane
+        html={'<html><head><link rel="stylesheet" href="./styles.css"></head><body><h1>App</h1></body></html>'}
+        title="app.html"
+        relativePath="designs/app.html"
+        workspaceId="ws-1"
+      />
+    );
+
+    const notice = screen.getByTestId('html-preview-notice');
+    expect(notice).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('html-preview-notice-action'));
+
+    await waitFor(() => {
+      expect(ipcMocks.startLocalHtmlPreview).toHaveBeenCalledWith({
+        workspaceId: 'ws-1',
+        relativePath: 'designs/app.html',
+      });
+      expect(navMocks.openBrowserInRightDock).toHaveBeenCalledWith({
+        url: 'http://127.0.0.1:45678/__kite_preview/abc/index.html',
+        workspaceId: 'ws-1',
+      });
+    });
+  });
 });

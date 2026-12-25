@@ -3,7 +3,10 @@ import { ExternalLink, Globe, Monitor, ShieldCheck, Smartphone, Tablet } from 'l
 import { getAppLocale } from '../../../lib/i18n/core';
 import { isTauriEnvironment, startLocalHtmlPreview } from '../../../lib/ipc';
 import { isAbsoluteFilePath } from '../../../lib/fileTarget';
-import { preparePrototypeSrcDoc } from '../../../lib/security/htmlSandboxCsp';
+import {
+  inspectHtmlExternalAssets,
+  preparePrototypeSrcDoc,
+} from '../../../lib/security/htmlSandboxCsp';
 import { openBrowserInRightDock } from '../../../lib/terminalLinkNav';
 import './html-preview-pane.css';
 
@@ -36,11 +39,23 @@ export const HtmlPreviewPane: React.FC<HtmlPreviewPaneProps> = ({
 }) => {
   const isEs = getAppLocale() === 'es';
   const [viewport, setViewport] = useState<HtmlPreviewViewport>('desktop');
-  const [allowExternalAssets, setAllowExternalAssets] = useState<boolean>(false);
+  const [externalOverride, setExternalOverride] = useState<{ path: string; allow: boolean } | null>(
+    null
+  );
   const [openingBrowser, setOpeningBrowser] = useState<boolean>(false);
   const [browserError, setBrowserError] = useState<string | null>(null);
   const [stageWidth, setStageWidth] = useState<number>(960);
   const stageRef = useRef<HTMLDivElement | null>(null);
+
+  const assetReport = useMemo(() => inspectHtmlExternalAssets(html), [html]);
+  const hasCuratedAssets = assetReport.curatedOrigins.length > 0;
+  const allowExternalAssets =
+    externalOverride && externalOverride.path === relativePath
+      ? externalOverride.allow
+      : hasCuratedAssets;
+  const hasBlockedCuratedAssets = !allowExternalAssets && hasCuratedAssets;
+  const hasUnresolvedSandboxAssets =
+    assetReport.hasRelativeAssets || assetReport.blockedExternalOrigins.length > 0;
 
   useEffect(() => {
     const el = stageRef.current;
@@ -154,7 +169,9 @@ export const HtmlPreviewPane: React.FC<HtmlPreviewPaneProps> = ({
                 ? 'Permite Tailwind CDN, Google Fonts e imágenes HTTPS permitidas'
                 : 'Allow curated Tailwind CDN, Google Fonts, and HTTPS images'
             }
-            onClick={() => setAllowExternalAssets((prev) => !prev)}
+            onClick={() =>
+              setExternalOverride({ path: relativePath, allow: !allowExternalAssets })
+            }
           >
             {allowExternalAssets ? (
               <Globe size={12} aria-hidden="true" />
@@ -197,6 +214,45 @@ export const HtmlPreviewPane: React.FC<HtmlPreviewPaneProps> = ({
         <p className="html-preview-pane__error" role="alert" data-testid="html-preview-error">
           {browserError}
         </p>
+      ) : null}
+
+      {hasBlockedCuratedAssets || hasUnresolvedSandboxAssets ? (
+        <div
+          className="html-preview-pane__notice"
+          role="status"
+          data-testid="html-preview-notice"
+        >
+          <span>
+            {hasBlockedCuratedAssets
+              ? isEs
+                ? 'Estilos o fuentes externas están bloqueados en modo estricto.'
+                : 'External styles or fonts are blocked in strict sandbox mode.'
+              : isEs
+                ? 'Este HTML usa recursos locales o dominios externos bloqueados en la vista aislada.'
+                : 'This HTML references local assets or external domains blocked in isolated preview.'}
+          </span>
+          <button
+            type="button"
+            className="html-preview-pane__notice-btn"
+            data-testid="html-preview-notice-action"
+            disabled={!hasBlockedCuratedAssets && openingBrowser}
+            onClick={() => {
+              if (hasBlockedCuratedAssets) {
+                setExternalOverride({ path: relativePath, allow: true });
+              } else {
+                void handleOpenInBrowser();
+              }
+            }}
+          >
+            {hasBlockedCuratedAssets
+              ? isEs
+                ? 'Activar CDN externos'
+                : 'Enable external CDN'
+              : isEs
+                ? 'Abrir en Browser de Kite'
+                : 'Open in Kite Browser'}
+          </button>
+        </div>
       ) : null}
 
       <div ref={stageRef} className="html-preview-pane__stage">

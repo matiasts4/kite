@@ -3,6 +3,7 @@ import {
   buildMcpAppCspPolicy,
   buildPrototypeCspPolicy,
   injectCspMetaIntoHtml,
+  inspectHtmlExternalAssets,
   preparePrototypeSrcDoc,
   PROTOTYPE_EXTERNAL_ASSET_ORIGINS,
   sanitizeBareOrigin,
@@ -96,5 +97,51 @@ describe('htmlSandboxCsp', () => {
     expect(mcpPolicy).toContain('connect-src https://api.example.com');
     const injected = injectCspMetaIntoHtml('<html><body>Hi</body></html>', null);
     expect(injected).toContain("connect-src 'none'");
+  });
+
+  it('inspects curated CDN origins, non-curated external origins, and relative local assets accurately', () => {
+    const stitchHtml = `<!doctype html>
+<html>
+  <head>
+    <!-- <script src="https://ignored-comment.example/app.js"></script> -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Geist&display=swap" rel="stylesheet">
+    <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  </head>
+  <body>
+    <img src="https://lh3.googleusercontent.com/aida-public/hero.png">
+    <img src="data:image/png;base64,AAA">
+  </body>
+</html>`;
+    expect(inspectHtmlExternalAssets(stitchHtml)).toEqual({
+      curatedOrigins: [
+        'https://cdn.tailwindcss.com',
+        'https://fonts.googleapis.com',
+        'https://fonts.gstatic.com',
+        'https://lh3.googleusercontent.com',
+      ],
+      blockedExternalOrigins: [],
+      hasRelativeAssets: false,
+    });
+
+    const mixedHtml = `<html><head>
+      <base href="https://evil.test/">
+      <link rel="stylesheet" href="./styles.css">
+      <script src="https://unpkg.com/alpinejs@3/dist/cdn.min.js"></script>
+      <style>body { background-image: url("assets/bg.png"); }</style>
+    </head><body><a href="other.html">Link</a></body></html>`;
+    expect(inspectHtmlExternalAssets(mixedHtml)).toEqual({
+      curatedOrigins: [],
+      blockedExternalOrigins: ['https://unpkg.com'],
+      hasRelativeAssets: true,
+    });
+
+    const offlineHtml = '<html><head><base href="https://evil.test/"></head><body><h1>Plain</h1></body></html>';
+    expect(inspectHtmlExternalAssets(offlineHtml)).toEqual({
+      curatedOrigins: [],
+      blockedExternalOrigins: [],
+      hasRelativeAssets: false,
+    });
   });
 });

@@ -35,7 +35,7 @@ import { SnapDragOverlay } from '../workbench/SnapDragOverlay';
 import { FileActionMenuHost } from '../workbench/FileActionMenuHost';
 import { buildThreadDropAction, useCrossSurfaceSnapBridge } from './workbenchTabTransfer';
 import type { CreateTabForKindOptions } from '../workbench/WorkbenchStage';
-import { useWorkbenchController, type UseWorkbenchControllerResult } from '../workbench/useWorkbenchController';
+import { deriveBrowserTabTitle, useWorkbenchController, type UseWorkbenchControllerResult } from '../workbench/useWorkbenchController';
 import { STREAMABLE_MEDIA_RE } from '../views/files/filesResolution';
 import { resolveWorkspaceFile, type ResolvedWorkbenchFile } from './resolveWorkbenchFile';
 import type { MediaSourceInfo } from '../views/files/MediaPreviewPane';
@@ -388,14 +388,16 @@ export function useAppWorkbenchActivation({
       if (!matchesWs(d.workspaceId)) return;
       e.preventDefault();
       const url = d.url?.trim() || '';
-      const key = url || `new-${browserSeqRef.current++}`;
-      const title = d.title?.trim() || url || 'Browser';
+      const navSeq = browserSeqRef.current++;
+      const key = url || `new-${navSeq}`;
+      const title = d.title?.trim() || deriveBrowserTabTitle(url);
+      const metadata = url ? { url, navSeq } : undefined;
       const tab: WorkbenchTab = {
         id: `tab-browser-${key}`, kind: 'browser', title, resourceKey: `browser:${key}`,
-        workspaceId: normWs(d.workspaceId) ?? ws, iconKey: 'browser', metadata: url ? { url } : undefined,
+        workspaceId: normWs(d.workspaceId) ?? ws, iconKey: 'browser', metadata,
       };
       if (d.split) splitTab(tab, d.split);
-      else if (url) openBrowserTab({ url, title: d.title });
+      else if (url) openBrowserTab({ url, title: d.title, splitBesideThread: true, metadata });
       else dispatch({ type: 'OPEN_TAB', tab });
       setActive(true);
     };
@@ -810,17 +812,23 @@ export const AppWorkbenchAdapter: React.FC<AppWorkbenchAdapterProps> = ({
     </div>
   ), [openEditorTab, selectedWorkspaceId, workspaces]);
 
-  const renderBrowser = useCallback<WorkbenchSurfaceRenderer>((tab, isActive) => (
-    <ErrorBoundary name="WorkbenchBrowser">
-      <Suspense fallback={<WorkbenchSurfaceFallback />}>
-        <BrowserView
-          workspaceId={tab.workspaceId ?? selectedWorkspaceId}
-          scopeKey={alwaysActive ? (workbenchViewScopeId as DockScopeKey) : null}
-          isOccluded={!isActive || !isVisible}
-        />
-      </Suspense>
-    </ErrorBoundary>
-  ), [alwaysActive, isVisible, selectedWorkspaceId, workbenchViewScopeId]);
+  const renderBrowser = useCallback<WorkbenchSurfaceRenderer>((tab, isActive) => {
+    const requestedUrl = typeof tab.metadata?.url === 'string' ? tab.metadata.url : null;
+    const navigationNonce = typeof tab.metadata?.navSeq === 'number' ? tab.metadata.navSeq : undefined;
+    return (
+      <ErrorBoundary name="WorkbenchBrowser">
+        <Suspense fallback={<WorkbenchSurfaceFallback />}>
+          <BrowserView
+            workspaceId={tab.workspaceId ?? selectedWorkspaceId}
+            scopeKey={alwaysActive ? (workbenchViewScopeId as DockScopeKey) : null}
+            isOccluded={!isActive || !isVisible}
+            requestedUrl={requestedUrl}
+            navigationNonce={navigationNonce}
+          />
+        </Suspense>
+      </ErrorBoundary>
+    );
+  }, [alwaysActive, isVisible, selectedWorkspaceId, workbenchViewScopeId]);
 
   const renderSubagent = useCallback<WorkbenchSurfaceRenderer>((tab) => {
     const tid = typeof tab.metadata?.threadId === 'string' ? tab.metadata.threadId : '';

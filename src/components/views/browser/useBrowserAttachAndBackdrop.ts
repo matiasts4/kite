@@ -25,6 +25,7 @@ export interface UseBrowserAttachAndBackdropOptions {
   workspaceId: string | null;
   scopeKey?: DockScopeKey | null;
   effectiveOccluded: boolean;
+  suppressAutoAttach?: boolean;
   anchorRef?: RefObject<HTMLDivElement | null>;
 }
 
@@ -64,6 +65,7 @@ export function useBrowserAttachAndBackdrop({
   workspaceId,
   scopeKey = null,
   effectiveOccluded,
+  suppressAutoAttach = false,
   anchorRef,
 }: UseBrowserAttachAndBackdropOptions): UseBrowserAttachAndBackdropResult {
   const surfacesRef = useRef<BrowserSurfaceView[]>(surfaces);
@@ -162,7 +164,7 @@ export function useBrowserAttachAndBackdrop({
       }
     }
 
-    if (phase !== 'blank' || surfaces.length === 0) return;
+    if (suppressAutoAttach || phase !== 'blank' || surfaces.length === 0) return;
     const activeAgentTab =
       surfaces.find(
         (s) => s.ownerKind === 'agent' && !s.takeoverRequested && (s.agentActive || s.pausedForAuth)
@@ -170,7 +172,7 @@ export function useBrowserAttachAndBackdrop({
     if (activeAgentTab) {
       void session.attachSurface(activeAgentTab);
     }
-  }, [phase, surfaces, session]);
+  }, [phase, surfaces, session, suppressAutoAttach]);
 
   const captureFreezeFrame = useCallback(async (surfaceId: string) => {
     if (!isTauriEnvironment()) return;

@@ -1490,4 +1490,153 @@ describe('BrowserView (Multi-Tab, Agent Takeover/Resume, Dev-Server Picker & Scr
       rectSpy.mockRestore();
     }
   });
+
+  it('auto-navigates to requestedUrl on mount, updates on navigationNonce changes, and never hijacks an active agent tab', async () => {
+    ipcMocks.isTauriEnvironment.mockReturnValue(true);
+    const previewUrlA = 'http://127.0.0.1:45678/__kite_preview/tokA/index.html';
+    const previewUrlB = 'http://127.0.0.1:45679/__kite_preview/tokB/variant-b.html';
+
+    const surfaceA = makeSurface({
+      surfaceId: 'tab-preview-a',
+      descriptorId: 'uuid-test-1',
+      workspaceId: 'ws-req-url',
+      ownerKind: 'user',
+      ownerThreadId: 't-req-url',
+      displayUrl: previewUrlA,
+      revision: 1,
+    });
+    const surfaceB = makeSurface({
+      ...surfaceA,
+      displayUrl: previewUrlB,
+      revision: 2,
+    });
+
+    ipcMocks.createBrowserSurface.mockResolvedValue(surfaceA);
+    ipcMocks.navigateBrowserSurface.mockResolvedValue(surfaceB);
+    ipcMocks.updateBrowserSurfacePresentation.mockResolvedValue(surfaceA);
+    ipcMocks.controlBrowserSurface.mockResolvedValue({ ...surfaceB, revision: 3 });
+
+    const { rerender, unmount } = render(
+      <BrowserView
+        workspaceId="ws-req-url"
+        scopeKey="thread:t-req-url"
+        requestedUrl={previewUrlA}
+        navigationNonce={1}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(ipcMocks.createBrowserSurface).toHaveBeenCalledWith(
+        previewUrlA,
+        expect.objectContaining({ width: expect.any(Number), height: expect.any(Number) }),
+        false,
+        'ws-req-url',
+        'uuid-test-1',
+        'uuid-test-1',
+        't-req-url',
+      );
+    });
+
+    // Updating requestedUrl + navigationNonce navigates the active user tab to URL B
+    rerender(
+      <BrowserView
+        workspaceId="ws-req-url"
+        scopeKey="thread:t-req-url"
+        requestedUrl={previewUrlB}
+        navigationNonce={2}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(ipcMocks.navigateBrowserSurface).toHaveBeenCalledWith(
+        'tab-preview-a',
+        'uuid-test-1',
+        previewUrlB,
+      );
+    });
+
+    // Remounting with the same (requestedUrl, navigationNonce) must NOT re-navigate or reload
+    unmount();
+    ipcMocks.createBrowserSurface.mockClear();
+    ipcMocks.navigateBrowserSurface.mockClear();
+    ipcMocks.controlBrowserSurface.mockClear();
+
+    render(
+      <BrowserView
+        workspaceId="ws-req-url"
+        scopeKey="thread:t-req-url"
+        requestedUrl={previewUrlB}
+        navigationNonce={2}
+      />,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(ipcMocks.createBrowserSurface).not.toHaveBeenCalled();
+    expect(ipcMocks.navigateBrowserSurface).not.toHaveBeenCalled();
+    expect(ipcMocks.controlBrowserSurface).not.toHaveBeenCalled();
+  });
+
+  it('detaches into a fresh user tab instead of navigating an active agent-controlled surface', async () => {
+    ipcMocks.isTauriEnvironment.mockReturnValue(true);
+    const agentSurface = makeSurface({
+      surfaceId: 'tab-agent-live',
+      descriptorId: 'desc-agent-live',
+      workspaceId: 'ws-agent-req',
+      ownerKind: 'agent',
+      ownerThreadId: 't-agent-req',
+      agentActive: true,
+      takeoverRequested: false,
+      displayUrl: 'https://example.com/',
+      revision: 1,
+    });
+    const previewUrl = 'http://127.0.0.1:45680/__kite_preview/tokC/index.html';
+    const userSurface = makeSurface({
+      surfaceId: 'tab-user-preview',
+      descriptorId: 'uuid-test-1',
+      workspaceId: 'ws-agent-req',
+      ownerKind: 'user',
+      ownerThreadId: 't-agent-req',
+      displayUrl: previewUrl,
+      revision: 1,
+    });
+
+    ipcMocks.listBrowserSurfaces.mockResolvedValue({ surfaces: [agentSurface] });
+    ipcMocks.createBrowserSurface.mockResolvedValue(userSurface);
+    ipcMocks.updateBrowserSurfacePresentation.mockResolvedValue(userSurface);
+
+    const { rerender } = render(
+      <BrowserView
+        workspaceId="ws-agent-req"
+        scopeKey="thread:t-agent-req"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('browser-tab-tab-agent-live')).toHaveAttribute('aria-selected', 'true');
+    });
+
+    rerender(
+      <BrowserView
+        workspaceId="ws-agent-req"
+        scopeKey="thread:t-agent-req"
+        requestedUrl={previewUrl}
+        navigationNonce={1}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(ipcMocks.createBrowserSurface).toHaveBeenCalledWith(
+        previewUrl,
+        expect.objectContaining({ width: expect.any(Number), height: expect.any(Number) }),
+        false,
+        'ws-agent-req',
+        'uuid-test-1',
+        'uuid-test-1',
+        't-agent-req',
+      );
+    });
+    expect(ipcMocks.navigateBrowserSurface).not.toHaveBeenCalled();
+  });
 });

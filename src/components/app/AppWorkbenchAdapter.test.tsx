@@ -174,12 +174,20 @@ vi.mock('../views/diffs/DiffsView', () => ({
 }));
 
 vi.mock('../views/BrowserView', () => ({
-  BrowserView: (props: { workspaceId: string | null; scopeKey?: string | null; isOccluded?: boolean }) => (
+  BrowserView: (props: {
+    workspaceId: string | null;
+    scopeKey?: string | null;
+    isOccluded?: boolean;
+    requestedUrl?: string | null;
+    navigationNonce?: number;
+  }) => (
     <div
       data-testid="mock-browser-view"
       data-workspace-id={props.workspaceId ?? ''}
       data-scope-key={props.scopeKey ?? ''}
       data-occluded={String(Boolean(props.isOccluded))}
+      data-requested-url={props.requestedUrl ?? ''}
+      data-nav-nonce={props.navigationNonce != null ? String(props.navigationNonce) : ''}
     />
   ),
 }));
@@ -1042,5 +1050,55 @@ describe('AppWorkbenchAdapter', () => {
     expect(prevented).toBe(false);
     expect(screen.queryByTestId('unified-workbench-stage-layer')).toBeNull();
     expect(onActiveChange).not.toHaveBeenCalledWith(true);
+  });
+
+  it('forwards requestedUrl and navigationNonce to BrowserView, splits beside the thread, and reuses one browser tab across URLs', async () => {
+    render(
+      <AppWorkbenchAdapter
+        {...baseProps}
+        alwaysActive
+        storage={createMemoryStorage()}
+        threads={sampleThreads}
+        selectedThreadId="t-1"
+      />,
+    );
+
+    const urlA = 'http://127.0.0.1:45678/__kite_preview/tokA/index.html';
+    const urlB = 'http://127.0.0.1:45679/__kite_preview/tokB/variant-b.html';
+
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent(WORKBENCH_OPEN_BROWSER_EVENT, {
+          detail: { url: urlA, workspaceId: 'ws-1' },
+          cancelable: true,
+        }),
+      );
+    });
+
+    // Keeps the active thread visible side-by-side and shows clean preview filename as tab title
+    expect(screen.getByRole('tab', { name: 'Initial Plan' })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'index.html' })).toBeTruthy();
+    expect(screen.getAllByTestId('workbench-resizer-horizontal').length).toBeGreaterThanOrEqual(1);
+
+    const browserFirst = await screen.findByTestId('mock-browser-view');
+    expect(browserFirst.getAttribute('data-requested-url')).toBe(urlA);
+    const firstNonce = Number(browserFirst.getAttribute('data-nav-nonce'));
+    expect(firstNonce).toBeGreaterThan(0);
+
+    // Opening a second URL reuses the single Workbench browser tab without spawning competing BrowserViews
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent(WORKBENCH_OPEN_BROWSER_EVENT, {
+          detail: { url: urlB, workspaceId: 'ws-1' },
+          cancelable: true,
+        }),
+      );
+    });
+
+    expect(screen.getAllByTestId('mock-browser-view')).toHaveLength(1);
+    expect(screen.getByRole('tab', { name: 'variant-b.html' })).toBeTruthy();
+    const browserSecond = screen.getByTestId('mock-browser-view');
+    expect(browserSecond.getAttribute('data-requested-url')).toBe(urlB);
+    expect(Number(browserSecond.getAttribute('data-nav-nonce'))).toBeGreaterThan(firstNonce);
   });
 });

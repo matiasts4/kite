@@ -495,4 +495,95 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
       globalThis.cancelAnimationFrame = prevCancelRaf;
     }
   });
+
+  it('plumbs proportional device zoom through resizeBounds/present and recovers when live resizeBounds fails', async () => {
+    const { BrowserSurfaceSession } = await import('./browserSurfaceSession');
+    const { measureBrowserAnchor } = await import('./browserGeometry');
+    const { computeResponsiveDockWidth } = await import('../../dock/dockConfig');
+
+    // Collapsed left sidebar frees real workspace width for widening the browser while 2-arg defaults stay intact.
+    expect(computeResponsiveDockWidth(900, 1280)).toBe(700);
+    expect(computeResponsiveDockWidth(900, 1280, 0)).toBe(900);
+
+    let anchorWidth = 664;
+    const anchor = {
+      getBoundingClientRect: () => ({
+        left: 700,
+        top: 80,
+        width: anchorWidth,
+        height: 700,
+      }),
+    } as unknown as Element;
+
+    const initialView = makeSurface({ surfaceId: 'surf-zoom', descriptorId: 'desc-zoom', revision: 1 });
+    const present = vi.fn(async () => ({ ...initialView, revision: 2 }));
+    let failNextResize = false;
+    const resizeBounds = vi.fn(
+      async (_input: { target: unknown; bounds: { width: number; height: number; zoom?: number } }) => ({
+        ok: !failNextResize,
+      })
+    );
+
+    const session = new BrowserSurfaceSession(
+      { workspaceId: 'ws-1', paneId: 'pane-1', descriptorId: 'desc-zoom', ownerThreadId: null },
+      {
+        create: vi.fn(async () => initialView),
+        navigate: vi.fn(async () => initialView),
+        control: vi.fn(async () => initialView),
+        read: vi.fn(async () => initialView),
+        present,
+        resizeBounds,
+        close: vi.fn(async () => ({ closed: true })),
+      },
+      (el, vp) => measureBrowserAnchor(el, vp),
+      () => true
+    );
+
+    session.setAnchor(anchor, true);
+    await session.attachSurface(initialView);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Selecting Laptop 1280x800 inside 664x700 fits at exact proportional zoom (640/1280 = 0.5).
+    session.setViewport({ mode: 'custom', landscape: false, customWidth: 1280, customHeight: 800 });
+    await Promise.resolve();
+    await Promise.resolve();
+    const lastDeviceCall = resizeBounds.mock.calls[resizeBounds.mock.calls.length - 1]?.[0];
+    expect(lastDeviceCall?.bounds.width).toBe(640);
+    expect(lastDeviceCall?.bounds.height).toBe(400);
+    expect(lastDeviceCall?.bounds.zoom).toBeCloseTo(0.5, 4);
+
+    // Returning to Desktop omits zoom (restores native user zoom).
+    resizeBounds.mockClear();
+    session.setViewport({ mode: 'desktop', landscape: false });
+    await Promise.resolve();
+    await Promise.resolve();
+    const lastDesktopCall = resizeBounds.mock.calls[resizeBounds.mock.calls.length - 1]?.[0];
+    expect(lastDesktopCall?.bounds.width).toBe(664);
+    expect(lastDesktopCall?.bounds.zoom).toBeUndefined();
+
+    // Failed live resizeBounds invalidates lastAppliedPresentation so the next sync recovers via full present().
+    resizeBounds.mockClear();
+    present.mockClear();
+    session.setLiveDragging(true);
+    failNextResize = true;
+    anchorWidth = 600;
+    session.refreshPresentation();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(resizeBounds).toHaveBeenCalledTimes(1);
+
+    failNextResize = false;
+    session.refreshPresentation();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(present).toHaveBeenCalledTimes(1);
+    expect(present).toHaveBeenCalledWith(
+      expect.objectContaining({
+        visible: true,
+        bounds: expect.objectContaining({ width: 600 }),
+      })
+    );
+    session.setLiveDragging(false);
+  });
 });

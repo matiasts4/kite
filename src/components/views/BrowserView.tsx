@@ -15,9 +15,10 @@ import {
 import { openExternalLink } from '../../lib/terminalLinkNav';
 import { WifiOffIcon } from './browser/browserIcons';
 import {
-  BROWSER_DRAG_BOUNDS_EVENT, BROWSER_DRAG_STATE_EVENT, fitDeviceBounds,
-  getDeviceDimensions, invalidateBrowserChromeRectCache,
+  fitDeviceBounds,
+  getDeviceDimensions,
 } from './browser/browserGeometry';
+import { useBrowserResizeSync } from './browser/useBrowserResizeSync';
 import {
   getBrowserSurfaceSession, getCachedScopeSurfaces,
   setCachedScopeSurfaces, surfaceMatchesBrowserScope,
@@ -383,130 +384,27 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
     surfaces,
   });
 
-  // Keep native WebView2 presentation strictly synchronized whenever the anchor element or window resizes.
+  // Keep native WebView2 presentation strictly synchronized whenever the anchor, window, or DPI changes.
   // Only measure anchorBox state when in responsive device preview mode; desktop mode triggers zero React state updates.
   const isDeviceMode = viewport.mode !== 'desktop' || customViewport !== null;
-  useEffect(() => {
-    if (!isDeviceMode) {
-      setAnchorBox(null);
-    }
-  }, [isDeviceMode]);
-
-  useEffect(() => {
-    const element = anchorRef.current;
-    if (!element) return;
-
-    let frameFlushId: number | null = null;
-    let postDragSettleRafId: number | null = null;
-    let windowResizeSettleTimer: ReturnType<typeof setTimeout> | null = null;
-    let syncedThisFrame = false;
-    let trailingNeeded = false;
-    let draggingNow = false;
-
-    const syncAnchorBox = () => {
-      if (!isDeviceMode) return;
-      const rect = element.getBoundingClientRect();
-      setAnchorBox((prev) =>
-        prev && prev.width === rect.width && prev.height === rect.height
-          ? prev
-          : { width: rect.width, height: rect.height },
-      );
-    };
-    const syncNow = (forceFullPresent = false) => {
-      session.refreshPresentation(forceFullPresent);
-      syncAnchorBox();
-    };
-    const onObservedResize = () => {
-      if (draggingNow) {
-        syncNow(false);
+  const handleAnchorBoxChange = useCallback(
+    (next: { width: number; height: number } | null) => {
+      if (next === null) {
+        setAnchorBox(null);
         return;
       }
-      if (!syncedThisFrame) {
-        syncedThisFrame = true;
-        syncNow(false);
-        if (typeof requestAnimationFrame === 'function') {
-          frameFlushId = requestAnimationFrame(() => {
-            frameFlushId = null;
-            syncedThisFrame = false;
-            if (trailingNeeded) {
-              trailingNeeded = false;
-              syncNow(false);
-            }
-          });
-        } else {
-          syncedThisFrame = false;
-        }
-      } else {
-        trailingNeeded = true;
-      }
-    };
-    const onWindowResize = () => {
-      invalidateBrowserChromeRectCache();
-      syncNow(false);
-      if (windowResizeSettleTimer !== null) {
-        window.clearTimeout(windowResizeSettleTimer);
-      }
-      windowResizeSettleTimer = window.setTimeout(() => {
-        windowResizeSettleTimer = null;
-        invalidateBrowserChromeRectCache();
-        session.refreshPresentation(true);
-      }, 120);
-    };
-    const onDragState = (event: Event) => {
-      const detail = (event as CustomEvent<{ dragging?: boolean }>).detail;
-      draggingNow = Boolean(detail?.dragging);
-      session.setLiveDragging(draggingNow);
-      if (postDragSettleRafId !== null && typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(postDragSettleRafId);
-        postDragSettleRafId = null;
-      }
-      if (!draggingNow) {
-        syncNow(false);
-        if (typeof requestAnimationFrame === 'function') {
-          // Wait 1 animation frame so the final divider position commits before the settle flush.
-          postDragSettleRafId = requestAnimationFrame(() => {
-            postDragSettleRafId = null;
-            if (!draggingNow) {
-              session.refreshPresentation(true);
-            }
-          });
-        } else {
-          session.refreshPresentation(true);
-        }
-      }
-    };
-    const onDragBounds = (event: Event) => {
-      const detail = (event as CustomEvent<{ forceFullPresent?: boolean }> | undefined)?.detail;
-      syncNow(Boolean(detail?.forceFullPresent));
-    };
-
-    syncAnchorBox();
-
-    const observer = new ResizeObserver(onObservedResize);
-    observer.observe(element);
-    window.addEventListener('resize', onWindowResize);
-    window.addEventListener(BROWSER_DRAG_STATE_EVENT, onDragState);
-    window.addEventListener(BROWSER_DRAG_BOUNDS_EVENT, onDragBounds);
-
-    return () => {
-      if (frameFlushId !== null && typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(frameFlushId);
-      }
-      if (postDragSettleRafId !== null && typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(postDragSettleRafId);
-      }
-      if (windowResizeSettleTimer !== null) {
-        window.clearTimeout(windowResizeSettleTimer);
-      }
-      if (draggingNow) {
-        session.setLiveDragging(false);
-      }
-      observer.disconnect();
-      window.removeEventListener('resize', onWindowResize);
-      window.removeEventListener(BROWSER_DRAG_STATE_EVENT, onDragState);
-      window.removeEventListener(BROWSER_DRAG_BOUNDS_EVENT, onDragBounds);
-    };
-  }, [session, isDeviceMode]);
+      setAnchorBox((prev) =>
+        prev && prev.width === next.width && prev.height === next.height ? prev : next,
+      );
+    },
+    [],
+  );
+  useBrowserResizeSync({
+    anchorRef,
+    session,
+    isDeviceMode,
+    onAnchorBoxChange: handleAnchorBoxChange,
+  });
 
   // Record visited URLs into persisted history once a page finishes loading.
   useEffect(() => {
@@ -821,7 +719,7 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
             );
           }
           session.setViewport(next);
-          if (next.mode === 'desktop' && view?.emulatedViewport) {
+          if (next.mode === 'desktop' && view) {
             control('resetViewport');
           }
         }}

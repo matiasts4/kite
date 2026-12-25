@@ -405,7 +405,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
     scopeKey,
     effectiveWorkspaceId,
     selectedThreadId,
-    isOccluded: isOccluded || dockMotionActive,
+    isOccluded: isOccluded || isEntering || isClosing,
     dragging: dragging || draggingSplit,
     isResizingOrGliding: dragging || draggingSplit || dockMotionActive,
     isFocusedOverride: overrides?.isFocusedOverride,

@@ -1331,3 +1331,32 @@ fn cached_browser_policy_reloads_when_policy_file_changes() {
         None => std::env::remove_var("KITE_BROWSER_POLICY_PATH"),
     }
 }
+
+#[test]
+fn normalizes_agent_open_urls_and_rejects_unsafe_schemes() {
+    assert_eq!(
+        normalize_agent_open_url("localhost:3000/login").unwrap(),
+        "http://localhost:3000/login"
+    );
+    assert_eq!(
+        normalize_agent_open_url("127.0.0.1:5173/dashboard?tab=1").unwrap(),
+        "http://127.0.0.1:5173/dashboard?tab=1"
+    );
+    assert_eq!(
+        normalize_agent_open_url("[::1]:8080/health").unwrap(),
+        "http://[::1]:8080/health"
+    );
+    assert_eq!(
+        normalize_agent_open_url("example.com/docs").unwrap(),
+        "https://example.com/docs"
+    );
+    assert_eq!(
+        normalize_agent_open_url("http://localhost:4000/").unwrap(),
+        "http://localhost:4000/"
+    );
+    assert!(normalize_agent_open_url("javascript:alert(1)").is_err());
+    assert!(normalize_agent_open_url("file:///etc/passwd").is_err());
+    assert!(normalize_agent_open_url("data:text/html,<h1>x</h1>").is_err());
+    assert!(normalize_agent_open_url("user:pass@localhost:3000").is_err());
+    assert!(normalize_agent_open_url("   ").is_err());
+}

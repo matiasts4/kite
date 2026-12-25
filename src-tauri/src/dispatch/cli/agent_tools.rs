@@ -1372,6 +1372,19 @@ fn execute_agent_tool_inner(
                 if let Some(m) = resolved_model {
                     obj.entry("model".to_string()).or_insert_with(|| json!(m));
                 }
+                if let Some(ws_id) = thread_meta
+                    .as_ref()
+                    .and_then(|t| {
+                        t.get("workspaceId")
+                            .or_else(|| t.get("workspace_id"))
+                            .and_then(Value::as_str)
+                    })
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    obj.entry("workspaceId".to_string())
+                        .or_insert_with(|| json!(ws_id));
+                }
                 let agent_label = resolve_agent_handle(agent_id)
                     .unwrap_or_else(|| "browser-agent".to_string());
                 obj.entry("agent".to_string())

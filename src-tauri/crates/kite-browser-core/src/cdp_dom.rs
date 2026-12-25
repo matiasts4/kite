@@ -1070,14 +1070,8 @@ const LIVE_AGENT_ENSURE_OVERLAY_PRELUDE_JS: &str = r#"const ensureKiteOverlay = 
         contain: strict;
         will-change: opacity;
         box-shadow:
-          inset 0 0 64px 14px rgba(92,143,255,0.54),
-          inset 0 0 26px 5px rgba(122,172,255,0.74),
-          inset 0 0 0 2.5px rgba(148,190,255,0.96);
-        background:
-          linear-gradient(180deg, rgba(92,143,255,0.18) 0%, transparent 9%),
-          linear-gradient(0deg, rgba(92,143,255,0.2) 0%, transparent 11%),
-          linear-gradient(90deg, rgba(92,143,255,0.14) 0%, transparent 7%),
-          linear-gradient(270deg, rgba(92,143,255,0.14) 0%, transparent 7%);
+          inset 0 0 12px 1px rgba(92,143,255,0.28),
+          inset 0 0 0 2px rgba(92,143,255,0.82);
         animation: kiteAuraPulse 2.4s ease-in-out infinite;
       }
       #kite-input-shield {
@@ -2108,7 +2102,8 @@ mod tests {
         assert!(js.contains("attachShadow"));
         assert!(js.contains("kite-edge-aura"));
         assert!(js.contains("kiteAuraPulse"));
-        assert!(js.contains("linear-gradient"));
+        assert!(!js.contains("linear-gradient"));
+        assert!(js.contains("inset 0 0 0 2px"));
         assert!(js.contains("kite-input-shield"));
         assert!(js.contains("kite-lock-hint"));
         assert!(js.contains("kite-stop-pill"));

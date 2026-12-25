@@ -22,8 +22,8 @@ export const DEFAULT_BROWSER_VIEWPORT: BrowserViewport = { mode: 'desktop', land
 const DEVICE_OUTER_PADDING = 24;
 const DEVICE_CAPTION_SPACE = 22;
 const MIN_DEVICE_ZOOM = 0.25;
-/** Height of the chrome band (TitleBar); native bounds never start above it. */
-const TITLEBAR_MIN_TOP = 40;
+/** Height of the top chrome band (--chrome-band-height: 36px); native bounds never start above it. */
+const TITLEBAR_MIN_TOP = 36;
 
 const BOUNDS_EDGE_EPSILON = 0.05;
 const TENTH_EPSILON = 1e-6;

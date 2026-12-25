@@ -53,7 +53,7 @@ export interface BrowserSurfaceApi {
 
 export type BrowserMeasure = (element: Element, viewport: BrowserViewport) => BrowserBounds | null;
 
-export const BROWSER_POLL_INTERVAL_MS = 1000;
+export const BROWSER_POLL_INTERVAL_MS = 10000;
 const CLOSE_RETRY_DELAYS_MS = [0, 60, 240];
 
 export const BROWSER_NATIVE_UNAVAILABLE =
@@ -285,6 +285,8 @@ export class BrowserSurfaceSession {
   setLiveDragging = (dragging: boolean): void => {
     if (this.disposed) return;
     this.liveDragging = dragging;
+    if (dragging) this.clearPoll();
+    else this.updatePolling();
   };
 
   /** Recomputes bounds and visibility from the anchor and queues a presentation update if needed. */
@@ -827,15 +829,7 @@ export class BrowserSurfaceSession {
     this.clearPoll();
     const view = this.state.view;
     const anchor = this.anchor;
-    if (
-      this.disposed ||
-      this.occluded ||
-      this.state.phase !== 'ready' ||
-      view === null ||
-      this.pollInFlight ||
-      anchor === null ||
-      !anchor.visible
-    ) {
+    if (this.disposed || this.occluded || this.liveDragging || this.state.phase !== 'ready' || view === null || this.pollInFlight || anchor === null || !anchor.visible) {
       return;
     }
     this.pollTimer = setTimeout(() => {
@@ -879,9 +873,10 @@ export class BrowserSurfaceSession {
     }
     if (this.liveDragging && typeof this.api.resizeBounds === 'function') {
       this.lastAppliedPresentation = request;
-      void this.api
-        .resizeBounds({ target: request.target, bounds: request.bounds })
-        .catch(() => undefined);
+      void this.api.resizeBounds({ target: request.target, bounds: request.bounds }).then(
+        (res) => { if (!res?.ok && this.lastAppliedPresentation === request) this.lastAppliedPresentation = null; },
+        () => { if (this.lastAppliedPresentation === request) this.lastAppliedPresentation = null; }
+      );
       return;
     }
     if (this.presentationInFlight !== null && samePresentation(this.presentationInFlight, request)) {

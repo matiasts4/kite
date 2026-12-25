@@ -23,6 +23,7 @@ export interface BrowserBoundsInput {
   y: number;
   width: number;
   height: number;
+  zoom?: number;
 }
 
 export type BrowserControlAction =
@@ -42,7 +43,7 @@ export type BrowserControlAction =
 
 export async function createBrowserSurface(
   url: string,
-  bounds: { x: number; y: number; width: number; height: number },
+  bounds: BrowserBoundsInput,
   visible = true,
   workspaceId: string | null = null,
   surfaceId = 'b0000000-0000-4000-8000-000000000001',

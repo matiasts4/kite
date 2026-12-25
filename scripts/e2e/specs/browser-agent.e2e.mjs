@@ -8,7 +8,7 @@ import {
 } from '../assertions.mjs';
 import { prepareFakeDriverSandbox } from '../fake-driver/setup.mjs';
 import { enterActiveThreadComposer } from '../helpers/thread-helpers.mjs';
-
+import { verifyViewportFidelityAndDeviceZoom } from '../helpers/browser-viewport-checks.mjs';
 export const meta = {
   id: 'BROWSER-AGENT-01',
   title:
@@ -709,7 +709,7 @@ export async function run(ctx) {
       );
     }
     await assertNativeHwndMatchesAnchor(page, openedSurfaceId, 'after splitter shrink resize', 2);
-
+    await verifyViewportFidelityAndDeviceZoom({ page, surfaceId: openedSurfaceId, invokeBrowserAgent, readNativeGeometry, assertVisibleAndClickableRect, assertNativeHwndMatchesAnchor });
     // Toggle RightDock Fullscreen ON and OFF and verify immediate pixel-locked HWND sync (S5).
     const fullscreenBtn = page
       .locator('[data-testid="app-browser-sidebar"] button.side-panel-header__action[aria-pressed]:not([data-testid="side-dock-split-toggle"])')

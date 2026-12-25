@@ -37,6 +37,24 @@ export const BrowserNavigationError: React.FC<BrowserNavigationErrorProps> = ({
   onOpenServer,
 }) => {
   const { t } = useMessages(browserMarketplacePanelsMessages);
+  const failedPort = (() => {
+    if (!error.url) return null;
+    try {
+      const parsed = new URL(error.url);
+      if (parsed.port) {
+        const numeric = Number.parseInt(parsed.port, 10);
+        return Number.isFinite(numeric) ? numeric : null;
+      }
+      if (parsed.protocol === 'https:') return 443;
+      if (parsed.protocol === 'http:') return 80;
+    } catch {
+      return null;
+    }
+    return null;
+  })();
+  const visibleServers = failedPort === null
+    ? discoveredServers
+    : discoveredServers.filter((srv) => srv.port !== failedPort);
   return (
     <div
       className="browser-nav-error"
@@ -108,9 +126,9 @@ export const BrowserNavigationError: React.FC<BrowserNavigationErrorProps> = ({
                 {discoveringServers ? t('browserScanning') : t('browserRescan')}
               </button>
             </div>
-            {discoveredServers.length > 0 ? (
+            {visibleServers.length > 0 ? (
               <div className="browser-nav-error__server-list">
-                {discoveredServers.map((srv) => (
+                {visibleServers.map((srv) => (
                   <button
                     key={srv.url}
                     type="button"

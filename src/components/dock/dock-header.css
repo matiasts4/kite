@@ -4,6 +4,14 @@
   container: side-panel / inline-size;
 }
 
+.side-panel-tab__select {
+  overflow: hidden;
+}
+
+.side-panel-tab__activity {
+  flex-shrink: 0;
+}
+
 @container side-panel (width <= 380px) {
   .side-panel-tab:not(.side-panel-tab--selected) {
     flex: 0 0 auto;
@@ -23,6 +31,20 @@
   .side-panel-tab--selected {
     flex: 0 1 auto;
     min-width: 0;
+    overflow: hidden;
+  }
+
+  .side-panel-tab--selected .side-panel-tab__select {
+    padding-left: var(--space-1, 4px);
+    padding-right: var(--space-1, 4px);
+    gap: var(--space-1, 4px);
+  }
+}
+
+@container side-panel (width <= 240px) {
+  .side-panel-tab--selected .side-panel-tab__label,
+  .side-panel-tab--selected .side-panel-tab__count {
+    display: none;
   }
 }
 

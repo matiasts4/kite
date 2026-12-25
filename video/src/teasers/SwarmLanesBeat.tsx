@@ -1,8 +1,13 @@
 import React from 'react';
 import { interpolate, spring, useVideoConfig } from 'remotion';
 import { KITE_THEME } from '../theme';
-import { AnimeHeroSprite, HalftoneField } from './HalftonePrimitives';
-import { AnimeHeroId, AnimeHeroState, TEASER_ALL_ANIME_HEROES, TEASER_PALETTE } from './teaserConfig';
+import { HalftoneField, PixelPackSprite, Studio3DSprite } from './HalftonePrimitives';
+import {
+  CharacterArchetype,
+  Studio3DPackId,
+  TEASER_PALETTE,
+  TEASER_SWARM_PARADE,
+} from './teaserConfig';
 
 const GitBranchIcon: React.FC<{ size?: number; color?: string }> = ({ size = 14, color = '#94a3b8' }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
@@ -13,13 +18,14 @@ const GitBranchIcon: React.FC<{ size?: number; color?: string }> = ({ size = 14,
   </svg>
 );
 
-interface SwarmLaneCard {
-  hero: AnimeHeroId;
-  state: AnimeHeroState;
-  name: string;
-  model: string;
+interface SwarmMissionCard {
+  packId: Studio3DPackId;
+  archetype: CharacterArchetype;
+  missionTitle: string;
+  roleChip: string;
+  channel: string;
   branch: string;
-  task: string;
+  activity: string;
   delta: string;
   dark: boolean;
   pct: number;
@@ -28,9 +34,10 @@ interface SwarmLaneCard {
 
 /**
  * Kinetic UI Beat 3 — `Your swarm.` (`480..570f`, 90f = 1.50s)
- * 4 flagship Kite Worktree Agent Cards (branch path, model chip, diff delta, quiet live dot,
- * hairline 4px progress track) gliding continuously across 2 opposing horizontal 2.5D parallax lanes
- * above all 7 Anime Legends marching cleanly along the bottom rail.
+ * Mirrors Kite's real `subagentRoleLabels.ts` + `SwarmRosterTab.tsx` mission-first hierarchy:
+ * Every card leads with the **mission / topic** being built (zero literal agent names as primary headers!),
+ * paired with subtle functional chips, isolated worktrees, Studio 3D CLOVER-POD bots, and the
+ * 7-hero Original PixelFX packs parade marching across the bottom rail.
  */
 export const SwarmParallaxLanesBeat: React.FC<{ localFrame: number }> = ({ localFrame }) => {
   const { fps } = useVideoConfig();
@@ -40,30 +47,32 @@ export const SwarmParallaxLanesBeat: React.FC<{ localFrame: number }> = ({ local
     config: { stiffness: 210, damping: 24, mass: 0.92 },
   });
 
-  const topLaneX = interpolate(localFrame, [0, 90], [-160, 140]) + interpolate(enter, [0, 1], [-150, 0]);
-  const botLaneX = interpolate(localFrame, [0, 90], [160, -140]) + interpolate(enter, [0, 1], [150, 0]);
+  const topLaneX = interpolate(localFrame, [0, 90], [-150, 130]) + interpolate(enter, [0, 1], [-140, 0]);
+  const botLaneX = interpolate(localFrame, [0, 90], [150, -130]) + interpolate(enter, [0, 1], [140, 0]);
   const paradeX = interpolate(localFrame, [0, 90], [84, -84]);
 
-  const topLane: SwarmLaneCard[] = [
+  const topLane: SwarmMissionCard[] = [
     {
-      hero: 'coordinator',
-      state: 'working',
-      name: 'Coordinator',
-      model: 'Claude Opus',
-      branch: 'wt/main-orch',
-      task: 'Orchestrating 4 isolated worktrees',
-      delta: '4 active',
+      packId: 'studio3d',
+      archetype: 'coordinator',
+      missionTitle: 'OAuth Session Relay',
+      roleChip: 'Orchestrator',
+      channel: '#auth',
+      branch: 'wt/oauth-sync',
+      activity: 'Coordinating 4 worktrees · 14 steps',
+      delta: '+42 −11',
       dark: true,
       pct: Math.min(96, 48 + localFrame * 0.54),
       accent: TEASER_PALETTE.emerald,
     },
     {
-      hero: 'alpha',
-      state: 'special',
-      name: 'Builder',
-      model: 'Codex',
+      packId: 'studio3d',
+      archetype: 'alpha',
+      missionTitle: 'Retry Backoff Queue',
+      roleChip: 'Implementer',
+      channel: '#runtime',
       branch: 'wt/retry-queue',
-      task: 'Patching exponential retry backoff',
+      activity: 'Patching lock-free ring buffer · 9 steps',
       delta: '+38 −9',
       dark: false,
       pct: Math.min(94, 34 + localFrame * 0.66),
@@ -71,39 +80,41 @@ export const SwarmParallaxLanesBeat: React.FC<{ localFrame: number }> = ({ local
     },
   ];
 
-  const botLane: SwarmLaneCard[] = [
+  const botLane: SwarmMissionCard[] = [
     {
-      hero: 'sentinel',
-      state: 'special',
-      name: 'Sentinel',
-      model: 'Gemini Pro',
+      packId: 'studio3d-plush',
+      archetype: 'tracker',
+      missionTitle: 'Token Rotation Audit',
+      roleChip: 'Reviewer',
+      channel: '#security',
       branch: 'wt/auth-audit',
-      task: 'Auditing token rotation & guards',
+      activity: 'Verifying rotation guards & signing keys',
       delta: '0 issues',
       dark: false,
       pct: Math.min(92, 52 + localFrame * 0.45),
-      accent: '#0f172a',
+      accent: '#10b981',
     },
     {
-      hero: 'arctic',
-      state: 'special',
-      name: 'Scout',
-      model: 'Claude Sonnet',
+      packId: 'studio3d-plush',
+      archetype: 'arctic',
+      missionTitle: 'Checkout Layout QA',
+      roleChip: 'UI QA',
+      channel: '#browser',
       branch: 'wt/live-dom',
-      task: 'Verifying checkout layout in RightDock',
-      delta: '60fps',
+      activity: 'Inspecting RightDock CTA bounds at 60fps',
+      delta: '1366×840',
       dark: true,
       pct: Math.min(98, 42 + localFrame * 0.62),
       accent: TEASER_PALETTE.brandBright,
     },
   ];
 
-  const renderCard = (card: SwarmLaneCard, tiltDeg: number, idx: number) => (
+  const renderCard = (card: SwarmMissionCard, tiltDeg: number, idx: number) => (
     <div
-      key={card.name}
+      key={card.missionTitle}
       style={{
-        width: 740,
-        borderRadius: 20,
+        width: 756,
+        borderRadius: 18,
         background: card.dark
           ? 'linear-gradient(180deg, #151822 0%, #0d0f15 100%)'
           : '#ffffff',
@@ -111,18 +122,18 @@ export const SwarmParallaxLanesBeat: React.FC<{ localFrame: number }> = ({ local
         boxShadow: card.dark
           ? 'inset 0 1px 0 rgba(255,255,255,0.10), 0 32px 74px -24px rgba(0,0,0,0.48)'
           : '0 28px 66px -26px rgba(11,12,15,0.16), 0 4px 14px -8px rgba(11,12,15,0.08)',
-        padding: '22px 28px',
+        padding: '20px 26px',
         display: 'flex',
         alignItems: 'center',
-        gap: 24,
+        gap: 22,
         transform: `rotateZ(${tiltDeg}deg)`,
         flexShrink: 0,
       }}
     >
       <div
         style={{
-          width: 112,
-          height: 112,
+          width: 118,
+          height: 118,
           borderRadius: 14,
           background: card.dark ? 'rgba(255,255,255,0.04)' : '#f5f4f0',
           border: `1px solid ${card.dark ? 'rgba(255,255,255,0.08)' : 'rgba(11,12,15,0.07)'}`,
@@ -132,52 +143,54 @@ export const SwarmParallaxLanesBeat: React.FC<{ localFrame: number }> = ({ local
           flexShrink: 0,
         }}
       >
-        <AnimeHeroSprite
-          hero={card.hero}
-          state={card.state}
-          size={104}
-          fps={16}
-          aura={card.dark ? 'surge' : 'active'}
-          auraOpacity={0.56}
-          phaseOffsetFrames={idx * 4}
+        <Studio3DSprite
+          packId={card.packId}
+          archetype={card.archetype}
+          emotion="working"
+          tier="hero"
+          size={112}
+          fps={60}
+          phaseOffsetFrames={idx * 12}
         />
       </div>
 
       <div style={{ flex: 1, minWidth: 0 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6, gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
             <span
               style={{
                 fontFamily: KITE_THEME.fontSans,
-                fontSize: 27,
+                fontSize: 25,
                 fontWeight: 700,
                 letterSpacing: '-0.025em',
                 color: card.dark ? '#fafafa' : TEASER_PALETTE.inkDark,
+                whiteSpace: 'nowrap',
               }}
             >
-              {card.name}
+              {card.missionTitle}
             </span>
             <span
               style={{
-                padding: '3px 10px',
+                padding: '3px 9px',
                 borderRadius: 6,
-                background: card.dark ? 'rgba(255,255,255,0.07)' : 'rgba(11,12,15,0.05)',
-                color: card.dark ? '#94a3b8' : '#525866',
-                fontFamily: KITE_THEME.fontMono,
-                fontSize: 14,
-                fontWeight: 500,
+                background: card.dark ? 'rgba(255,255,255,0.07)' : 'rgba(11,12,15,0.06)',
+                color: card.dark ? '#94a3b8' : '#475569',
+                fontFamily: KITE_THEME.fontSans,
+                fontSize: 13.5,
+                fontWeight: 600,
+                flexShrink: 0,
               }}
             >
-              {card.model}
+              {card.roleChip}
             </span>
           </div>
 
-          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
             <span style={{ width: 8, height: 8, borderRadius: '50%', background: card.accent }} />
             <span
               style={{
                 fontFamily: KITE_THEME.fontMono,
-                fontSize: 16,
+                fontSize: 15.5,
                 fontWeight: 600,
                 fontVariantNumeric: 'tabular-nums',
                 color: card.dark ? '#cbd5e1' : '#334155',
@@ -191,7 +204,7 @@ export const SwarmParallaxLanesBeat: React.FC<{ localFrame: number }> = ({ local
         <div
           style={{
             fontFamily: KITE_THEME.fontSans,
-            fontSize: 19,
+            fontSize: 18,
             color: card.dark ? '#9aa0aa' : TEASER_PALETTE.mutedOnLight,
             marginBottom: 14,
             whiteSpace: 'nowrap',
@@ -199,13 +212,27 @@ export const SwarmParallaxLanesBeat: React.FC<{ localFrame: number }> = ({ local
             textOverflow: 'ellipsis',
           }}
         >
-          {card.task}
+          {card.activity}
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+          <span
+            style={{
+              padding: '2px 8px',
+              borderRadius: 6,
+              background: card.dark ? 'rgba(79,144,255,0.12)' : 'rgba(37,99,235,0.08)',
+              color: card.dark ? '#93c5fd' : '#2563EB',
+              fontFamily: KITE_THEME.fontMono,
+              fontSize: 13.5,
+              fontWeight: 600,
+              flexShrink: 0,
+            }}
+          >
+            {card.channel}
+          </span>
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
             <GitBranchIcon size={14} color={card.dark ? '#64748b' : '#94a3b8'} />
-            <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 14.5, color: card.dark ? '#94a3b8' : '#64748b' }}>
+            <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 14, color: card.dark ? '#94a3b8' : '#64748b' }}>
               {card.branch}
             </span>
           </div>
@@ -261,7 +288,7 @@ export const SwarmParallaxLanesBeat: React.FC<{ localFrame: number }> = ({ local
           top: 222,
           display: 'flex',
           justifyContent: 'center',
-          gap: 36,
+          gap: 34,
           transform: `perspective(1500px) translate3d(${topLaneX.toFixed(1)}px, 0, 0) rotateY(-3.5deg)`,
         }}
       >
@@ -276,19 +303,20 @@ export const SwarmParallaxLanesBeat: React.FC<{ localFrame: number }> = ({ local
           top: 472,
           display: 'flex',
           justifyContent: 'center',
-          gap: 36,
+          gap: 34,
           transform: `perspective(1500px) translate3d(${botLaneX.toFixed(1)}px, 0, 0) rotateY(3.5deg)`,
         }}
       >
         {botLane.map((c, i) => renderCard(c, 0.9, i + 2))}
       </div>
 
+      {/* Bottom Marching Parade of Anime Legends + Astro Bots + Cozy Spirits (zero-judder 15fps + 60fps wave) */}
       <div
         style={{
           position: 'absolute',
           left: 0,
           right: 0,
-          bottom: 24,
+          bottom: 20,
           display: 'flex',
           alignItems: 'flex-end',
           justifyContent: 'center',
@@ -296,14 +324,25 @@ export const SwarmParallaxLanesBeat: React.FC<{ localFrame: number }> = ({ local
           transform: `translate3d(${paradeX.toFixed(1)}px, 0, 0)`,
         }}
       >
-        {TEASER_ALL_ANIME_HEROES.map((hero, idx) => (
+        {TEASER_SWARM_PARADE.map((member, idx) => (
           <div
-            key={hero}
+            key={`${member.packId}-${member.archetype}-${idx}`}
             style={{
-              transform: `translate3d(0, ${Math.sin(localFrame * 0.28 + idx * 0.9) * 8}px, 0)`,
+              transform: `translate3d(0, ${(Math.sin(localFrame * 0.19 - idx * 0.78) * 7).toFixed(2)}px, 0) rotate(${(Math.cos(localFrame * 0.14 + idx * 0.6) * 2.2).toFixed(2)}deg)`,
             }}
           >
-            <AnimeHeroSprite hero={hero} state="working" size={140} fps={15} phaseOffsetFrames={idx * 3} />
+            <PixelPackSprite
+              packId={member.packId}
+              archetype={member.archetype}
+              state={member.state}
+              size={144}
+              fps={15}
+              aura={member.aura ?? null}
+              pixelFx={member.pixelFx ?? null}
+              auraOpacity={0.82}
+              phaseOffsetFrames={idx * 8}
+              liveMotion={false}
+            />
           </div>
         ))}
       </div>

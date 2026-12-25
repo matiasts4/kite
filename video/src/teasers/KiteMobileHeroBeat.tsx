@@ -2,23 +2,24 @@ import React from 'react';
 import { Easing, Img, interpolate, spring, staticFile, useVideoConfig } from 'remotion';
 import { KITE_MOTION, KITE_THEME } from '../theme';
 import { MOBILE_COLORS, MOBILE_FONT, MOBILE_RADII } from '../components/mobile/mobileTheme';
-import { AnimeHeroSprite } from './HalftonePrimitives';
+import { Studio3DSprite } from './HalftonePrimitives';
 import { TeaserMobileDetailView, TeaserMobileThreadsView } from './TeaserMobileScreens';
 import { TEASER_PALETTE } from './teaserConfig';
 
 /**
- * Dedicated Hero Spotlight — `Desktop & Mobile.` (`660..810f`, `150f = 2.50s`!)
+ * Dedicated Hero Spotlight — `Desktop & Mobile.` (`660..810f`, `150f = 2.50s`)
  *
- * Authentic Kite Mobile v0.6.9 2-screen native Expo Router experience paired with a polished
- * 2.5D Kite Desktop Thread Panel and luminous `38ms` sync relay arc over alpine dusk.
+ * Authentic Kite Mobile v0.7.3 Liquid Glass V2-A 2-screen experience (`ApprovalHeroCard` ->
+ * native `slide_from_right` -> Thread Detail `✓ Allow`) paired with a polished 2.5D Kite Desktop
+ * Thread Panel, luminous `38ms` sync relay arc, and Studio 3D `Blueberry Pop` (`alert -> happy` hop).
  */
 export const KiteMobileHeroBeat: React.FC<{ localFrame: number }> = ({ localFrame }) => {
   const { fps } = useVideoConfig();
 
-  const rowTapLocal = 42; // `702f`
+  const rowTapLocal = 42; // `702f` — Tap `Review` on ApprovalHeroCard
   const pushStart = 48;
   const pushEnd = 68;
-  const approveTapLocal = 102; // `762f`
+  const approveTapLocal = 102; // `762f` — Tap `✓ Allow` in Thread Detail
 
   const stackPush = interpolate(localFrame, [pushStart, pushEnd], [0, 1], {
     easing: KITE_MOTION.easeCinematic,
@@ -50,7 +51,7 @@ export const KiteMobileHeroBeat: React.FC<{ localFrame: number }> = ({ localFram
     localFrame >= rowTapLocal - 5 && localFrame <= rowTapLocal + 12
       ? interpolate(rowTapP, [0, 0.35, 0.72, 1], [0, 0.92, 0.55, 0])
       : 0;
-  const rowScale = interpolate(localFrame, [rowTapLocal - 3, rowTapLocal, rowTapLocal + 5], [1, 0.982, 1], {
+  const rowScale = interpolate(localFrame, [rowTapLocal - 3, rowTapLocal, rowTapLocal + 5], [1, 0.95, 1], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
@@ -89,8 +90,8 @@ export const KiteMobileHeroBeat: React.FC<{ localFrame: number }> = ({ localFram
   const sendDot = quadPoint(outPacketT);
   const returnDot = quadPoint(1 - backPacketT);
 
-  const luffyPop = spring({ frame: Math.max(0, localFrame - 10), fps, config: { stiffness: 240, damping: 21 } });
-  const luffyX = interpolate(luffyPop, [0, 1], [220, 0]);
+  const botPop = spring({ frame: Math.max(0, localFrame - 10), fps, config: { stiffness: 240, damping: 21 } });
+  const botX = interpolate(botPop, [0, 1], [220, 0]);
 
   const phoneW = 382;
   const phoneH = 786;
@@ -105,7 +106,7 @@ export const KiteMobileHeroBeat: React.FC<{ localFrame: number }> = ({ localFram
 
   const phaseCaption =
     localFrame < pushStart
-      ? 'Stream active threads & alerts on the go'
+      ? 'Liquid Glass V2 · review approvals & live runs on the go'
       : !approved
         ? 'Inspect real diffs & approve in one tap'
         : 'Synced live back to Desktop in 38ms';
@@ -120,7 +121,7 @@ export const KiteMobileHeroBeat: React.FC<{ localFrame: number }> = ({ localFram
           width: '100%',
           height: '100%',
           objectFit: 'cover',
-          filter: 'grayscale(0.75) contrast(1.16) brightness(0.38)',
+          filter: 'grayscale(0.55) contrast(1.16) brightness(0.36)',
           transform: `scale(${interpolate(localFrame, [0, 150], [1.02, 1.09]).toFixed(3)})`,
         }}
       />
@@ -129,7 +130,7 @@ export const KiteMobileHeroBeat: React.FC<{ localFrame: number }> = ({ localFram
         style={{
           position: 'absolute',
           inset: 0,
-          background: 'linear-gradient(180deg, rgba(5,6,8,0.58) 0%, rgba(5,6,8,0.34) 48%, rgba(5,6,8,0.74) 100%)',
+          background: 'linear-gradient(180deg, rgba(6,10,20,0.62) 0%, rgba(8,14,28,0.38) 48%, rgba(5,7,14,0.80) 100%)',
         }}
       />
 
@@ -142,14 +143,14 @@ export const KiteMobileHeroBeat: React.FC<{ localFrame: number }> = ({ localFram
         </div>
       </div>
 
-      {/* Left-Back Flagship 2.5D Kite Desktop Thread Panel */}
+      {/* Left-Back Authentic 2.5D Kite Desktop Thread Panel */}
       <div
         style={{
           position: 'absolute',
           left: 92,
           top: 244,
           width: 690,
-          borderRadius: 22,
+          borderRadius: 18,
           background: 'linear-gradient(180deg, rgba(20, 23, 31, 0.96) 0%, rgba(11, 13, 18, 0.98) 100%)',
           border: `1px solid ${approved ? 'rgba(34,197,94,0.42)' : 'rgba(255,255,255,0.13)'}`,
           boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.11), 0 42px 104px -24px rgba(0,0,0,0.90)',
@@ -160,8 +161,8 @@ export const KiteMobileHeroBeat: React.FC<{ localFrame: number }> = ({ localFram
       >
         <div
           style={{
-            height: 54,
-            padding: '0 24px',
+            height: 52,
+            padding: '0 22px',
             background: 'rgba(255,255,255,0.03)',
             borderBottom: '1px solid rgba(255,255,255,0.08)',
             display: 'flex',
@@ -169,12 +170,10 @@ export const KiteMobileHeroBeat: React.FC<{ localFrame: number }> = ({ localFram
             justifyContent: 'space-between',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
-            <div style={{ width: 10, height: 10, borderRadius: '50%', background: 'rgba(255,255,255,0.24)' }} />
-            <div style={{ width: 10, height: 10, borderRadius: '50%', background: 'rgba(255,255,255,0.16)' }} />
-            <div style={{ width: 10, height: 10, borderRadius: '50%', background: 'rgba(255,255,255,0.16)' }} />
-            <span style={{ marginLeft: 10, fontFamily: KITE_THEME.fontMono, fontSize: 15, fontWeight: 600, color: '#cbd5e1' }}>
-              Kite Desktop · kite-core
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <span style={{ width: 8, height: 8, borderRadius: '50%', background: approved ? '#22c55e' : '#fbbf24' }} />
+            <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 15, fontWeight: 600, color: '#cbd5e1' }}>
+              Kite Code Desktop · feat/oauth-sync
             </span>
           </div>
           <span
@@ -185,7 +184,7 @@ export const KiteMobileHeroBeat: React.FC<{ localFrame: number }> = ({ localFram
               border: `1px solid ${approved ? 'rgba(34,197,94,0.38)' : 'rgba(245,158,11,0.38)'}`,
               color: approved ? '#4ade80' : '#fbbf24',
               fontFamily: KITE_THEME.fontMono,
-              fontSize: 14,
+              fontSize: 13.5,
               fontWeight: 600,
             }}
           >
@@ -193,12 +192,12 @@ export const KiteMobileHeroBeat: React.FC<{ localFrame: number }> = ({ localFram
           </span>
         </div>
 
-        <div style={{ padding: '26px 28px 28px', display: 'flex', flexDirection: 'column', gap: 18 }}>
-          <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between' }}>
-            <span style={{ fontFamily: KITE_THEME.fontSans, fontSize: 30, fontWeight: 700, letterSpacing: '-0.025em', color: '#fafafa' }}>
-              OAuth Session Relay
+        <div style={{ padding: '24px 28px 26px', display: 'flex', flexDirection: 'column', gap: 18 }}>
+          <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 12 }}>
+            <span style={{ fontFamily: KITE_THEME.fontSans, fontSize: 27, fontWeight: 700, letterSpacing: '-0.025em', color: '#fafafa' }}>
+              Refactor OAuth token rotation
             </span>
-            <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 15, color: '#94a3b8' }}>feat/oauth-sync</span>
+            <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 14, color: '#94a3b8', flexShrink: 0 }}>8 files</span>
           </div>
 
           <div style={{ borderLeft: '2px solid rgba(255,255,255,0.12)', marginLeft: 4, paddingLeft: 16, display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -209,8 +208,8 @@ export const KiteMobileHeroBeat: React.FC<{ localFrame: number }> = ({ localFram
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontFamily: KITE_THEME.fontMono, fontSize: 16 }}>
               <span style={{ color: '#cbd5e1' }}><span style={{ color: '#5c8fff' }}>Edited</span> src/oauth.ts</span>
               <span style={{ display: 'inline-flex', gap: 8, fontWeight: 600 }}>
-                <span style={{ color: '#4ade80' }}>+14</span>
-                <span style={{ color: '#f87171' }}>−2</span>
+                <span style={{ color: '#4ade80' }}>+284</span>
+                <span style={{ color: '#fb7185' }}>−41</span>
               </span>
             </div>
           </div>
@@ -235,7 +234,7 @@ export const KiteMobileHeroBeat: React.FC<{ localFrame: number }> = ({ localFram
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
               <span style={{ width: 9, height: 9, borderRadius: '50%', background: approved ? TEASER_PALETTE.emerald : TEASER_PALETTE.brandBright }} />
               <span style={{ fontFamily: KITE_THEME.fontSans, fontSize: 17, fontWeight: 500, color: '#e2e8f0' }}>
-                {approved ? 'Approved remotely from Kite Mobile' : 'Approval pushed to Android + Ubuntu VPS'}
+                {approved ? 'Approved remotely from Kite Mobile' : 'Approval pushed to Kite Studio +1 VPS'}
               </span>
             </div>
             <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 15, fontWeight: 600, color: approved ? '#4ade80' : '#93c5fd' }}>38ms</span>
@@ -267,7 +266,7 @@ export const KiteMobileHeroBeat: React.FC<{ localFrame: number }> = ({ localFram
           top: 320,
           padding: '8px 18px',
           borderRadius: 999,
-          background: 'rgba(13, 15, 20, 0.96)',
+          background: 'rgba(13, 18, 30, 0.94)',
           border: `1.5px solid ${approved ? TEASER_PALETTE.emerald : TEASER_PALETTE.brandBright}`,
           color: approved ? '#4ade80' : '#93c5fd',
           fontFamily: KITE_THEME.fontMono,
@@ -280,7 +279,7 @@ export const KiteMobileHeroBeat: React.FC<{ localFrame: number }> = ({ localFram
         {approved ? '38ms · Synced ✓' : '38ms · Live Sync'}
       </div>
 
-      {/* Right-Front Machined Titanium Flagship Android Frame */}
+      {/* Right-Front Machined Titanium Flagship Android Frame (Kite Mobile v0.7.3 Liquid Glass V2-A) */}
       <div
         style={{
           position: 'absolute',
@@ -301,15 +300,16 @@ export const KiteMobileHeroBeat: React.FC<{ localFrame: number }> = ({ localFram
             boxSizing: 'border-box',
           }}
         >
-          <div style={{ width: '100%', height: '100%', borderRadius: 40, padding: 7, background: '#08090c', boxShadow: 'inset 0 1px 1px rgba(255, 255, 255, 0.18)', boxSizing: 'border-box' }}>
-            <div style={{ position: 'relative', width: '100%', height: '100%', borderRadius: 34, overflow: 'hidden', backgroundColor: MOBILE_COLORS.bg, display: 'flex', flexDirection: 'column' }}>
-              <Img src={staticFile('brand/mobile-backdrop.jpg')} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', opacity: 0.72 }} />
-              <div style={{ position: 'absolute', inset: 0, background: 'linear-gradient(180deg, rgba(9, 10, 12, 0.34) 0%, rgba(9, 10, 12, 0.48) 48%, rgba(9, 10, 12, 0.68) 100%)' }} />
-              <div style={{ position: 'absolute', inset: 0, background: 'radial-gradient(ellipse 85% 30% at 50% 0%, rgba(92, 143, 255, 0.15) 0%, rgba(92, 143, 255, 0) 70%)' }} />
+          <div style={{ width: '100%', height: '100%', borderRadius: 40, padding: 7, background: '#080a10', boxShadow: 'inset 0 1px 1px rgba(255, 255, 255, 0.18)', boxSizing: 'border-box' }}>
+            <div style={{ position: 'relative', width: '100%', height: '100%', borderRadius: 34, overflow: 'hidden', backgroundColor: '#0c1528', display: 'flex', flexDirection: 'column' }}>
+              {/* V2-A Deep Sapphire-to-Midnight CanvasGlow Gradient + Alpine Glass Backdrop */}
+              <Img src={staticFile('brand/mobile-backdrop.jpg')} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', opacity: 0.56 }} />
+              <div style={{ position: 'absolute', inset: 0, background: 'linear-gradient(180deg, rgba(26, 46, 86, 0.58) 0%, rgba(16, 28, 56, 0.72) 45%, rgba(8, 13, 25, 0.90) 100%)' }} />
+              <div style={{ position: 'absolute', inset: 0, background: 'radial-gradient(ellipse 92% 36% at 50% 0%, rgba(92, 143, 255, 0.26) 0%, rgba(92, 143, 255, 0) 70%)' }} />
 
               {/* Android Status Bar + Center Punch-Hole Camera */}
               <div style={{ position: 'relative', zIndex: 20, height: 34, padding: '0 22px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexShrink: 0 }}>
-                <span style={{ fontFamily: MOBILE_FONT.sans, fontSize: 12, fontWeight: 600, color: MOBILE_COLORS.textPrimary, fontVariantNumeric: 'tabular-nums' }}>9:41</span>
+                <span style={{ fontFamily: MOBILE_FONT.sans, fontSize: 12, fontWeight: 600, color: MOBILE_COLORS.textPrimary, fontVariantNumeric: 'tabular-nums' }}>9:17</span>
                 <div style={{ position: 'absolute', left: '50%', top: 11, width: 12, height: 12, marginLeft: -6, borderRadius: MOBILE_RADII.pill, backgroundColor: '#050608', border: '1px solid rgba(255, 255, 255, 0.10)' }} />
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <span style={{ fontFamily: MOBILE_FONT.sans, fontSize: 10, fontWeight: 600, color: MOBILE_COLORS.textPrimary }}>5G</span>
@@ -334,7 +334,7 @@ export const KiteMobileHeroBeat: React.FC<{ localFrame: number }> = ({ localFram
                 ) : null}
 
                 {stackPush > 0.002 ? (
-                  <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', backgroundColor: 'rgba(9, 10, 12, 0.24)', transform: `translate3d(${detailShiftX.toFixed(2)}px, 0, 0)`, boxShadow: stackPush < 0.99 ? '-18px 0 36px rgba(0,0,0,0.65)' : 'none' }}>
+                  <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', backgroundColor: 'rgba(9, 14, 26, 0.34)', transform: `translate3d(${detailShiftX.toFixed(2)}px, 0, 0)`, boxShadow: stackPush < 0.99 ? '-18px 0 36px rgba(0,0,0,0.65)' : 'none' }}>
                     <TeaserMobileDetailView
                       approvalOpacity={approvalOpacity}
                       approvalMaxH={approvalMaxH}
@@ -356,9 +356,24 @@ export const KiteMobileHeroBeat: React.FC<{ localFrame: number }> = ({ localFram
         </div>
       </div>
 
-      {/* Luffy cheering on the far right (`needs_you -> done` on approval!) */}
-      <div style={{ position: 'absolute', right: 54, top: 468, transform: `translate3d(${luffyX.toFixed(1)}px, 0, 0)`, zIndex: 28 }}>
-        <AnimeHeroSprite hero="tracker" state={approved ? 'done' : 'needs_you'} size={314} fps={14} aura={approved ? 'surge' : 'active'} auraOpacity={0.86} groundShadow />
+      {/* Studio 3D `Jelly Squad · Blueberry Pop` cheering on far right (`alert -> happy` hop @ native 60fps!) */}
+      <div
+        style={{
+          position: 'absolute',
+          right: 42,
+          top: 448,
+          transform: `translate3d(${botX.toFixed(1)}px, ${(-Math.sin(resolveProgress * Math.PI) * 18).toFixed(1)}px, 0)`,
+          zIndex: 28,
+        }}
+      >
+        <Studio3DSprite
+          packId="studio3d-jelly"
+          archetype="coordinator"
+          emotion={approved ? 'happy' : 'alert'}
+          tier="hero"
+          size={360}
+          fps={60}
+        />
       </div>
     </div>
   );

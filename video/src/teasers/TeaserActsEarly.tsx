@@ -2,16 +2,17 @@ import React from 'react';
 import { Easing, interpolate, spring, useCurrentFrame, useVideoConfig } from 'remotion';
 import { KITE_THEME } from '../theme';
 import {
-  AnimeHeroSprite,
   HalftoneDisplayText,
   HalftoneField,
   LogoTile,
+  PixelPackSprite,
+  Studio3DSprite,
 } from './HalftonePrimitives';
 import {
   TEASER_AGENT_LOGOS,
-  TEASER_ANIME_ROLES,
   TEASER_CUTS,
   TEASER_PALETTE,
+  TEASER_SPECIALIST_ROLES,
   TEASER_TOOL_LOGOS_LEFT,
   TEASER_TOOL_LOGOS_RIGHT,
 } from './teaserConfig';
@@ -21,9 +22,9 @@ import {
  *  - `0..15f`: Architectural Drafting Ignition (Kite mark centered)
  *  - `15..30f`: Opposing Horizontal Crossing Keycap Rows (Kite mark centered)
  *  - `30..45f`: Kite mark LAUNCHES up-right + `$ kite swarm --run` sweeps cleanly across
- *  - `45..60f`: 3D Perspective Sweeping 14-Logo Matrix (zero stuck center logo)
- *  - `60..90f`: 3D Diagonal Flying Thread Card + opposing Worktree Pill crossover
- *  - `90..120f`: Crossing `Code` <-> `Thread` pills + parallax Goku & Gojo
+ *  - `45..60f`: 3D Perspective Sweeping 14-Logo Matrix
+ *  - `60..90f`: Authentic 3D Diagonal Flying Kite Thread Card + opposing Worktree Pill crossover
+ *  - `90..120f`: Crossing `Code` <-> `Thread` pills + Studio 3D Argos Prime & PixelFX Astro Bot
  */
 export const TeaserActOne: React.FC = () => {
   const frame = useCurrentFrame();
@@ -151,7 +152,6 @@ export const TeaserActOne: React.FC = () => {
     return (
       <div style={{ position: 'absolute', inset: 0, background: TEASER_PALETTE.pitch, display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}>
         <HalftoneField polar="dark" dotSize={2.2} spacing={16} opacity={0.24} vignette="radial-edge" />
-        {/* Diagonal cobalt slipstream left behind as Kite mark launches up-right */}
         <div
           aria-hidden="true"
           style={{
@@ -185,7 +185,7 @@ export const TeaserActOne: React.FC = () => {
     );
   }
 
-  // 4. 3D Perspective Sweeping 14-Logo Matrix (`45..60f`, Dark — ZERO stuck center logo!)
+  // 4. 3D Perspective Sweeping 14-Logo Matrix (`45..60f`, Dark)
   if (frame < TEASER_CUTS.threadFlyStart) {
     const local = frame - TEASER_CUTS.logoSweepStart;
     const allLogos = [
@@ -215,7 +215,7 @@ export const TeaserActOne: React.FC = () => {
     );
   }
 
-  // 5. Polished 3D Diagonal Flying Kite Thread Card + Opposing Worktree Pill (`60..90f`, Light — 0.50s)
+  // 5. Authentic Kite Desktop Thread Window + Opposing Worktree Pill (`60..90f`, Light — 0.50s)
   if (frame < TEASER_CUTS.modeCrossStart) {
     const local = frame - TEASER_CUTS.threadFlyStart;
     const cardX = interpolate(local, [0, 30], [-190, 140], {
@@ -229,131 +229,142 @@ export const TeaserActOne: React.FC = () => {
     const stepsVisible = Math.min(3, Math.floor(local / 6.5) + 1);
 
     const traceSteps = [
-      { verb: 'Created', target: 'worktree · feat/realtime-sync', meta: 'isolated', color: TEASER_PALETTE.brandBlue },
-      { verb: 'Edited', target: 'src/runtime.ts · src/mobileRelay.ts', meta: '+42 −11', color: TEASER_PALETTE.emerald },
-      { verb: 'Live', target: 'localhost:5173 + Kite Mobile (38ms)', meta: 'ready', color: TEASER_PALETTE.inkDark },
+      { verb: 'Created', target: 'worktree · feat/oauth-sync', meta: 'isolated', color: TEASER_PALETTE.brandBright },
+      { verb: 'Edited', target: 'src/oauth.ts · src/mobileRelay.ts', meta: '+42 −11', color: '#4ade80' },
+      { verb: 'Synced', target: 'RightDock preview + Kite Mobile (38ms)', meta: 'live', color: '#93c5fd' },
     ];
 
     return (
       <div style={{ position: 'absolute', inset: 0, background: TEASER_PALETTE.paper, overflow: 'hidden' }}>
         <HalftoneField polar="light" dotSize={2.2} spacing={18} opacity={0.14} vignette="radial-edge" />
 
-        {/* Flagship 3D Perspective Kite Thread Card */}
+        {/* Real Kite Warm-Obsidian Thread Window */}
         <div
           style={{
             position: 'absolute',
             left: 340,
-            top: 196,
+            top: 192,
             width: 1180,
-            borderRadius: 24,
-            background: '#ffffff',
-            border: '1.5px solid rgba(11,12,15,0.11)',
-            boxShadow: '0 44px 100px -28px rgba(11,12,15,0.22), 0 8px 24px -10px rgba(11,12,15,0.10)',
+            borderRadius: 18,
+            background: 'linear-gradient(180deg, #13161f 0%, #0b0d12 100%)',
+            border: '1px solid rgba(255,255,255,0.13)',
+            boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.14), 0 46px 104px -26px rgba(11,12,15,0.34)',
             overflow: 'hidden',
             transform: `perspective(1450px) translate3d(${cardX.toFixed(1)}px, ${cardY.toFixed(1)}px, 0) rotateX(14deg) rotateY(-12deg) rotateZ(-5.5deg)`,
           }}
         >
-          {/* Crisp Thread Chrome Header */}
+          {/* Authentic SingleThreadHeader Chrome */}
           <div
             style={{
-              height: 62,
-              padding: '0 32px',
-              background: '#f8f7f4',
-              borderBottom: '1px solid rgba(11,12,15,0.08)',
+              height: 58,
+              padding: '0 28px',
+              background: 'rgba(255,255,255,0.03)',
+              borderBottom: '1px solid rgba(255,255,255,0.08)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-              <div style={{ width: 10, height: 10, borderRadius: '50%', background: TEASER_PALETTE.brandBlue }} />
-              <span style={{ fontFamily: KITE_THEME.fontSans, fontSize: 21, fontWeight: 600, color: TEASER_PALETTE.inkDark }}>
-                Realtime Sync &amp; Mobile Relay
+              <span style={{ width: 9, height: 9, borderRadius: '50%', background: TEASER_PALETTE.emerald }} />
+              <span style={{ fontFamily: KITE_THEME.fontSans, fontSize: 21, fontWeight: 600, color: '#f4f4f5', letterSpacing: '-0.015em' }}>
+                OAuth Session Relay
               </span>
               <span
                 style={{
                   padding: '3px 10px',
                   borderRadius: 6,
-                  background: 'rgba(11,12,15,0.06)',
+                  background: 'rgba(255,255,255,0.06)',
+                  border: '1px solid rgba(255,255,255,0.09)',
                   fontFamily: KITE_THEME.fontMono,
-                  fontSize: 16,
-                  color: TEASER_PALETTE.mutedOnLight,
+                  fontSize: 15,
+                  color: '#94a3b8',
                 }}
               >
                 kite-core
               </span>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 16, fontWeight: 500, color: TEASER_PALETTE.mutedOnLight }}>
-                Claude · Antigravity
+              <span
+                style={{
+                  padding: '4px 11px',
+                  borderRadius: 8,
+                  background: 'rgba(255,255,255,0.05)',
+                  border: '1px solid rgba(255,255,255,0.09)',
+                  fontFamily: KITE_THEME.fontMono,
+                  fontSize: 15,
+                  color: '#cbd5e1',
+                }}
+              >
+                feat/oauth-sync
               </span>
               <span
                 style={{
                   padding: '4px 12px',
                   borderRadius: 999,
-                  background: 'rgba(37,99,235,0.10)',
-                  color: TEASER_PALETTE.brandBlue,
+                  background: 'rgba(79,144,255,0.16)',
+                  border: '1px solid rgba(79,144,255,0.34)',
+                  color: '#93c5fd',
                   fontFamily: KITE_THEME.fontMono,
-                  fontSize: 15,
+                  fontSize: 14,
                   fontWeight: 600,
                 }}
               >
-                Thread
+                Streaming
               </span>
             </div>
           </div>
 
-          <div style={{ padding: '30px 36px 34px', display: 'flex', flexDirection: 'column', gap: 26 }}>
-            {/* Right-aligned User Prompt */}
+          <div style={{ padding: '28px 34px 32px', display: 'flex', flexDirection: 'column', gap: 24 }}>
             <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
               <div
                 style={{
-                  padding: '15px 24px',
-                  borderRadius: 16,
-                  background: '#111318',
+                  padding: '14px 22px',
+                  borderRadius: 14,
+                  background: 'rgba(255,255,255,0.07)',
+                  border: '1px solid rgba(255,255,255,0.12)',
                   color: '#fafafa',
                   fontFamily: KITE_THEME.fontSans,
-                  fontSize: 26,
+                  fontSize: 25,
                   fontWeight: 500,
                   letterSpacing: '-0.015em',
-                  boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.12)',
                 }}
               >
                 Build realtime sync &amp; wire mobile approvals
               </div>
             </div>
 
-            {/* Left-Railed Structured Agent Trace */}
             <div
               style={{
-                borderLeft: '2px solid rgba(11,12,15,0.14)',
+                borderLeft: '2px solid rgba(255,255,255,0.14)',
                 marginLeft: 8,
-                paddingLeft: 24,
+                paddingLeft: 22,
                 display: 'flex',
                 flexDirection: 'column',
-                gap: 16,
+                gap: 15,
               }}
             >
               {traceSteps.slice(0, stepsVisible).map((step) => (
                 <div key={step.verb} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 18 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-                    <div style={{ width: 9, height: 9, borderRadius: '50%', background: step.color, flexShrink: 0 }} />
-                    <span style={{ fontFamily: KITE_THEME.fontSans, fontSize: 24, fontWeight: 600, color: TEASER_PALETTE.mutedOnLight }}>
+                    <div style={{ width: 8, height: 8, borderRadius: '50%', background: step.color, flexShrink: 0 }} />
+                    <span style={{ fontFamily: KITE_THEME.fontSans, fontSize: 23, fontWeight: 600, color: '#94a3b8' }}>
                       {step.verb}
                     </span>
-                    <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 23, fontWeight: 500, color: TEASER_PALETTE.inkDark }}>
+                    <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 22, fontWeight: 500, color: '#f1f5f9' }}>
                       {step.target}
                     </span>
                   </div>
                   <span
                     style={{
-                      padding: '4px 12px',
+                      padding: '4px 11px',
                       borderRadius: 8,
-                      background: 'rgba(11,12,15,0.05)',
+                      background: 'rgba(255,255,255,0.06)',
+                      border: '1px solid rgba(255,255,255,0.09)',
                       fontFamily: KITE_THEME.fontMono,
-                      fontSize: 18,
+                      fontSize: 17,
                       fontWeight: 600,
-                      color: step.verb === 'Edited' ? '#16a34a' : TEASER_PALETTE.mutedOnLight,
+                      color: step.verb === 'Edited' ? '#4ade80' : '#94a3b8',
                     }}
                   >
                     {step.meta}
@@ -370,30 +381,30 @@ export const TeaserActOne: React.FC = () => {
             position: 'absolute',
             left: 600,
             top: 726,
-            padding: '18px 32px',
-            borderRadius: 16,
-            background: 'linear-gradient(180deg, #161922 0%, #0d0f14 100%)',
-            border: '1px solid rgba(255,255,255,0.14)',
-            boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.14), 0 28px 64px -16px rgba(0,0,0,0.52)',
+            padding: '16px 28px',
+            borderRadius: 14,
+            background: '#ffffff',
+            border: '1.5px solid rgba(11,12,15,0.14)',
+            boxShadow: '0 28px 64px -16px rgba(11,12,15,0.22)',
             display: 'flex',
             alignItems: 'center',
-            gap: 18,
+            gap: 16,
             transform: `perspective(1450px) translate3d(${pillX.toFixed(1)}px, ${pillY.toFixed(1)}px, 0) rotateZ(-2.5deg)`,
           }}
         >
           <div style={{ width: 10, height: 10, borderRadius: '50%', background: TEASER_PALETTE.emerald }} />
-          <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 24, fontWeight: 600, color: '#fafafa' }}>
-            feat/realtime-sync
+          <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 23, fontWeight: 600, color: TEASER_PALETTE.inkDark }}>
+            feat/oauth-sync
           </span>
-          <span style={{ width: 1, height: 22, background: 'rgba(255,255,255,0.14)' }} />
-          <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 22, fontWeight: 600, color: '#4ade80' }}>+42</span>
-          <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 22, fontWeight: 600, color: '#f87171' }}>−11</span>
+          <span style={{ width: 1, height: 22, background: 'rgba(11,12,15,0.14)' }} />
+          <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 21, fontWeight: 600, color: '#16a34a' }}>+42</span>
+          <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 21, fontWeight: 600, color: '#dc2626' }}>−11</span>
         </div>
       </div>
     );
   }
 
-  // 6. Crossing `Code` <-> `Thread` Pills + Parallax Goku & Gojo (`90..120f`, Dark — 0.50s)
+  // 6. Crossing `Code` <-> `Thread` Pills + Hybrid Studio 3D Argos Prime & PixelFX Astro Bot (`90..120f`, Dark)
   const local = frame - TEASER_CUTS.modeCrossStart;
   const cross = spring({
     frame: local,
@@ -409,12 +420,14 @@ export const TeaserActOne: React.FC = () => {
     <div style={{ position: 'absolute', inset: 0, background: TEASER_PALETTE.pitch, display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}>
       <HalftoneField polar="dark" dotSize={2.8} spacing={16} opacity={0.22} vignette="radial-edge" />
 
-      {/* Left & Right Parallax Heroes */}
-      <div style={{ position: 'absolute', left: 108, top: '50%', transform: `translate3d(${heroDrift.toFixed(1)}px, -50%, 0)` }}>
-        <AnimeHeroSprite hero="coordinator" state="special" size={380} fps={18} aura="surge" auraOpacity={0.92} />
+      {/* Left: Flagship Studio 3D CLOVER-POD Argos Prime (native 60fps) */}
+      <div style={{ position: 'absolute', left: 96, top: '50%', transform: `translate3d(${heroDrift.toFixed(1)}px, -50%, 0)` }}>
+        <Studio3DSprite packId="studio3d" archetype="coordinator" emotion="happy" size={400} fps={60} />
       </div>
+
+      {/* Right: Anime Legends Kamehameha Hero with surge aura (zero-judder 15fps + 60fps float) */}
       <div style={{ position: 'absolute', right: 108, top: '50%', transform: `translate3d(${(-heroDrift).toFixed(1)}px, -50%, 0)` }}>
-        <AnimeHeroSprite hero="arctic" state="special" size={380} fps={18} aura="surge" auraOpacity={0.92} />
+        <PixelPackSprite packId="anime" archetype="coordinator" state="special" size={370} fps={15} aura="surge" auraOpacity={0.95} />
       </div>
 
       {/* Opposing Crossing `Code` / `Thread` Mode Pills */}
@@ -458,18 +471,18 @@ export const TeaserActOne: React.FC = () => {
 };
 
 /**
- * Bar 2 (`120..240f`, 2.00–4.00s) — 3 Readable `30f` (0.50s) Anime Legends Specialist Reveals
- * with opposing hero/headline parallax + `Any model.` dual high-speed logo rails (ZERO stuck center logo!).
+ * Bar 2 (`120..240f`, 2.00–4.00s) — 3 Readable `30f` (0.50s) Studio 3D Flagship Material Reveals
+ * (Plush Fleece · Brushed Chrome · Translucent Bubbly Jelly) + `Any model.` dual high-speed rails.
  */
 export const TeaserActTwo: React.FC = () => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
 
-  // 3 Specialist Anime Legends (`120..210f`, 30f = 0.50s each!)
+  // 3 Specialist Studio 3D Hero Close-ups (`120..210f`, 30f = 0.50s each)
   if (frame < TEASER_CUTS.anyModelStart) {
     const idx = Math.min(2, Math.floor((frame - TEASER_CUTS.heroArchitectStart) / 30));
     const local = (frame - TEASER_CUTS.heroArchitectStart) % 30;
-    const role = TEASER_ANIME_ROLES[idx];
+    const role = TEASER_SPECIALIST_ROLES[idx];
     const isDark = role.polar === 'dark';
 
     const heroSpring = spring({
@@ -486,24 +499,23 @@ export const TeaserActTwo: React.FC = () => {
       <div style={{ position: 'absolute', inset: 0, background: isDark ? TEASER_PALETTE.pitch : TEASER_PALETTE.paper, overflow: 'hidden' }}>
         <HalftoneField polar={role.polar} dotSize={2.8} spacing={18} opacity={isDark ? 0.2 : 0.14} vignette="radial-edge" />
 
-        {/* Unobstructed Anime Hero performing 12-frame special attack */}
+        {/* Unobstructed Native-60fps Studio 3D CLOVER-POD Hero showcasing tactile material shader */}
         <div
           style={{
             position: 'absolute',
             left: '50%',
-            top: 96,
-            transform: `translate3d(calc(-50% + ${heroX.toFixed(1)}px), 0, 0)`,
+            top: 72,
+            transform: `translate3d(calc(-50% + ${heroX.toFixed(1)}px), 0, 0) scale(${interpolate(heroSpring, [0, 1], [0.88, 1.0]).toFixed(3)})`,
           }}
         >
-          <AnimeHeroSprite
-            hero={role.hero}
-            state={role.state}
-            size={450}
-            fps={18}
-            aura={role.aura}
-            auraOpacity={0.95}
+          <Studio3DSprite
+            packId={role.packId}
+            archetype={role.archetype}
+            emotion={role.emotion}
+            tier="hero"
+            size={490}
+            fps={60}
             startFrame={TEASER_CUTS.heroArchitectStart + idx * 30}
-            groundShadow
           />
         </div>
 
@@ -514,7 +526,7 @@ export const TeaserActTwo: React.FC = () => {
             right: 68,
             fontFamily: KITE_THEME.fontMono,
             fontSize: 22,
-            letterSpacing: '0.1em',
+            letterSpacing: '0.08em',
             textTransform: 'uppercase',
             color: isDark ? '#9aa0aa' : '#5a5d64',
           }}
@@ -539,7 +551,7 @@ export const TeaserActTwo: React.FC = () => {
     );
   }
 
-  // `Any model.` (`210..240f`, 30f = 0.50s) — Dual opposing high-speed 3D rails, unobstructed text!
+  // `Any model.` (`210..240f`, 30f = 0.50s) — Dual opposing high-speed 3D rails
   const local = frame - TEASER_CUTS.anyModelStart;
   const shift = local * 20;
   const row = [...TEASER_AGENT_LOGOS, ...TEASER_AGENT_LOGOS];

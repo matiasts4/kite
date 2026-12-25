@@ -1,15 +1,24 @@
 import React from 'react';
-import { Img, interpolate, staticFile } from 'remotion';
+import { Img, interpolate, staticFile, useCurrentFrame } from 'remotion';
 import { KITE_THEME } from '../theme';
 import { PixelStrip } from '../components/PixelFxMedallion';
 import {
-  AnimeAuraPhase,
-  AnimeHeroId,
-  AnimeHeroState,
+  CharacterArchetype,
+  OriginalPixelPackId,
+  PixelAuraPhase,
+  PixelHeroState,
+  STANDALONE_PIXELFX_META,
+  StandalonePixelFxId,
+  Studio3DEmotion,
+  Studio3DPackId,
   TEASER_PALETTE,
-  animeAuraPaths,
-  animeSpriteFrameCount,
-  animeSpritePath,
+  TeaserActorSpec,
+  pixelPackAuraPaths,
+  pixelPackSpritePath,
+  pixelSpriteFrameCount,
+  standalonePixelFxPaths,
+  studio3dHeroSheetPath,
+  studio3dWaveSheetPath,
 } from './teaserConfig';
 
 /**
@@ -48,35 +57,131 @@ export const HalftoneField: React.FC<{
 };
 
 /**
- * Multi-state animated Anime Legends sprite player with optional depth-layered
- * back & front pixel phase auras (`48x48` hero + `64x64` aura = `1.333x` ratio).
- * Strictly frame-pure (`imageRendering: 'pixelated'`).
+ * Deterministic player for 2x SSAA native-60fps baked Three.js Studio 3D CLOVER-POD 10x6 sprite sheets.
+ * Plays 1:1 at 60.00 fps with zero judder, zero CSS animations, and zero WebGL context limits.
  */
-export const AnimeHeroSprite: React.FC<{
-  hero: AnimeHeroId;
-  state?: AnimeHeroState;
+export const Studio3DSprite: React.FC<{
+  packId: Studio3DPackId;
+  archetype: CharacterArchetype;
+  emotion?: Studio3DEmotion;
+  tier?: 'hero' | 'wave';
   size?: number;
   fps?: number;
-  aura?: AnimeAuraPhase | null;
+  phaseOffsetFrames?: number;
+  startFrame?: number;
+}> = ({
+  packId,
+  archetype,
+  emotion = 'working',
+  tier = 'hero',
+  size = 240,
+  fps = 60,
+  phaseOffsetFrames = 0,
+  startFrame = 0,
+}) => {
+  const globalFrame = useCurrentFrame();
+  const cols = 10;
+  const rows = 6;
+  const totalFrames = cols * rows;
+  const local = Math.max(0, globalFrame - startFrame + phaseOffsetFrames);
+  const frameIdx =
+    fps === 60
+      ? local % totalFrames
+      : Math.floor((local * fps) / 60) % totalFrames;
+  const col = frameIdx % cols;
+  const row = Math.floor(frameIdx / cols);
+  const src =
+    tier === 'wave'
+      ? studio3dWaveSheetPath(packId, archetype)
+      : studio3dHeroSheetPath(packId, archetype, emotion);
+
+  return (
+    <div
+      style={{
+        position: 'relative',
+        width: size,
+        height: size,
+        overflow: 'hidden',
+        flexShrink: 0,
+      }}
+    >
+      <Img
+        src={staticFile(src)}
+        style={{
+          position: 'absolute',
+          left: 0,
+          top: 0,
+          width: size * cols,
+          height: size * rows,
+          maxWidth: 'none',
+          maxHeight: 'none',
+          display: 'block',
+          transform: `translate3d(${-col * size}px, ${-row * size}px, 0)`,
+          userSelect: 'none',
+        }}
+      />
+    </div>
+  );
+};
+
+/**
+ * Multi-state animated Pixel / Anime sprite player (`anime`, `bots`, `spirits`, `pack`, `kittens`, `owls`)
+ * with depth-layered back/front phase auras or standalone PixelFX energy effects.
+ * Uses exact integer divisors of 60fps (`12` or `15` fps) for zero judder plus continuous 60fps
+ * organic container micro-physics (`liveMotion`) so crisp pixels feel silky and alive at 60fps.
+ */
+export const PixelPackSprite: React.FC<{
+  packId: OriginalPixelPackId;
+  archetype: CharacterArchetype;
+  state?: PixelHeroState;
+  size?: number;
+  fps?: number;
+  aura?: PixelAuraPhase | null;
+  pixelFx?: StandalonePixelFxId | null;
   auraOpacity?: number;
   phaseOffsetFrames?: number;
   startFrame?: number;
   groundShadow?: boolean;
+  liveMotion?: boolean;
 }> = ({
-  hero,
+  packId,
+  archetype,
   state = 'working',
   size = 240,
   fps,
   aura = null,
+  pixelFx = null,
   auraOpacity = 0.9,
   phaseOffsetFrames = 0,
   startFrame = 0,
   groundShadow = false,
+  liveMotion = true,
 }) => {
-  const spriteFrames = animeSpriteFrameCount(state);
-  const spriteFps = fps ?? (state === 'special' ? 16 : 12);
+  const globalFrame = useCurrentFrame();
+  const spriteFrames = pixelSpriteFrameCount(state);
+  const spriteFps = fps ?? (state === 'special' ? 15 : 12);
   const auraSize = Math.round(size * (64 / 48));
-  const auraFiles = aura ? animeAuraPaths(hero, aura) : null;
+
+  const localMotion = Math.max(0, globalFrame - startFrame + phaseOffsetFrames);
+  const motionPhase = (localMotion / 60) * Math.PI * 2;
+  const floatY = liveMotion ? Math.sin(motionPhase * 1.5) * Math.max(2.5, size * 0.022) : 0;
+  const breatheScaleY = liveMotion ? 1 + Math.cos(motionPhase * 1.5) * 0.024 : 1;
+  const breatheScaleX = liveMotion ? 1 / Math.sqrt(breatheScaleY) : 1;
+  const swayDeg = liveMotion ? Math.sin(motionPhase * 0.75) * 1.45 : 0;
+
+  const fxLayer = pixelFx
+    ? {
+        ...standalonePixelFxPaths(pixelFx),
+        frames: STANDALONE_PIXELFX_META[pixelFx].frames,
+        fps: STANDALONE_PIXELFX_META[pixelFx].fps,
+      }
+    : aura && packId !== 'pack'
+      ? {
+          ...pixelPackAuraPaths(packId, archetype, aura),
+          frames: 12,
+          fps: 15,
+        }
+      : null;
 
   return (
     <div
@@ -99,7 +204,7 @@ export const AnimeHeroSprite: React.FC<{
             left: '50%',
             width: Math.round(size * 0.68),
             height: Math.round(size * 0.14),
-            transform: 'translateX(-50%)',
+            transform: `translateX(-50%) scale(${(1 - floatY * 0.015).toFixed(3)})`,
             borderRadius: '50%',
             background: 'radial-gradient(ellipse, rgba(0,0,0,0.42) 0%, transparent 72%)',
             pointerEvents: 'none',
@@ -107,73 +212,257 @@ export const AnimeHeroSprite: React.FC<{
         />
       ) : null}
 
-      {auraFiles ? (
-        <div
-          aria-hidden="true"
-          style={{
-            position: 'absolute',
-            left: '50%',
-            top: '50%',
-            transform: 'translate(-50%, -50%)',
-            opacity: auraOpacity,
-            pointerEvents: 'none',
-            zIndex: 1,
-          }}
-        >
+      <div
+        style={{
+          position: 'relative',
+          width: size,
+          height: size,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          transform: liveMotion
+            ? `translate3d(0, ${floatY.toFixed(2)}px, 0) rotate(${swayDeg.toFixed(2)}deg) scale(${breatheScaleX.toFixed(3)}, ${breatheScaleY.toFixed(3)})`
+            : undefined,
+          transformOrigin: '50% 82%',
+        }}
+      >
+        {fxLayer ? (
+          <div
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              left: '50%',
+              top: '50%',
+              transform: 'translate(-50%, -50%)',
+              opacity: auraOpacity,
+              pointerEvents: 'none',
+              zIndex: 1,
+            }}
+          >
+            <PixelStrip
+              src={fxLayer.back}
+              frames={fxLayer.frames}
+              fps={fxLayer.fps}
+              size={auraSize}
+              startFrame={startFrame}
+              phaseOffsetFrames={phaseOffsetFrames}
+            />
+          </div>
+        ) : null}
+
+        <div style={{ position: 'relative', zIndex: 2 }}>
           <PixelStrip
-            src={auraFiles.back}
-            frames={12}
-            fps={14}
-            size={auraSize}
+            src={pixelPackSpritePath(packId, archetype, state)}
+            frames={spriteFrames}
+            fps={spriteFps}
+            size={size}
             startFrame={startFrame}
             phaseOffsetFrames={phaseOffsetFrames}
           />
         </div>
-      ) : null}
 
-      <div style={{ position: 'relative', zIndex: 2 }}>
-        <PixelStrip
-          src={animeSpritePath(hero, state)}
-          frames={spriteFrames}
-          fps={spriteFps}
-          size={size}
-          startFrame={startFrame}
-          phaseOffsetFrames={phaseOffsetFrames}
-        />
+        {fxLayer ? (
+          <div
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              left: '50%',
+              top: '50%',
+              transform: 'translate(-50%, -50%)',
+              opacity: auraOpacity,
+              pointerEvents: 'none',
+              zIndex: 3,
+            }}
+          >
+            <PixelStrip
+              src={fxLayer.front}
+              frames={fxLayer.frames}
+              fps={fxLayer.fps}
+              size={auraSize}
+              startFrame={startFrame}
+              phaseOffsetFrames={phaseOffsetFrames}
+            />
+          </div>
+        ) : null}
       </div>
-
-      {auraFiles ? (
-        <div
-          aria-hidden="true"
-          style={{
-            position: 'absolute',
-            left: '50%',
-            top: '50%',
-            transform: 'translate(-50%, -50%)',
-            opacity: auraOpacity,
-            pointerEvents: 'none',
-            zIndex: 3,
-          }}
-        >
-          <PixelStrip
-            src={auraFiles.front}
-            frames={12}
-            fps={14}
-            size={auraSize}
-            startFrame={startFrame}
-            phaseOffsetFrames={phaseOffsetFrames}
-          />
-        </div>
-      ) : null}
     </div>
+  );
+};
+
+/** Unified actor primitive supporting native-60fps Studio 3D bots and Anime/PixelFX packs. */
+export const TeaserActor: React.FC<{
+  actor: TeaserActorSpec;
+  size?: number;
+  fps?: number;
+  auraOpacity?: number;
+  phaseOffsetFrames?: number;
+  startFrame?: number;
+  groundShadow?: boolean;
+  liveMotion?: boolean;
+}> = ({
+  actor,
+  size = 240,
+  fps,
+  auraOpacity = 0.88,
+  phaseOffsetFrames = 0,
+  startFrame = 0,
+  groundShadow = false,
+  liveMotion = true,
+}) => {
+  if (actor.kind === 'studio3d') {
+    return (
+      <Studio3DSprite
+        packId={actor.packId}
+        archetype={actor.archetype}
+        emotion={actor.emotion ?? 'working'}
+        tier={actor.tier ?? 'hero'}
+        size={size}
+        fps={fps ?? 60}
+        phaseOffsetFrames={phaseOffsetFrames}
+        startFrame={startFrame}
+      />
+    );
+  }
+  return (
+    <PixelPackSprite
+      packId={actor.packId}
+      archetype={actor.archetype}
+      state={actor.state}
+      size={size}
+      fps={fps}
+      aura={actor.aura ?? null}
+      pixelFx={actor.pixelFx ?? null}
+      auraOpacity={auraOpacity}
+      phaseOffsetFrames={phaseOffsetFrames}
+      startFrame={startFrame}
+      groundShadow={groundShadow}
+      liveMotion={liveMotion}
+    />
+  );
+};
+
+/**
+ * Deterministic multi-harmonic SVG acoustic ribbon replicating Kite Desktop's real
+ * `VoiceWaveRibbon.tsx` (3 harmonic silk layers tapered by `sin(pi * u)^1.45` with gradient fill).
+ */
+export const VoiceWaveRibbonSvg: React.FC<{
+  localFrame: number;
+  width: number;
+  height: number;
+  amplitude?: number;
+  idSuffix?: string;
+}> = ({ localFrame, width, height, amplitude = 0.82, idSuffix = 'main' }) => {
+  const phase = localFrame * 0.085;
+  const midY = height * 0.52;
+  const maxAmp = height * 0.34 * amplitude;
+  const steps = 64;
+
+  const layers = [
+    {
+      key: 'deep',
+      freqA: 2.1,
+      freqB: 4.3,
+      speedA: 1.55,
+      speedB: -2.1,
+      ampScale: 0.96,
+      phaseOffset: 0.0,
+      strokeWidth: 2.6,
+      fill: true,
+      stroke: `url(#voiceWaveDeep-${idSuffix})`,
+    },
+    {
+      key: 'core',
+      freqA: 3.15,
+      freqB: 6.4,
+      speedA: 2.4,
+      speedB: 3.1,
+      ampScale: 1.0,
+      phaseOffset: 1.45,
+      strokeWidth: 2.2,
+      fill: false,
+      stroke: `url(#voiceWaveCore-${idSuffix})`,
+    },
+    {
+      key: 'glint',
+      freqA: 4.9,
+      freqB: 8.6,
+      speedA: -3.25,
+      speedB: 4.35,
+      ampScale: 0.64,
+      phaseOffset: 2.85,
+      strokeWidth: 1.3,
+      fill: false,
+      stroke: `url(#voiceWaveGlint-${idSuffix})`,
+    },
+  ] as const;
+
+  const buildPath = (layer: (typeof layers)[number]) => {
+    const pts: string[] = [];
+    for (let i = 0; i <= steps; i += 1) {
+      const u = i / steps;
+      const x = u * width;
+      const env = Math.pow(Math.sin(Math.PI * u), 1.45);
+      const waveA = Math.sin(u * Math.PI * layer.freqA - phase * layer.speedA + layer.phaseOffset);
+      const waveB = Math.cos(u * Math.PI * layer.freqB + phase * layer.speedB + layer.phaseOffset * 0.6);
+      const y = midY + (waveA * 0.68 + waveB * 0.32) * maxAmp * layer.ampScale * env;
+      pts.push(`${i === 0 ? 'M' : 'L'}${x.toFixed(1)} ${y.toFixed(1)}`);
+    }
+    return pts.join(' ');
+  };
+
+  return (
+    <svg
+      width={width}
+      height={height}
+      viewBox={`0 0 ${width} ${height}`}
+      style={{ display: 'block', width: '100%', height }}
+      aria-hidden="true"
+    >
+      <defs>
+        <linearGradient id={`voiceWaveArea-${idSuffix}`} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="rgba(92,143,255,0.22)" />
+          <stop offset="100%" stopColor="rgba(37,99,235,0)" />
+        </linearGradient>
+        <linearGradient id={`voiceWaveDeep-${idSuffix}`} x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stopColor="rgba(59,130,246,0)" />
+          <stop offset="22%" stopColor="rgba(59,130,246,0.42)" />
+          <stop offset="50%" stopColor="rgba(96,165,250,0.58)" />
+          <stop offset="78%" stopColor="rgba(59,130,246,0.42)" />
+          <stop offset="100%" stopColor="rgba(59,130,246,0)" />
+        </linearGradient>
+        <linearGradient id={`voiceWaveCore-${idSuffix}`} x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stopColor="rgba(92,143,255,0)" />
+          <stop offset="22%" stopColor="rgba(92,143,255,0.85)" />
+          <stop offset="50%" stopColor="rgba(180,225,255,0.98)" />
+          <stop offset="78%" stopColor="rgba(92,143,255,0.85)" />
+          <stop offset="100%" stopColor="rgba(92,143,255,0)" />
+        </linearGradient>
+        <linearGradient id={`voiceWaveGlint-${idSuffix}`} x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stopColor="rgba(224,242,254,0)" />
+          <stop offset="25%" stopColor="rgba(186,230,253,0.68)" />
+          <stop offset="50%" stopColor="rgba(255,255,255,0.92)" />
+          <stop offset="75%" stopColor="rgba(186,230,253,0.68)" />
+          <stop offset="100%" stopColor="rgba(224,242,254,0)" />
+        </linearGradient>
+      </defs>
+      {layers.map((layer) => {
+        const d = buildPath(layer);
+        return (
+          <g key={layer.key}>
+            {layer.fill ? (
+              <path d={`${d} L${width} ${height} L0 ${height} Z`} fill={`url(#voiceWaveArea-${idSuffix})`} />
+            ) : null}
+            <path d={d} fill="none" stroke={layer.stroke} strokeWidth={layer.strokeWidth} strokeLinecap="round" strokeLinejoin="round" />
+          </g>
+        );
+      })}
+    </svg>
   );
 };
 
 /**
  * Pure Sculptural Kite Code Symbol (`public/assets/kite-symbol.svg`) — Royal Cobalt dual-facet
  * vector mark with ZERO circular background, ZERO disc, and ZERO rings.
- * Supports full dynamic flight transforms (`offsetX`, `offsetY`, `rotateDeg`, `scale`, `opacity`)
- * so the mark launches, banks, anchors the Routing Hub, and swoops cleanly into the finale.
  */
 export const TeaserAnchor: React.FC<{
   polar: 'dark' | 'light';

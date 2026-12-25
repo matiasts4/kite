@@ -7,12 +7,31 @@ const __dirname = path.dirname(__filename);
 const VIDEO_ROOT = path.resolve(__dirname, '..');
 const REPO_ROOT = path.resolve(VIDEO_ROOT, '..');
 
-const ANIME_SRC = path.join(REPO_ROOT, 'template-packs', 'characters', 'anime-legends');
-const ANIME_DEST = path.join(VIDEO_ROOT, 'public', 'brand', 'anime-legends');
+const PIXEL_PACKS_DEST = path.join(VIDEO_ROOT, 'public', 'brand', 'pixel-packs');
+const PIXELFX_DEST = path.join(VIDEO_ROOT, 'public', 'brand', 'pixelfx');
 
+const MARKETPLACE_PACK_MAP = [
+  { srcDir: 'anime-legends', destId: 'anime' },
+  { srcDir: 'bots', destId: 'bots' },
+  { srcDir: 'spirits', destId: 'spirits' },
+  { srcDir: 'kittens', destId: 'kittens' },
+  { srcDir: 'owls', destId: 'owls' },
+];
 const HEROES = ['coordinator', 'alpha', 'tracker', 'hunter', 'sentinel', 'arctic', 'watcher'];
 const STATES = ['working', 'waiting', 'needs_you', 'done', 'issue', 'special'];
 const AURA_PHASES = ['idle', 'active', 'surge', 'alert'];
+
+const STANDALONE_PIXELFX = [
+  'argos-listening',
+  'argos-speaking',
+  'argos-thinking',
+  'pack-working',
+  'pack-alert',
+  'pack-complete',
+  'pack-glitch',
+  'pack-warp',
+  'pack-idle',
+];
 
 const EXTRA_LOGOS = [
   'agent-deepseek.png',
@@ -32,35 +51,69 @@ async function copyEnsure(src, dest) {
 }
 
 async function main() {
-  let count = 0;
+  let packSprites = 0;
+  let marketplaceFiles = 0;
+  let pixelfxFiles = 0;
 
-  // Sync all 7 Anime Legends heroes across 6 expressive states + back/front auras
+  // 1. Built-in `The Pack` canines (7 archetypes x 6 states + 12f special)
+  const builtinCharsSrc = path.join(REPO_ROOT, 'public', 'assets', 'pixelfx', 'chars');
   for (const hero of HEROES) {
     for (const state of STATES) {
       await copyEnsure(
-        path.join(ANIME_SRC, 'sprites', `${hero}-${state}.png`),
-        path.join(ANIME_DEST, 'sprites', `${hero}-${state}.png`),
+        path.join(builtinCharsSrc, `${hero}-${state}.png`),
+        path.join(PIXEL_PACKS_DEST, 'pack', 'sprites', `${hero}-${state}.png`),
       );
-      count += 1;
+      packSprites += 1;
     }
-    for (const phase of AURA_PHASES) {
-      for (const layer of ['back', 'front']) {
+  }
+
+  // 2. Standalone dual-layer PixelFX energy effects (back + front strips)
+  const builtinFxSrc = path.join(REPO_ROOT, 'public', 'assets', 'pixelfx');
+  for (const fxId of STANDALONE_PIXELFX) {
+    for (const layer of ['back', 'front']) {
+      await copyEnsure(
+        path.join(builtinFxSrc, `${fxId}-${layer}.png`),
+        path.join(PIXELFX_DEST, `${fxId}-${layer}.png`),
+      );
+      pixelfxFiles += 1;
+    }
+  }
+
+  // 3. Marketplace Pixel Packs (`anime`, `bots`, `spirits`, `kittens`, `owls`) with powers & phase auras
+  for (const { srcDir, destId } of MARKETPLACE_PACK_MAP) {
+    const packSrc = path.join(REPO_ROOT, 'template-packs', 'characters', srcDir);
+    const packDest = path.join(PIXEL_PACKS_DEST, destId);
+    for (const hero of HEROES) {
+      for (const state of STATES) {
         await copyEnsure(
-          path.join(ANIME_SRC, 'auras', `${hero}-${phase}-${layer}.png`),
-          path.join(ANIME_DEST, 'auras', `${hero}-${phase}-${layer}.png`),
+          path.join(packSrc, 'sprites', `${hero}-${state}.png`),
+          path.join(packDest, 'sprites', `${hero}-${state}.png`),
         );
-        count += 1;
+        marketplaceFiles += 1;
+      }
+      for (const phase of AURA_PHASES) {
+        for (const layer of ['back', 'front']) {
+          await copyEnsure(
+            path.join(packSrc, 'auras', `${hero}-${phase}-${layer}.png`),
+            path.join(packDest, 'auras', `${hero}-${phase}-${layer}.png`),
+          );
+          marketplaceFiles += 1;
+        }
       }
     }
   }
 
-  // Atmospheric monochrome-ready backdrop
+  // 4. Atmospheric backdrops
   await copyEnsure(
     path.join(REPO_ROOT, 'template-packs', 'wallpapers', 'tokyo-rain', 'wallpaper.jpg'),
     path.join(VIDEO_ROOT, 'public', 'brand', 'wallpapers', 'tokyo-rain.jpg'),
   );
+  await copyEnsure(
+    path.join(REPO_ROOT, 'template-packs', 'wallpapers', 'alpine-dusk', 'wallpaper.jpg'),
+    path.join(VIDEO_ROOT, 'public', 'brand', 'mobile-backdrop.jpg'),
+  );
 
-  // Additional real verified agent & integration logos
+  // 5. Additional real verified agent & integration logos
   for (const file of EXTRA_LOGOS) {
     await copyEnsure(
       path.join(REPO_ROOT, 'public', 'assets', 'logos', file),
@@ -69,7 +122,7 @@ async function main() {
   }
 
   console.log(
-    `Synced teaser assets cleanly: ${count} anime-legends strips/auras + tokyo-rain.jpg + ${EXTRA_LOGOS.length} extra logos.`,
+    `Synced teaser assets cleanly: ${packSprites} built-in Pack sprites + ${pixelfxFiles} PixelFX strips + ${marketplaceFiles} Marketplace pixel strips/auras (anime/bots/spirits/kittens/owls) + backdrops + ${EXTRA_LOGOS.length} logos.`,
   );
 }
 

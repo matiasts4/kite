@@ -1,15 +1,72 @@
 import React from 'react';
 import { Easing, interpolate, spring, useVideoConfig } from 'remotion';
 import { KITE_THEME } from '../theme';
-import { AnimeHeroSprite, HalftoneField, TeaserCursor } from './HalftonePrimitives';
+import {
+  HalftoneField,
+  PixelPackSprite,
+  Studio3DSprite,
+  TeaserCursor,
+  VoiceWaveRibbonSvg,
+} from './HalftonePrimitives';
+import {
+  DockChangesIcon,
+  DockSettingsIcon,
+  DockThreadsIcon,
+} from '../components/mobile/mobileTheme';
+import { V2ADockAgentsDiamondIcon, V2ADockVoiceBarsIcon } from './TeaserMobileScreens';
 import { TEASER_PALETTE } from './teaserConfig';
+
+const BotBadgeIcon: React.FC<{ size?: number; color?: string }> = ({ size = 13, color = '#93c5fd' }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+    <rect x="3" y="8" width="18" height="12" rx="3" />
+    <path d="M12 4v4" />
+    <circle cx="9" cy="14" r="1.2" fill={color} />
+    <circle cx="15" cy="14" r="1.2" fill={color} />
+  </svg>
+);
+
+const GlobeIcon: React.FC<{ size?: number; color?: string }> = ({ size = 13, color = '#94a3b8' }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="12" cy="12" r="9.5" />
+    <line x1="2.5" y1="12" x2="21.5" y2="12" />
+    <path d="M12 2.5a14 14 0 0 1 0 19M12 2.5a14 14 0 0 0 0 19" />
+  </svg>
+);
+
+const ElementPickIcon: React.FC<{ size?: number; color?: string }> = ({ size = 14, color = '#93c5fd' }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+    <path d="M12 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v7" />
+    <path d="m14 14 7 3-3 1-1 3-3-7Z" />
+  </svg>
+);
+
+const CameraSmallIcon: React.FC<{ size?: number; color?: string }> = ({ size = 14, color = '#94a3b8' }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
+    <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3Z" />
+    <circle cx="12" cy="13" r="3" />
+  </svg>
+);
+
+const ServerSmallIcon: React.FC<{ size?: number; color?: string }> = ({ size = 14, color = '#94a3b8' }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
+    <rect x="3" y="4" width="18" height="6" rx="1.5" />
+    <rect x="3" y="14" width="18" height="6" rx="1.5" />
+  </svg>
+);
+
+const CodeSmallIcon: React.FC<{ size?: number; color?: string }> = ({ size = 14, color = '#94a3b8' }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+    <polyline points="16 18 22 12 16 6" />
+    <polyline points="8 6 2 12 8 18" />
+  </svg>
+);
 
 /**
  * Kinetic UI Beat 4 — `Built-in browser.` (`570..660f`, 90f = 1.50s)
- * Sleek Kite RightDock Embedded Browser framing a realistic dark checkout/studio app preview
- * (left sidebar strip, crisp top bar, live Pro checkout card). Cursor grabs bottom-right corner
- * handle of `#14 · button.pay-cta` at local=30 (`600f`) and live drag-resizes it (`276×58 -> 396×76px`)
- * with architectural 1px full-span Cobalt guides and CSS token readout HUD + Goku Kamehameha.
+ * Authentic Kite RightDock Browser (`BrowserTabBar` with `[Agent]` badge + compact `BrowserToolbar`
+ * with `BrowserOmnibox`, local servers, camera, `$` cost, active Element Picker, DevTools & viewport pill)
+ * + real `BrowserDomAnnotatorOverlay` (`[Bot] UI QA · button.pay-cta`, pin `#1`) + live drag-resize
+ * paired with Original Pixel `Astro Bots · V-Fin Commander` casting `Ion Pulse` PixelFX!
  */
 export const BrowserLiveDragBeat: React.FC<{ localFrame: number }> = ({ localFrame }) => {
   const { fps } = useVideoConfig();
@@ -34,7 +91,7 @@ export const BrowserLiveDragBeat: React.FC<{ localFrame: number }> = ({ localFra
     extrapolateRight: 'clamp',
   });
 
-  // Button centered precisely at stage `(818, 557)` inside main studio preview pane
+  // Button centered at stage `(818, 577)` inside main RightDock viewport
   const btnWidth = Math.round(interpolate(dragProgress, [0, 1], [276, 396]));
   const btnHeight = Math.round(interpolate(dragProgress, [0, 1], [58, 76]));
 
@@ -44,11 +101,11 @@ export const BrowserLiveDragBeat: React.FC<{ localFrame: number }> = ({ localFra
     extrapolateRight: 'clamp',
   });
   const handleX = 818 + btnWidth / 2;
-  const handleY = 557 + btnHeight / 2;
+  const handleY = 577 + btnHeight / 2;
   const cursorX = localFrame < grabLocal ? interpolate(approachT, [0, 1], [520, 818 + 276 / 2]) : handleX;
   const cursorY =
     localFrame < grabLocal
-      ? interpolate(approachT, [0, 1], [820, 557 + 58 / 2]) - Math.sin(approachT * Math.PI) * 36
+      ? interpolate(approachT, [0, 1], [820, 577 + 58 / 2]) - Math.sin(approachT * Math.PI) * 36
       : handleY;
 
   const ripple = inspected
@@ -58,12 +115,12 @@ export const BrowserLiveDragBeat: React.FC<{ localFrame: number }> = ({ localFra
       })
     : 0;
 
-  const gokuEnter = spring({
+  const botEnter = spring({
     frame: Math.max(0, localFrame - 4),
     fps,
     config: { stiffness: 230, damping: 21 },
   });
-  const gokuX = interpolate(gokuEnter, [0, 1], [300, 0]) - dragProgress * 18;
+  const botX = interpolate(botEnter, [0, 1], [300, 0]) - dragProgress * 18;
 
   return (
     <div style={{ position: 'absolute', inset: 0, background: TEASER_PALETTE.paper, overflow: 'hidden' }}>
@@ -72,7 +129,7 @@ export const BrowserLiveDragBeat: React.FC<{ localFrame: number }> = ({ localFra
       <div
         style={{
           position: 'absolute',
-          top: 58,
+          top: 56,
           left: 0,
           right: 0,
           textAlign: 'center',
@@ -86,91 +143,192 @@ export const BrowserLiveDragBeat: React.FC<{ localFrame: number }> = ({ localFra
         Built-in browser.
       </div>
 
-      {/* Flagship 2.5D RightDock Browser Shell (`left: 146, top: 214, width: 1140`) */}
+      {/* Authentic 2.5D Kite RightDock Browser Shell (`left: 146, top: 206, width: 1140`) */}
       <div
         style={{
           position: 'absolute',
           left: 146,
-          top: 214,
+          top: 206,
           width: 1140,
-          borderRadius: 22,
+          borderRadius: 16,
           background: '#0d0f14',
-          border: '1.5px solid rgba(11,12,15,0.16)',
-          boxShadow: '0 44px 104px -26px rgba(11,12,15,0.34), 0 10px 26px -12px rgba(11,12,15,0.16)',
+          border: '1px solid rgba(255,255,255,0.12)',
+          boxShadow: '0 44px 104px -26px rgba(11,12,15,0.36), 0 10px 26px -12px rgba(11,12,15,0.18)',
           overflow: 'hidden',
           transform: `perspective(1550px) translate3d(${browserX.toFixed(1)}px, 0, 0) rotateY(${browserRotY.toFixed(2)}deg)`,
           zIndex: 15,
         }}
       >
-        {/* Crisp RightDock Browser Chrome (`height: 68px`) */}
+        {/* Row 1: Authentic `BrowserTabBar` (`height: 44px`) */}
         <div
           style={{
-            height: 68,
+            height: 44,
+            padding: '0 14px',
+            background: '#11141c',
+            borderBottom: '1px solid rgba(255,255,255,0.07)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            padding: '0 24px',
-            borderBottom: '1px solid rgba(255,255,255,0.08)',
-            background: '#14171f',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <div style={{ width: 11, height: 11, borderRadius: '50%', background: 'rgba(255,255,255,0.24)' }} />
-              <div style={{ width: 11, height: 11, borderRadius: '50%', background: 'rgba(255,255,255,0.15)' }} />
-              <div style={{ width: 11, height: 11, borderRadius: '50%', background: 'rgba(255,255,255,0.15)' }} />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            {/* Active Agent Tab (`browser-tabbar__item--active browser-tabbar__item--agent`) */}
+            <div
+              style={{
+                height: 30,
+                padding: '0 12px',
+                borderRadius: 8,
+                background: '#1a1f2c',
+                border: '1px solid rgba(79,144,255,0.34)',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 8,
+              }}
+            >
+              <BotBadgeIcon size={13} color="#60a5fa" />
+              <span style={{ fontFamily: KITE_THEME.fontSans, fontSize: 13.5, fontWeight: 600, color: '#f4f4f5' }}>
+                Checkout Preview
+              </span>
+              <span
+                style={{
+                  padding: '1.5px 6px',
+                  borderRadius: 5,
+                  background: 'rgba(79,144,255,0.20)',
+                  color: '#93c5fd',
+                  fontFamily: KITE_THEME.fontMono,
+                  fontSize: 11,
+                  fontWeight: 600,
+                }}
+              >
+                Agent
+              </span>
             </div>
-            <div style={{ display: 'flex', gap: 10, color: '#64748b', marginLeft: 8 }}>
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M15 18l-6-6 6-6" />
-              </svg>
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M9 18l6-6-6-6" />
-              </svg>
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M21 12a9 9 0 1 1-2.64-6.36" />
-                <polyline points="21 3 21 9 15 9" />
-              </svg>
+
+            {/* Secondary Tab */}
+            <div
+              style={{
+                height: 30,
+                padding: '0 12px',
+                borderRadius: 8,
+                background: 'transparent',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 7,
+                color: '#71717a',
+              }}
+            >
+              <GlobeIcon size={12} color="#71717a" />
+              <span style={{ fontFamily: KITE_THEME.fontSans, fontSize: 13, fontWeight: 500 }}>API Docs</span>
+            </div>
+
+            <div
+              style={{
+                width: 26,
+                height: 26,
+                borderRadius: 7,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                color: '#71717a',
+                fontFamily: KITE_THEME.fontSans,
+                fontSize: 16,
+              }}
+            >
+              +
             </div>
           </div>
 
+          <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 12, color: '#64748b' }}>
+            RightDock · WebView2
+          </span>
+        </div>
+
+        {/* Row 2: Authentic Compact `BrowserToolbar` (`height: 46px`) */}
+        <div
+          style={{
+            height: 46,
+            padding: '0 14px',
+            background: '#141720',
+            borderBottom: '1px solid rgba(255,255,255,0.08)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+          }}
+        >
+          {/* Nav arrows */}
+          <div style={{ display: 'flex', gap: 4, color: '#64748b' }}>
+            <div style={{ width: 28, height: 28, borderRadius: 7, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M15 18l-6-6 6-6" /></svg>
+            </div>
+            <div style={{ width: 28, height: 28, borderRadius: 7, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M9 18l6-6-6-6" /></svg>
+            </div>
+          </div>
+
+          {/* Authentic `BrowserOmnibox` */}
           <div
             style={{
-              height: 36,
-              padding: '0 22px',
-              borderRadius: 10,
+              flex: 1,
+              height: 30,
+              padding: '0 12px',
+              borderRadius: 8,
               background: '#0b0d12',
               border: '1px solid rgba(255,255,255,0.09)',
               display: 'flex',
               alignItems: 'center',
-              gap: 10,
-              fontFamily: KITE_THEME.fontMono,
-              fontSize: 17,
-              color: '#cbd5e1',
+              justifyContent: 'space-between',
             }}
           >
-            <span style={{ width: 7, height: 7, borderRadius: '50%', background: TEASER_PALETTE.emerald }} />
-            localhost:5173/checkout
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <GlobeIcon size={12.5} color="#4ade80" />
+              <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 14, color: '#e2e8f0' }}>
+                localhost:5173/checkout
+              </span>
+            </div>
+            <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 12, color: '#64748b' }}>HMR 14ms</span>
           </div>
 
-          <div
-            style={{
-              padding: '6px 14px',
-              borderRadius: 8,
-              background: inspected ? 'rgba(37,99,235,0.22)' : 'rgba(255,255,255,0.06)',
-              border: `1px solid ${inspected ? 'rgba(79,144,255,0.55)' : 'rgba(255,255,255,0.10)'}`,
-              color: inspected ? '#93c5fd' : '#94a3b8',
-              fontFamily: KITE_THEME.fontMono,
-              fontSize: 15,
-              fontWeight: 600,
-            }}
-          >
-            {inspected ? 'DOM Inspector · Active' : 'Inspect DOM'}
+          {/* Compact Real Toolbar Actions (`Server`, `Camera`, `$`, `Element Picker`, `Code`, `Viewport`) */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+            <div style={{ width: 28, height: 28, borderRadius: 7, background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.08)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              <ServerSmallIcon size={13} color="#94a3b8" />
+            </div>
+            <div style={{ width: 28, height: 28, borderRadius: 7, background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.08)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              <CameraSmallIcon size={13} color="#94a3b8" />
+            </div>
+            <div style={{ width: 28, height: 28, borderRadius: 7, background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.08)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontFamily: KITE_THEME.fontMono, fontSize: 13, color: '#94a3b8' }}>
+              $
+            </div>
+            <div
+              style={{
+                height: 28,
+                padding: '0 10px',
+                borderRadius: 7,
+                background: inspected ? 'rgba(37,99,235,0.24)' : 'rgba(255,255,255,0.05)',
+                border: `1px solid ${inspected ? 'rgba(79,144,255,0.58)' : 'rgba(255,255,255,0.10)'}`,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                color: inspected ? '#93c5fd' : '#cbd5e1',
+                fontFamily: KITE_THEME.fontMono,
+                fontSize: 12.5,
+                fontWeight: 600,
+              }}
+            >
+              <ElementPickIcon size={13} color={inspected ? '#93c5fd' : '#94a3b8'} />
+              <span>{inspected ? 'Pick · Active' : 'Pick'}</span>
+            </div>
+            <div style={{ width: 28, height: 28, borderRadius: 7, background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.08)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              <CodeSmallIcon size={13} color="#94a3b8" />
+            </div>
+            <div style={{ height: 28, padding: '0 9px', borderRadius: 7, background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.08)', display: 'flex', alignItems: 'center', fontFamily: KITE_THEME.fontMono, fontSize: 12, color: '#cbd5e1' }}>
+              1280×800
+            </div>
           </div>
         </div>
 
-        {/* Embedded Realistic Dark App Studio Viewport (`height: 476px`) */}
-        <div style={{ display: 'flex', height: 476, background: '#090b0f' }}>
+        {/* Embedded Realistic Dark App Studio Viewport (`height: 468px`) */}
+        <div style={{ display: 'flex', height: 468, background: '#090b0f' }}>
           {/* Left Studio Mini Sidebar (`width: 204px`) */}
           <div
             style={{
@@ -214,16 +372,16 @@ export const BrowserLiveDragBeat: React.FC<{ localFrame: number }> = ({ localFra
 
             <div
               style={{
-                padding: '10px 12px',
-                borderRadius: 10,
+                padding: '9px 12px',
+                borderRadius: 9,
                 background: 'rgba(255,255,255,0.04)',
                 border: '1px solid rgba(255,255,255,0.07)',
                 fontFamily: KITE_THEME.fontMono,
-                fontSize: 13,
+                fontSize: 12.5,
                 color: '#94a3b8',
               }}
             >
-              vite · HMR 14ms
+              DOM pins · 1 active
             </div>
           </div>
 
@@ -235,7 +393,7 @@ export const BrowserLiveDragBeat: React.FC<{ localFrame: number }> = ({ localFra
               display: 'flex',
               flexDirection: 'column',
               alignItems: 'center',
-              paddingTop: 48,
+              paddingTop: 46,
               textAlign: 'center',
               overflow: 'hidden',
             }}
@@ -243,50 +401,10 @@ export const BrowserLiveDragBeat: React.FC<{ localFrame: number }> = ({ localFra
             {/* Subtle Architectural 1px Alignment Guides when inspecting */}
             {inspected ? (
               <>
-                <div
-                  aria-hidden="true"
-                  style={{
-                    position: 'absolute',
-                    top: 0,
-                    bottom: 0,
-                    left: 468 - btnWidth / 2,
-                    width: 1,
-                    background: 'rgba(79,144,255,0.28)',
-                  }}
-                />
-                <div
-                  aria-hidden="true"
-                  style={{
-                    position: 'absolute',
-                    top: 0,
-                    bottom: 0,
-                    left: 468 + btnWidth / 2,
-                    width: 1,
-                    background: 'rgba(79,144,255,0.28)',
-                  }}
-                />
-                <div
-                  aria-hidden="true"
-                  style={{
-                    position: 'absolute',
-                    left: 0,
-                    right: 0,
-                    top: 275 - btnHeight / 2,
-                    height: 1,
-                    background: 'rgba(79,144,255,0.28)',
-                  }}
-                />
-                <div
-                  aria-hidden="true"
-                  style={{
-                    position: 'absolute',
-                    left: 0,
-                    right: 0,
-                    top: 275 + btnHeight / 2,
-                    height: 1,
-                    background: 'rgba(79,144,255,0.28)',
-                  }}
-                />
+                <div aria-hidden="true" style={{ position: 'absolute', top: 0, bottom: 0, left: 468 - btnWidth / 2, width: 1, background: 'rgba(79,144,255,0.28)' }} />
+                <div aria-hidden="true" style={{ position: 'absolute', top: 0, bottom: 0, left: 468 + btnWidth / 2, width: 1, background: 'rgba(79,144,255,0.28)' }} />
+                <div aria-hidden="true" style={{ position: 'absolute', left: 0, right: 0, top: 281 - btnHeight / 2, height: 1, background: 'rgba(79,144,255,0.28)' }} />
+                <div aria-hidden="true" style={{ position: 'absolute', left: 0, right: 0, top: 281 + btnHeight / 2, height: 1, background: 'rgba(79,144,255,0.28)' }} />
               </>
             ) : null}
 
@@ -312,10 +430,10 @@ export const BrowserLiveDragBeat: React.FC<{ localFrame: number }> = ({ localFra
             </div>
 
             <div style={{ height: 28, fontFamily: KITE_THEME.fontSans, fontSize: 20, color: '#8b95a5', marginBottom: 42 }}>
-              Select any node, drag bounds, and patch CSS tokens live.
+              Pick any DOM node, drop numbered pins, and patch live.
             </div>
 
-            {/* Fixed 110px Vertical Center Slot (`y = 502..612` -> center `(818, 557)`) */}
+            {/* Fixed 110px Vertical Center Slot (`center at (818, 577)`) */}
             <div style={{ height: 110, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
               <div
                 style={{
@@ -340,25 +458,54 @@ export const BrowserLiveDragBeat: React.FC<{ localFrame: number }> = ({ localFra
                       pointerEvents: 'none',
                     }}
                   >
+                    {/* Real `browser-annotator__agent-label` Pill */}
                     <div
                       style={{
                         position: 'absolute',
                         left: 0,
                         top: -34,
                         padding: '3px 11px',
-                        borderRadius: 6,
+                        borderRadius: 7,
                         background: TEASER_PALETTE.brandBlue,
                         color: '#fafafa',
                         fontFamily: KITE_THEME.fontMono,
-                        fontSize: 15,
+                        fontSize: 14,
                         fontWeight: 600,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
                         whiteSpace: 'nowrap',
                       }}
                     >
-                      #14 · button.pay-cta {updated ? '· Patched ✓' : '· Dragging'}
+                      <BotBadgeIcon size={12} color="#fafafa" />
+                      <span>UI QA · button.pay-cta {updated ? '· Patched ✓' : '· Resizing'}</span>
                     </div>
 
-                    {/* Crisp CSS Token Readout HUD (bottom-left — clear of bottom-right drag cursor) */}
+                    {/* Numbered Studio Pin Marker (`#1`) cleanly clear of corner resize handle */}
+                    <div
+                      style={{
+                        position: 'absolute',
+                        right: -34,
+                        top: -32,
+                        width: 28,
+                        height: 28,
+                        borderRadius: '50%',
+                        background: '#2563EB',
+                        border: '2px solid #fafafa',
+                        color: '#fafafa',
+                        fontFamily: KITE_THEME.fontMono,
+                        fontSize: 13,
+                        fontWeight: 700,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        boxShadow: '0 6px 14px rgba(0,0,0,0.45)',
+                      }}
+                    >
+                      1
+                    </div>
+
+                    {/* Crisp CSS Token Readout HUD (bottom-left — clear of drag handle) */}
                     <div
                       style={{
                         position: 'absolute',
@@ -370,7 +517,7 @@ export const BrowserLiveDragBeat: React.FC<{ localFrame: number }> = ({ localFra
                         border: '1px solid rgba(79,144,255,0.48)',
                         color: '#bfdbfe',
                         fontFamily: KITE_THEME.fontMono,
-                        fontSize: 14.5,
+                        fontSize: 14,
                         fontWeight: 600,
                         fontVariantNumeric: 'tabular-nums',
                         whiteSpace: 'nowrap',
@@ -428,17 +575,26 @@ export const BrowserLiveDragBeat: React.FC<{ localFrame: number }> = ({ localFra
         </div>
       </div>
 
-      {/* Super Saiyan Goku charging & firing Kamehameha */}
+      {/* Original Pixel `Astro Bots · V-Fin Commander` casting `Ion Pulse` PixelFX (zero-judder 15fps + 60fps float)! */}
       <div
         style={{
           position: 'absolute',
-          right: 88,
+          right: 84,
           top: 374,
-          transform: `translate3d(${gokuX.toFixed(1)}px, 0, 0)`,
+          transform: `translate3d(${botX.toFixed(1)}px, 0, 0)`,
           zIndex: 22,
         }}
       >
-        <AnimeHeroSprite hero="coordinator" state="special" size={376} fps={18} aura="surge" auraOpacity={0.94} groundShadow />
+        <PixelPackSprite
+          packId="bots"
+          archetype="coordinator"
+          state="special"
+          size={370}
+          fps={15}
+          aura="surge"
+          auraOpacity={0.94}
+          groundShadow
+        />
       </div>
 
       <TeaserCursor
@@ -454,10 +610,9 @@ export const BrowserLiveDragBeat: React.FC<{ localFrame: number }> = ({ localFra
 };
 
 /**
- * Kinetic UI Beat 6 — `All in one.` Flagship Flying Exploded Bento (`810..900f`, 90f = 1.50s)
- * Zero empty voids! All 4 quadrants fly in from the 4 outer corners as rich, intentional
- * miniature Kite Code product surfaces (`Threads`, `Swarm`, `Voice & Skills`, `Browser & Mobile`)
- * with subtle hairlines, real icons, and balanced hierarchy, then fan smoothly out into the Hero Wave.
+ * Kinetic UI Beat 6 — `All in one.` Real-Product Exploded Bento (`810..900f`, 90f = 1.50s — ~Second 14)
+ * ZERO generic boxes, ZERO gray skeleton bars! Every single quadrant is a high-craft miniature
+ * authentic Kite surface (`Threads & Diffs`, `Swarm & 3D Studio`, `Argos Voice`, `RightDock & Mobile V2`).
  */
 export const ExplodedBentoBeat: React.FC<{ localFrame: number }> = ({ localFrame }) => {
   const { fps } = useVideoConfig();
@@ -468,10 +623,6 @@ export const ExplodedBentoBeat: React.FC<{ localFrame: number }> = ({ localFrame
     extrapolateRight: 'clamp',
   });
   const containerScale = interpolate(exitOut, [0, 1], [1.0, 1.07]);
-
-  const miniEq = Array.from({ length: 24 }, (_, i) =>
-    Math.max(10, Math.round(14 + (0.5 + 0.5 * Math.sin(localFrame * 0.42 + i * 0.62)) * 38)),
-  );
 
   const cornerSpring = (delay: number) =>
     spring({
@@ -487,11 +638,11 @@ export const ExplodedBentoBeat: React.FC<{ localFrame: number }> = ({ localFrame
 
   const cardLight: React.CSSProperties = {
     position: 'relative',
-    borderRadius: 24,
+    borderRadius: 22,
     background: '#ffffff',
-    border: '1.5px solid rgba(11,12,15,0.10)',
+    border: '1px solid rgba(11,12,15,0.11)',
     boxShadow: '0 24px 60px -24px rgba(11,12,15,0.16), 0 4px 12px -6px rgba(11,12,15,0.06)',
-    padding: '32px 38px',
+    padding: '28px 34px',
     display: 'flex',
     flexDirection: 'column',
     justifyContent: 'space-between',
@@ -500,22 +651,22 @@ export const ExplodedBentoBeat: React.FC<{ localFrame: number }> = ({ localFrame
 
   const cardDark: React.CSSProperties = {
     position: 'relative',
-    borderRadius: 24,
-    background: 'linear-gradient(180deg, #13161e 0%, #0b0d12 100%)',
+    borderRadius: 22,
+    background: 'linear-gradient(180deg, #13161f 0%, #0b0d13 100%)',
     border: '1px solid rgba(255,255,255,0.12)',
     boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.10), 0 28px 66px -22px rgba(0,0,0,0.48)',
-    padding: '32px 38px',
+    padding: '28px 34px',
     display: 'flex',
     flexDirection: 'column',
     justifyContent: 'space-between',
     overflow: 'hidden',
   };
 
-  const swarmPreview = [
-    { hero: 'coordinator' as const, state: 'working' as const, label: 'Coordinator', branch: 'wt/main', pct: 86, color: TEASER_PALETTE.emerald },
-    { hero: 'alpha' as const, state: 'special' as const, label: 'Builder', branch: 'wt/oauth', pct: 74, color: TEASER_PALETTE.brandBright },
-    { hero: 'sentinel' as const, state: 'done' as const, label: 'Sentinel', branch: 'wt/audit', pct: 100, color: '#a78bfa' },
-    { hero: 'arctic' as const, state: 'special' as const, label: 'Scout', branch: 'wt/dom', pct: 91, color: '#38bdf8' },
+  const hybridSwarmCards = [
+    { kind: 'studio3d' as const, packId: 'studio3d' as const, archetype: 'coordinator' as const, title: 'OAuth Relay', branch: 'wt/oauth-sync', pct: 88, color: '#22c55e' },
+    { kind: 'studio3d' as const, packId: 'studio3d-plush' as const, archetype: 'alpha' as const, title: 'Retry Queue', branch: 'wt/retry-queue', pct: 76, color: '#4f90ff' },
+    { kind: 'pixel' as const, packId: 'anime' as const, archetype: 'coordinator' as const, title: 'DOM Guard', branch: 'wt/live-dom', pct: 96, color: '#a78bfa' },
+    { kind: 'pixel' as const, packId: 'anime' as const, archetype: 'arctic' as const, title: 'Auth Audit', branch: 'wt/security', pct: 100, color: '#38bdf8' },
   ];
 
   return (
@@ -524,169 +675,191 @@ export const ExplodedBentoBeat: React.FC<{ localFrame: number }> = ({ localFrame
         position: 'absolute',
         inset: 0,
         background: TEASER_PALETTE.paperSurface,
-        padding: 40,
+        padding: 36,
         display: 'grid',
         gridTemplateColumns: '1fr 1fr',
         gridTemplateRows: '1fr 1fr',
-        gap: 28,
+        gap: 24,
         transform: `scale(${containerScale.toFixed(3)})`,
       }}
     >
-      {/* Top-Left: Threads (Rich Mini Thread & Trace Preview) */}
+      {/* Top-Left: Real Kite Desktop `Threads & Diffs` (Obsidian Glass — Zero Dead Void) */}
       <div
         style={{
-          ...cardLight,
+          ...cardDark,
           transform: `translate3d(${(interpolate(pTL, [0, 1], [-380, 0]) - exitOut * 70).toFixed(1)}px, ${(interpolate(pTL, [0, 1], [-220, 0]) - exitOut * 45).toFixed(1)}px, 0)`,
         }}
       >
         <div
           style={{
-            borderRadius: 16,
-            background: '#f8f7f4',
-            border: '1px solid rgba(11,12,15,0.08)',
-            padding: '20px 24px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 14,
+            borderRadius: 15,
+            background: '#090b10',
+            border: '1px solid rgba(255,255,255,0.09)',
+            overflow: 'hidden',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 16, fontWeight: 600, color: TEASER_PALETTE.inkDark }}>
-              feat/oauth-sync
-            </span>
-            <span style={{ padding: '3px 10px', borderRadius: 6, background: 'rgba(34,197,94,0.12)', fontFamily: KITE_THEME.fontMono, fontSize: 15, fontWeight: 600, color: '#16a34a' }}>
-              +42 −11 · 3 files
-            </span>
+          {/* Authentic Thread Header Strip */}
+          <div style={{ height: 42, padding: '0 16px', background: 'rgba(255,255,255,0.03)', borderBottom: '1px solid rgba(255,255,255,0.07)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span style={{ width: 7, height: 7, borderRadius: 999, background: '#22c55e' }} />
+              <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 14, fontWeight: 600, color: '#f4f4f5' }}>feat/oauth-sync</span>
+              <span style={{ padding: '2px 7px', borderRadius: 5, background: 'rgba(255,255,255,0.06)', fontFamily: KITE_THEME.fontMono, fontSize: 11.5, color: '#94a3b8' }}>worktree</span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 13.5, fontWeight: 600, color: '#4ade80' }}>+42 <span style={{ color: '#fb7185' }}>−11</span></span>
+              <span style={{ padding: '2px 9px', borderRadius: 999, background: 'rgba(34,197,94,0.16)', border: '1px solid rgba(34,197,94,0.36)', fontFamily: KITE_THEME.fontMono, fontSize: 11.5, fontWeight: 600, color: '#4ade80' }}>
+                Committed ✓
+              </span>
+            </div>
           </div>
 
-          <div style={{ alignSelf: 'flex-end', padding: '10px 18px', borderRadius: 12, background: '#111318', color: '#fafafa', fontFamily: KITE_THEME.fontSans, fontSize: 19, fontWeight: 500 }}>
-            Split auth into an isolated worktree &amp; wire OAuth
-          </div>
+          {/* Authentic User Prompt + Work Trace + Real Inline Diff + Changed Files */}
+          <div style={{ padding: '14px 18px 16px', display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={{ alignSelf: 'flex-end', padding: '8px 14px', borderRadius: 11, background: 'rgba(255,255,255,0.07)', border: '1px solid rgba(255,255,255,0.11)', fontFamily: KITE_THEME.fontSans, fontSize: 15.5, fontWeight: 500, color: '#f4f4f5' }}>
+              Rotate OAuth tokens &amp; wire 38ms mobile approval relay
+            </div>
 
-          <div style={{ borderLeft: '2px solid rgba(11,12,15,0.14)', paddingLeft: 16, display: 'flex', flexDirection: 'column', gap: 8, fontFamily: KITE_THEME.fontMono, fontSize: 16, color: '#475569' }}>
-            <div>Read src/oauth.ts · L80-96</div>
-            <div style={{ color: '#0f172a', fontWeight: 600 }}>Patched cleanly · Ready for instant rollback ✓</div>
+            <div style={{ borderLeft: '2px solid rgba(255,255,255,0.15)', paddingLeft: 12, display: 'flex', justifyContent: 'space-between', fontFamily: KITE_THEME.fontMono, fontSize: 13.5, color: '#94a3b8' }}>
+              <span>Edited <span style={{ color: '#f4f4f5' }}>src/oauth.ts</span> · <span style={{ color: '#f4f4f5' }}>src/relay.ts</span></span>
+              <span style={{ color: '#4ade80' }}>3 files staged</span>
+            </div>
+
+            <div style={{ borderRadius: 10, background: '#05070b', border: '1px solid rgba(255,255,255,0.07)', padding: '9px 12px', fontFamily: KITE_THEME.fontMono, fontSize: 13.5, display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <div style={{ color: '#fca5a5', background: 'rgba(244,63,94,0.12)', padding: '2px 6px', borderRadius: 4 }}>− await session.write(ev.token);</div>
+              <div style={{ color: '#86efac', background: 'rgba(34,197,94,0.12)', padding: '2px 6px', borderRadius: 4 }}>+ const key = signSession(ev);</div>
+              <div style={{ color: '#86efac', background: 'rgba(34,197,94,0.12)', padding: '2px 6px', borderRadius: 4 }}>+ await relay.broadcast(key, 38);</div>
+            </div>
           </div>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between' }}>
-          <span style={{ fontFamily: KITE_THEME.fontSans, fontSize: 52, fontWeight: 800, letterSpacing: '-0.04em', color: TEASER_PALETTE.inkDark }}>
-            Threads
+          <span style={{ fontFamily: KITE_THEME.fontSans, fontSize: 48, fontWeight: 800, letterSpacing: '-0.04em', color: '#fafafa' }}>
+            Threads &amp; Diffs
           </span>
-          <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 17, color: TEASER_PALETTE.mutedOnLight }}>
-            Isolated worktrees · 1-click diff
+          <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 16, color: '#94a3b8' }}>
+            Isolated worktrees · 1-click commit
           </span>
         </div>
       </div>
 
-      {/* Top-Right: Swarm (Rich 4-Agent Worktree Panel with Anime Legends) */}
+      {/* Top-Right: Real Kite `Swarm & 3D Studio` (Editorial Paper — Single-Row Toolbar + Mission Cards) */}
       <div
         style={{
-          ...cardDark,
+          ...cardLight,
           transform: `translate3d(${(interpolate(pTR, [0, 1], [380, 0]) + exitOut * 70).toFixed(1)}px, ${(interpolate(pTR, [0, 1], [-220, 0]) - exitOut * 45).toFixed(1)}px, 0)`,
         }}
       >
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
-          {swarmPreview.map((item, idx) => (
-            <div
-              key={item.label}
-              style={{
-                borderRadius: 14,
-                background: 'rgba(255,255,255,0.04)',
-                border: '1px solid rgba(255,255,255,0.08)',
-                padding: '12px 16px',
-                display: 'flex',
-                alignItems: 'center',
-                gap: 14,
-              }}
-            >
-              <div style={{ transform: `translate3d(0, ${Math.sin(localFrame * 0.28 + idx) * 4}px, 0)` }}>
-                <AnimeHeroSprite hero={item.hero} state={item.state} size={74} fps={16} />
-              </div>
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ fontFamily: KITE_THEME.fontSans, fontSize: 18, fontWeight: 600, color: '#fafafa' }}>{item.label}</div>
-                <div style={{ fontFamily: KITE_THEME.fontMono, fontSize: 13.5, color: '#8b95a5', marginBottom: 8 }}>{item.branch}</div>
-                <div style={{ height: 4, borderRadius: 999, background: 'rgba(255,255,255,0.09)', overflow: 'hidden' }}>
-                  <div style={{ width: `${item.pct}%`, height: '100%', background: item.color }} />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          {/* Authentic Single-Row Swarm Territory Toolbar (`Open | Hex` + Pack Selector Pill) */}
+          <div style={{ height: 38, padding: '0 12px', borderRadius: 11, background: '#f4f3ef', border: '1px solid rgba(11,12,15,0.09)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span style={{ width: 7, height: 7, borderRadius: 999, background: '#22c55e' }} />
+              <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 13, fontWeight: 600, color: TEASER_PALETTE.inkDark }}>4 active worktrees</span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span style={{ padding: '3px 9px', borderRadius: 7, background: '#ffffff', border: '1px solid rgba(11,12,15,0.10)', fontFamily: KITE_THEME.fontMono, fontSize: 12, fontWeight: 600, color: '#334155' }}>
+                Studio 3D · CLOVER-POD ▾
+              </span>
+              <span style={{ padding: '2px', borderRadius: 7, background: 'rgba(11,12,15,0.06)', display: 'inline-flex', gap: 2, fontFamily: KITE_THEME.fontSans, fontSize: 11.5, fontWeight: 600 }}>
+                <span style={{ padding: '2px 8px', borderRadius: 5, background: '#ffffff', color: TEASER_PALETTE.inkDark }}>Open</span>
+                <span style={{ padding: '2px 7px', color: '#64748b' }}>Hex</span>
+              </span>
+            </div>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+            {hybridSwarmCards.map((item, idx) => (
+              <div
+                key={item.title}
+                style={{
+                  borderRadius: 14,
+                  background: '#f7f6f2',
+                  border: '1px solid rgba(11,12,15,0.09)',
+                  padding: '10px 14px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 12,
+                }}
+              >
+                <div style={{ transform: `translate3d(0, ${(Math.sin(localFrame * 0.2 + idx * 1.1) * 3).toFixed(2)}px, 0)` }}>
+                  {item.kind === 'studio3d' ? (
+                    <Studio3DSprite packId={item.packId} archetype={item.archetype} emotion="working" tier="wave" size={74} fps={60} phaseOffsetFrames={idx * 14} />
+                  ) : (
+                    <PixelPackSprite packId={item.packId} archetype={item.archetype} state="special" size={68} fps={15} aura="active" auraOpacity={0.78} phaseOffsetFrames={idx * 8} liveMotion={false} />
+                  )}
+                </div>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontFamily: KITE_THEME.fontSans, fontSize: 17.5, fontWeight: 700, color: TEASER_PALETTE.inkDark, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    {item.title}
+                  </div>
+                  <div style={{ fontFamily: KITE_THEME.fontMono, fontSize: 13, color: '#64748b', marginBottom: 8 }}>{item.branch}</div>
+                  <div style={{ height: 4, borderRadius: 999, background: 'rgba(11,12,15,0.09)', overflow: 'hidden' }}>
+                    <div style={{ width: `${item.pct}%`, height: '100%', background: item.color }} />
+                  </div>
                 </div>
               </div>
-            </div>
-          ))}
+            ))}
+          </div>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between' }}>
-          <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 17, color: '#8b95a5' }}>
-            Parallel agents · Any model
+          <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 16, color: TEASER_PALETTE.mutedOnLight }}>
+            Studio 3D + PixelFX · Parallel lanes
           </span>
-          <span style={{ fontFamily: KITE_THEME.fontSans, fontSize: 52, fontWeight: 800, letterSpacing: '-0.04em', color: '#fafafa' }}>
+          <span style={{ fontFamily: KITE_THEME.fontSans, fontSize: 48, fontWeight: 800, letterSpacing: '-0.04em', color: TEASER_PALETTE.inkDark }}>
             Swarm
           </span>
         </div>
       </div>
 
-      {/* Bottom-Left: Voice & Skills (Argos Orb Console + Slash Commands) */}
+      {/* Bottom-Left: Real Kite `Argos Voice` (`VoiceCallBar` + Karaoke + Multi-Harmonic `VoiceWaveRibbonSvg`) */}
       <div
         style={{
           ...cardDark,
           transform: `translate3d(${(interpolate(pBL, [0, 1], [-380, 0]) - exitOut * 70).toFixed(1)}px, ${(interpolate(pBL, [0, 1], [220, 0]) + exitOut * 45).toFixed(1)}px, 0)`,
         }}
       >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-          <div
-            style={{
-              borderRadius: 16,
-              background: 'rgba(255,255,255,0.04)',
-              border: '1px solid rgba(255,255,255,0.09)',
-              padding: '16px 20px',
-              display: 'flex',
-              alignItems: 'center',
-              gap: 18,
-            }}
-          >
-            <div
-              style={{
-                width: 48,
-                height: 48,
-                borderRadius: '50%',
-                padding: 2,
-                background: 'linear-gradient(145deg, #cbd5e1 0%, #3b82f6 55%, #1e293b 100%)',
-                flexShrink: 0,
-              }}
-            >
-              <div style={{ width: '100%', height: '100%', borderRadius: '50%', background: 'radial-gradient(circle at 34% 30%, #e0f2fe 0%, #4f90ff 44%, #121c33 88%)' }} />
+        <div
+          style={{
+            borderRadius: 15,
+            background: '#0a0c12',
+            border: '1px solid rgba(255,255,255,0.10)',
+            overflow: 'hidden',
+          }}
+        >
+          {/* Real Mini `VoiceCallBar` */}
+          <div style={{ height: 42, padding: '0 16px', borderBottom: '1px solid rgba(255,255,255,0.08)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <span style={{ padding: '3px 10px', borderRadius: 999, background: 'rgba(92,143,255,0.16)', border: '1px solid rgba(92,143,255,0.36)', fontFamily: KITE_THEME.fontSans, fontSize: 13, fontWeight: 600, color: '#f4f4f5' }}>
+                ● Argos
+              </span>
+              <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 13, color: '#94a3b8' }}>00:08</span>
             </div>
-            <div style={{ flex: 1 }}>
-              <div style={{ fontFamily: KITE_THEME.fontSans, fontSize: 20, fontWeight: 600, color: '#fafafa', marginBottom: 8 }}>
-                “Run /review on auth &amp; push preview”
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 5, height: 34 }}>
-                {miniEq.map((h, i) => (
-                  <div
-                    key={i}
-                    style={{
-                      width: 4,
-                      height: Math.round(h * 0.68),
-                      borderRadius: 999,
-                      background: i > 6 && i < 18 ? TEASER_PALETTE.brandBright : 'rgba(203,213,225,0.30)',
-                    }}
-                  />
-                ))}
-              </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span style={{ padding: '2px 8px', borderRadius: 999, background: 'rgba(255,255,255,0.06)', fontFamily: KITE_THEME.fontMono, fontSize: 12, color: '#cbd5e1' }}>1.0×</span>
+              <span style={{ padding: '2px 9px', borderRadius: 999, background: 'rgba(239,68,68,0.14)', border: '1px solid rgba(239,68,68,0.36)', fontFamily: KITE_THEME.fontSans, fontSize: 12, fontWeight: 600, color: '#f87171' }}>× End</span>
             </div>
           </div>
 
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+          <div style={{ padding: '14px 18px 8px' }}>
+            <div style={{ fontFamily: KITE_THEME.fontSans, fontSize: 21, fontWeight: 600, letterSpacing: '-0.02em', color: '#f4f4f5', marginBottom: 8 }}>
+              “Shipping OAuth patch &amp; <span style={{ color: '#b4e1ff' }}>syncing mobile…</span>”
+            </div>
+            <VoiceWaveRibbonSvg localFrame={localFrame} width={760} height={54} amplitude={0.86} idSuffix="bento-voice" />
+          </div>
+
+          <div style={{ padding: '0 16px 12px', display: 'flex', gap: 8 }}>
             {['/swarm', '/browser', '/diffs', '/mcp', '/review'].map((tag, i) => (
               <span
                 key={tag}
                 style={{
-                  padding: '9px 18px',
-                  borderRadius: 10,
-                  background: i === 0 ? '#f5f6f8' : 'rgba(255,255,255,0.06)',
+                  padding: '5px 12px',
+                  borderRadius: 8,
+                  background: i === 0 ? '#f4f4f5' : 'rgba(255,255,255,0.06)',
                   border: `1px solid ${i === 0 ? 'transparent' : 'rgba(255,255,255,0.10)'}`,
                   color: i === 0 ? '#090a0c' : '#cbd5e1',
                   fontFamily: KITE_THEME.fontMono,
-                  fontSize: 18,
+                  fontSize: 14,
                   fontWeight: 600,
                 }}
               >
@@ -697,79 +870,91 @@ export const ExplodedBentoBeat: React.FC<{ localFrame: number }> = ({ localFrame
         </div>
 
         <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between' }}>
-          <span style={{ fontFamily: KITE_THEME.fontSans, fontSize: 52, fontWeight: 800, letterSpacing: '-0.04em', color: '#fafafa' }}>
-            Voice &amp; Skills
+          <span style={{ fontFamily: KITE_THEME.fontSans, fontSize: 48, fontWeight: 800, letterSpacing: '-0.04em', color: '#fafafa' }}>
+            Argos Voice
           </span>
-          <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 17, color: '#8b95a5' }}>
-            Argos · MCP · Slash tools
+          <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 16, color: '#94a3b8' }}>
+            Live teleprompter · Slash skills
           </span>
         </div>
       </div>
 
-      {/* Bottom-Right: Browser & Mobile (Dual Mini RightDock + Synced Kite Mobile Chassis) */}
+      {/* Bottom-Right: Real Mini `RightDock Browser` + Real Mini `Kite Mobile V2-A Liquid Glass` (ZERO skeletons!) */}
       <div
         style={{
           ...cardLight,
           transform: `translate3d(${(interpolate(pBR, [0, 1], [380, 0]) + exitOut * 70).toFixed(1)}px, ${(interpolate(pBR, [0, 1], [220, 0]) + exitOut * 45).toFixed(1)}px, 0)`,
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'stretch', gap: 18, height: 248 }}>
-          {/* Mini RightDock Browser Card */}
+        <div style={{ display: 'flex', alignItems: 'stretch', gap: 16, height: 256 }}>
+          {/* Authentic Mini RightDock Browser (real tab, omnibox, real Checkout CTA + Inspector box) */}
           <div
             style={{
-              flex: 1.35,
-              borderRadius: 16,
-              background: '#0d0f14',
-              border: '1px solid rgba(11,12,15,0.14)',
+              flex: 1.32,
+              borderRadius: 14,
+              background: '#0b0d12',
+              border: '1px solid rgba(11,12,15,0.16)',
               overflow: 'hidden',
               display: 'flex',
               flexDirection: 'column',
             }}
           >
-            <div style={{ height: 34, padding: '0 14px', background: '#151822', borderBottom: '1px solid rgba(255,255,255,0.08)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 13, color: '#cbd5e1' }}>localhost:5173</span>
-              <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 12, color: '#93c5fd', fontWeight: 600 }}>#14 Live</span>
+            <div style={{ height: 30, padding: '0 10px', background: '#11141c', borderBottom: '1px solid rgba(255,255,255,0.07)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontFamily: KITE_THEME.fontSans, fontSize: 11.5, fontWeight: 600, color: '#f4f4f5' }}>
+                <BotBadgeIcon size={11} color="#60a5fa" /> Checkout · <span style={{ color: '#93c5fd' }}>Agent</span>
+              </span>
+              <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 10.5, color: '#64748b' }}>1280×800</span>
             </div>
-            <div style={{ flex: 1, padding: '20px 20px', display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: 12 }}>
-              <div style={{ height: 14, width: '65%', borderRadius: 4, background: 'rgba(255,255,255,0.18)' }} />
-              <div style={{ height: 10, width: '82%', borderRadius: 4, background: 'rgba(255,255,255,0.08)' }} />
+            <div style={{ height: 30, padding: '0 10px', background: '#151923', borderBottom: '1px solid rgba(255,255,255,0.07)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 11.5, color: '#cbd5e1' }}>localhost:5173/checkout</span>
+              <span style={{ padding: '1.5px 7px', borderRadius: 5, background: 'rgba(37,99,235,0.28)', color: '#93c5fd', fontFamily: KITE_THEME.fontMono, fontSize: 10.5, fontWeight: 600 }}>Pick</span>
+            </div>
+            <div style={{ flex: 1, padding: '14px 18px 16px', display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', gap: 5, textAlign: 'center' }}>
+              <div style={{ fontFamily: KITE_THEME.fontMono, fontSize: 10.5, color: '#93c5fd', fontWeight: 600 }}>Pro Workspace · $24/mo</div>
+              <div style={{ fontFamily: KITE_THEME.fontSans, fontSize: 17, fontWeight: 700, color: '#fafafa', letterSpacing: '-0.02em', marginBottom: 18 }}>
+                Upgrade your checkout CTA
+              </div>
               <div
                 style={{
-                  marginTop: 8,
-                  height: 44,
+                  width: '90%',
+                  height: 42,
                   borderRadius: 10,
                   background: TEASER_PALETTE.brandBlue,
                   border: '2px solid #93c5fd',
+                  position: 'relative',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  fontFamily: KITE_THEME.fontMono,
+                  fontFamily: KITE_THEME.fontSans,
                   fontSize: 14,
-                  fontWeight: 600,
+                  fontWeight: 700,
                   color: '#fafafa',
                 }}
               >
-                button.pay-cta · 396×76
+                Continue to Checkout →
+                <span style={{ position: 'absolute', left: -2, top: -21, padding: '1.5px 7px', borderRadius: 4, background: '#2563EB', fontFamily: KITE_THEME.fontMono, fontSize: 10, color: '#fff' }}>
+                  #14 · 396×76
+                </span>
               </div>
             </div>
           </div>
 
-          {/* Mini Machined Kite Mobile Companion Card */}
+          {/* Authentic Mini Kite Mobile V2-A Liquid Glass Phone (`ApprovalHeroCard` + 5-Tab Capsule!) */}
           <div
             style={{
-              flex: 0.9,
-              borderRadius: 22,
+              flex: 0.94,
+              borderRadius: 24,
               padding: 3,
-              background: 'linear-gradient(145deg, rgba(148,163,184,0.6) 0%, rgba(30,41,59,0.8) 100%)',
+              background: 'linear-gradient(145deg, rgba(148,163,184,0.65) 0%, rgba(30,41,59,0.88) 100%)',
             }}
           >
             <div
               style={{
                 width: '100%',
                 height: '100%',
-                borderRadius: 19,
-                background: '#0c0e13',
-                padding: '16px 16px',
+                borderRadius: 21,
+                background: 'linear-gradient(180deg, #1b2c4e 0%, #101a30 50%, #090e1a 100%)',
+                padding: '12px 12px 9px',
                 display: 'flex',
                 flexDirection: 'column',
                 justifyContent: 'space-between',
@@ -777,24 +962,69 @@ export const ExplodedBentoBeat: React.FC<{ localFrame: number }> = ({ localFrame
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <span style={{ fontFamily: KITE_THEME.fontSans, fontSize: 15, fontWeight: 700, color: '#fafafa' }}>Kite Mobile</span>
-                <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 12, fontWeight: 600, color: '#4ade80' }}>38ms</span>
+                <span style={{ fontFamily: KITE_THEME.fontSans, fontSize: 14, fontWeight: 700, color: '#ffffff' }}>Threads</span>
+                <span style={{ padding: '2px 7px', borderRadius: 999, background: 'rgba(255,255,255,0.10)', border: '1px solid rgba(255,255,255,0.18)', fontFamily: KITE_THEME.fontMono, fontSize: 10.5, fontWeight: 600, color: '#4ade80' }}>
+                  ● 38ms
+                </span>
               </div>
-              <div style={{ padding: '10px 12px', borderRadius: 10, background: 'rgba(255,255,255,0.06)', fontFamily: KITE_THEME.fontMono, fontSize: 12.5, color: '#cbd5e1' }}>
-                OAuth Relay<br />+14 −2 · Synced
+
+              {/* Mini V2-A `ApprovalHeroCard` */}
+              <div
+                style={{
+                  borderRadius: 13,
+                  background: 'rgba(18, 27, 46, 0.72)',
+                  border: '1px solid rgba(255,255,255,0.14)',
+                  borderTopColor: 'rgba(251,191,36,0.45)',
+                  padding: '9px 10px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                }}
+              >
+                <div style={{ fontFamily: KITE_THEME.fontSans, fontSize: 10, fontWeight: 600, color: '#fbbf24' }}>● Needs approval</div>
+                <div style={{ fontFamily: KITE_THEME.fontSans, fontSize: 12, fontWeight: 700, color: '#ffffff', lineHeight: 1.2 }}>
+                  OAuth token rotation
+                </div>
+                <div style={{ height: 3.5, borderRadius: 999, display: 'flex', overflow: 'hidden' }}>
+                  <div style={{ width: '86%', background: '#22c55e' }} />
+                  <div style={{ width: '14%', background: '#fb7185' }} />
+                </div>
+                <div style={{ height: 26, borderRadius: 999, background: '#f3f4f6', color: '#090b10', fontFamily: KITE_THEME.fontSans, fontSize: 11.5, fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                  Approve ✓
+                </div>
               </div>
-              <div style={{ height: 34, borderRadius: 9, background: TEASER_PALETTE.emerald, color: '#050608', fontFamily: KITE_THEME.fontSans, fontSize: 14, fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                Approved ✓
+
+              {/* Mini Unified 5-Tab Liquid Glass Capsule */}
+              <div
+                style={{
+                  height: 30,
+                  padding: '0 8px',
+                  borderRadius: 999,
+                  background: 'rgba(17, 24, 40, 0.84)',
+                  border: '1px solid rgba(255,255,255,0.16)',
+                  borderTopColor: 'rgba(255,255,255,0.28)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                }}
+              >
+                <span style={{ padding: '3px 7px', borderRadius: 999, background: 'rgba(255,255,255,0.16)', display: 'flex', alignItems: 'center' }}>
+                  <DockThreadsIcon size={12} color="#ffffff" focused />
+                </span>
+                <V2ADockAgentsDiamondIcon size={12} color="#94a3b8" />
+                <V2ADockVoiceBarsIcon size={12} color="#94a3b8" />
+                <DockChangesIcon size={12} color="#94a3b8" />
+                <DockSettingsIcon size={12} color="#94a3b8" />
               </div>
             </div>
           </div>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between' }}>
-          <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 17, color: TEASER_PALETTE.mutedOnLight }}>
-            RightDock DOM · 38ms Android sync
+          <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 16, color: TEASER_PALETTE.mutedOnLight }}>
+            RightDock DOM · Mobile Liquid Glass V2
           </span>
-          <span style={{ fontFamily: KITE_THEME.fontSans, fontSize: 52, fontWeight: 800, letterSpacing: '-0.04em', color: TEASER_PALETTE.inkDark }}>
+          <span style={{ fontFamily: KITE_THEME.fontSans, fontSize: 48, fontWeight: 800, letterSpacing: '-0.04em', color: TEASER_PALETTE.inkDark }}>
             Browser &amp; Mobile
           </span>
         </div>

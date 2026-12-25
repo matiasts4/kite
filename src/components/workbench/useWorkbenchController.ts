@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type Dispatch } from 'react';
 import {
-  clearWorkbenchState, createThreadTerminalHandoffTab, findTabByResourceKey, listAllGroups, loadWorkbenchState, saveWorkbenchState,
+  clearWorkbenchState, createThreadTerminalHandoffTab, findTabByResourceKey, findTabLocation, listAllGroups, listAllTabs, loadWorkbenchState, saveWorkbenchState,
   selectActiveGroup, selectAllMountedResourceKeys, workbenchReducer,
   type ThreadTerminalHandoffInput, type WorkbenchAction, type WorkbenchSplitDirection,
   type WorkbenchState, type WorkbenchStorageLike, type WorkbenchTab,
@@ -39,7 +39,14 @@ export interface OpenDiffTabInput {
   /** When true and the active group shows a thread, open in a companion horizontal split. */
   splitBesideThread?: boolean;
 }
-export interface OpenBrowserTabInput { url: string; title?: string; groupId?: string; metadata?: Record<string, unknown>; }
+export interface OpenBrowserTabInput {
+  url: string;
+  title?: string;
+  groupId?: string;
+  metadata?: Record<string, unknown>;
+  /** When true and the active group shows a thread, open in a companion horizontal split. */
+  splitBesideThread?: boolean;
+}
 export interface OpenSubagentTabInput {
   threadId: string;
   subagentId: string;
@@ -87,6 +94,25 @@ export interface UseWorkbenchControllerResult {
 
 const fileBasename = (path: string): string => path.replace(/\\/g, '/').split('/').pop() || path;
 const normWs = (value?: string | null): string | undefined => value?.trim() || undefined;
+
+export function deriveBrowserTabTitle(url: string): string {
+  const trimmed = url.trim();
+  if (!trimmed) return 'Browser';
+  try {
+    const parsed = new URL(trimmed);
+    if (
+      (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') &&
+      parsed.pathname.startsWith('/__kite_preview/')
+    ) {
+      const segments = parsed.pathname.split('/').filter(Boolean);
+      const last = segments[segments.length - 1];
+      if (last) return decodeURIComponent(last);
+    }
+  } catch {
+    // Fall back to the raw URL label when non-URL text is provided.
+  }
+  return trimmed;
+}
 const makeFloatingTab = (seq: number, title?: string): FloatingTerminalTab => {
   const id = `float-term-${seq}`;
   return { id, title: title?.trim() || `Terminal ${seq}`, sessionId: id };
@@ -130,7 +156,7 @@ function resolveCompanionTarget(
   }
   const rightmostPreview = [...groups]
     .reverse()
-    .find((g) => g.tabs.some((t) => t.kind === 'editor' || t.kind === 'diff' || t.kind === 'subagent'));
+    .find((g) => g.tabs.some((t) => t.kind === 'editor' || t.kind === 'diff' || t.kind === 'subagent' || t.kind === 'browser'));
   if (rightmostPreview) return { mode: 'group', groupId: rightmostPreview.id };
   return { mode: 'group', groupId: groups[groups.length - 1].id };
 }
@@ -318,11 +344,49 @@ export function useWorkbenchController(options: UseWorkbenchControllerOptions = 
 
   const openBrowserTab = useCallback((input: OpenBrowserTabInput) => {
     const url = input.url.trim();
-    return openTab({
-      id: `tab-browser-${url}`, kind: 'browser', title: input.title?.trim() || url || 'Browser',
-      resourceKey: `browser:${url}`, workspaceId, iconKey: 'browser', metadata: { ...(input.metadata ?? {}), url },
-    }, input.groupId);
-  }, [openTab, workspaceId]);
+    const title = input.title?.trim() || deriveBrowserTabTitle(url);
+    const existingBrowser = !input.groupId
+      ? listAllTabs(stateRef.current.layout).find((t) => t.kind === 'browser') ?? null
+      : null;
+    if (existingBrowser) {
+      const loc = findTabLocation(stateRef.current.layout, existingBrowser.id);
+      const nextMetadata: Record<string, unknown> = {
+        ...(existingBrowser.metadata ?? {}),
+        ...(input.metadata ?? {}),
+        ...(url ? { url } : {}),
+      };
+      dispatchTracked({
+        type: 'UPDATE_TAB',
+        tabId: existingBrowser.id,
+        patch: { title, metadata: nextMetadata },
+      });
+      if (loc) {
+        dispatchTracked({ type: 'FOCUS_TAB', groupId: loc.group.id, tabId: existingBrowser.id });
+      }
+      return { ...existingBrowser, title, metadata: nextMetadata };
+    }
+    const candidate: WorkbenchTab = {
+      id: `tab-browser-${url || 'new'}`,
+      kind: 'browser',
+      title,
+      resourceKey: `browser:${url || 'new'}`,
+      workspaceId,
+      iconKey: 'browser',
+      metadata: { ...(input.metadata ?? {}), ...(url ? { url } : {}) },
+    };
+    const target = resolveCompanionTarget(
+      stateRef.current,
+      input.groupId,
+      input.splitBesideThread,
+      candidate.resourceKey,
+    );
+    if (target.mode === 'split') {
+      dispatchTracked({ type: 'SPLIT_GROUP', groupId: target.groupId, direction: 'horizontal', newTab: candidate });
+      return candidate;
+    }
+    dispatchTracked({ type: 'OPEN_TAB', groupId: target.groupId, tab: candidate });
+    return candidate;
+  }, [dispatchTracked, workspaceId]);
 
   const openSubagentTab = useCallback((input: OpenSubagentTabInput) => {
     const threadId = input.threadId.trim();

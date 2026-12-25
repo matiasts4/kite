@@ -25,6 +25,7 @@ import {
 import { threadIdFromDockScopeKey, type DockScopeKey } from '../dock/dockScopeStore';
 import { upsertSurfaceList } from './browser/browserSurfaceSession';
 import { useBrowserAttachAndBackdrop } from './browser/useBrowserAttachAndBackdrop';
+import { useBrowserRequestedUrl } from './browser/useBrowserRequestedUrl';
 import { useBrowserContextActions } from './browser/useBrowserContextActions';
 import { BrowserTabBar } from './browser/BrowserTabBar';
 import { BrowserApprovalBanner } from './browser/BrowserApprovalBanner';
@@ -65,6 +66,8 @@ export interface BrowserViewProps {
   workspaceId: string | null;
   scopeKey?: DockScopeKey | null;
   isOccluded?: boolean;
+  requestedUrl?: string | null;
+  navigationNonce?: number;
 }
 
 function transportOf(displayUrl: string): 'secure' | 'local' | 'insecure' {
@@ -135,6 +138,8 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
   workspaceId,
   scopeKey = null,
   isOccluded = false,
+  requestedUrl = null,
+  navigationNonce,
 }) => {
   const { t } = useMessages(browserMarketplacePanelsMessages);
   const session = useMemo(
@@ -194,7 +199,8 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
   const effectiveOccluded = localOccluded || globalOccluded;
   const { freezeFrameSrc, freezeFrame, isDraggingResize, onMouseLeavePane, invalidateFreezeFrame } =
     useBrowserAttachAndBackdrop({
-      session, view, phase, surfaces, workspaceId, scopeKey, effectiveOccluded, anchorRef,
+      session, view, phase, surfaces, workspaceId, scopeKey, effectiveOccluded,
+      suppressAutoAttach: Boolean(requestedUrl?.trim()), anchorRef,
     });
 
   useEffect(() => {
@@ -367,6 +373,15 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
     session.setAnchor(element, element !== null);
     return () => session.setAnchor(null, false);
   }, [session]);
+
+  useBrowserRequestedUrl({
+    session,
+    requestedUrl,
+    navigationNonce,
+    isOccluded: effectiveOccluded,
+    busy,
+    surfaces,
+  });
 
   // Keep native WebView2 presentation strictly synchronized whenever the anchor element or window resizes.
   // Only measure anchorBox state when in responsive device preview mode; desktop mode triggers zero React state updates.

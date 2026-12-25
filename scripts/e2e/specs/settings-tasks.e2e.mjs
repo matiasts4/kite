@@ -1043,7 +1043,40 @@ export async function run(ctx) {
     '[data-testid="marketplace-installed-plugins"]',
   ]);
   await captureArtifactScreenshot(page, artifactsDir, '09a0-marketplace-plugins-installed-1366x840');
+  const mktSharedRootsCard = marketplaceView.locator('[data-testid="shared-roots-optin-card"]');
+  await mktSharedRootsCard.scrollIntoViewIfNeeded();
+  await page.waitForTimeout(160);
+  await captureArtifactScreenshot(page, artifactsDir, '09a1-marketplace-shared-roots-card-1366x840');
+
+  // Verify SidecarUnavailableState renders calm actionable UI (not red Crashed) and closes cleanly
+  await page.evaluate(() => {
+    window.dispatchEvent(
+      new CustomEvent('kite:open-right-dock-sidecar', {
+        detail: { sidecarId: 'uninstalled-ext/demo-panel', title: 'Demo Panel' },
+      })
+    );
+  });
+  const unavailableSidecar = page.locator('[data-testid="sidecar-unavailable-state"]');
+  await unavailableSidecar.waitFor({ state: 'visible', timeout: 10_000 });
+  if ((await unavailableSidecar.getAttribute('data-availability-status')) !== 'notInstalled') {
+    throw new Error('Expected SidecarUnavailableState to diagnose missing sidecar as notInstalled');
+  }
+  await captureArtifactScreenshot(page, artifactsDir, '09a2-sidecar-unavailable-state-1366x840');
+  await page.setViewportSize({ width: 960, height: 680 });
+  await page.waitForTimeout(180);
+  await captureArtifactScreenshot(page, artifactsDir, '09a3-sidecar-unavailable-state-960x680');
+  await page.setViewportSize({ width: 1366, height: 840 });
+  await page.waitForTimeout(160);
+  const closeUnavailableBtn = unavailableSidecar.locator('[data-testid="sidecar-close-tab-btn"]');
+  await assertVisibleAndClickableRect(closeUnavailableBtn, 'Sidecar unavailable Close tab button');
+  await closeUnavailableBtn.click();
+  await unavailableSidecar.waitFor({ state: 'hidden', timeout: 8_000 });
+  await page.evaluate(() => {
+    const scroller = document.querySelector('.mkt-view__scroll');
+    if (scroller) scroller.scrollTop = 0;
+  });
   await marketplaceView.locator('[data-testid="marketplace-subtab-gallery"]').click();
+  await page.waitForTimeout(320);
   const mktStitchCard = marketplaceView
     .locator('article.plugin-catalog__card', { hasText: /Google Stitch/i })
     .first();

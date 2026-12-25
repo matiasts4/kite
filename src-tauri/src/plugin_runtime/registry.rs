@@ -128,7 +128,7 @@ pub fn save_plugin_config_values(
     Ok(current)
 }
 
-fn resolve_home_dir() -> Option<PathBuf> {
+pub(crate) fn resolve_home_dir() -> Option<PathBuf> {
     #[cfg(windows)]
     let raw = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME"));
     #[cfg(not(windows))]
@@ -167,6 +167,23 @@ fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String>
     Ok(())
 }
 
+pub fn load_runtime_settings_with_home_at(
+    app_dir: &Path,
+    home_dir: Option<&Path>,
+) -> PluginRuntimeSettings {
+    let path = settings_path_at(app_dir);
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return crate::plugin_runtime::availability::migrate_legacy_shared_roots_if_needed(
+            app_dir,
+            home_dir,
+        );
+    };
+    let Ok(val) = parse_jsonc_value(&raw) else {
+        return PluginRuntimeSettings::default();
+    };
+    serde_json::from_value::<PluginRuntimeSettings>(val).unwrap_or_default()
+}
+
 pub fn load_runtime_settings_at(app_dir: &Path) -> PluginRuntimeSettings {
     let path = settings_path_at(app_dir);
     let Ok(raw) = fs::read_to_string(&path) else {
@@ -186,7 +203,9 @@ pub fn save_runtime_settings_at(
 }
 
 pub fn load_runtime_settings() -> PluginRuntimeSettings {
-    load_runtime_settings_at(&roaming_app_dir())
+    let app_dir = roaming_app_dir();
+    let home_dir = resolve_home_dir();
+    load_runtime_settings_with_home_at(&app_dir, home_dir.as_deref())
 }
 
 pub fn save_runtime_settings(settings: &PluginRuntimeSettings) -> Result<(), String> {
@@ -704,7 +723,7 @@ pub fn discover_plugins_at(
 pub fn discover_plugins(workspace_dir: Option<&Path>) -> Vec<DiscoveredPlugin> {
     let app_dir = roaming_app_dir();
     let home_dir = resolve_home_dir();
-    let settings = load_runtime_settings_at(&app_dir);
+    let settings = load_runtime_settings_with_home_at(&app_dir, home_dir.as_deref());
     discover_plugins_at(&app_dir, home_dir.as_deref(), workspace_dir, &settings)
 }
 
@@ -2068,7 +2087,7 @@ pub fn uninstall_plugin_at(
 pub fn uninstall_plugin(dir_id: &str, workspace_dir: Option<&Path>) -> Result<(), String> {
     let app_dir = roaming_app_dir();
     let home_dir = resolve_home_dir();
-    let settings = load_runtime_settings_at(&app_dir);
+    let settings = load_runtime_settings_with_home_at(&app_dir, home_dir.as_deref());
     uninstall_plugin_at(&app_dir, home_dir.as_deref(), workspace_dir, &settings, dir_id)
 }
 

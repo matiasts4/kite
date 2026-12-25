@@ -11,9 +11,11 @@ import {
   DEFAULT_KITE_CORE_MODULES,
   DEFAULT_PLUGIN_RUNTIME_SETTINGS,
   listKiteCoreModules,
+  previewSharedRootPlugins,
   type KiteCoreModuleDto,
   type PluginRecordDto,
   type PluginRuntimeSettings,
+  type SharedRootPluginPreviewDto,
 } from '../../../lib/ipc/pluginRuntime';
 import '../plugins/plugins.css';
 
@@ -82,6 +84,7 @@ export const MarketplacePluginsPillar: React.FC<MarketplacePluginsPillarProps> =
   const [coreModules, setCoreModules] = useState<KiteCoreModuleDto[]>(() => [
     ...DEFAULT_KITE_CORE_MODULES,
   ]);
+  const [sharedRootCandidates, setSharedRootCandidates] = useState<SharedRootPluginPreviewDto[]>([]);
   const [savingRoots, setSavingRoots] = useState(false);
   const [legacyActionError, setLegacyActionError] = useState<string | null>(null);
   const { connections, action: legacyAction } = usePluginConnections();
@@ -102,6 +105,46 @@ export const MarketplacePluginsPillar: React.FC<MarketplacePluginsPillarProps> =
       mounted = false;
     };
   }, [subTab]);
+
+  useEffect(() => {
+    if (subTab !== 'installed' || pluginRuntimeSettings.enableSharedSystemRoots) {
+      setSharedRootCandidates([]);
+      return;
+    }
+    if (typeof previewSharedRootPlugins !== 'function') return;
+    let mounted = true;
+    void previewSharedRootPlugins()
+      .then((items) => {
+        if (mounted) {
+          setSharedRootCandidates(Array.isArray(items) ? items : []);
+        }
+      })
+      .catch((err) => {
+        if (mounted) {
+          console.warn('[MarketplacePluginsPillar] Failed previewing external host plugins:', err);
+        }
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [subTab, pluginRuntimeSettings.enableSharedSystemRoots, pluginRefreshToken]);
+
+  const sharedRootCandidatePreviewText = useMemo(() => {
+    if (sharedRootCandidates.length === 0) return null;
+    const maxVisible = 4;
+    const labels = sharedRootCandidates
+      .slice(0, maxVisible)
+      .map((item) => item.displayName || item.dirId);
+    const remaining = sharedRootCandidates.length - labels.length;
+    const names =
+      remaining > 0
+        ? `${labels.join(', ')} ${tPlugins('pluginsSharedRootsDetectedMore', { count: remaining })}`
+        : labels.join(', ');
+    return tPlugins('pluginsSharedRootsDetectedSummary', {
+      count: sharedRootCandidates.length,
+      names,
+    });
+  }, [sharedRootCandidates, tPlugins]);
 
   const deferredQuery = useDeferredValue(query);
   const filteredPlugins = useMemo(
@@ -195,13 +238,33 @@ export const MarketplacePluginsPillar: React.FC<MarketplacePluginsPillarProps> =
           <div className="mkt-empty">
             <Sparkles aria-hidden="true" size={18} />
             <p>{t('mktInstalledPluginsEmpty')}</p>
-            <button
-              className="primary-button"
-              onClick={onExplorePlugins}
-              type="button"
-            >
-              {t('mktExplorePluginsBtn')}
-            </button>
+            <div className="plugin-empty-card__actions">
+              <button
+                className="primary-button"
+                onClick={onExplorePlugins}
+                type="button"
+              >
+                {t('mktExplorePluginsBtn')}
+              </button>
+              {!pluginRuntimeSettings.enableSharedSystemRoots &&
+              sharedRootCandidates.length > 0 &&
+              onUpdatePluginRuntimeSettings ? (
+                <button
+                  className="secondary-button"
+                  data-testid="plugins-empty-import-shared-btn"
+                  disabled={savingRoots}
+                  onClick={() => void handleToggleSharedRoots()}
+                  type="button"
+                >
+                  {tPlugins(
+                    sharedRootCandidates.length === 1
+                      ? 'pluginsSharedRootsImportNowOne'
+                      : 'pluginsSharedRootsImportNowBtn',
+                    { count: sharedRootCandidates.length },
+                  )}
+                </button>
+              ) : null}
+            </div>
           </div>
         ) : filteredPlugins.length === 0 ? (
           <p className="plugin-grid__empty">
@@ -261,6 +324,14 @@ export const MarketplacePluginsPillar: React.FC<MarketplacePluginsPillarProps> =
           <p className="plugin-roots-card__desc">
             {tPlugins('pluginsSharedRootsOptInDesc')}
           </p>
+          {!pluginRuntimeSettings.enableSharedSystemRoots && sharedRootCandidatePreviewText ? (
+            <p
+              className="plugin-roots-card__detected"
+              data-testid="shared-roots-detected-preview"
+            >
+              {sharedRootCandidatePreviewText}
+            </p>
+          ) : null}
         </div>
         <button
           type="button"

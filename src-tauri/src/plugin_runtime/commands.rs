@@ -8,7 +8,7 @@ use crate::plugin_runtime::scheduler::ScheduledSidecarStatusDto;
 use crate::plugin_runtime::types::{
     KiteCoreModuleDto, PluginAuditSummaryDto, PluginConfigFieldStatusDto,
     PluginConfigSaveResultDto, PluginMcpTestResultDto, PluginRecordDto, PluginRuntimeSettings,
-    SidecarStatusSnapshot,
+    SharedRootPluginPreviewDto, SidecarAvailabilityDto, SidecarStatusSnapshot,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -319,6 +319,38 @@ pub async fn plugin_runtime_list_sidecars(
     })
     .await
     .map_err(|e| format!("plugin_runtime_list_sidecars task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn plugin_runtime_diagnose_sidecar(
+    request: Option<Value>,
+) -> Result<SidecarAvailabilityDto, String> {
+    let req = body(&request)
+        .cloned()
+        .ok_or_else(|| "Missing sidecar diagnostic payload.".to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let namespaced_id =
+            required_str_field(&req, &["namespacedId", "sidecarId", "id"], "namespacedId")?;
+        let ws = resolve_workspace_from_req(Some(&req));
+        Ok(
+            crate::plugin_runtime::availability::diagnose_sidecar_availability(
+                namespaced_id,
+                ws.as_deref(),
+            ),
+        )
+    })
+    .await
+    .map_err(|e| format!("plugin_runtime_diagnose_sidecar task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn plugin_runtime_preview_shared_roots(
+) -> Result<Vec<SharedRootPluginPreviewDto>, String> {
+    tauri::async_runtime::spawn_blocking(
+        crate::plugin_runtime::availability::preview_shared_root_plugins,
+    )
+    .await
+    .map_err(|e| format!("plugin_runtime_preview_shared_roots task failed: {e}"))
 }
 
 #[tauri::command]

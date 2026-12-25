@@ -15,6 +15,37 @@ export type SidecarStateKind =
   | 'crashed'
   | 'stopping';
 
+export type SidecarAvailabilityStatus =
+  | 'active'
+  | 'pluginDisabled'
+  | 'sharedRootsDisabled'
+  | 'notInstalled';
+
+export interface SidecarAvailabilityDto {
+  requestedId: string;
+  resolvedNamespacedId?: string | null;
+  status: SidecarAvailabilityStatus;
+  pluginId?: string | null;
+  pluginName?: string | null;
+  pluginDisplayName?: string | null;
+  sidecarDisplayName?: string | null;
+  source?: PluginSourceKind | null;
+  rootPath?: string | null;
+  sharedRootsEnabled: boolean;
+  reason: string;
+}
+
+export interface SharedRootPluginPreviewDto {
+  dirId: string;
+  name: string;
+  displayName: string;
+  description: string;
+  rootPath: string;
+  sidecarCount: number;
+  mcpServerCount: number;
+  skillCount: number;
+}
+
 export interface SidecarUiView {
   title: string;
   path: string;
@@ -387,6 +418,25 @@ export async function listUiSidecars(
   const res = await invokeCommand<SidecarStatusSnapshot[]>(
     'plugin_runtime_list_sidecars',
     workspaceId ? { workspaceId } : {},
+  );
+  return Array.isArray(res) ? res : [];
+}
+
+export async function diagnoseSidecarAvailability(
+  namespacedId: string,
+  opts?: { workspaceId?: string | null },
+): Promise<SidecarAvailabilityDto | null> {
+  if (!isTauriEnvironment()) return null;
+  return invokeCommand<SidecarAvailabilityDto>('plugin_runtime_diagnose_sidecar', {
+    namespacedId,
+    workspaceId: opts?.workspaceId ?? undefined,
+  });
+}
+
+export async function previewSharedRootPlugins(): Promise<SharedRootPluginPreviewDto[]> {
+  if (!isTauriEnvironment()) return [];
+  const res = await invokeCommand<SharedRootPluginPreviewDto[]>(
+    'plugin_runtime_preview_shared_roots',
   );
   return Array.isArray(res) ? res : [];
 }

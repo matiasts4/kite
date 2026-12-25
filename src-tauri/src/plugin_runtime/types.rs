@@ -258,6 +258,51 @@ pub struct KiteCoreModuleDto {
     pub always_active: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SidecarAvailabilityStatus {
+    Active,
+    PluginDisabled,
+    SharedRootsDisabled,
+    NotInstalled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SidecarAvailabilityDto {
+    pub requested_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_namespaced_id: Option<String>,
+    pub status: SidecarAvailabilityStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidecar_display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<PluginSourceKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_path: Option<String>,
+    pub shared_roots_enabled: bool,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedRootPluginPreviewDto {
+    pub dir_id: String,
+    pub name: String,
+    pub display_name: String,
+    pub description: String,
+    pub root_path: String,
+    pub sidecar_count: usize,
+    pub mcp_server_count: usize,
+    pub skill_count: usize,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum SidecarStateKind {

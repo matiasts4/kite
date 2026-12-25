@@ -1,6 +1,7 @@
 //! Core runtime orchestration for extensible plugins, sidecars, and loopback proxies.
 
 pub mod audit;
+pub mod availability;
 pub mod catalog;
 pub mod cli;
 pub mod commands;

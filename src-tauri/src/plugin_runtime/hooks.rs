@@ -16,7 +16,7 @@ use crate::persist::roaming_app_dir;
 use crate::plugin_runtime::manifest::parse_jsonc_value;
 use crate::plugin_runtime::registry::discover_plugins_at;
 #[cfg(not(test))]
-use crate::plugin_runtime::registry::load_runtime_settings_at;
+use crate::plugin_runtime::registry::load_runtime_settings_with_home_at;
 use crate::plugin_runtime::types::{DiscoveredPlugin, PluginRuntimeSettings};
 use regex::Regex;
 use serde_json::{Map, Value};
@@ -110,7 +110,7 @@ impl PluginHookRunner {
                 cached
             } else {
                 let home_dir = resolve_home_dir();
-                let settings = load_runtime_settings_at(&app_dir);
+                let settings = load_runtime_settings_with_home_at(&app_dir, home_dir.as_deref());
                 discover_plugins_at(
                     &app_dir,
                     home_dir.as_deref(),

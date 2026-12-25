@@ -363,6 +363,10 @@ export const routinesPluginsNotificationsEn = {
     pluginsSharedRootsOptInTitle: 'Import external host plugins',
     pluginsSharedRootsOptInDesc:
       'Scan ~/.gemini/config/plugins and ~/.agents/plugins. Disabled by default so external third-party bundles are never auto-activated.',
+    pluginsSharedRootsDetectedSummary: 'Detected on this machine ({count}): {names}',
+    pluginsSharedRootsDetectedMore: '+{count} more',
+    pluginsSharedRootsImportNowOne: 'Import {count} external host plugin',
+    pluginsSharedRootsImportNowBtn: 'Import {count} external host plugins',
     pluginsLegacyConnectorsTitle: 'Legacy Active Connectors',
     pluginsLegacyConnectorsDesc:
       'Active legacy service connections carried over from an earlier version.',

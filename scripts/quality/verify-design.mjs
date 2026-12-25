@@ -3,22 +3,19 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { matchesAnyGlob, resolveTargetFiles } from './git-diff-files.mjs';
 import { stripCommentsPreservingLines } from './verify-ipc.mjs';
+import { collectUncheckedSidecarFindings } from './sidecar-lint.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DEFAULT_CONFIG_PATH = path.join(__dirname, 'gate.config.json');
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
-function todayIsoUtc() {
-  return new Date().toISOString().slice(0, 10);
-}
+function todayIsoUtc() { return new Date().toISOString().slice(0, 10); }
 
 function isValidIsoDate(value) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value || '');
   if (!m) return false;
-  const year = Number(m[1]);
-  const month = Number(m[2]);
-  const day = Number(m[3]);
+  const [year, month, day] = [Number(m[1]), Number(m[2]), Number(m[3])];
   const dt = new Date(Date.UTC(year, month - 1, day));
   return (
     dt.getUTCFullYear() === year &&
@@ -1060,6 +1057,7 @@ export function lintFileContent(relPath, content, designConfig, ctx = {}) {
       continue;
     }
 
+    if (rule.id === 'no-unchecked-sidecar-start') { collectUncheckedSidecarFindings({ cleanLines, rule, normalized, checkEscape, findings }); continue; }
     if (rule.id === 'no-svg-fillbox-infinite-transform') {
       const hits = findSvgFillboxInfiniteTransforms(cleanLines);
       for (const hit of hits) {

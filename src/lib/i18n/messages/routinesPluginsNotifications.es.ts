@@ -372,6 +372,10 @@ export const routinesPluginsNotificationsEs: { readonly [K in keyof typeof routi
     pluginsSharedRootsOptInTitle: 'Importar plugins de hosts externos',
     pluginsSharedRootsOptInDesc:
       'Explora ~/.gemini/config/plugins y ~/.agents/plugins. Desactivado por defecto para que los paquetes externos de terceros nunca se activen automáticamente.',
+    pluginsSharedRootsDetectedSummary: 'Detectados en este equipo ({count}): {names}',
+    pluginsSharedRootsDetectedMore: '+{count} más',
+    pluginsSharedRootsImportNowOne: 'Importar {count} plugin de host externo',
+    pluginsSharedRootsImportNowBtn: 'Importar {count} plugins de hosts externos',
     pluginsLegacyConnectorsTitle: 'Conectores activos heredados',
     pluginsLegacyConnectorsDesc:
       'Conexiones de servicio heredadas activas de una versión anterior.',

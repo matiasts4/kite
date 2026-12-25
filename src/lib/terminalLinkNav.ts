@@ -175,24 +175,29 @@ export function consumePendingBrowserRequest(): OpenBrowserInDockRequest | null 
   return req;
 }
 
+export function openBrowserInWorkbenchIfAvailable(req: OpenBrowserInDockRequest): boolean {
+  if (typeof window === 'undefined' || req.placement === 'right-dock') return false;
+  const workbenchEvent = new CustomEvent('kite:workbench:open-browser', {
+    cancelable: true,
+    detail: {
+      url: req.url,
+      title: req.surface?.title || undefined,
+      surfaceId: req.surfaceId || req.surface?.surfaceId || undefined,
+      workspaceId: req.workspaceId ?? null,
+      ...(req.placement ? { placement: req.placement } : {}),
+      ...(typeof req.focusOnNavigation === 'boolean'
+        ? { focusOnNavigation: req.focusOnNavigation }
+        : {}),
+    },
+  });
+  window.dispatchEvent(workbenchEvent);
+  return workbenchEvent.defaultPrevented;
+}
+
 export function openBrowserInRightDock(req: OpenBrowserInDockRequest): void {
   if (typeof window === 'undefined') return;
-  if (req.placement !== 'right-dock') {
-    const workbenchEvent = new CustomEvent('kite:workbench:open-browser', {
-      cancelable: true,
-      detail: {
-        url: req.url,
-        workspaceId: req.workspaceId ?? null,
-        ...(req.placement ? { placement: req.placement } : {}),
-        ...(typeof req.focusOnNavigation === 'boolean'
-          ? { focusOnNavigation: req.focusOnNavigation }
-          : {}),
-      },
-    });
-    window.dispatchEvent(workbenchEvent);
-    if (workbenchEvent.defaultPrevented) {
-      return;
-    }
+  if (openBrowserInWorkbenchIfAvailable(req)) {
+    return;
   }
   pendingBrowserRequest = req;
   dispatchPanelCommand({

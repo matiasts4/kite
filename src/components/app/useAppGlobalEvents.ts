@@ -8,7 +8,11 @@ import {
   type OpenSettingsDetail,
 } from '../../lib/settingsNav';
 import { openMarketplace } from '../../lib/marketplaceNav';
-import { OPEN_RIGHT_DOCK_BROWSER_EVENT, openBrowserInRightDock } from '../../lib/terminalLinkNav';
+import {
+  OPEN_RIGHT_DOCK_BROWSER_EVENT,
+  openBrowserInRightDock,
+  openBrowserInWorkbenchIfAvailable,
+} from '../../lib/terminalLinkNav';
 import { openSidecarInRightDock } from '../../lib/sidecarNav';
 import {
   type DockScopeKey,
@@ -16,11 +20,15 @@ import {
   navigateToTerminalTarget,
   openOrCreateDockTerminalTab,
   resolveDockScopeKey,
+  scopeHasBrowserTab,
   subscribeDockScopeRemovals,
 } from '../dock/dockScopeStore';
 import { collectTerminalSessionIds } from '../dock/dockConfig';
 import { releaseTerminal } from '../views/terminal/terminalSessionRegistry';
-import { getBrowserSurfaceSession } from '../views/browser/browserSurfaceRegistry';
+import {
+  getBrowserSurfaceSession,
+  requestAttachBrowserSurface,
+} from '../views/browser/browserSurfaceRegistry';
 import { subscriptionQuotaManager } from '../../lib/quota/quotaManager';
 import {
   canonicalQuotaProviderId,
@@ -1152,7 +1160,8 @@ export function useAppGlobalEvents({
           if (
             targetThreadId &&
             activeDockScopeKeyRef.current &&
-            activeDockScopeKeyRef.current.startsWith('thread:')
+            activeDockScopeKeyRef.current.startsWith('thread:') &&
+            activeDockScopeKeyRef.current !== 'thread:none'
           ) {
             const targetScope = resolveDockScopeKey('chat', targetThreadId);
             if (targetScope !== activeDockScopeKeyRef.current) {
@@ -1171,13 +1180,36 @@ export function useAppGlobalEvents({
               return;
             }
           }
-          setRightDockVisible(true);
-          openBrowserInRightDock({
-            surfaceId: opts.surfaceId,
-            surface: opts.surface,
-            workspaceId: opts.workspaceId ?? null,
-            threadId: targetThreadId,
-          });
+          if (opts.surfaceId || opts.surface) {
+            requestAttachBrowserSurface({
+              surfaceId: opts.surfaceId,
+              surface: opts.surface,
+              ownerThreadId: targetThreadId,
+              scopeKey: activeDockScopeKeyRef.current ?? null,
+            });
+          }
+          const hasRightDockBrowser = activeDockScopeKeyRef.current
+            ? scopeHasBrowserTab(activeDockScopeKeyRef.current)
+            : false;
+          const handledByWorkbench =
+            !hasRightDockBrowser &&
+            openBrowserInWorkbenchIfAvailable({
+              surfaceId: opts.surfaceId,
+              surface: opts.surface,
+              url: opts.surface?.displayUrl || undefined,
+              workspaceId: opts.workspaceId ?? null,
+              threadId: targetThreadId,
+            });
+          if (!handledByWorkbench) {
+            setRightDockVisible(true);
+            openBrowserInRightDock({
+              surfaceId: opts.surfaceId,
+              surface: opts.surface,
+              workspaceId: opts.workspaceId ?? null,
+              threadId: targetThreadId,
+              placement: 'right-dock',
+            });
+          }
         };
 
         const stopBrowserRevealReq = await listen<{

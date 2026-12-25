@@ -147,7 +147,7 @@ export function useDockCommands({
           return [...prev, { id: 'browser', kind: 'browser', url: nextUrl, ephemeral: true }];
         });
         setActiveTabId('browser');
-        if (nextUrl) {
+        if (nextUrl && !detail.surfaceId && !detail.surface) {
           void getBrowserSurfaceSession(effectiveWorkspaceId, effectiveScopeKeyRef.current).openAddress(nextUrl);
         }
         return;
@@ -157,6 +157,8 @@ export function useDockCommands({
           cancelable: true,
           detail: {
             url: detail?.url,
+            title: detail?.surface?.title || undefined,
+            surfaceId: detail?.surfaceId || detail?.surface?.surfaceId || undefined,
             workspaceId: detail?.workspaceId ?? effectiveWorkspaceId,
           },
         })

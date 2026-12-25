@@ -41,9 +41,9 @@ function requestMatchesScope(
   req: AttachBrowserSurfaceRequest,
   scopeKey?: DockScopeKey | null
 ): boolean {
-  if (scopeKey === 'code') {
+  if (scopeKey === 'code' || scopeKey === 'thread:none') {
     if (req.surface?.ownerKind === 'agent' || !req.ownerThreadId) return true;
-    return !req.scopeKey || req.scopeKey === 'code';
+    return !req.scopeKey || req.scopeKey === scopeKey;
   }
   if (req.scopeKey && scopeKey && req.scopeKey !== scopeKey) {
     return false;

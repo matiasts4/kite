@@ -353,8 +353,13 @@ export function useWorkbenchController(options: UseWorkbenchControllerOptions = 
       const nextMetadata: Record<string, unknown> = {
         ...(existingBrowser.metadata ?? {}),
         ...(input.metadata ?? {}),
-        ...(url ? { url } : {}),
       };
+      if (url) {
+        nextMetadata.url = url;
+      } else {
+        delete nextMetadata.url;
+        delete nextMetadata.navSeq;
+      }
       dispatchTracked({
         type: 'UPDATE_TAB',
         tabId: existingBrowser.id,

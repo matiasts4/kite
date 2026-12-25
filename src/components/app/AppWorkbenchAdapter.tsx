@@ -52,7 +52,7 @@ export interface WorkbenchOpenTerminalRequest {
   workspaceId?: string | null; split?: WorkbenchSplitDirection;
 }
 export interface WorkbenchOpenBrowserRequest {
-  url?: string; title?: string; workspaceId?: string | null; split?: WorkbenchSplitDirection;
+  url?: string; title?: string; surfaceId?: string; workspaceId?: string | null; split?: WorkbenchSplitDirection;
   placement?: 'right-dock' | 'workbench'; focusOnNavigation?: boolean;
 }
 export interface WorkbenchOpenFileColonRequest extends WorkbenchOpenFileRequest { split?: WorkbenchSplitDirection; }
@@ -388,15 +388,21 @@ export function useAppWorkbenchActivation({
       if (!matchesWs(d.workspaceId)) return;
       e.preventDefault();
       const url = d.url?.trim() || '';
+      const surfaceId = d.surfaceId?.trim() || '';
       const navSeq = browserSeqRef.current++;
-      const key = url || `new-${navSeq}`;
+      const key = url || surfaceId || `new-${navSeq}`;
       const title = d.title?.trim() || deriveBrowserTabTitle(url);
-      const metadata = url ? { url, navSeq } : undefined;
+      const metadata = surfaceId
+        ? { attachedSurfaceId: surfaceId }
+        : url
+          ? { url, navSeq }
+          : undefined;
       const tab: WorkbenchTab = {
         id: `tab-browser-${key}`, kind: 'browser', title, resourceKey: `browser:${key}`,
         workspaceId: normWs(d.workspaceId) ?? ws, iconKey: 'browser', metadata,
       };
       if (d.split) splitTab(tab, d.split);
+      else if (surfaceId) openBrowserTab({ url: '', title, splitBesideThread: true, metadata });
       else if (url) openBrowserTab({ url, title: d.title, splitBesideThread: true, metadata });
       else dispatch({ type: 'OPEN_TAB', tab });
       setActive(true);

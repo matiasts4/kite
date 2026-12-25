@@ -84,6 +84,7 @@ html[data-theme='light'] {
 
 /* Smooth, interruptible RightDock width & visibility transitions (scoped strictly to intentional open/close or scope width glide — never OS resize/app-switch) */
 .workspace-shell > .app-browser-sidebar {
+  z-index: 2;
   transition: none;
   will-change: auto;
 }

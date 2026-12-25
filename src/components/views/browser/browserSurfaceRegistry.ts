@@ -61,7 +61,9 @@ export function surfaceMatchesBrowserScope(
 ): boolean {
   if (scopeKey && scopeKey.startsWith('thread:')) {
     const ownerThreadId = threadIdFromDockScopeKey(scopeKey);
-    if (!ownerThreadId) return false;
+    if (!ownerThreadId) {
+      return surface.ownerKind === 'agent' || surface.takeoverRequested || !surface.ownerThreadId;
+    }
     return surface.ownerThreadId === ownerThreadId;
   }
   if (scopeKey === 'code') {

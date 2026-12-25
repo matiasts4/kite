@@ -406,6 +406,45 @@ describe('WorkbenchSplitResizer', () => {
       window.removeEventListener('kite:terminal-command', onTerminalCommand);
     }
   });
+
+  it('handles synchronous pointerdown+pointerup without stranding dragging state and flushes forceFullPresent on settle and equalize', async () => {
+    const forceFullPresentEvents: boolean[] = [];
+    const onDragBounds = (event: Event) => {
+      const detail = (event as CustomEvent<{ forceFullPresent?: boolean }>).detail;
+      if (detail?.forceFullPresent) forceFullPresentEvents.push(true);
+    };
+    window.addEventListener('kite:browser-drag-bounds', onDragBounds);
+    const onResize = vi.fn();
+    const { container } = render(
+      <div>
+        <div />
+        <WorkbenchSplitResizer direction="horizontal" ratio={0.5} onResize={onResize} />
+        <div />
+      </div>,
+    );
+    const separator = screen.getByRole('separator');
+    try {
+      fireEvent.pointerDown(separator, { clientX: 500, button: 0, pointerId: 7 });
+      expect(separator).toHaveAttribute('data-dragging', 'true');
+      expect(container.querySelector('.workbench-resizer__drag-overlay')).toBeTruthy();
+
+      // Immediate synchronous pointerup before any effect flush must still end drag cleanly.
+      fireEvent.pointerUp(window);
+      expect(separator).toHaveAttribute('data-dragging', 'false');
+      expect(container.querySelector('.workbench-resizer__drag-overlay')).toBeNull();
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      expect(forceFullPresentEvents.length).toBeGreaterThanOrEqual(1);
+
+      const countBeforeEqualize = forceFullPresentEvents.length;
+      fireEvent.doubleClick(separator);
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      );
+      expect(forceFullPresentEvents.length).toBeGreaterThan(countBeforeEqualize);
+    } finally {
+      window.removeEventListener('kite:browser-drag-bounds', onDragBounds);
+    }
+  });
 });
 
 describe('WorkbenchEmptyPane', () => {

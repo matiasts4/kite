@@ -61,6 +61,17 @@ describe('browserSurfaceRegistry per-thread isolation', () => {
     const threadASurface = makeSurface({ surfaceId: 's-a', ownerThreadId: 't-a' });
     const threadBSurface = makeSurface({ surfaceId: 's-b', ownerThreadId: 't-b' });
     const codeSurface = makeSurface({ surfaceId: 's-c', workspaceId: 'ws-1', ownerThreadId: null });
+    const agentSurface = makeSurface({
+      surfaceId: 's-agent',
+      ownerKind: 'agent',
+      ownerThreadId: 't-a',
+    });
+    const takenOverSurface = makeSurface({
+      surfaceId: 's-takeover',
+      ownerKind: 'user',
+      takeoverRequested: true,
+      ownerThreadId: 't-a',
+    });
 
     expect(surfaceMatchesBrowserScope(threadASurface, 'ws-1', 'thread:t-a')).toBe(true);
     expect(surfaceMatchesBrowserScope(threadBSurface, 'ws-1', 'thread:t-a')).toBe(false);
@@ -69,6 +80,9 @@ describe('browserSurfaceRegistry per-thread isolation', () => {
     expect(surfaceMatchesBrowserScope(codeSurface, 'ws-1', 'code')).toBe(true);
     expect(surfaceMatchesBrowserScope(threadASurface, 'ws-1', 'code')).toBe(false);
     expect(surfaceMatchesBrowserScope(threadASurface, 'ws-1', 'thread:none')).toBe(false);
+    expect(surfaceMatchesBrowserScope(codeSurface, 'ws-1', 'thread:none')).toBe(true);
+    expect(surfaceMatchesBrowserScope(agentSurface, 'ws-1', 'thread:none')).toBe(true);
+    expect(surfaceMatchesBrowserScope(takenOverSurface, 'ws-1', 'thread:none')).toBe(true);
   });
 
   it('hides inactive thread sessions without closing them and protects thread sessions from Code workspace eviction', async () => {

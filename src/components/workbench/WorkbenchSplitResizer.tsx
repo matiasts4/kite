@@ -46,6 +46,7 @@ export const WorkbenchSplitResizer: React.FC<WorkbenchSplitResizerProps> = ({
     startRatio: number;
     containerSize: number;
   } | null>(null);
+  const activeDragCleanupRef = useRef<(() => void) | null>(null);
   const [dragging, setDragging] = useState(false);
 
   const isHorizontalSplit = direction === 'horizontal';
@@ -54,22 +55,66 @@ export const WorkbenchSplitResizer: React.FC<WorkbenchSplitResizerProps> = ({
     label ??
     (isHorizontalSplit ? 'Resize side-by-side panes' : 'Resize stacked panes');
 
+  const scheduleSettleFlush = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    const flush = () => {
+      window.dispatchEvent(
+        new CustomEvent(BROWSER_DRAG_BOUNDS_EVENT, { detail: { forceFullPresent: true } }),
+      );
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => requestAnimationFrame(flush));
+    } else {
+      flush();
+    }
+  }, []);
+
   const handleEqualize = useCallback(() => {
     if (onEqualize) {
       onEqualize();
     } else {
       onResize(0.5);
     }
-  }, [onEqualize, onResize]);
+    scheduleSettleFlush();
+  }, [onEqualize, onResize, scheduleSettleFlush]);
 
   useEffect(() => {
-    if (!dragging) return;
+    return () => {
+      activeDragCleanupRef.current?.();
+    };
+  }, []);
+
+  const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    activeDragCleanupRef.current?.();
 
     const barEl = barRef.current;
     const splitEl = barEl?.parentElement ?? null;
     const firstPane = (barEl?.previousElementSibling as HTMLElement | null) ?? null;
     const secondPane = (barEl?.nextElementSibling as HTMLElement | null) ?? null;
     const canMutateDom = Boolean(firstPane && secondPane);
+    const rect = splitEl?.getBoundingClientRect();
+    const containerSize = rect
+      ? isHorizontalSplit
+        ? rect.width
+        : rect.height
+      : 0;
+    dragStateRef.current = {
+      startPos: isHorizontalSplit ? event.clientX : event.clientY,
+      startRatio: ratio,
+      containerSize,
+    };
+
+    const targetEl = event.currentTarget;
+    if (typeof targetEl.setPointerCapture === 'function') {
+      try {
+        targetEl.setPointerCapture(event.pointerId);
+      } catch {
+        // Synthetic pointer events in tests may not register an active pointerId.
+      }
+    }
 
     let dragRafId: number | null = null;
     let pendingRatio: number | null = null;
@@ -92,10 +137,10 @@ export const WorkbenchSplitResizer: React.FC<WorkbenchSplitResizerProps> = ({
       window.dispatchEvent(new Event(BROWSER_DRAG_BOUNDS_EVENT));
     };
 
-    const handlePointerMove = (event: PointerEvent) => {
+    const handlePointerMove = (ev: PointerEvent) => {
       const state = dragStateRef.current;
       if (!state || state.containerSize <= 0) return;
-      const currentPos = isHorizontalSplit ? event.clientX : event.clientY;
+      const currentPos = isHorizontalSplit ? ev.clientX : ev.clientY;
       const delta = currentPos - state.startPos;
       const next = clampRatio(
         state.startRatio + delta / state.containerSize,
@@ -121,6 +166,9 @@ export const WorkbenchSplitResizer: React.FC<WorkbenchSplitResizerProps> = ({
     const finishDrag = () => {
       if (finished) return;
       finished = true;
+      if (activeDragCleanupRef.current === finishDrag) {
+        activeDragCleanupRef.current = null;
+      }
       if (dragRafId !== null && typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(dragRafId);
         dragRafId = null;
@@ -144,47 +192,37 @@ export const WorkbenchSplitResizer: React.FC<WorkbenchSplitResizerProps> = ({
       );
       if (typeof requestAnimationFrame === 'function') {
         requestAnimationFrame(() => {
-          window.dispatchEvent(new Event(BROWSER_DRAG_BOUNDS_EVENT));
+          window.dispatchEvent(
+            new CustomEvent(BROWSER_DRAG_BOUNDS_EVENT, { detail: { forceFullPresent: true } }),
+          );
         });
       }
-      void setBrowserDragPassthrough(false).catch((err) => {
-        console.warn('[WorkbenchSplitResizer] Failed to disable browser drag passthrough:', err);
-      });
-    };
-
-    window.addEventListener('pointermove', handlePointerMove);
-    window.addEventListener('pointerup', finishDrag);
-    window.addEventListener('pointercancel', finishDrag);
-    window.addEventListener('blur', finishDrag);
-    return () => {
+      void setBrowserDragPassthrough(false)
+        .catch((err) => {
+          console.warn('[WorkbenchSplitResizer] Failed to disable browser drag passthrough:', err);
+        })
+        .finally(() => {
+          window.dispatchEvent(
+            new CustomEvent(BROWSER_DRAG_BOUNDS_EVENT, { detail: { forceFullPresent: true } }),
+          );
+        });
+      if (
+        typeof targetEl.hasPointerCapture === 'function' &&
+        targetEl.hasPointerCapture(event.pointerId)
+      ) {
+        try {
+          targetEl.releasePointerCapture(event.pointerId);
+        } catch {
+          // Ignore synthetic release failures.
+        }
+      }
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', finishDrag);
       window.removeEventListener('pointercancel', finishDrag);
       window.removeEventListener('blur', finishDrag);
-      finishDrag();
     };
-  }, [dragging, isHorizontalSplit, maxRatio, minRatio]);
 
-  const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    const parent = barRef.current?.parentElement;
-    const rect = parent?.getBoundingClientRect();
-    const containerSize = rect
-      ? isHorizontalSplit
-        ? rect.width
-        : rect.height
-      : 0;
-    dragStateRef.current = {
-      startPos: isHorizontalSplit ? event.clientX : event.clientY,
-      startRatio: ratio,
-      containerSize,
-    };
-    if (typeof event.currentTarget.setPointerCapture === 'function') {
-      try {
-        event.currentTarget.setPointerCapture(event.pointerId);
-      } catch {
-        // Synthetic pointer events in tests may not register an active pointerId.
-      }
-    }
+    activeDragCleanupRef.current = finishDrag;
     setTerminalDividerDragging(true);
     setBrowserDragChromeCacheActive(true);
     window.dispatchEvent(
@@ -194,6 +232,10 @@ export const WorkbenchSplitResizer: React.FC<WorkbenchSplitResizerProps> = ({
       console.warn('[WorkbenchSplitResizer] Failed to enable browser drag passthrough:', err);
     });
     setDragging(true);
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', finishDrag);
+    window.addEventListener('pointercancel', finishDrag);
+    window.addEventListener('blur', finishDrag);
   };
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -203,21 +245,25 @@ export const WorkbenchSplitResizer: React.FC<WorkbenchSplitResizerProps> = ({
     if (event.key === decKey) {
       event.preventDefault();
       onResize(clampRatio(ratio - step, minRatio, maxRatio));
+      scheduleSettleFlush();
       return;
     }
     if (event.key === incKey) {
       event.preventDefault();
       onResize(clampRatio(ratio + step, minRatio, maxRatio));
+      scheduleSettleFlush();
       return;
     }
     if (event.key === 'Home') {
       event.preventDefault();
       onResize(minRatio);
+      scheduleSettleFlush();
       return;
     }
     if (event.key === 'End') {
       event.preventDefault();
       onResize(maxRatio);
+      scheduleSettleFlush();
       return;
     }
     if (event.key === 'Enter') {
@@ -235,23 +281,31 @@ export const WorkbenchSplitResizer: React.FC<WorkbenchSplitResizerProps> = ({
     .join(' ');
 
   return (
-    <div
-      ref={barRef}
-      role="separator"
-      tabIndex={0}
-      aria-orientation={ariaOrientation}
-      aria-label={resolvedLabel}
-      aria-valuemin={Math.round(minRatio * 100)}
-      aria-valuemax={Math.round(maxRatio * 100)}
-      aria-valuenow={Math.round(ratio * 100)}
-      data-testid={`workbench-resizer-${direction}`}
-      data-dragging={dragging ? 'true' : 'false'}
-      className={rootClassName}
-      onPointerDown={handlePointerDown}
-      onDoubleClick={handleEqualize}
-      onKeyDown={handleKeyDown}
-    >
-      <span className="workbench-resizer__line" aria-hidden="true" />
-    </div>
+    <>
+      {dragging && (
+        <div
+          aria-hidden="true"
+          className={`workbench-resizer__drag-overlay workbench-resizer__drag-overlay--${direction}`}
+        />
+      )}
+      <div
+        ref={barRef}
+        role="separator"
+        tabIndex={0}
+        aria-orientation={ariaOrientation}
+        aria-label={resolvedLabel}
+        aria-valuemin={Math.round(minRatio * 100)}
+        aria-valuemax={Math.round(maxRatio * 100)}
+        aria-valuenow={Math.round(ratio * 100)}
+        data-testid={`workbench-resizer-${direction}`}
+        data-dragging={dragging ? 'true' : 'false'}
+        className={rootClassName}
+        onPointerDown={handlePointerDown}
+        onDoubleClick={handleEqualize}
+        onKeyDown={handleKeyDown}
+      >
+        <span className="workbench-resizer__line" aria-hidden="true" />
+      </div>
+    </>
   );
 };

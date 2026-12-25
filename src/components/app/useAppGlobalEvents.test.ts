@@ -1001,6 +1001,94 @@ describe('useAppGlobalEvents Hook', () => {
     expect(setRightDockVisible).toHaveBeenCalledWith(true);
   });
 
+  it('routes active-thread browser:reveal-surface to Center Workbench without popping RightDock, and keeps RightDock when already open there', async () => {
+    localStorage.clear();
+    const {
+      ensureDockScopeTab,
+      resetDockScopeStoreForTest,
+    } = await import('../dock/dockScopeStore');
+    const { consumePendingAttachSurface } = await import(
+      '../views/browser/browserSurfaceRegistry'
+    );
+    resetDockScopeStoreForTest();
+    (window as any).__TAURI_INTERNALS__ = {};
+    const setRightDockVisible = vi.fn();
+
+    const wbDetails: Array<{ surfaceId?: string; url?: string }> = [];
+    const onWorkbenchOpenBrowser = (event: Event) => {
+      event.preventDefault();
+      wbDetails.push((event as CustomEvent<{ surfaceId?: string; url?: string }>).detail);
+    };
+    window.addEventListener('kite:workbench:open-browser', onWorkbenchOpenBrowser);
+
+    try {
+      renderHook(() =>
+        useAppGlobalEvents({
+          setWorkMode: vi.fn(),
+          setSettingsOpen: vi.fn(),
+          setRoutinesOpen: vi.fn(),
+          setSelectedWorkspaceId: vi.fn(),
+          setSelectedAgentId: vi.fn(),
+          setSelectedThreadId: vi.fn(),
+          setRightDockVisible,
+          activeDockScopeKey: 'thread:thread-active',
+          setIsCommandPaletteOpen: vi.fn(),
+          onAddWorkspace: vi.fn(),
+          loadBootstrap: vi.fn(),
+          loadThreads: vi.fn(),
+          setAgents: vi.fn(),
+          selectedAgentId: null,
+        })
+      );
+
+      await waitFor(() => {
+        expect(tauriMocks.listeners.get('browser:reveal-surface')?.length).toBeGreaterThan(0);
+      });
+
+      // 1. No RightDock browser tab yet -> routes into Center Workbench without opening RightDock
+      act(() => {
+        for (const h of tauriMocks.listeners.get('browser:reveal-surface') ?? []) {
+          h({
+            payload: {
+              surfaceId: 'surf-wb-1',
+              workspaceId: 'ws-1',
+              ownerThreadId: 'thread-active',
+            },
+          });
+        }
+      });
+
+      expect(wbDetails).toHaveLength(1);
+      expect(wbDetails[0]?.surfaceId).toBe('surf-wb-1');
+      expect(setRightDockVisible).not.toHaveBeenCalled();
+      expect(consumePendingAttachSurface()?.surfaceId).toBe('surf-wb-1');
+
+      // 2. Active scope already has a RightDock browser tab -> stays in RightDock (no duplicate Workbench tab)
+      ensureDockScopeTab(
+        'thread:thread-active',
+        { id: 'browser', kind: 'browser', ephemeral: true },
+        { activate: true, openDock: true }
+      );
+      act(() => {
+        for (const h of tauriMocks.listeners.get('browser:reveal-surface') ?? []) {
+          h({
+            payload: {
+              surfaceId: 'surf-dock-2',
+              workspaceId: 'ws-1',
+              ownerThreadId: 'thread-active',
+            },
+          });
+        }
+      });
+
+      expect(wbDetails).toHaveLength(1);
+      expect(setRightDockVisible).toHaveBeenCalledWith(true);
+      expect(consumePendingAttachSurface()?.surfaceId).toBe('surf-dock-2');
+    } finally {
+      window.removeEventListener('kite:workbench:open-browser', onWorkbenchOpenBrowser);
+    }
+  });
+
   it('localizes toast confirmation copy when app locale is Spanish', async () => {
     resetAppLocaleForTests('es');
     (window as any).__TAURI_INTERNALS__ = {};

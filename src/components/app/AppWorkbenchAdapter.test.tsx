@@ -1101,4 +1101,39 @@ describe('AppWorkbenchAdapter', () => {
     expect(browserSecond.getAttribute('data-requested-url')).toBe(urlB);
     expect(Number(browserSecond.getAttribute('data-nav-nonce'))).toBeGreaterThan(firstNonce);
   });
+
+  it('splits beside the thread without re-navigating when agent reveal supplies a surfaceId', async () => {
+    render(
+      <AppWorkbenchAdapter
+        {...baseProps}
+        alwaysActive
+        storage={createMemoryStorage()}
+        threads={sampleThreads}
+        selectedThreadId="t-1"
+      />,
+    );
+
+    let claimed = false;
+    act(() => {
+      const ev = new CustomEvent(WORKBENCH_OPEN_BROWSER_EVENT, {
+        detail: {
+          surfaceId: 'surf-agent-42',
+          url: 'http://127.0.0.1:3000/login',
+          title: 'Login — App',
+          workspaceId: 'ws-1',
+        },
+        cancelable: true,
+      });
+      claimed = !window.dispatchEvent(ev);
+    });
+
+    expect(claimed).toBe(true);
+    expect(screen.getByRole('tab', { name: 'Initial Plan' })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'Login — App' })).toBeTruthy();
+    expect(screen.getAllByTestId('workbench-resizer-horizontal').length).toBeGreaterThanOrEqual(1);
+
+    const browser = await screen.findByTestId('mock-browser-view');
+    expect(browser.getAttribute('data-requested-url')).toBe('');
+    expect(browser.getAttribute('data-nav-nonce')).toBe('');
+  });
 });

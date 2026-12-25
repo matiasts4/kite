@@ -597,3 +597,19 @@ html[data-surface-glass='true'] body.kite-app .workbench-terminal-surface {
 html[data-surface-glass='true'] body.kite-app [data-testid='workbench-diff-surface'] {
   background: var(--glass-island-bg);
 }
+
+.workbench-resizer__drag-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 99999;
+  user-select: none;
+  background: transparent;
+}
+
+.workbench-resizer__drag-overlay--horizontal {
+  cursor: col-resize;
+}
+
+.workbench-resizer__drag-overlay--vertical {
+  cursor: row-resize;
+}

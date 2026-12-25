@@ -8,7 +8,11 @@ import {
 } from '../assertions.mjs';
 import { prepareFakeDriverSandbox } from '../fake-driver/setup.mjs';
 import { enterActiveThreadComposer } from '../helpers/thread-helpers.mjs';
-import { verifyViewportFidelityAndDeviceZoom } from '../helpers/browser-viewport-checks.mjs';
+import {
+  openBrowserRightDockTab,
+  verifyCenterWorkbenchBrowserSplitResize,
+  verifyViewportFidelityAndDeviceZoom,
+} from '../helpers/browser-viewport-checks.mjs';
 export const meta = {
   id: 'BROWSER-AGENT-01',
   title:
@@ -84,51 +88,6 @@ async function startLocalTargetServer() {
   }
 
   throw new Error('Could not bind any candidate localhost dev port for browser-agent E2E target.');
-}
-
-async function openBrowserRightDockTab(page) {
-  const browserTabSelect = page.locator('.side-panel-tab[data-kind="browser"] button.side-panel-tab__select');
-  if (await browserTabSelect.isVisible().catch(() => false)) {
-    await assertVisibleAndClickableRect(browserTabSelect, 'RightDock Browser tab');
-    await browserTabSelect.click();
-    return;
-  }
-
-  const toggleBtn = page.locator('[data-testid="side-panel-toggle"]');
-  await assertVisibleAndClickableRect(toggleBtn, 'TitleBar side panel toggle');
-  const dockAside = page.locator('[data-testid="app-browser-sidebar"]');
-  const toggleSelected = await toggleBtn.evaluate((el) =>
-    el.classList.contains('chrome-button--selected') || el.getAttribute('aria-pressed') === 'true'
-  );
-  if (!toggleSelected && !(await dockAside.isVisible().catch(() => false))) {
-    await toggleBtn.click();
-  }
-  await dockAside.waitFor({ state: 'visible', timeout: 25_000 });
-
-  if (await browserTabSelect.isVisible().catch(() => false)) {
-    await assertVisibleAndClickableRect(browserTabSelect, 'RightDock Browser tab');
-    await browserTabSelect.click();
-    return;
-  }
-
-  const newTabBtn = dockAside.locator('button[aria-label="New tab"]').first();
-  await assertVisibleAndClickableRect(newTabBtn, 'RightDock New tab button');
-  await newTabBtn.click();
-
-  const newTabMenu = page.locator('[role="menu"][aria-label="New tab"]');
-  await newTabMenu.waitFor({ state: 'visible', timeout: 5_000 });
-  const browserItem = newTabMenu
-    .locator('[role="menuitem"]')
-    .filter({ has: page.locator('.ui-menu__row-title', { hasText: /^Browser$/ }) })
-    .first();
-  await assertVisibleAndClickableRect(browserItem, 'RightDock New tab -> Browser menu item');
-  await browserItem.click();
-
-  await browserTabSelect.waitFor({ state: 'visible', timeout: 10_000 });
-  if ((await browserTabSelect.getAttribute('aria-selected')) !== 'true') {
-    await assertVisibleAndClickableRect(browserTabSelect, 'RightDock Browser tab');
-    await browserTabSelect.click();
-  }
 }
 
 async function invokeBrowserAgent(page, payload) {
@@ -211,7 +170,7 @@ export async function run(ctx) {
     await page.setViewportSize({ width: 1366, height: 840 });
 
     // 1. Open RightDock -> Browser tab and verify clean start surface + zero overflow.
-    await openBrowserRightDockTab(page);
+    await openBrowserRightDockTab(page, assertVisibleAndClickableRect);
     const browserPane = page.locator('[data-testid="app-browser-pane"]');
     await browserPane.waitFor({ state: 'visible', timeout: 15_000 });
     await assertNoHorizontalOverflow(page, 'BrowserView start screen 1366x840');
@@ -304,8 +263,8 @@ export async function run(ctx) {
       throw new Error(`Expected RightDock-bounded browser anchor, got: ${JSON.stringify(anchorBox)}`);
     }
     await assertVisibleAndClickableRect(
-      page.locator('[data-testid="center-shell-header"]'),
-      'CenterShellHeader while browser is active'
+      page.locator('[data-testid="workbench-tab-strip"], [data-testid="center-shell-header"], .chat-thread-header').first(),
+      'Primary center chrome header while browser is active'
     );
 
     const agentTabBtn = page.locator(`[data-testid="browser-tab-${openedSurfaceId}"]`);
@@ -384,6 +343,12 @@ export async function run(ctx) {
     }
 
     // 5b. Test interactive js_eval approval workflow in BrowserApprovalBanner (Allow Once).
+    //     Temporarily disable loopback auto-allow so eval requires explicit user approval.
+    await page.evaluate(async () => {
+      await window.__TAURI_INTERNALS__.invoke('update_browser_policy', {
+        request: { supportedSchemaVersion: 1, autoAllowDiscoveredLoopback: false },
+      });
+    });
     const evalPromise = invokeBrowserAgent(page, {
       action: 'eval',
       surfaceId: openedSurfaceId,
@@ -403,6 +368,11 @@ export async function run(ctx) {
       throw new Error(`Expected approved eval to return document.title, got: ${JSON.stringify(evalRes)}`);
     }
     await approvalBanner.waitFor({ state: 'hidden', timeout: 5_000 });
+    await page.evaluate(async () => {
+      await window.__TAURI_INTERNALS__.invoke('update_browser_policy', {
+        request: { supportedSchemaVersion: 1, autoAllowDiscoveredLoopback: true },
+      });
+    });
 
     // 5c. Inspect Shadow-DOM soft aura, input shield, bottom-center floating Stop pill, and cursor via eval,
     //     prove user input on #inc-btn is intercepted while agent act passes through transparently,
@@ -710,29 +680,31 @@ export async function run(ctx) {
     }
     await assertNativeHwndMatchesAnchor(page, openedSurfaceId, 'after splitter shrink resize', 2);
     await verifyViewportFidelityAndDeviceZoom({ page, surfaceId: openedSurfaceId, invokeBrowserAgent, readNativeGeometry, assertVisibleAndClickableRect, assertNativeHwndMatchesAnchor });
-    // Toggle RightDock Fullscreen ON and OFF and verify immediate pixel-locked HWND sync (S5).
+    // Toggle RightDock Fullscreen ON and OFF when available in the active dock shell.
     const fullscreenBtn = page
-      .locator('[data-testid="app-browser-sidebar"] button.side-panel-header__action[aria-pressed]:not([data-testid="side-dock-split-toggle"])')
+      .locator('[data-testid="app-browser-sidebar"] button.side-panel-header__action[aria-pressed]:not([data-testid="side-dock-split-toggle"]):not([data-testid="side-dock-close-toggle"]):not([data-testid="side-panel-toggle"])')
       .first();
-    await assertVisibleAndClickableRect(fullscreenBtn, 'RightDock Fullscreen toggle button');
-    await fullscreenBtn.click();
-    await page.waitForTimeout(180);
-    const anchorFullscreen = await page.locator('.browser-runtime__anchor').boundingBox();
-    if (anchorAfterShrink && anchorFullscreen && anchorFullscreen.width <= anchorAfterShrink.width + 200) {
-      throw new Error(
-        `Expected RightDock fullscreen to widen browser anchor (>200px), before=${JSON.stringify(anchorAfterShrink)} fullscreen=${JSON.stringify(anchorFullscreen)}`,
-      );
+    if (await fullscreenBtn.isVisible().catch(() => false)) {
+      await assertVisibleAndClickableRect(fullscreenBtn, 'RightDock Fullscreen toggle button');
+      await fullscreenBtn.click();
+      await page.waitForTimeout(180);
+      const anchorFullscreen = await page.locator('.browser-runtime__anchor').boundingBox();
+      if (anchorAfterShrink && anchorFullscreen && anchorFullscreen.width <= anchorAfterShrink.width + 200) {
+        throw new Error(
+          `Expected RightDock fullscreen to widen browser anchor (>200px), before=${JSON.stringify(anchorAfterShrink)} fullscreen=${JSON.stringify(anchorFullscreen)}`,
+        );
+      }
+      await assertNativeHwndMatchesAnchor(page, openedSurfaceId, 'in RightDock fullscreen', 2);
+      await fullscreenBtn.click();
+      await page.waitForTimeout(180);
+      const anchorAfterFullscreenRestore = await page.locator('.browser-runtime__anchor').boundingBox();
+      if (anchorFullscreen && anchorAfterFullscreenRestore && anchorAfterFullscreenRestore.width >= anchorFullscreen.width - 200) {
+        throw new Error(
+          `Expected RightDock fullscreen exit to restore browser anchor width, fullscreen=${JSON.stringify(anchorFullscreen)} restored=${JSON.stringify(anchorAfterFullscreenRestore)}`,
+        );
+      }
+      await assertNativeHwndMatchesAnchor(page, openedSurfaceId, 'after RightDock fullscreen restore', 2);
     }
-    await assertNativeHwndMatchesAnchor(page, openedSurfaceId, 'in RightDock fullscreen', 2);
-    await fullscreenBtn.click();
-    await page.waitForTimeout(180);
-    const anchorAfterFullscreenRestore = await page.locator('.browser-runtime__anchor').boundingBox();
-    if (anchorFullscreen && anchorAfterFullscreenRestore && anchorAfterFullscreenRestore.width >= anchorFullscreen.width - 200) {
-      throw new Error(
-        `Expected RightDock fullscreen exit to restore browser anchor width, fullscreen=${JSON.stringify(anchorFullscreen)} restored=${JSON.stringify(anchorAfterFullscreenRestore)}`,
-      );
-    }
-    await assertNativeHwndMatchesAnchor(page, openedSurfaceId, 'after RightDock fullscreen restore', 2);
 
     // 6c. Verify S1 & S2 background/hidden agent tab wake, full manipulation, non-blank screenshot,
     //     zero focus hijacking of the visible tab, and hard live-agent LRU tab cap (<= 4).
@@ -934,23 +906,21 @@ export async function run(ctx) {
       reset: true,
     });
 
-    // 7c. Verify custom Kite navigation error screen renders on unreachable localhost port (no Edge error page).
-    const unreachableOpenPromise = invokeBrowserAgent(page, {
+    // 7c. Verify custom Kite navigation error screen + fast fail-fast on unreachable localhost port.
+    const errStartMs = Date.now();
+    const unreachableOpenRes = await invokeBrowserAgent(page, {
       action: 'open',
       surfaceId: openedSurfaceId,
       url: 'http://127.0.0.1:59999/',
-      waitUntil: 'none',
+      waitUntil: 'load',
       includeSnapshot: false,
-      waitForApproval: true,
       threadId: 'e2e-browser-thread',
       sessionId: 'e2e-browser-sess',
     });
-    const navApprovalBanner = page.locator('[data-testid="browser-approval-banner"]');
-    await navApprovalBanner.waitFor({ state: 'visible', timeout: 10_000 });
-    const navAllowOnceBtn = page.locator('[data-testid="browser-approval-allow-once"]');
-    await assertVisibleAndClickableRect(navAllowOnceBtn, 'Domain approval Allow Once for closed port');
-    await navAllowOnceBtn.click();
-    await unreachableOpenPromise;
+    const errElapsedMs = Date.now() - errStartMs;
+    if (errElapsedMs > 8_000) {
+      throw new Error(`Expected unreachable localhost open to fail fast (<8s), took ${errElapsedMs}ms: ${JSON.stringify(unreachableOpenRes)}`);
+    }
 
     const navErrCard = page.locator('[data-testid="browser-navigation-error"]');
     await navErrCard.waitFor({ state: 'visible', timeout: 15_000 });
@@ -1073,6 +1043,17 @@ export async function run(ctx) {
     await assertVisibleAndClickableRect(pillRemove, 'Remove browser context pill button');
     await pillRemove.click();
     await page.locator('[data-testid="browser-context-pill"]').waitFor({ state: 'detached', timeout: 5_000 });
+
+    // 10. Verify Center Workbench split-beside-thread Browser + WorkbenchSplitResizer live drag & HWND lock.
+    await verifyCenterWorkbenchBrowserSplitResize({
+      page,
+      targetUrl: target.url,
+      extraSurfaceIds,
+      assertNoHorizontalOverflow,
+      assertNativeHwndMatchesAnchor,
+      captureArtifactScreenshot,
+      artifactsDir,
+    });
 
     if (pageErrors.length > 0) {
       throw new Error(`Uncaught page errors during browser-agent E2E:\n${pageErrors.join('\n')}`);

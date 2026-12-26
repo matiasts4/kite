@@ -66,8 +66,8 @@ export const BotStudioMaterialTab: React.FC<BotStudioMaterialTabProps> = ({
     return { key: initial.complete ? previewBaseKey : '', map: initial.map };
   });
 
-  // Stream 8 dynamic material thumbnails progressively via the single shared offscreen pool
-  // (gated until the live stage completes its first paint so two WebGL contexts never race cold start)
+  // Render all 8 material finishes in a single shared-rig batch and commit atomically
+  // so tiles never pop/blink in one-by-one from flat ovals.
   useEffect(() => {
     if (draggingColor) return;
     const cached = readCachedMap();
@@ -75,31 +75,27 @@ export const BotStudioMaterialTab: React.FC<BotStudioMaterialTabProps> = ({
       setThumbState({ key: previewBaseKey, map: cached.map });
       return;
     }
-    if (Object.keys(cached.map).length > 0) {
-      setThumbState((prev) => ({
-        key: prev.key === previewBaseKey ? previewBaseKey : '',
-        map: { ...prev.map, ...cached.map },
-      }));
-    }
+
     const controller = new AbortController();
-    // Wait for the live stage to finish painting (or a bounded 360ms fallback) before warming the offscreen pool
-    const delay = !stageReady ? 360 : thumbState.key === '' ? 48 : 110;
-    const timer = window.setTimeout(() => {
+    const delay = !stageReady ? 90 : thumbState.key === '' ? 0 : 48;
+    const runBatch = () => {
       void renderMaterialPreviewSnapshots(config, emotion, {
         signal: controller.signal,
-        onProgress: (mat, url) => {
-          if (controller.signal.aborted) return;
-          setThumbState((prev) => ({
-            key: prev.key,
-            map: { ...prev.map, [mat]: url },
-          }));
-        },
       }).then((map) => {
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && Object.keys(map).length > 0) {
           setThumbState({ key: previewBaseKey, map });
         }
       });
-    }, delay);
+    };
+
+    if (delay === 0) {
+      runBatch();
+      return () => {
+        controller.abort();
+      };
+    }
+
+    const timer = window.setTimeout(runBatch, delay);
     return () => {
       controller.abort();
       window.clearTimeout(timer);
@@ -109,6 +105,7 @@ export const BotStudioMaterialTab: React.FC<BotStudioMaterialTabProps> = ({
 
   const thumbs = thumbState.map;
   const thumbsReady = thumbState.key === previewBaseKey;
+  const hasAnyThumb = Object.keys(thumbs).length > 0;
 
   return (
     <div
@@ -118,7 +115,13 @@ export const BotStudioMaterialTab: React.FC<BotStudioMaterialTabProps> = ({
     >
       <div className="bot-studio__section">
         <span className="bot-studio__label">{t('finishLabel')}</span>
-        <div className="bot-studio__material-grid" role="group" aria-label={t('finishLabel')}>
+        <div
+          className={`bot-studio__material-grid${
+            hasAnyThumb && !thumbsReady ? ' bot-studio__material-grid--updating' : ''
+          }`}
+          role="group"
+          aria-label={t('finishLabel')}
+        >
           {STUDIO3D_MATERIALS.map((mat) => {
             const active = config.material === mat;
             const thumb = thumbs[mat];
@@ -139,9 +142,15 @@ export const BotStudioMaterialTab: React.FC<BotStudioMaterialTabProps> = ({
                   style={{ '--bs-mat-color': config.color } as React.CSSProperties}
                 >
                   {thumb ? (
-                    <img src={thumb} alt="" aria-hidden="true" draggable={false} />
+                    <img
+                      src={thumb}
+                      alt=""
+                      aria-hidden="true"
+                      draggable={false}
+                      className="bot-studio__material-thumb-img"
+                    />
                   ) : (
-                    <span className="bot-studio__material-orb" aria-hidden="true" />
+                    <span className="bot-studio__material-skeleton" aria-hidden="true" />
                   )}
                 </span>
                 <span>{t(`material_${mat}` as AgentBotStudioMessageKey)}</span>

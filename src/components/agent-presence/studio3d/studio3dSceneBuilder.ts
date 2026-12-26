@@ -86,17 +86,26 @@ export function createStudioCamera(THREE: ThreeModule, aspect = 1): THREE_NS.Per
   return camera;
 }
 
+export interface AssembleBotRigOptions {
+  thumbnailMode?: boolean;
+  sharedFaceAndAccessories?: ReturnType<typeof buildFaceAndAccessories>;
+}
+
 export function assembleBotRig(
   THREE: ThreeModule,
   renderer: THREE_NS.WebGLRenderer,
   config: StudioBot3DConfig,
-  emotion: StudioBotEmotion = 'neutral'
+  emotion: StudioBotEmotion = 'neutral',
+  options?: AssembleBotRigOptions
 ): AssembledBotRig {
   const envMap = getOrCreateStudioEnvMap(THREE, renderer);
   const textures = getOrCreateProceduralTextures(THREE, renderer);
   const materialBundle = createBodyMaterialBundle(THREE, renderer, config, envMap);
-  const pod = buildKitePodBody(THREE, config, materialBundle);
-  const faceAcc = buildFaceAndAccessories(THREE, renderer, config, emotion, envMap);
+  const pod = buildKitePodBody(THREE, config, materialBundle, Boolean(options?.thumbnailMode));
+  const ownsFaceAcc = !options?.sharedFaceAndAccessories;
+  const faceAcc =
+    options?.sharedFaceAndAccessories ??
+    buildFaceAndAccessories(THREE, renderer, config, emotion, envMap);
   const sockets = computeCloverPodSockets(config);
 
   const root = new THREE.Group();
@@ -133,8 +142,13 @@ export function assembleBotRig(
     shadowGeo.dispose();
     shadowMat.dispose();
     if (moodRim) root.remove(moodRim);
+    if (!ownsFaceAcc) {
+      pod.bodyGroup.remove(faceAcc.faceGroup);
+      pod.bodyGroup.remove(faceAcc.accessoriesGroup);
+    } else {
+      faceAcc.dispose();
+    }
     pod.dispose();
-    faceAcc.dispose();
     materialBundle.dispose();
   };
 

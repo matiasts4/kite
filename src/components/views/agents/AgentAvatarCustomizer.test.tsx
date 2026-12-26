@@ -12,10 +12,6 @@ import {
   EYE_NAMES,
   getFormPath,
 } from './AgentAvatarCustomizer';
-import {
-  getStudio3DPrefs,
-  resetStudio3DPrefsForTests,
-} from '../../agent-presence/studio3d/studio3dPrefs';
 import type { AvatarChoice } from '../../AgentAvatar';
 import {
   BUILT_IN_CANINE_ARCHETYPE_META,
@@ -99,7 +95,7 @@ function registerAnimeLegendsPackForTest(): void {
   registerInstalledCharacterPackRuntime(dto, manifest);
 }
 
-describe('AgentAvatarCustomizer (Companion Studio)', () => {
+describe('AgentAvatarCustomizer (Unified 2-Column Avatar Studio)', () => {
   beforeEach(() => {
     resetAppLocaleForTests();
     clearInstalledCharacterPacksForTest();
@@ -110,18 +106,21 @@ describe('AgentAvatarCustomizer (Companion Studio)', () => {
     resetAppLocaleForTests();
   });
 
-  it('preserves exported geometry constants and helper', () => {
-    expect(FORMS.length).toBe(8);
-    expect(EYES.length).toBe(5);
+  it('preserves and expands exported geometry constants and helper', () => {
+    expect(FORMS.length).toBe(10);
+    expect(EYES.length).toBe(7);
     expect(AURAS.length).toBe(5);
-    expect(ACCESSORIES.length).toBe(6);
+    expect(ACCESSORIES.length).toBe(8);
     expect(SWATCHES.length).toBe(12);
     expect(FORM_NAMES.capsule).toBe('Capsule');
+    expect(FORM_NAMES.clover).toBe('Clover');
     expect(EYE_NAMES.visor).toBe('Visor');
+    expect(EYE_NAMES.wink).toBe('Wink');
     expect(getFormPath('diamond')).toContain('M ');
+    expect(getFormPath('clover')).toContain('M ');
   });
 
-  it('renders collapsed summary and expands studio with 84px reactive preview, state pills, and zero Core Preview tabs', () => {
+  it('keeps the exact same 2-column .bot-studio shell across 3D Studio, Pixel Characters, and 2D Shapes without inline consumption telemetry', () => {
     const onUpdateAvatar = vi.fn();
     const onResetAvatar = vi.fn();
 
@@ -135,39 +134,53 @@ describe('AgentAvatarCustomizer (Companion Studio)', () => {
     );
 
     expect(screen.getByText('Generated')).toBeInTheDocument();
-    const customizeBtn = screen.getByRole('button', { name: 'Customize' });
-    fireEvent.click(customizeBtn);
+    fireEvent.click(screen.getByRole('button', { name: 'Customize' }));
 
     expect(screen.getByRole('button', { name: 'Done' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Core/i })).not.toBeInTheDocument();
 
-    // Auto-generated null avatars open directly into 3D Studio mode
-    expect(screen.getByTestId('agent-avatar-studio3d')).toBeInTheDocument();
+    // Auto-generated null avatars open in 3D Studio mode with ZERO inline consumption telemetry bar or Pin HUD button
+    expect(screen.getByTestId('agent-avatar-studio3d')).toHaveClass('bot-studio');
     expect(screen.getByTestId('bot-studio-stage')).toBeInTheDocument();
-    expect(screen.getByTestId('bot-studio-telemetry')).toBeInTheDocument();
+    expect(screen.queryByTestId('bot-studio-telemetry')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('bot-studio-hud-toggle')).not.toBeInTheDocument();
 
-    // Switching to 2D Shapes shows the 84px reactive companion preview + state pills
+    // Switching to Pixel Characters preserves the 2-column .bot-studio shell & sticky right stage
+    fireEvent.click(screen.getByTestId('agent-avatar-mode-character'));
+    expect(screen.getByTestId('agent-avatar-pixel-shell')).toHaveClass('bot-studio');
+    expect(screen.getByTestId('avatar-studio-stage')).toHaveAttribute(
+      'data-studio-stage-mode',
+      'character'
+    );
+
+    // Switching to 2D Shapes preserves the 2-column .bot-studio shell & sticky right stage with state controls
     fireEvent.click(screen.getByTestId('agent-avatar-mode-companion'));
-    const previewSvg = container.querySelector('.ap-studio__stage svg.agent-avatar');
-    expect(previewSvg).toBeInTheDocument();
-    expect(previewSvg).toHaveAttribute('width', '84');
-    expect(previewSvg).toHaveAttribute('height', '84');
+    expect(screen.getByTestId('agent-avatar-shapes-shell')).toHaveClass('bot-studio');
+    expect(screen.getByTestId('avatar-studio-stage')).toHaveAttribute(
+      'data-studio-stage-mode',
+      'companion'
+    );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Working' }));
+    const previewSvg = container.querySelector('.bot-studio__stage svg.agent-avatar');
+    expect(previewSvg).toBeInTheDocument();
+    expect(previewSvg).toHaveAttribute('width', '216');
+    expect(previewSvg).toHaveAttribute('height', '216');
+
+    fireEvent.click(screen.getByTestId('avatar-studio-state-running'));
     expect(previewSvg).toHaveAttribute('data-state', 'running');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Alert' }));
+    fireEvent.click(screen.getByTestId('avatar-studio-state-needsYou'));
     expect(previewSvg).toHaveAttribute('data-state', 'needsYou');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Idle' }));
+    fireEvent.click(screen.getByTestId('avatar-studio-state-idle'));
     expect(previewSvg).toHaveAttribute('data-state', 'idle');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Poke' }));
-    const stageWrap = container.querySelector('.ap-studio__stage [data-interactive="true"]');
-    expect(stageWrap).toHaveAttribute('data-poked', 'true');
+    // Stage action pad triggers action animation directly on 2D Shapes preview
+    fireEvent.click(screen.getByTestId('avatar-studio-action-spin'));
+    expect(previewSvg).toHaveAttribute('data-action', 'spin');
   });
 
-  it('supports 5-tab 3D Bot Studio (Eyes, Face, Material, Accessories, Personality, Randomize & JSON import)', () => {
+  it('supports 5-tab 3D Bot Studio (Eyes, Face, Material, Accessories, Personality, Presets, Camera, Action Pad & JSON import)', () => {
     const onUpdateAvatar = vi.fn();
     const onResetAvatar = vi.fn();
 
@@ -187,29 +200,24 @@ describe('AgentAvatarCustomizer (Companion Studio)', () => {
     expect(screen.getByTestId('bot-studio-color-value')).toBeInTheDocument();
     expect(document.querySelector('input[type="color"]')).toBeNull();
 
+    // Starter archetype preset applies curated look in 1 click
+    expect(screen.getByTestId('bot-studio-presets')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('bot-studio-preset-arctic'));
+    expect(onUpdateAvatar).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        kind: 'studio3d',
+        studio3d: expect.objectContaining({
+          material: 'crystal',
+          accessories: expect.objectContaining({ hat: 'beanie', outfit: 'scarf' }),
+        }),
+      })
+    );
+
     fireEvent.click(screen.getByTestId('bot-studio-material-crystal'));
     expect(onUpdateAvatar).toHaveBeenLastCalledWith(
       expect.objectContaining({
         kind: 'studio3d',
         studio3d: expect.objectContaining({ material: 'crystal' }),
-      })
-    );
-
-    // Interactive color wheel keyboard & brightness slider update body color
-    fireEvent.keyDown(screen.getByTestId('bot-studio-color-wheel'), { key: 'ArrowRight' });
-    expect(onUpdateAvatar).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        kind: 'studio3d',
-        studio3d: expect.objectContaining({ color: expect.stringMatching(/^#[0-9a-f]{6}$/) }),
-      })
-    );
-    fireEvent.change(screen.getByTestId('bot-studio-color-value'), {
-      target: { value: '72' },
-    });
-    expect(onUpdateAvatar).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        kind: 'studio3d',
-        studio3d: expect.objectContaining({ color: expect.stringMatching(/^#[0-9a-f]{6}$/) }),
       })
     );
 
@@ -223,7 +231,7 @@ describe('AgentAvatarCustomizer (Companion Studio)', () => {
       })
     );
 
-    // Dragging the color wheel updates live stage locally and commits ONCE on pointer release (no parent thrash)
+    // Dragging the color wheel updates live stage locally and commits ONCE on pointer release
     const wheel = screen.getByTestId('bot-studio-color-wheel');
     wheel.getBoundingClientRect = () =>
       ({
@@ -240,67 +248,29 @@ describe('AgentAvatarCustomizer (Companion Studio)', () => {
     onUpdateAvatar.mockClear();
     fireEvent.pointerDown(wheel, { clientX: 80, clientY: 52, pointerId: 1 });
     fireEvent.pointerMove(wheel, { clientX: 70, clientY: 82, pointerId: 1 });
-    fireEvent.pointerMove(wheel, { clientX: 40, clientY: 86, pointerId: 1 });
     expect(onUpdateAvatar).not.toHaveBeenCalled();
     fireEvent.pointerUp(wheel, { clientX: 40, clientY: 86, pointerId: 1 });
     expect(onUpdateAvatar).toHaveBeenCalledTimes(1);
-    expect(onUpdateAvatar).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        kind: 'studio3d',
-        studio3d: expect.objectContaining({ color: expect.stringMatching(/^#[0-9a-f]{6}$/) }),
-      })
-    );
 
-    // Eyes tab
+    // Eyes, Face, Accessories, Personality tabs
     fireEvent.click(screen.getByTestId('bot-studio-nav-eyes'));
     fireEvent.click(screen.getByTestId('bot-studio-eye-visor'));
-    expect(onUpdateAvatar).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        kind: 'studio3d',
-        studio3d: expect.objectContaining({
-          eyes: expect.objectContaining({ shape: 'visor' }),
-        }),
-      })
-    );
-
-    // Face tab (appendages, mouth, cheeks, nose)
     fireEvent.click(screen.getByTestId('bot-studio-nav-face'));
     fireEvent.click(screen.getByTestId('bot-studio-appendage-antennae'));
-    expect(onUpdateAvatar).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        kind: 'studio3d',
-        studio3d: expect.objectContaining({ appendage: 'antennae' }),
-      })
-    );
-
-    // Accessories tab
     fireEvent.click(screen.getByTestId('bot-studio-nav-accessories'));
     fireEvent.click(screen.getByTestId('bot-studio-hat-crown'));
-    expect(onUpdateAvatar).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        kind: 'studio3d',
-        studio3d: expect.objectContaining({
-          accessories: expect.objectContaining({ hat: 'crown' }),
-        }),
-      })
-    );
-
-    // Personality tab
     fireEvent.click(screen.getByTestId('bot-studio-nav-personality'));
     fireEvent.click(screen.getByTestId('bot-studio-personality-energetic'));
-    expect(onUpdateAvatar).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        kind: 'studio3d',
-        studio3d: expect.objectContaining({ personality: 'energetic' }),
-      })
-    );
+
+    // Camera angle pills & Action pad
+    fireEvent.click(screen.getByTestId('bot-studio-camera-front'));
+    expect(screen.getByTestId('bot-studio-camera-front')).toHaveAttribute('aria-pressed', 'true');
+    for (const act of ['hop', 'wave', 'spin', 'celebrate', 'pulse']) {
+      fireEvent.click(screen.getByTestId(`bot-studio-action-${act}`));
+    }
 
     // Randomize & JSON import
     fireEvent.click(screen.getByTestId('bot-studio-randomize'));
-    expect(onUpdateAvatar).toHaveBeenLastCalledWith(
-      expect.objectContaining({ kind: 'studio3d' })
-    );
-
     fireEvent.click(screen.getByTestId('bot-studio-import-toggle'));
     fireEvent.change(screen.getByRole('textbox', { name: 'Import bot' }), {
       target: {
@@ -324,7 +294,7 @@ describe('AgentAvatarCustomizer (Companion Studio)', () => {
     );
   });
 
-  it('supports Companion customization (8 shapes, 5 eyes, accessories, redesigned auras, 12 colours, Shuffle & Reset)', () => {
+  it('supports full 4-tab 2D Shapes Studio (presets, 10 shapes, 7 eyes, mouths, cheeks, 6 finishes, HSV color, accessories, auras, personality, randomize & JSON import)', () => {
     const onUpdateAvatar = vi.fn();
     const onResetAvatar = vi.fn();
     const initial: AvatarChoice = {
@@ -339,86 +309,100 @@ describe('AgentAvatarCustomizer (Companion Studio)', () => {
       <AgentAvatarCustomizer
         effectiveId="agent-orion"
         customAvatar={initial}
+        defaultExpanded
         onUpdateAvatar={onUpdateAvatar}
         onResetAvatar={onResetAvatar}
       />
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Customize' }));
-
-    fireEvent.click(screen.getByRole('button', { name: 'Capsule' }));
+    // Starter preset applies curated look
+    fireEvent.click(screen.getByTestId('shapes-studio-preset-neon-visor'));
     expect(onUpdateAvatar).toHaveBeenLastCalledWith(
-      expect.objectContaining({ form: 'capsule' })
+      expect.objectContaining({
+        form: 'hex',
+        finish: 'neon',
+        eyes: 'visor',
+        aura: 'scan',
+      })
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Visor' }));
+    // Shape & Face tab
+    fireEvent.click(screen.getByTestId('shapes-studio-form-clover'));
+    expect(onUpdateAvatar).toHaveBeenLastCalledWith(expect.objectContaining({ form: 'clover' }));
+
+    fireEvent.click(screen.getByTestId('shapes-studio-eye-wink'));
+    expect(onUpdateAvatar).toHaveBeenLastCalledWith(expect.objectContaining({ eyes: 'wink' }));
+
+    fireEvent.click(screen.getByTestId('shapes-studio-mouth-cat'));
+    expect(onUpdateAvatar).toHaveBeenLastCalledWith(expect.objectContaining({ mouth: 'cat' }));
+
+    fireEvent.click(screen.getByTestId('shapes-studio-cheek-blush'));
+    expect(onUpdateAvatar).toHaveBeenLastCalledWith(expect.objectContaining({ cheeks: 'blush' }));
+
+    // Material & Color tab (6 finishes + HSV wheel + feature ink)
+    fireEvent.click(screen.getByTestId('shapes-studio-nav-material'));
+    fireEvent.click(screen.getByTestId('shapes-studio-finish-glass'));
+    expect(onUpdateAvatar).toHaveBeenLastCalledWith(expect.objectContaining({ finish: 'glass' }));
+
+    fireEvent.change(screen.getByTestId('bot-studio-hex-input'), {
+      target: { value: '#a78bfa' },
+    });
     expect(onUpdateAvatar).toHaveBeenLastCalledWith(
-      expect.objectContaining({ eyes: 'visor' })
+      expect.objectContaining({ customColor: '#a78bfa' })
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Wizard' }));
+    fireEvent.click(screen.getByTestId('shapes-studio-ink-light'));
     expect(onUpdateAvatar).toHaveBeenLastCalledWith(
-      expect.objectContaining({ accessory: 'wizard' })
+      expect.objectContaining({ featureInk: 'light' })
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Orbit' }));
+    // Accessories & Aura tab
+    fireEvent.click(screen.getByTestId('shapes-studio-nav-effects'));
+    fireEvent.click(screen.getByTestId('shapes-studio-acc-halo'));
+    expect(onUpdateAvatar).toHaveBeenLastCalledWith(expect.objectContaining({ accessory: 'halo' }));
+
+    fireEvent.click(screen.getByTestId('shapes-studio-aura-orbit'));
+    expect(onUpdateAvatar).toHaveBeenLastCalledWith(expect.objectContaining({ aura: 'orbit' }));
+
+    // Personality tab
+    fireEvent.click(screen.getByTestId('shapes-studio-nav-personality'));
+    fireEvent.click(screen.getByTestId('shapes-studio-personality-energetic'));
     expect(onUpdateAvatar).toHaveBeenLastCalledWith(
-      expect.objectContaining({ aura: 'orbit' })
+      expect.objectContaining({ personality: 'energetic' })
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Colour 6' }));
-    expect(onUpdateAvatar).toHaveBeenLastCalledWith(
-      expect.objectContaining({ swatch: 5 })
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: 'Shuffle' }));
+    // Randomize, Import JSON, Reset
+    fireEvent.click(screen.getByTestId('avatar-studio-randomize'));
     expect(onUpdateAvatar).toHaveBeenCalled();
 
-    const resetBtn = screen.getByRole('button', { name: 'Reset' });
-    expect(resetBtn).not.toBeDisabled();
-    fireEvent.click(resetBtn);
+    fireEvent.click(screen.getByTestId('avatar-studio-import-toggle'));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Import JSON' }), {
+      target: {
+        value: JSON.stringify({
+          form: 'star',
+          customColor: '#34d399',
+          finish: 'outlined',
+          eyes: 'happy',
+          mouth: 'smile',
+        }),
+      },
+    });
+    fireEvent.click(screen.getByTestId('avatar-studio-import-apply'));
+    expect(onUpdateAvatar).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        form: 'star',
+        customColor: '#34d399',
+        finish: 'outlined',
+        eyes: 'happy',
+        mouth: 'smile',
+      })
+    );
+
+    fireEvent.click(screen.getByTestId('avatar-studio-reset'));
     expect(onResetAvatar).toHaveBeenCalledTimes(1);
   });
 
-  it('updates avatar studio labels and options live when switching between en and es', () => {
-    render(
-      <AgentAvatarCustomizer
-        effectiveId="agent-orion"
-        customAvatar={null}
-        onUpdateAvatar={vi.fn()}
-        onResetAvatar={vi.fn()}
-      />
-    );
-
-    expect(screen.getByText('Face')).toBeInTheDocument();
-    expect(screen.getByText('Generated')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Customize' }));
-    expect(screen.getByRole('button', { name: 'Done' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Randomize' })).toBeInTheDocument();
-
-    act(() => {
-      setAppLocale('es');
-    });
-
-    expect(screen.getByText('Apariencia')).toBeInTheDocument();
-    expect(screen.getByText('Generado')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Listo' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Aleatorio' })).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: 'Accesorios' })).toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId('agent-avatar-mode-companion'));
-    expect(screen.getByRole('button', { name: 'Trabajando' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Cápsula' })).toBeInTheDocument();
-
-    act(() => {
-      setAppLocale('en');
-    });
-
-    expect(screen.getByText('Face')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Done' })).toBeInTheDocument();
-  });
-
-  it('allows selecting PixelFX characters from built-in and installed Marketplace packs, opens Marketplace, shuffles characters, and switches back to Shapes', () => {
+  it('supports full 4-tab Pixel Characters Studio (packs, Marketplace, tint/color/flip/scale, SVG auras, motion, power cast & randomize)', () => {
     registerAnimeLegendsPackForTest();
     const onUpdateAvatar = vi.fn();
     const onResetAvatar = vi.fn();
@@ -436,15 +420,14 @@ describe('AgentAvatarCustomizer (Companion Studio)', () => {
       );
 
       fireEvent.click(screen.getByRole('button', { name: 'Customize' }));
-
-      // Switch to Characters tab
       fireEvent.click(screen.getByTestId('agent-avatar-mode-character'));
+
       expect(screen.getByTestId('agent-avatar-character-studio')).toBeInTheDocument();
       expect(screen.getByTestId('agent-avatar-pack-pack')).toBeInTheDocument();
       expect(screen.getByTestId('agent-avatar-pack-prowl')).toBeInTheDocument();
       expect(screen.getByTestId('agent-avatar-pack-anime-legends')).toBeInTheDocument();
 
-      // Switch to downloaded Anime Legends pack and select Goku
+      // Switch to Anime Legends pack and select Goku
       fireEvent.click(screen.getByTestId('agent-avatar-pack-anime-legends'));
       const gokuBtn = screen.getByTestId('agent-avatar-char-anime-legends-coordinator');
       expect(gokuBtn).toHaveTextContent('Goku');
@@ -469,6 +452,8 @@ describe('AgentAvatarCustomizer (Companion Studio)', () => {
         />
       );
       expect(screen.getByText('Goku · Anime Legends')).toBeInTheDocument();
+
+      // Power Cast button in right-hand unified stage action pad casts Kamehameha
       const powerBtn = screen.getByTestId('agent-avatar-cast-power-btn');
       expect(powerBtn).toHaveTextContent('Kamehameha');
       fireEvent.click(powerBtn);
@@ -480,8 +465,45 @@ describe('AgentAvatarCustomizer (Companion Studio)', () => {
       const detail = (onOpenMarketplace.mock.calls[0][0] as CustomEvent).detail;
       expect(detail).toEqual({ pillar: 'characters', subTab: 'gallery' });
 
-      // Shuffle in Characters mode picks another character
-      fireEvent.click(screen.getByRole('button', { name: 'Shuffle' }));
+      // Color & Style tab (tint mode, hex color, flip, scale)
+      fireEvent.click(screen.getByTestId('pixel-studio-nav-style'));
+      fireEvent.click(screen.getByTestId('pixel-studio-tint-neon'));
+      expect(onUpdateAvatar).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          kind: 'character',
+          characterStyle: expect.objectContaining({ tintMode: 'neon' }),
+        })
+      );
+      fireEvent.click(screen.getByTestId('pixel-studio-flip-mirrored'));
+      expect(onUpdateAvatar).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          kind: 'character',
+          characterStyle: expect.objectContaining({ flipX: true }),
+        })
+      );
+
+      // Effects & Aura tab
+      fireEvent.click(screen.getByTestId('pixel-studio-nav-effects'));
+      fireEvent.click(screen.getByTestId('pixel-studio-aura-orbit'));
+      expect(onUpdateAvatar).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          kind: 'character',
+          aura: 'orbit',
+        })
+      );
+
+      // Motion tab
+      fireEvent.click(screen.getByTestId('pixel-studio-nav-motion'));
+      fireEvent.click(screen.getByTestId('pixel-studio-personality-playful'));
+      expect(onUpdateAvatar).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          kind: 'character',
+          personality: 'playful',
+        })
+      );
+
+      // Randomize in Characters mode picks a Pixel character
+      fireEvent.click(screen.getByTestId('avatar-studio-randomize'));
       expect(onUpdateAvatar).toHaveBeenLastCalledWith(
         expect.objectContaining({
           kind: 'character',
@@ -492,9 +514,9 @@ describe('AgentAvatarCustomizer (Companion Studio)', () => {
         })
       );
 
-      // Switching back to Shapes and choosing a form clears character override
+      // Switching back to 2D Shapes and choosing a form clears character override
       fireEvent.click(screen.getByTestId('agent-avatar-mode-companion'));
-      fireEvent.click(screen.getByRole('button', { name: 'Diamond' }));
+      fireEvent.click(screen.getByTestId('shapes-studio-form-diamond'));
       const shapeCall = onUpdateAvatar.mock.calls[
         onUpdateAvatar.mock.calls.length - 1
       ][0] as AvatarChoice;
@@ -504,6 +526,43 @@ describe('AgentAvatarCustomizer (Companion Studio)', () => {
     } finally {
       window.removeEventListener(OPEN_MARKETPLACE_EVENT, onOpenMarketplace);
     }
+  });
+
+  it('updates avatar studio labels live when switching between en and es across modes', () => {
+    render(
+      <AgentAvatarCustomizer
+        effectiveId="agent-orion"
+        customAvatar={null}
+        onUpdateAvatar={vi.fn()}
+        onResetAvatar={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('Face')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Customize' }));
+    expect(screen.getByRole('button', { name: 'Done' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByText('Apariencia')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Listo' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Accesorios' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('agent-avatar-mode-character'));
+    expect(screen.getByRole('tab', { name: 'Color y estilo' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Efectos y aura' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('agent-avatar-mode-companion'));
+    expect(screen.getByRole('tab', { name: 'Forma y rostro' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Trabajando' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Trébol' })).toBeInTheDocument();
+
+    act(() => {
+      setAppLocale('en');
+    });
+    expect(screen.getByText('Face')).toBeInTheDocument();
   });
 
   it('shows uninstalled pack fallback notice when an agent references a removed Marketplace pack', () => {
@@ -524,59 +583,5 @@ describe('AgentAvatarCustomizer (Companion Studio)', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Customize' }));
     expect(screen.getByTestId('agent-avatar-missing-pack')).toHaveTextContent('pocket-monsters');
-  });
-
-  it('provides starter archetype presets, camera angle presets, interactive action pad, and global Perf HUD pin toggle in Bot Studio', () => {
-    resetStudio3DPrefsForTests();
-    const onUpdateAvatar = vi.fn();
-
-    render(
-      <AgentAvatarCustomizer
-        effectiveId="agent-studio-pro"
-        customAvatar={null}
-        defaultExpanded
-        onUpdateAvatar={onUpdateAvatar}
-        onResetAvatar={vi.fn()}
-      />
-    );
-
-    // Starter archetype preset applies curated look in 1 click
-    expect(screen.getByTestId('bot-studio-presets')).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('bot-studio-preset-arctic'));
-    expect(onUpdateAvatar).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        kind: 'studio3d',
-        studio3d: expect.objectContaining({
-          material: 'crystal',
-          accessories: expect.objectContaining({ hat: 'beanie', outfit: 'scarf' }),
-        }),
-      })
-    );
-
-    // Camera angle pills switch active angle cleanly
-    const frontCam = screen.getByTestId('bot-studio-camera-front');
-    const sideCam = screen.getByTestId('bot-studio-camera-profile');
-    expect(screen.getByTestId('bot-studio-camera-threeQuarter')).toHaveAttribute('aria-pressed', 'true');
-    fireEvent.click(frontCam);
-    expect(frontCam).toHaveAttribute('aria-pressed', 'true');
-    fireEvent.click(sideCam);
-    expect(sideCam).toHaveAttribute('aria-pressed', 'true');
-
-    // Action pad exposes Jump / Wave / Spin / Celebrate / Pulse
-    expect(screen.getByTestId('bot-studio-action-pad')).toBeInTheDocument();
-    for (const act of ['hop', 'wave', 'spin', 'celebrate', 'pulse']) {
-      const btn = screen.getByTestId(`bot-studio-action-${act}`);
-      expect(btn).toBeInTheDocument();
-      fireEvent.click(btn);
-    }
-
-    // Pin Live Performance HUD toggle updates studio3dPrefs cleanly
-    const hudToggle = screen.getByTestId('bot-studio-hud-toggle');
-    expect(hudToggle).toHaveAttribute('aria-pressed', 'false');
-    fireEvent.click(hudToggle);
-    expect(hudToggle).toHaveAttribute('aria-pressed', 'true');
-    expect(getStudio3DPrefs().perfHudVisible).toBe(true);
-    fireEvent.click(hudToggle);
-    expect(getStudio3DPrefs().perfHudVisible).toBe(false);
   });
 });

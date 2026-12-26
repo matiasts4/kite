@@ -1,5 +1,6 @@
 import type * as THREE_NS from 'three';
-import { disposeCachedStudioEnvMap } from './studioMaterials';
+import { buildFaceAndAccessories } from './studioFaceAndAccessories';
+import { disposeCachedStudioEnvMap, getOrCreateStudioEnvMap } from './studioMaterials';
 import { isWebGLSupported } from './studio3dRenderer';
 import {
   assembleBotRig,
@@ -9,6 +10,11 @@ import {
   loadThreeModule,
   type ThreeModule,
 } from './studio3dSceneBuilder';
+import {
+  clearPersistedStudio3DSnapshots,
+  loadPersistedStudio3DSnapshots,
+  persistStudio3DSnapshot,
+} from './studio3dSnapshotCache';
 import {
   hasActiveLiveStudio3DCanvas,
   recordStudio3DContextCreated,
@@ -33,8 +39,10 @@ interface CacheEntry {
 
 const snapshotCache = new Map<string, CacheEntry>();
 let totalCacheBytes = 0;
+let hydrationPromise: Promise<void> | null = null;
+let prewarmScheduled = false;
 
-function touchAndSetCache(key: string, dataUrl: string): void {
+function touchAndSetCache(key: string, dataUrl: string, persist = true): void {
   const existing = snapshotCache.get(key);
   if (existing) {
     totalCacheBytes -= existing.bytes;
@@ -52,6 +60,51 @@ function touchAndSetCache(key: string, dataUrl: string): void {
     snapshotCache.delete(oldestKey);
   }
   recordStudio3DSnapshotCacheState(snapshotCache.size, totalCacheBytes, false);
+  if (persist) {
+    persistStudio3DSnapshot(key, dataUrl);
+  }
+}
+
+export function ensureStudio3DSnapshotCacheHydrated(): Promise<void> {
+  if (hydrationPromise) return hydrationPromise;
+  hydrationPromise = loadPersistedStudio3DSnapshots()
+    .then((entries) => {
+      for (const { key, dataUrl } of entries) {
+        if (!snapshotCache.has(key)) {
+          touchAndSetCache(key, dataUrl, false);
+        }
+      }
+    })
+    .catch(() => {
+      // Never block rendering if persisted storage is unavailable
+    });
+  return hydrationPromise;
+}
+
+/**
+ * Gently prewarms Three.js module parsing and persisted snapshot hydration during idle time
+ * so opening Bot Studio or Appearance renders 3D previews immediately with zero cold stall.
+ */
+export function prewarmStudio3DEngine(): void {
+  if (prewarmScheduled || !isWebGLSupported()) return;
+  prewarmScheduled = true;
+  const run = () => {
+    void ensureStudio3DSnapshotCacheHydrated();
+    void loadThreeModule();
+  };
+  const win =
+    typeof window !== 'undefined'
+      ? (window as Window & {
+          requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+        })
+      : null;
+  if (win && typeof win.requestIdleCallback === 'function') {
+    win.requestIdleCallback(run, { timeout: 240 });
+  } else if (win) {
+    win.setTimeout(run, 30);
+  } else {
+    run();
+  }
 }
 
 export function getCachedStudio3DSnapshot(key: string): string | null {
@@ -79,7 +132,7 @@ export function resolveSnapshotBucket(size: number): number {
 }
 
 function resolveSupersampleFactor(sizeBucket: number): number {
-  return sizeBucket <= 96 ? 1.5 : 2;
+  return sizeBucket <= 96 ? 1.25 : 2;
 }
 
 let poolRenderer: THREE_NS.WebGLRenderer | null = null;
@@ -95,7 +148,7 @@ let preferredSnapshotMime: 'image/webp' | 'image/png' | null = null;
 function encodeSnapshotCanvas(canvas: HTMLCanvasElement): string {
   if (preferredSnapshotMime === null) {
     try {
-      const probe = canvas.toDataURL('image/webp', 0.92);
+      const probe = canvas.toDataURL('image/webp', 0.9);
       if (probe.startsWith('data:image/webp')) {
         preferredSnapshotMime = 'image/webp';
         return probe;
@@ -106,7 +159,7 @@ function encodeSnapshotCanvas(canvas: HTMLCanvasElement): string {
     preferredSnapshotMime = 'image/png';
   }
   return preferredSnapshotMime === 'image/webp'
-    ? canvas.toDataURL('image/webp', 0.92)
+    ? canvas.toDataURL('image/webp', 0.9)
     : canvas.toDataURL('image/png');
 }
 
@@ -119,12 +172,9 @@ function yieldSnapshotFrame(): Promise<void> {
       typeof window.requestAnimationFrame === 'function'
     ) {
       if (hasActiveLiveStudio3DCanvas()) {
-        // Leave breathing room for live 60fps UI frames while Bot Studio stage is animating
-        window.requestAnimationFrame(() => {
-          window.setTimeout(resolve, 20);
-        });
+        // Yield exactly one animation frame so live 60fps canvas never drops a beat (no 20ms artificial stall)
+        window.requestAnimationFrame(() => resolve());
       } else {
-        // No active live 3D canvas (e.g. Marketplace or Swarm): yield a single macrotask so grids hydrate fast
         window.setTimeout(resolve, 0);
       }
     } else {
@@ -217,21 +267,27 @@ function renderOneInternal(
   THREE: ThreeModule,
   config: StudioBot3DConfig,
   sizeBucket: number,
-  emotion: StudioBotEmotion
+  emotion: StudioBotEmotion,
+  sharedFaceAndAccessories?: ReturnType<typeof buildFaceAndAccessories>
 ): string | null {
   const pool = ensurePool(THREE);
   if (!pool) return null;
 
   const { renderer, scene, camera, canvas } = pool;
+  const isTinyThumb = sizeBucket <= 96;
+  const prevShadows = renderer.shadowMap.enabled;
+  renderer.shadowMap.enabled = !isTinyThumb;
 
-  // Render at supersampled resolution (144px / 224px / 336px) then high-quality downsample for smooth silhouettes
   const renderPx = Math.round(sizeBucket * resolveSupersampleFactor(sizeBucket));
   renderer.setPixelRatio(1);
   renderer.setSize(renderPx, renderPx, false);
   camera.aspect = 1;
   camera.updateProjectionMatrix();
 
-  const rig = assembleBotRig(THREE, renderer, config, emotion);
+  const rig = assembleBotRig(THREE, renderer, config, emotion, {
+    thumbnailMode: isTinyThumb,
+    sharedFaceAndAccessories,
+  });
   rig.bodyGroup.rotation.set(0.05, 0.24, 0);
   scene.add(rig.root);
 
@@ -261,6 +317,7 @@ function renderOneInternal(
   } finally {
     scene.remove(rig.root);
     rig.dispose();
+    renderer.shadowMap.enabled = prevShadows;
   }
 
   schedulePoolIdleDispose();
@@ -304,6 +361,7 @@ export function requestStudio3DSnapshot(
             resolve(null);
             return;
           }
+          await ensureStudio3DSnapshotCacheHydrated();
           const hitAgain = getCachedStudio3DSnapshot(key);
           if (hitAgain) {
             resolve(hitAgain);
@@ -321,7 +379,6 @@ export function requestStudio3DSnapshot(
             touchAndSetCache(key, url);
           }
           resolve(url);
-          // Yield one animation frame + macrotask between offscreen GPU renders so UI interactions stay 60 FPS smooth
           await yieldSnapshotFrame();
         })
         .catch(() => {
@@ -365,6 +422,11 @@ export interface MaterialPreviewRenderOptions {
 
 export const MATERIAL_PREVIEW_THUMB_SIZE = 64;
 
+/**
+ * Renders all 8 material finish thumbnails in a single shared-rig offscreen batch (reusing
+ * face/accessories geometry and disabling invisible 512px shadow maps on tiny thumbnails)
+ * with at most one animation-frame yield in the middle so all 8 commit together cleanly.
+ */
 export async function renderMaterialPreviewSnapshots(
   baseConfig: StudioBot3DConfig,
   emotion: StudioBotEmotion = 'neutral',
@@ -373,10 +435,12 @@ export async function renderMaterialPreviewSnapshots(
   const result: Partial<Record<StudioBotMaterial, string>> = {};
   if (!isWebGLSupported() || options?.signal?.aborted) return result;
 
+  await ensureStudio3DSnapshotCacheHydrated();
+  if (options?.signal?.aborted) return result;
+
   const bucket = resolveSnapshotBucket(MATERIAL_PREVIEW_THUMB_SIZE);
   const missing: StudioBotMaterial[] = [];
 
-  // Deliver cached material thumbnails immediately before scheduling any offscreen WebGL work
   for (const material of STUDIO3D_MATERIALS) {
     const variant: StudioBot3DConfig = { ...baseConfig, material };
     const cached = getCachedStudio3DSnapshot(buildSnapshotCacheKey(variant, bucket, emotion));
@@ -388,19 +452,68 @@ export async function renderMaterialPreviewSnapshots(
     }
   }
 
-  for (const material of missing) {
-    if (options?.signal?.aborted) break;
-    const variant: StudioBot3DConfig = { ...baseConfig, material };
-    const url = await requestStudio3DSnapshot(variant, MATERIAL_PREVIEW_THUMB_SIZE, emotion, {
-      signal: options?.signal,
-    });
-    if (options?.signal?.aborted) break;
-    if (url) {
-      result[material] = url;
-      options?.onProgress?.(material, url);
-    }
+  if (missing.length === 0) {
+    return result;
   }
-  return result;
+
+  return new Promise<Partial<Record<StudioBotMaterial, string>>>((resolve) => {
+    renderQueue = renderQueue
+      .then(async () => {
+        if (options?.signal?.aborted) {
+          resolve(result);
+          return;
+        }
+        const THREE = await loadThreeModule();
+        if (options?.signal?.aborted) {
+          resolve(result);
+          return;
+        }
+        const pool = ensurePool(THREE);
+        if (!pool) {
+          resolve(result);
+          return;
+        }
+
+        const envMap = getOrCreateStudioEnvMap(THREE, pool.renderer);
+        const sharedFaceAcc = buildFaceAndAccessories(
+          THREE,
+          pool.renderer,
+          baseConfig,
+          emotion,
+          envMap
+        );
+
+        try {
+          for (let i = 0; i < missing.length; i += 1) {
+            if (options?.signal?.aborted) break;
+            const material = missing[i];
+            const variant: StudioBot3DConfig = { ...baseConfig, material };
+            const key = buildSnapshotCacheKey(variant, bucket, emotion);
+            let url = getCachedStudio3DSnapshot(key);
+            if (!url) {
+              url = renderOneInternal(THREE, variant, bucket, emotion, sharedFaceAcc);
+              if (url) {
+                touchAndSetCache(key, url);
+              }
+            }
+            if (url) {
+              result[material] = url;
+              options?.onProgress?.(material, url);
+            }
+            // Yield once halfway through an 8-item cold batch so live 60fps canvas stays silk-smooth
+            if (i === 3 && missing.length > 4) {
+              await yieldSnapshotFrame();
+            }
+          }
+        } finally {
+          sharedFaceAcc.dispose();
+        }
+        resolve(result);
+      })
+      .catch(() => {
+        resolve(result);
+      });
+  });
 }
 
 // Test utilities
@@ -408,12 +521,15 @@ export function clearStudio3DSnapshotCacheForTests(): void {
   snapshotCache.clear();
   inFlightRequests.clear();
   totalCacheBytes = 0;
+  hydrationPromise = null;
+  prewarmScheduled = false;
+  clearPersistedStudio3DSnapshots();
   disposeSnapshotPool();
   recordStudio3DSnapshotCacheState(0, 0);
 }
 
 export function setStudio3DSnapshotEntryForTests(key: string, dataUrl: string): void {
-  touchAndSetCache(key, dataUrl);
+  touchAndSetCache(key, dataUrl, false);
 }
 
 export function getStudio3DSnapshotCacheSize(): number {

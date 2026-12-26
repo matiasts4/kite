@@ -49,14 +49,17 @@ import {
 } from './studio3dTelemetry';
 import {
   clearStudio3DSnapshotCacheForTests,
+  ensureStudio3DSnapshotCacheHydrated,
   setStudio3DSnapshotEntryForTests,
   getStudio3DSnapshotCacheSize,
+  prewarmStudio3DEngine,
   requestStudio3DSnapshot,
   resolveSnapshotBucket,
   STUDIO3D_SNAPSHOT_MAX_ENTRIES,
   STUDIO3D_POOL_IDLE_DISPOSE_MS,
   MATERIAL_PREVIEW_THUMB_SIZE,
 } from './studio3dSnapshotPool';
+import { exportAvatarChoiceJson, parseAvatarChoiceJson } from '../types';
 import {
   disposeCachedProceduralTextures,
   getOrCreateProceduralTextures,
@@ -457,5 +460,64 @@ describe('studio3d schema, defaults, and serialization', () => {
     const metrics = getStudio3DMetrics();
     expect(metrics.drawCalls).toBe(14);
     expect(metrics.triangles).toBe(6420);
+  });
+
+  it('hydrates persisted snapshot cache safely in headless/JSDOM, prewarms cleanly, and round-trips Pixel & 2D Shape JSON exports', async () => {
+    await expect(ensureStudio3DSnapshotCacheHydrated()).resolves.toBeUndefined();
+    expect(() => prewarmStudio3DEngine()).not.toThrow();
+
+    const pixelJson = exportAvatarChoiceJson({
+      form: 'squircle',
+      swatch: 0,
+      eyes: 'oval',
+      kind: 'character',
+      character: { packId: 'pack', archetype: 'sentinel' },
+      characterStyle: {
+        tintMode: 'neon',
+        tintColor: '#38bdf8',
+        flipX: true,
+        scale: 1.1,
+        powerAccent: '#f472b6',
+      },
+      aura: 'orbit',
+      auraColor: '#38bdf8',
+      personality: 'energetic',
+    });
+    const parsedPixel = parseAvatarChoiceJson(pixelJson, 'agent-px', 'character');
+    expect(parsedPixel.ok).toBe(true);
+    if (parsedPixel.ok) {
+      expect(parsedPixel.choice.kind).toBe('character');
+      expect(parsedPixel.choice.character).toEqual({ packId: 'pack', archetype: 'sentinel' });
+      expect(parsedPixel.choice.characterStyle?.tintMode).toBe('neon');
+      expect(parsedPixel.choice.characterStyle?.flipX).toBe(true);
+      expect(parsedPixel.choice.aura).toBe('orbit');
+    }
+
+    const shapeJson = exportAvatarChoiceJson({
+      form: 'clover',
+      swatch: 2,
+      customColor: '#a78bfa',
+      finish: 'glass',
+      eyes: 'wink',
+      mouth: 'smile',
+      cheeks: 'blush',
+      eyeSize: 1.15,
+      eyeSpacing: 1.05,
+      accessory: 'halo',
+      aura: 'scan',
+      auraColor: '#22d3ee',
+      personality: 'playful',
+    });
+    const parsedShape = parseAvatarChoiceJson(shapeJson, 'agent-2d', 'companion');
+    expect(parsedShape.ok).toBe(true);
+    if (parsedShape.ok) {
+      expect(parsedShape.choice.kind).toBeUndefined();
+      expect(parsedShape.choice.form).toBe('clover');
+      expect(parsedShape.choice.customColor).toBe('#a78bfa');
+      expect(parsedShape.choice.finish).toBe('glass');
+      expect(parsedShape.choice.mouth).toBe('smile');
+      expect(parsedShape.choice.accessory).toBe('halo');
+      expect(parsedShape.choice.aura).toBe('scan');
+    }
   });
 });

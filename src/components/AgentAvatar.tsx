@@ -1,34 +1,62 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import './agent-presence/agent-presence.css';
+import './agent-presence/avatar-actions.css';
 import {
   ACCESSORIES,
   ACCESSORY_NAMES,
   AURAS,
   AURA_NAMES,
   AVATAR_CHARACTER_ARCHETYPES,
+  AVATAR_FEATURE_INKS,
+  AVATAR_PIXEL_TINT_MODES,
+  AVATAR_SHAPE_CHEEKS,
+  AVATAR_SHAPE_FINISHES,
+  AVATAR_SHAPE_MOUTHS,
+  DEFAULT_AVATAR_CHARACTER_STYLE,
   EYE_NAMES,
   EYES,
   FORM_NAMES,
   FORMS,
   LEGACY_FORMS,
   deriveAvatarChoice,
+  exportAvatarChoiceJson,
   getFormPath,
   isValidAvatarCharacterSelection,
+  parseAvatarChoiceJson,
+  sanitizeAvatarCharacterStyle,
   type AgentAvatarProps,
   type AvatarAccessory,
   type AvatarAura,
   type AvatarCharacterArchetype,
   type AvatarCharacterSelection,
+  type AvatarCharacterStyle,
   type AvatarChoice,
   type AvatarEyes,
+  type AvatarFeatureInk,
   type AvatarForm,
   type AvatarMood,
+  type AvatarPixelTintMode,
+  type AvatarShapeCheeks,
+  type AvatarShapeFinish,
+  type AvatarShapeMouth,
   type AvatarState,
   type AvatarVariant,
   type StudioBot3DConfig,
+  type StudioBotAction,
   type StudioBotEmotion,
+  type StudioBotPersonality,
 } from './agent-presence/types';
-import { PALETTES, SWATCHES, getAvatarPalette } from './agent-presence/palettes';
+import {
+  PALETTES,
+  SWATCHES,
+  derivePaletteFromHex,
+  getAvatarPalette,
+  resolveAvatarPalette,
+} from './agent-presence/palettes';
+import {
+  AvatarAuraOverlay,
+  computePixelCharacterVisualEffect,
+} from './agent-presence/AvatarAuraOverlay';
 import { CompanionPresenceSvg } from './agent-presence/CompanionPresenceSvg';
 import { StudioBot3DCanvas } from './agent-presence/studio3d/StudioBot3DCanvas';
 import {
@@ -49,14 +77,22 @@ export type {
   AvatarAura,
   AvatarCharacterArchetype,
   AvatarCharacterSelection,
+  AvatarCharacterStyle,
   AvatarChoice,
   AvatarEyes,
+  AvatarFeatureInk,
   AvatarForm,
   AvatarMood,
+  AvatarPixelTintMode,
+  AvatarShapeCheeks,
+  AvatarShapeFinish,
+  AvatarShapeMouth,
   AvatarState,
   AvatarVariant,
   StudioBot3DConfig,
+  StudioBotAction,
   StudioBotEmotion,
+  StudioBotPersonality,
 };
 
 export {
@@ -65,6 +101,12 @@ export {
   AURAS,
   AURA_NAMES,
   AVATAR_CHARACTER_ARCHETYPES,
+  AVATAR_FEATURE_INKS,
+  AVATAR_PIXEL_TINT_MODES,
+  AVATAR_SHAPE_CHEEKS,
+  AVATAR_SHAPE_FINISHES,
+  AVATAR_SHAPE_MOUTHS,
+  DEFAULT_AVATAR_CHARACTER_STYLE,
   EYE_NAMES,
   EYES,
   FORM_NAMES,
@@ -73,9 +115,14 @@ export {
   PALETTES,
   SWATCHES,
   deriveAvatarChoice,
+  derivePaletteFromHex,
+  exportAvatarChoiceJson,
   getAvatarPalette,
   getFormPath,
   isValidAvatarCharacterSelection,
+  parseAvatarChoiceJson,
+  resolveAvatarPalette,
+  sanitizeAvatarCharacterStyle,
 };
 
 function resolveCharacterPixelState(
@@ -89,6 +136,15 @@ function resolveCharacterPixelState(
   if (state === 'error') return 'issue';
   return 'waiting';
 }
+
+const ACTION_DURATION_MS: Record<StudioBotAction, number> = {
+  hop: 660,
+  wave: 780,
+  spin: 740,
+  celebrate: 920,
+  pulse: 640,
+  nudge: 600,
+};
 
 export const AgentAvatar: React.FC<AgentAvatarProps> = ({
   id,
@@ -123,16 +179,19 @@ export const AgentAvatar: React.FC<AgentAvatarProps> = ({
   const effectiveId = id || name || 'agent';
   const effectiveChoice = choice ?? avatarProp;
   const avatar = deriveAvatarChoice(effectiveId, effectiveChoice);
-  const palette = getAvatarPalette(avatar.swatch);
+  const palette = resolveAvatarPalette(avatar.swatch, avatar.customColor, avatar.featureInk);
 
   const isInteractive = interactive ?? (variant === 'hero' || variant === 'card');
 
   const wrapRef = useRef<HTMLSpanElement | null>(null);
   const pokeTimerRef = useRef<number | null>(null);
+  const actionTimerRef = useRef<number | null>(null);
   const prevTriggerRef = useRef<string | number | undefined>(triggerKey);
+  const prevActionSeqRef = useRef<number | null>(null);
+  const prevEffectiveIdRef = useRef<string>(effectiveId);
   const [poked, setPoked] = useState(false);
+  const [activeAction, setActiveAction] = useState<StudioBotAction | null>(null);
 
-  // Viewport-wide smooth pointer gaze tracking (shared singleton passive listener)
   useViewportGaze(wrapRef, isInteractive, {
     radius: variant === 'hero' ? 185 : 135,
     maxTiltDeg: variant === 'hero' ? 11 : 9.5,
@@ -188,10 +247,17 @@ export const AgentAvatar: React.FC<AgentAvatarProps> = ({
   }, [activeCharacter, castCharPower, charPowerEntry]);
 
   useEffect(() => {
+    if (prevEffectiveIdRef.current === effectiveId) return;
+    prevEffectiveIdRef.current = effectiveId;
     setPoked(false);
+    setActiveAction(null);
     if (pokeTimerRef.current !== null) {
       window.clearTimeout(pokeTimerRef.current);
       pokeTimerRef.current = null;
+    }
+    if (actionTimerRef.current !== null) {
+      window.clearTimeout(actionTimerRef.current);
+      actionTimerRef.current = null;
     }
   }, [effectiveId]);
 
@@ -203,10 +269,28 @@ export const AgentAvatar: React.FC<AgentAvatarProps> = ({
     }
   }, [isInteractive, triggerKey, triggerPoke]);
 
+  // Action choreography for 2D Shapes & Pixel Characters (Studio3D handles actionRequest natively in WebGL)
+  useEffect(() => {
+    if (!actionRequest || activeStudio3D) return;
+    if (prevActionSeqRef.current === actionRequest.seq) return;
+    prevActionSeqRef.current = actionRequest.seq;
+    setActiveAction(actionRequest.action);
+    if (actionTimerRef.current !== null) {
+      window.clearTimeout(actionTimerRef.current);
+    }
+    actionTimerRef.current = window.setTimeout(() => {
+      setActiveAction(null);
+      actionTimerRef.current = null;
+    }, ACTION_DURATION_MS[actionRequest.action] ?? 700);
+  }, [actionRequest, activeStudio3D]);
+
   useEffect(() => {
     return () => {
       if (pokeTimerRef.current !== null) {
         window.clearTimeout(pokeTimerRef.current);
+      }
+      if (actionTimerRef.current !== null) {
+        window.clearTimeout(actionTimerRef.current);
       }
     };
   }, []);
@@ -215,7 +299,13 @@ export const AgentAvatar: React.FC<AgentAvatarProps> = ({
     (e: React.PointerEvent<HTMLSpanElement>) => {
       const el = wrapRef.current;
       if (!el) return;
-      applyElementGaze(el, e.clientX, e.clientY, variant === 'hero' ? 185 : 135, variant === 'hero' ? 11 : 9.5);
+      applyElementGaze(
+        el,
+        e.clientX,
+        e.clientY,
+        variant === 'hero' ? 185 : 135,
+        variant === 'hero' ? 11 : 9.5
+      );
     },
     [variant]
   );
@@ -249,8 +339,11 @@ export const AgentAvatar: React.FC<AgentAvatarProps> = ({
       aria-hidden={activeStudio3D ? true : label === undefined}
       aria-label={activeStudio3D ? undefined : label}
       className={`agent-avatar${activeStudio3D ? ' agent-avatar--studio3d-fallback' : `${stateClass}${extraClass}`}`}
+      data-action={!activeStudio3D && activeAction ? activeAction : undefined}
+      data-finish={!activeStudio3D ? avatar.finish ?? 'glossy' : undefined}
       data-kind="companion"
       data-mood={mood}
+      data-personality={!activeStudio3D && avatar.personality ? avatar.personality : undefined}
       data-state={state}
       data-variant={variant}
       height={size}
@@ -302,18 +395,35 @@ export const AgentAvatar: React.FC<AgentAvatarProps> = ({
       const spriteH = isProwl ? Math.max(12, Math.round((size * 48) / 64)) : size;
       const showPowerPill =
         charCasting && Boolean(charPowerEntry) && (variant === 'card' || variant === 'hero');
+      const charAura = avatar.aura ?? 'none';
+      const showCharAura = charAura !== 'none' && (size >= 34 || variant !== 'avatar');
+      const resolvedPowerAccent =
+        avatar.characterStyle?.powerAccent ||
+        avatar.auraColor ||
+        charPowerEntry?.powerAccent;
+      const resolvedAuraColor =
+        avatar.auraColor ||
+        (avatar.characterStyle && avatar.characterStyle.tintMode !== 'original'
+          ? avatar.characterStyle.tintColor
+          : undefined) ||
+        charPowerEntry?.powerAccent ||
+        palette.base;
+      const pixelFxStyle = computePixelCharacterVisualEffect(avatar.characterStyle);
 
       return (
         <span
           aria-hidden={label === undefined}
           aria-label={label}
           className={`agent-avatar agent-avatar--character${isCompactCharacter ? ' agent-avatar--character-compact' : ''}${charCasting ? ' agent-avatar--casting' : ''}${stateClass}${extraClass}`}
+          data-action={activeAction ?? undefined}
           data-casting-power={charCasting ? 'true' : undefined}
           data-character-archetype={activeCharacter.archetype}
           data-character-pack={activeCharacter.packId}
+          data-character-tint={avatar.characterStyle?.tintMode ?? 'original'}
           data-compact-frame={isCompactCharacter ? 'true' : undefined}
           data-kind="character"
           data-mood={mood}
+          data-personality={avatar.personality ?? undefined}
           data-power-name={charCasting && charPowerEntry ? charPowerEntry.powerName : undefined}
           data-state={state}
           data-variant={variant}
@@ -322,23 +432,51 @@ export const AgentAvatar: React.FC<AgentAvatarProps> = ({
             {
               width: size,
               height: size,
-              ...(charPowerEntry?.powerAccent
-                ? { '--px-power-accent': charPowerEntry.powerAccent }
-                : {}),
+              ...(resolvedPowerAccent ? { '--px-power-accent': resolvedPowerAccent } : {}),
             } as React.CSSProperties
           }
         >
-          <PixelCharacterV2Sprite
-            archetype={activeCharacter.archetype}
-            budgetMode={charBudgetMode}
-            castKey={charCastKey}
-            casting={charCasting}
-            height={spriteH}
-            preset={activeCharacter.packId}
-            size={spriteH}
-            state={pixelState}
-            width={spriteW}
-          />
+          {showCharAura && (
+            <AvatarAuraOverlay
+              uid={uid}
+              aura={charAura}
+              color={resolvedAuraColor}
+              state={state}
+              layer="back"
+            />
+          )}
+          <span
+            className="ap-char-sprite-fx"
+            style={
+              pixelFxStyle.filter || pixelFxStyle.transform
+                ? {
+                    ...(pixelFxStyle.filter ? { filter: pixelFxStyle.filter } : {}),
+                    ...(pixelFxStyle.transform ? { transform: pixelFxStyle.transform } : {}),
+                  }
+                : undefined
+            }
+          >
+            <PixelCharacterV2Sprite
+              archetype={activeCharacter.archetype}
+              budgetMode={charBudgetMode}
+              castKey={charCastKey}
+              casting={charCasting}
+              height={spriteH}
+              preset={activeCharacter.packId}
+              size={spriteH}
+              state={pixelState}
+              width={spriteW}
+            />
+          </span>
+          {showCharAura && (
+            <AvatarAuraOverlay
+              uid={uid}
+              aura={charAura}
+              color={resolvedAuraColor}
+              state={state}
+              layer="front"
+            />
+          )}
           {showPowerPill && charPowerEntry && (
             <span className="kite-pxpower-pill" data-testid="agent-avatar-power-pill">
               {charPowerEntry.powerName}

@@ -1,11 +1,17 @@
 import {
+  DEFAULT_STUDIO3D_COLOR,
+  STUDIO3D_FEATURE_INKS,
+  STUDIO3D_PERSONALITIES,
   deriveStudioBot3DConfig,
+  normalizeHexColor,
   sanitizeStudioBot3DConfig,
   type StudioBot3DConfig,
   type StudioBotAction,
   type StudioBotActivityState,
   type StudioBotCameraPreset,
   type StudioBotEmotion,
+  type StudioBotFeatureInk,
+  type StudioBotPersonality,
 } from './studio3d/types';
 import type { Studio3DLivePriority } from './studio3d/studio3dLiveBudget';
 
@@ -15,6 +21,8 @@ export type {
   StudioBotActivityState,
   StudioBotCameraPreset,
   StudioBotEmotion,
+  StudioBotFeatureInk,
+  StudioBotPersonality,
   Studio3DLivePriority,
 };
 
@@ -26,13 +34,52 @@ export type AvatarForm =
   | 'hex'
   | 'shield'
   | 'capsule'
-  | 'diamond';
+  | 'diamond'
+  | 'star'
+  | 'clover';
 
-export type AvatarEyes = 'oval' | 'dot' | 'squint' | 'visor' | 'spark';
+export type AvatarEyes = 'oval' | 'dot' | 'squint' | 'visor' | 'spark' | 'happy' | 'wink';
 
 export type AvatarAura = 'none' | 'pulse' | 'orbit' | 'matrix' | 'scan';
 
-export type AvatarAccessory = 'none' | 'crown' | 'wizard' | 'cap' | 'headphones' | 'glasses';
+export type AvatarAccessory =
+  | 'none'
+  | 'crown'
+  | 'wizard'
+  | 'cap'
+  | 'headphones'
+  | 'glasses'
+  | 'halo'
+  | 'antennae';
+
+export type AvatarShapeFinish =
+  | 'glossy'
+  | 'matte'
+  | 'glass'
+  | 'neon'
+  | 'gradient'
+  | 'outlined';
+
+export type AvatarShapeMouth = 'none' | 'smile' | 'cat' | 'straight' | 'wave';
+
+export type AvatarShapeCheeks = 'none' | 'blush' | 'freckles' | 'vents';
+
+export type AvatarFeatureInk = StudioBotFeatureInk;
+
+export type AvatarPixelTintMode =
+  | 'original'
+  | 'hue'
+  | 'tint'
+  | 'neon'
+  | 'monochrome';
+
+export interface AvatarCharacterStyle {
+  tintMode: AvatarPixelTintMode;
+  tintColor: string;
+  flipX: boolean;
+  scale: number;
+  powerAccent?: string;
+}
 
 export type AvatarState = 'idle' | 'running' | 'needsYou' | 'error';
 
@@ -59,6 +106,47 @@ export const AVATAR_CHARACTER_ARCHETYPES: readonly AvatarCharacterArchetype[] = 
   'watcher',
 ];
 
+export const AVATAR_SHAPE_FINISHES: readonly AvatarShapeFinish[] = [
+  'glossy',
+  'matte',
+  'glass',
+  'neon',
+  'gradient',
+  'outlined',
+];
+
+export const AVATAR_SHAPE_MOUTHS: readonly AvatarShapeMouth[] = [
+  'none',
+  'smile',
+  'cat',
+  'straight',
+  'wave',
+];
+
+export const AVATAR_SHAPE_CHEEKS: readonly AvatarShapeCheeks[] = [
+  'none',
+  'blush',
+  'freckles',
+  'vents',
+];
+
+export const AVATAR_FEATURE_INKS: readonly AvatarFeatureInk[] = STUDIO3D_FEATURE_INKS;
+
+export const AVATAR_PIXEL_TINT_MODES: readonly AvatarPixelTintMode[] = [
+  'original',
+  'hue',
+  'tint',
+  'neon',
+  'monochrome',
+];
+
+export const DEFAULT_AVATAR_CHARACTER_STYLE: AvatarCharacterStyle = {
+  tintMode: 'original',
+  tintColor: '#38bdf8',
+  flipX: false,
+  scale: 1,
+};
+
 export interface AvatarCharacterSelection {
   packId: string;
   archetype: AvatarCharacterArchetype;
@@ -70,10 +158,30 @@ export interface AvatarChoice {
   eyes: AvatarEyes;
   aura?: AvatarAura;
   accessory?: AvatarAccessory;
+  /** Optional custom hex color for 2D shapes (overrides fixed swatch index when set). */
+  customColor?: string;
+  /** Optional custom hex accent color for rendered auras (2D shapes and Pixel characters). */
+  auraColor?: string;
+  /** Surface finish style for 2D shapes. */
+  finish?: AvatarShapeFinish;
+  /** Feature contrast override for 2D shapes. */
+  featureInk?: AvatarFeatureInk;
+  /** Mouth style for 2D shapes. */
+  mouth?: AvatarShapeMouth;
+  /** Cheek accent style for 2D shapes. */
+  cheeks?: AvatarShapeCheeks;
+  /** Eye size multiplier (0.7..1.35) for 2D shapes. */
+  eyeSize?: number;
+  /** Eye spacing multiplier (0.75..1.3) for 2D shapes. */
+  eyeSpacing?: number;
+  /** Motion cadence for 2D shapes and Pixel characters. */
+  personality?: StudioBotPersonality;
   /** `'studio3d'` renders the interactive 3D Kite Pod bot; `'character'` renders a PixelFX pack character; `'companion'` or legacy omitted object renders 2D geometric SVG. */
   kind?: 'studio3d' | 'companion' | 'character' | string;
   /** Selected PixelFX pack + archetype when `kind === 'character'`. */
   character?: AvatarCharacterSelection;
+  /** Optional visual styling overrides when `kind === 'character'`. */
+  characterStyle?: AvatarCharacterStyle;
   /** Parametric 3D Studio bot configuration when `kind === 'studio3d'`. */
   studio3d?: StudioBot3DConfig;
 }
@@ -92,6 +200,48 @@ export function isValidAvatarCharacterSelection(
     typeof obj.archetype === 'string' &&
     (AVATAR_CHARACTER_ARCHETYPES as readonly string[]).includes(obj.archetype)
   );
+}
+
+function clampNumeric(raw: unknown, min: number, max: number, fallback: number): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return fallback;
+  return Math.round(Math.min(max, Math.max(min, raw)) * 100) / 100;
+}
+
+export function sanitizeAvatarCharacterStyle(
+  raw: unknown
+): AvatarCharacterStyle | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  const tintMode: AvatarPixelTintMode =
+    typeof obj.tintMode === 'string' &&
+    (AVATAR_PIXEL_TINT_MODES as readonly string[]).includes(obj.tintMode)
+      ? (obj.tintMode as AvatarPixelTintMode)
+      : DEFAULT_AVATAR_CHARACTER_STYLE.tintMode;
+  const tintColor = normalizeHexColor(obj.tintColor, DEFAULT_AVATAR_CHARACTER_STYLE.tintColor);
+  const flipX = Boolean(obj.flipX);
+  const scale = clampNumeric(obj.scale, 0.85, 1.2, DEFAULT_AVATAR_CHARACTER_STYLE.scale);
+  const powerAccent =
+    typeof obj.powerAccent === 'string' && obj.powerAccent.trim()
+      ? normalizeHexColor(obj.powerAccent, '')
+      : undefined;
+
+  if (
+    tintMode === 'original' &&
+    !flipX &&
+    scale === 1 &&
+    !powerAccent &&
+    tintColor === DEFAULT_AVATAR_CHARACTER_STYLE.tintColor
+  ) {
+    return undefined;
+  }
+
+  return {
+    tintMode,
+    tintColor,
+    flipX,
+    scale,
+    ...(powerAccent ? { powerAccent } : {}),
+  };
 }
 
 export interface AgentAvatarProps {
@@ -131,9 +281,19 @@ export const FORMS: AvatarForm[] = [
   ...LEGACY_FORMS,
   'capsule',
   'diamond',
+  'star',
+  'clover',
 ];
 
-export const EYES: AvatarEyes[] = ['oval', 'dot', 'squint', 'visor', 'spark'];
+export const EYES: AvatarEyes[] = [
+  'oval',
+  'dot',
+  'squint',
+  'visor',
+  'spark',
+  'happy',
+  'wink',
+];
 
 export const AURAS: AvatarAura[] = ['none', 'pulse', 'orbit', 'matrix', 'scan'];
 
@@ -144,6 +304,8 @@ export const ACCESSORIES: AvatarAccessory[] = [
   'cap',
   'headphones',
   'glasses',
+  'halo',
+  'antennae',
 ];
 
 export const FORM_NAMES: Record<AvatarForm, string> = {
@@ -155,6 +317,8 @@ export const FORM_NAMES: Record<AvatarForm, string> = {
   shield: 'Shield',
   capsule: 'Capsule',
   diamond: 'Diamond',
+  star: 'Star',
+  clover: 'Clover',
 };
 
 export const EYE_NAMES: Record<AvatarEyes, string> = {
@@ -163,6 +327,8 @@ export const EYE_NAMES: Record<AvatarEyes, string> = {
   squint: 'Squint',
   visor: 'Visor',
   spark: 'Spark',
+  happy: 'Happy',
+  wink: 'Wink',
 };
 
 export const AURA_NAMES: Record<AvatarAura, string> = {
@@ -180,6 +346,8 @@ export const ACCESSORY_NAMES: Record<AvatarAccessory, string> = {
   cap: 'Cap',
   headphones: 'Headset',
   glasses: 'Goggles',
+  halo: 'Halo',
+  antennae: 'Antennae',
 };
 
 export const FORM_CENTERS: Record<AvatarForm, { x: number; y: number }> = {
@@ -191,6 +359,8 @@ export const FORM_CENTERS: Record<AvatarForm, { x: number; y: number }> = {
   shield: { x: 50, y: 61 },
   capsule: { x: 50, y: 50 },
   diamond: { x: 50, y: 50 },
+  star: { x: 50, y: 51 },
+  clover: { x: 50, y: 51 },
 };
 
 function roundedPolygon(points: [number, number][], radius: number): string {
@@ -257,6 +427,37 @@ export function getFormPath(form: AvatarForm): string {
       ].join(' ');
     case 'diamond':
       return roundedPolygon([[50, 2], [97, 50], [50, 98], [3, 50]], 20);
+    case 'star':
+      return roundedPolygon(
+        [
+          [50, 2],
+          [66, 22],
+          [94, 24],
+          [82, 50],
+          [94, 76],
+          [66, 78],
+          [50, 98],
+          [34, 78],
+          [6, 76],
+          [18, 50],
+          [6, 24],
+          [34, 22],
+        ],
+        12
+      );
+    case 'clover':
+      return [
+        'M 50 11',
+        'C 64 2 88 4 94 22',
+        'C 99 36 90 46 89 50',
+        'C 90 54 99 64 94 78',
+        'C 88 96 64 98 50 89',
+        'C 36 98 12 96 6 78',
+        'C 1 64 10 54 11 50',
+        'C 10 46 1 36 6 22',
+        'C 12 4 36 2 50 11',
+        'Z',
+      ].join(' ');
     default:
       return roundedPolygon([[0, 0], [100, 0], [100, 100], [0, 100]], 30);
   }
@@ -302,9 +503,48 @@ export function deriveAvatarChoice(
       const aura = choice.aura && AURAS.includes(choice.aura) ? choice.aura : 'none';
       const accessory =
         choice.accessory && ACCESSORIES.includes(choice.accessory) ? choice.accessory : 'none';
+      const customColor =
+        typeof choice.customColor === 'string' && choice.customColor.trim()
+          ? normalizeHexColor(choice.customColor, '')
+          : undefined;
+      const auraColor =
+        typeof choice.auraColor === 'string' && choice.auraColor.trim()
+          ? normalizeHexColor(choice.auraColor, '')
+          : undefined;
+      const finish =
+        choice.finish && AVATAR_SHAPE_FINISHES.includes(choice.finish)
+          ? choice.finish
+          : undefined;
+      const featureInk =
+        choice.featureInk && AVATAR_FEATURE_INKS.includes(choice.featureInk)
+          ? choice.featureInk
+          : undefined;
+      const mouth =
+        choice.mouth && AVATAR_SHAPE_MOUTHS.includes(choice.mouth)
+          ? choice.mouth
+          : undefined;
+      const cheeks =
+        choice.cheeks && AVATAR_SHAPE_CHEEKS.includes(choice.cheeks)
+          ? choice.cheeks
+          : undefined;
+      const eyeSize =
+        typeof choice.eyeSize === 'number'
+          ? clampNumeric(choice.eyeSize, 0.7, 1.35, 1)
+          : undefined;
+      const eyeSpacing =
+        typeof choice.eyeSpacing === 'number'
+          ? clampNumeric(choice.eyeSpacing, 0.75, 1.3, 1)
+          : undefined;
+      const personality =
+        choice.personality && STUDIO3D_PERSONALITIES.includes(choice.personality)
+          ? choice.personality
+          : undefined;
       const hasValidCharacter =
         (choice.kind === 'character' || choice.kind === undefined) &&
         isValidAvatarCharacterSelection(choice.character);
+      const characterStyle = hasValidCharacter
+        ? sanitizeAvatarCharacterStyle(choice.characterStyle)
+        : undefined;
       const isStudio3D =
         choice.kind === 'studio3d' ||
         (choice.kind === undefined &&
@@ -319,6 +559,15 @@ export function deriveAvatarChoice(
         eyes,
         ...(aura !== 'none' || choice.aura === 'none' ? { aura } : {}),
         ...(accessory !== 'none' ? { accessory } : {}),
+        ...(customColor ? { customColor } : {}),
+        ...(auraColor ? { auraColor } : {}),
+        ...(finish && finish !== 'glossy' ? { finish } : {}),
+        ...(featureInk && featureInk !== 'auto' ? { featureInk } : {}),
+        ...(mouth && mouth !== 'none' ? { mouth } : {}),
+        ...(cheeks && cheeks !== 'none' ? { cheeks } : {}),
+        ...(eyeSize !== undefined && eyeSize !== 1 ? { eyeSize } : {}),
+        ...(eyeSpacing !== undefined && eyeSpacing !== 1 ? { eyeSpacing } : {}),
+        ...(personality && personality !== 'neutral' ? { personality } : {}),
         ...(hasValidCharacter && choice.character
           ? {
               kind: 'character' as const,
@@ -326,6 +575,7 @@ export function deriveAvatarChoice(
                 packId: choice.character.packId,
                 archetype: choice.character.archetype,
               },
+              ...(characterStyle ? { characterStyle } : {}),
             }
           : isStudio3D
             ? {
@@ -349,4 +599,122 @@ export function deriveAvatarChoice(
     kind: 'studio3d',
     studio3d: deriveStudioBot3DConfig(id),
   };
+}
+
+export function exportAvatarChoiceJson(choice: AvatarChoice): string {
+  if (choice.kind === 'character' && choice.character) {
+    return JSON.stringify(
+      {
+        schema: 'kite.avatar.character',
+        kind: 'character',
+        character: choice.character,
+        ...(choice.characterStyle ? { characterStyle: choice.characterStyle } : {}),
+        ...(choice.aura && choice.aura !== 'none' ? { aura: choice.aura } : {}),
+        ...(choice.auraColor ? { auraColor: choice.auraColor } : {}),
+        ...(choice.personality && choice.personality !== 'neutral'
+          ? { personality: choice.personality }
+          : {}),
+      },
+      null,
+      2
+    );
+  }
+  if (choice.kind === 'studio3d' && choice.studio3d) {
+    return JSON.stringify(
+      {
+        schema: 'kite.studio3d.bot',
+        ...sanitizeStudioBot3DConfig(choice.studio3d),
+      },
+      null,
+      2
+    );
+  }
+  return JSON.stringify(
+    {
+      schema: 'kite.avatar.shape2d',
+      form: choice.form,
+      swatch: choice.swatch,
+      eyes: choice.eyes,
+      ...(choice.customColor ? { customColor: choice.customColor } : {}),
+      ...(choice.finish && choice.finish !== 'glossy' ? { finish: choice.finish } : {}),
+      ...(choice.featureInk && choice.featureInk !== 'auto'
+        ? { featureInk: choice.featureInk }
+        : {}),
+      ...(choice.mouth && choice.mouth !== 'none' ? { mouth: choice.mouth } : {}),
+      ...(choice.cheeks && choice.cheeks !== 'none' ? { cheeks: choice.cheeks } : {}),
+      ...(choice.eyeSize !== undefined && choice.eyeSize !== 1 ? { eyeSize: choice.eyeSize } : {}),
+      ...(choice.eyeSpacing !== undefined && choice.eyeSpacing !== 1
+        ? { eyeSpacing: choice.eyeSpacing }
+        : {}),
+      ...(choice.accessory && choice.accessory !== 'none' ? { accessory: choice.accessory } : {}),
+      ...(choice.aura && choice.aura !== 'none' ? { aura: choice.aura } : {}),
+      ...(choice.auraColor ? { auraColor: choice.auraColor } : {}),
+      ...(choice.personality && choice.personality !== 'neutral'
+        ? { personality: choice.personality }
+        : {}),
+    },
+    null,
+    2
+  );
+}
+
+export function parseAvatarChoiceJson(
+  raw: string,
+  fallbackId: string,
+  expectedKind?: 'character' | 'companion'
+): { ok: true; choice: AvatarChoice } | { ok: false; error: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: false, error: 'Empty JSON payload' };
+  try {
+    const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, error: 'Expected a JSON object' };
+    }
+    if (expectedKind === 'character') {
+      if (!isValidAvatarCharacterSelection(parsed.character)) {
+        return { ok: false, error: 'Missing valid character pack & archetype' };
+      }
+      const derived = deriveAvatarChoice(fallbackId, {
+        ...(parsed as Partial<AvatarChoice>),
+        kind: 'character',
+      } as AvatarChoice);
+      return { ok: true, choice: derived };
+    }
+    if (expectedKind === 'companion') {
+      const hasShapeField =
+        'form' in parsed ||
+        'eyes' in parsed ||
+        'customColor' in parsed ||
+        'swatch' in parsed ||
+        'finish' in parsed ||
+        'mouth' in parsed ||
+        'accessory' in parsed ||
+        'aura' in parsed;
+      if (!hasShapeField) {
+        return { ok: false, error: 'No recognized 2D shape fields found' };
+      }
+      const next = deriveAvatarChoice(fallbackId, {
+        ...(parsed as Partial<AvatarChoice>),
+        kind: 'companion',
+        character: undefined,
+        studio3d: undefined,
+      } as AvatarChoice);
+      delete next.kind;
+      delete next.character;
+      delete next.studio3d;
+      return { ok: true, choice: next };
+    }
+    const derived = deriveAvatarChoice(fallbackId, parsed as unknown as AvatarChoice);
+    return {
+      ok: true,
+      choice: {
+        ...derived,
+        ...(derived.customColor
+          ? { customColor: normalizeHexColor(derived.customColor, DEFAULT_STUDIO3D_COLOR) }
+          : {}),
+      },
+    };
+  } catch {
+    return { ok: false, error: 'Invalid JSON syntax' };
+  }
 }

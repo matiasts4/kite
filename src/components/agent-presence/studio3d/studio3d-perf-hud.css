@@ -4,7 +4,7 @@
   position: fixed;
   left: 12px;
   bottom: 34px;
-  z-index: 48;
+  z-index: 10200;
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;

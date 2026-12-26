@@ -25,6 +25,28 @@ const ORION_ID = 'c3333333-3333-4333-8333-333333333333';
 const NOVA_ID = 'd4444444-4444-4444-8444-444444444444';
 const ECHO_ID = 'e5555555-5555-4555-8555-555555555555';
 
+function makeSeedAgent(nowMs, overrides) {
+  return {
+    engine: 'antigravity',
+    avatar: null,
+    createdAtUnixMs: nowMs - 86_400_000,
+    pinned: true,
+    memoryBudget: 2800,
+    reflectionMode: 'auto',
+    allowAgentScheduling: false,
+    allowAgentMessaging: true,
+    defaultMode: 'fullAccess',
+    defaultPlan: null,
+    defaultModel: null,
+    defaultProviderOptions: [],
+    placeDisplayNames: ['Project Alpha'],
+    disabledPluginIds: [],
+    proactivePosture: 'on_demand',
+    defaultNodeId: null,
+    ...overrides,
+  };
+}
+
 function buildSeededStudioState(workspaceDir) {
   const nowMs = Date.now();
   return {
@@ -40,58 +62,29 @@ function buildSeededStudioState(workspaceDir) {
     ],
     paths: { 'ws-alpha': workspaceDir },
     agents: [
-      {
+      makeSeedAgent(nowMs, {
         id: ARGOS_ID,
         name: 'Argos',
-        engine: 'antigravity',
         purpose: 'Primary system coordinator and voice/thread orchestrator',
         brief: 'Coordinate multi-agent work cleanly.',
-        avatar: null,
-        createdAtUnixMs: nowMs - 86_400_000,
-        pinned: true,
         order: 0,
-        memoryBudget: 2800,
-        reflectionMode: 'auto',
         allowAgentScheduling: true,
-        allowAgentMessaging: true,
-        defaultMode: 'fullAccess',
-        defaultPlan: null,
-        defaultModel: null,
-        defaultProviderOptions: [],
-        placeDisplayNames: ['Project Alpha'],
-        disabledPluginIds: [],
         proactivePosture: 'proactive',
-        defaultNodeId: null,
-      },
-      {
+      }),
+      makeSeedAgent(nowMs, {
         id: ORION_ID,
         name: 'Orion',
-        engine: 'antigravity',
         purpose: 'System design and architecture specialist',
         brief: 'Own architecture and verification.',
-        avatar: null,
-        createdAtUnixMs: nowMs - 86_400_000,
-        pinned: true,
         order: 1,
-        memoryBudget: 2800,
-        reflectionMode: 'auto',
         allowAgentScheduling: true,
-        allowAgentMessaging: true,
-        defaultMode: 'fullAccess',
-        defaultPlan: null,
-        defaultModel: null,
-        defaultProviderOptions: [],
-        placeDisplayNames: ['Project Alpha'],
-        disabledPluginIds: [],
-        proactivePosture: 'on_demand',
-        defaultNodeId: null,
-      },
-      {
+      }),
+      makeSeedAgent(nowMs, {
         id: NOVA_ID,
         name: 'Nova',
-        engine: 'antigravity',
         purpose: 'CLOVER-POD signature studio showcase bot',
         brief: 'Design studio visuals and UI craft.',
+        order: 2,
         avatar: JSON.stringify({
           form: 'squircle',
           swatch: 5,
@@ -109,28 +102,13 @@ function buildSeededStudioState(workspaceDir) {
             personality: 'playful',
           },
         }),
-        createdAtUnixMs: nowMs - 86_400_000,
-        pinned: true,
-        order: 2,
-        memoryBudget: 2800,
-        reflectionMode: 'auto',
-        allowAgentScheduling: false,
-        allowAgentMessaging: true,
-        defaultMode: 'fullAccess',
-        defaultPlan: null,
-        defaultModel: null,
-        defaultProviderOptions: [],
-        placeDisplayNames: ['Project Alpha'],
-        disabledPluginIds: [],
-        proactivePosture: 'on_demand',
-        defaultNodeId: null,
-      },
-      {
+      }),
+      makeSeedAgent(nowMs, {
         id: ECHO_ID,
         name: 'Echo',
-        engine: 'antigravity',
         purpose: 'Plush audio telemetry specialist',
         brief: 'Monitor latency and telemetry budgets.',
+        order: 3,
         avatar: JSON.stringify({
           form: 'circle',
           swatch: 7,
@@ -148,22 +126,7 @@ function buildSeededStudioState(workspaceDir) {
             personality: 'calm',
           },
         }),
-        createdAtUnixMs: nowMs - 86_400_000,
-        pinned: true,
-        order: 3,
-        memoryBudget: 2800,
-        reflectionMode: 'auto',
-        allowAgentScheduling: false,
-        allowAgentMessaging: true,
-        defaultMode: 'fullAccess',
-        defaultPlan: null,
-        defaultModel: null,
-        defaultProviderOptions: [],
-        placeDisplayNames: ['Project Alpha'],
-        disabledPluginIds: [],
-        proactivePosture: 'on_demand',
-        defaultNodeId: null,
-      },
+      }),
     ],
     routines: [],
     lastProvider: 'antigravity',
@@ -408,7 +371,8 @@ export async function run(ctx) {
     { timeout: 15_000 }
   );
 
-  // Wait for dynamic 8 material thumbnails to match the active bot config via the shared pool
+  const thumbLoadStartMs = Date.now();
+  // Wait for dynamic 8 material thumbnails to commit atomically via the shared pool
   await page.waitForFunction(
     () => {
       const panel = document.querySelector('[data-testid="bot-studio-tab-material"]');
@@ -418,20 +382,28 @@ export async function run(ctx) {
     null,
     { timeout: 15_000 }
   );
+  benchmark.botStudioMaterialColdThumbsMs = Date.now() - thumbLoadStartMs;
 
   await assertNoHorizontalOverflow(page, '3D Bot Studio Material Tab (1366x840)', [
     '.agent-settings',
     '[data-testid="agent-avatar-studio3d"]',
   ]);
-  // Verify upgraded Studio controls (starter presets, camera angles, action pad, and global Perf HUD pin)
+  // Assert zero inline consumption telemetry bar or Pin HUD button in Bot Studio (S4)
+  const studioTelemetryCount = await page.locator('[data-testid="bot-studio-telemetry"]').count();
+  const studioHudBtnCount = await page.locator('[data-testid="bot-studio-hud-toggle"]').count();
+  if (studioTelemetryCount !== 0 || studioHudBtnCount !== 0) {
+    throw new Error(
+      `Bot Studio must not display inline consumption telemetry or Pin HUD (got telemetry=${studioTelemetryCount}, hudBtn=${studioHudBtnCount})`
+    );
+  }
+
+  // Verify upgraded Studio controls (starter presets, camera angles, action pad)
   await page.locator('[data-testid="bot-studio-presets"]').waitFor({ state: 'visible', timeout: 5_000 });
   await page.locator('[data-testid="bot-studio-camera-front"]').click();
   await page.waitForTimeout(140);
   await page.locator('[data-testid="bot-studio-camera-threeQuarter"]').click();
   await page.locator('[data-testid="bot-studio-action-spin"]').click();
   await page.waitForTimeout(160);
-  await page.locator('[data-testid="bot-studio-hud-toggle"]').click();
-  await page.locator('[data-testid="studio3d-perf-hud"]').waitFor({ state: 'visible', timeout: 5_000 });
   benchmark.stages.botStudioMaterial = await readMetrics(page);
   if (benchmark.stages.botStudioMaterial.activeWebGLContexts > 2) {
     throw new Error(
@@ -439,9 +411,85 @@ export async function run(ctx) {
     );
   }
   await captureArtifactScreenshot(page, artifactsDir, '03-bot-studio-material-dark-1366x840');
-  // Unpin HUD cleanly before subsequent clean screenshots
-  await page.locator('[data-testid="studio3d-perf-hud-close"]').click();
-  await page.locator('[data-testid="studio3d-perf-hud"]').waitFor({ state: 'hidden', timeout: 5_000 });
+
+  // Verify Unified 2-Column Studio Parity across 3D Studio, Pixel Characters, and 2D Shapes (zero layout jumps)
+  const measureStudioGeometry = async () =>
+    page.evaluate(() => {
+      const studio = document.querySelector('.bot-studio')?.getBoundingClientRect();
+      const controls = document.querySelector('.bot-studio__controls')?.getBoundingClientRect();
+      const stage = document.querySelector('.bot-studio__stage')?.getBoundingClientRect();
+      const modeToggle = document.querySelector('[data-testid="agent-avatar-mode-toggle"]')?.getBoundingClientRect();
+      return {
+        studioWidth: studio ? Math.round(studio.width) : 0,
+        controlsRight: controls ? Math.round(controls.right) : 0,
+        stageLeft: stage ? Math.round(stage.left) : 0,
+        modeToggleLeft: modeToggle ? Math.round(modeToggle.left) : 0,
+      };
+    });
+  const geom3D = await measureStudioGeometry();
+
+  // Switch to Pixel Characters -> verify identical 2-column geometry + expanded 4-tab controls + capture
+  await page.locator('[data-testid="agent-avatar-mode-character"]').click();
+  await page.locator('[data-testid="agent-avatar-pixel-shell"]').waitFor({ state: 'visible', timeout: 5_000 });
+  const geomPixel = await measureStudioGeometry();
+  if (
+    Math.abs(geomPixel.studioWidth - geom3D.studioWidth) > 6 ||
+    Math.abs(geomPixel.modeToggleLeft - geom3D.modeToggleLeft) > 6 ||
+    geomPixel.stageLeft <= geomPixel.controlsRight - 4
+  ) {
+    throw new Error(
+      `Pixel Characters broke 2-column studio geometry parity: 3D=${JSON.stringify(geom3D)} pixel=${JSON.stringify(geomPixel)}`
+    );
+  }
+  await page.locator('[data-testid="pixel-studio-nav-style"]').click();
+  await page.locator('[data-testid="pixel-studio-tint-neon"]').click();
+  await page.locator('[data-testid="pixel-studio-nav-effects"]').click();
+  await page.locator('[data-testid="pixel-studio-aura-orbit"]').click();
+  await page.locator('[data-testid="avatar-studio-action-wave"]').click();
+  await page.waitForTimeout(220);
+  await assertNoHorizontalOverflow(page, 'Pixel Characters Unified Studio (1366x840)', [
+    '.agent-settings',
+    '[data-testid="agent-avatar-pixel-shell"]',
+  ]);
+  await captureArtifactScreenshot(page, artifactsDir, '03e-pixel-studio-unified-dark-1366x840');
+
+  // Switch to 2D Shapes -> verify identical 2-column geometry + expanded 4-tab controls + capture
+  await page.locator('[data-testid="agent-avatar-mode-companion"]').click();
+  await page.locator('[data-testid="agent-avatar-shapes-shell"]').waitFor({ state: 'visible', timeout: 5_000 });
+  const geomShapes = await measureStudioGeometry();
+  if (
+    Math.abs(geomShapes.studioWidth - geom3D.studioWidth) > 6 ||
+    Math.abs(geomShapes.modeToggleLeft - geom3D.modeToggleLeft) > 6 ||
+    geomShapes.stageLeft <= geomShapes.controlsRight - 4
+  ) {
+    throw new Error(
+      `2D Shapes broke 2-column studio geometry parity: 3D=${JSON.stringify(geom3D)} shapes=${JSON.stringify(geomShapes)}`
+    );
+  }
+  await page.locator('[data-testid="shapes-studio-preset-neon-visor"]').click();
+  await page.locator('[data-testid="shapes-studio-nav-material"]').click();
+  await page.waitForTimeout(200);
+  await assertNoHorizontalOverflow(page, '2D Shapes Unified Studio (1366x840)', [
+    '.agent-settings',
+    '[data-testid="agent-avatar-shapes-shell"]',
+  ]);
+  await captureArtifactScreenshot(page, artifactsDir, '03f-shapes-studio-unified-dark-1366x840');
+
+  // Switch back to 3D Studio and verify warm cached material thumbnails load instantaneously
+  const warmStartMs = Date.now();
+  await page.locator('[data-testid="agent-avatar-mode-studio3d"]').click();
+  await page.locator('[data-testid="agent-avatar-studio3d"]').waitFor({ state: 'visible', timeout: 5_000 });
+  await page.waitForFunction(
+    () => {
+      const panel = document.querySelector('[data-testid="bot-studio-tab-material"]');
+      const thumbs = document.querySelectorAll('.bot-studio__material-thumb img');
+      return panel?.getAttribute('data-thumbs-ready') === 'true' && thumbs.length >= 8;
+    },
+    null,
+    { timeout: 10_000 }
+  );
+  benchmark.botStudioMaterialWarmThumbsMs = Date.now() - warmStartMs;
+  benchmark.unifiedStudioGeometry = { geom3D, geomPixel, geomShapes };
 
   // Showcase velvety 12-shell LUT Plush CLOVER-POD + verify real sustained RAF FPS (zero 10fps stall)
   await page.locator('[data-testid="bot-studio-material-plush"]').click();
@@ -692,6 +740,14 @@ export async function run(ctx) {
     );
   }
   await captureArtifactScreenshot(page, artifactsDir, '10-appearance-studio3d-dark-1366x840');
+
+  // Verify optional Live Performance HUD toggle remains available (off by default) inside Settings -> Appearance
+  const appearanceHudSwitch = appearancePane.locator('[data-testid="customizations-studio3d-hud-toggle"]');
+  await appearanceHudSwitch.scrollIntoViewIfNeeded();
+  await appearanceHudSwitch.click();
+  await page.locator('[data-testid="studio3d-perf-hud"]').waitFor({ state: 'visible', timeout: 5_000 });
+  await page.locator('[data-testid="studio3d-perf-hud-close"]').click();
+  await page.locator('[data-testid="studio3d-perf-hud"]').waitFor({ state: 'hidden', timeout: 5_000 });
 
   // Verify inline Swarm 3D Pack Editor opens, edits an archetype live, and resets cleanly
   const editPackBtn = appearancePane.locator('[data-testid="customizations-studio3d-edit-pack"]');

@@ -23,6 +23,7 @@ import {
   useStudio3DPrefs,
   type Studio3DQualityMode,
 } from '../../agent-presence/studio3d/studio3dPrefs';
+import { prewarmStudio3DEngine } from '../../agent-presence/studio3d/studio3dSnapshotPool';
 import { Studio3DSwarmPackEditor } from './Studio3DSwarmPackEditor';
 import './studio3d-appearance.css';
 
@@ -65,6 +66,12 @@ export const Studio3DAppearanceControls: React.FC<Studio3DAppearanceControlsProp
   }, [editorOpen, selectedArchetype]);
 
   const isStudio3D = isStudio3DCharacterPack(packPresetId);
+
+  useEffect(() => {
+    if (isStudio3D) {
+      prewarmStudio3DEngine();
+    }
+  }, [isStudio3D]);
 
   if (!isStudio3D) {
     return (

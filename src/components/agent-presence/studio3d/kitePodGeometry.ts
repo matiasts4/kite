@@ -263,7 +263,8 @@ export interface KitePodBuildResult {
 export function buildKitePodBody(
   THREE: ThreeModule,
   config: StudioBot3DConfig,
-  materials: BodyMaterialBundle
+  materials: BodyMaterialBundle,
+  lowDetail = false
 ): KitePodBuildResult {
   const group = new THREE.Group();
   const bodyGroup = new THREE.Group();
@@ -284,18 +285,18 @@ export function buildKitePodBody(
     disposables.push(voxelPod.dispose);
   } else if (config.material === 'jelly') {
     // Dedicated layered optical gelatin rig (back wall + subsurface glow + 28 instanced air bubbles + Fresnel front)
-    const bodyGeo = createKitePodGeometry(THREE, false, config.appendage, hatCovered);
+    const bodyGeo = createKitePodGeometry(THREE, false, config.appendage, hatCovered, lowDetail);
     geometries.push(bodyGeo);
     jellyRig = createJellyRig(THREE, bodyGeo, config.color);
     bodyGroup.add(jellyRig.group);
     disposables.push(jellyRig.dispose);
   } else {
-    const bodyGeo = createKitePodGeometry(THREE, faceted, config.appendage, hatCovered);
+    const bodyGeo = createKitePodGeometry(THREE, faceted, config.appendage, hatCovered, lowDetail);
     geometries.push(bodyGeo);
 
     const bodyMesh = new THREE.Mesh(bodyGeo, materials.primary);
-    bodyMesh.castShadow = true;
-    bodyMesh.receiveShadow = true;
+    bodyMesh.castShadow = !lowDetail;
+    bodyMesh.receiveShadow = !lowDetail;
     bodyGroup.add(bodyMesh);
 
     if (config.material === 'plush') {
@@ -308,7 +309,7 @@ export function buildKitePodBody(
     }
 
     if (config.material === 'crystal' && materials.crystalCore) {
-      const coreGeo = createKitePodGeometry(THREE, true, config.appendage, hatCovered);
+      const coreGeo = createKitePodGeometry(THREE, true, config.appendage, hatCovered, lowDetail);
       coreGeo.scale(0.66, 0.66, 0.62);
       geometries.push(coreGeo);
       const coreMesh = new THREE.Mesh(coreGeo, materials.crystalCore);

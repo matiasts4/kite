@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Activity, Copy, Dices, Download, RotateCcw } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Copy, Dices, Download, RotateCcw } from 'lucide-react';
 import { useMessages } from '../../../../lib/i18n';
 import {
   agentBotStudioMessages,
@@ -17,14 +17,6 @@ import {
   type StudioBotCameraPreset,
   type StudioBotEmotion,
 } from '../../../agent-presence/studio3d/types';
-import {
-  toggleStudio3DPerfHud,
-  useStudio3DPrefs,
-} from '../../../agent-presence/studio3d/studio3dPrefs';
-import {
-  getStudio3DMetrics,
-  subscribeStudio3DMetrics,
-} from '../../../agent-presence/studio3d/studio3dTelemetry';
 
 const STAGE_ACTIONS: readonly StudioBotAction[] = [
   'hop',
@@ -62,8 +54,6 @@ export const BotStudioStage: React.FC<BotStudioStageProps> = ({
   onStageReady,
 }) => {
   const { t } = useMessages(agentBotStudioMessages);
-  const metrics = useSyncExternalStore(subscribeStudio3DMetrics, getStudio3DMetrics);
-  const studioPrefs = useStudio3DPrefs();
   const [pokeSeq, setPokeSeq] = useState(0);
   const [cameraPreset, setCameraPreset] = useState<StudioBotCameraPreset>('threeQuarter');
   const [actionRequest, setActionRequest] = useState<{
@@ -126,32 +116,6 @@ export const BotStudioStage: React.FC<BotStudioStageProps> = ({
     onImportConfig(parsed.config);
     setPokeSeq((seq) => seq + 1);
   };
-
-  const cacheKb = Math.round(metrics.cachedSnapshotBytes / 1024);
-  const frameMs = metrics.lastFrameMs > 0 ? metrics.lastFrameMs.toFixed(1) : '0.0';
-  const drawSuffix =
-    metrics.drawCalls > 0
-      ? ` · ${metrics.drawCalls}dc/${(metrics.triangles / 1000).toFixed(1)}k△`
-      : '';
-  const telemetryBase =
-    metrics.webglAvailable === false
-      ? t('telemetryFallback')
-      : metrics.jsHeapMb !== null
-        ? t('telemetryDetailedWithHeap', {
-            contexts: metrics.activeWebGLContexts,
-            fps: metrics.avgFps || 60,
-            frameMs,
-            cacheKb,
-            heapMb: metrics.jsHeapMb,
-          })
-        : t('telemetryDetailed', {
-            contexts: metrics.activeWebGLContexts,
-            fps: metrics.avgFps || 60,
-            frameMs,
-            cacheKb,
-          });
-  const telemetryText =
-    metrics.webglAvailable === false ? telemetryBase : `${telemetryBase}${drawSuffix}`;
 
   return (
     <div className="bot-studio__stage" data-testid="bot-studio-stage">
@@ -326,29 +290,6 @@ export const BotStudioStage: React.FC<BotStudioStageProps> = ({
           </div>
         </div>
       )}
-
-      <div className="bot-studio__telemetry-row">
-        <div
-          className="bot-studio__telemetry"
-          aria-label={t('telemetryAria')}
-          data-testid="bot-studio-telemetry"
-        >
-          {telemetryText}
-        </div>
-        <button
-          type="button"
-          aria-pressed={studioPrefs.perfHudVisible}
-          aria-label={t('perfHudToggleAria')}
-          data-testid="bot-studio-hud-toggle"
-          className={`bot-studio__hud-toggle${
-            studioPrefs.perfHudVisible ? ' bot-studio__hud-toggle--active' : ''
-          }`}
-          onClick={() => toggleStudio3DPerfHud()}
-        >
-          <Activity size={11} aria-hidden="true" />
-          <span>{studioPrefs.perfHudVisible ? t('perfHudUnpinBtn') : t('perfHudPinBtn')}</span>
-        </button>
-      </div>
     </div>
   );
 };

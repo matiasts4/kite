@@ -429,7 +429,7 @@ export const StudioBot3DCanvas: React.FC<StudioBot3DCanvasProps> = ({
         )
       ) : (
         <>
-          {!liveReady && (snapshotUrl || fallback) ? (
+          {!liveReady ? (
             <span className="studio3d-bot__placeholder" aria-hidden="true">
               {snapshotUrl ? (
                 <img
@@ -441,13 +441,16 @@ export const StudioBot3DCanvas: React.FC<StudioBot3DCanvasProps> = ({
                   className="studio3d-bot__snapshot"
                 />
               ) : (
-                fallback
+                <span
+                  className="studio3d-bot__shimmer"
+                  style={{ '--studio3d-tint': config.color } as React.CSSProperties}
+                />
               )}
             </span>
           ) : null}
           <canvas
             ref={canvasRef}
-            className="studio3d-bot__canvas"
+            className={`studio3d-bot__canvas${liveReady ? ' studio3d-bot__canvas--ready' : ''}`}
             width={size}
             height={size}
             onPointerDown={allowOrbit ? handlePointerDown : undefined}

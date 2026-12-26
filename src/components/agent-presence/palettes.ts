@@ -1,3 +1,10 @@
+import {
+  hexToRgb,
+  normalizeHexColor,
+  resolveFeatureInkColor,
+  type StudioBotFeatureInk,
+} from './studio3d/types';
+
 export interface StudioPalette {
   name: string;
   swatch: string;
@@ -147,9 +154,105 @@ export const PALETTES: StudioPalette[] = [
   },
 ];
 
+function rgbToHsl(r: number, g: number, b: number): { h: number; s: number; l: number } {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const l = (max + min) / 2;
+  if (max === min) return { h: 0, s: 0, l };
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h = 0;
+  if (max === rn) h = (gn - bn) / d + (gn < bn ? 6 : 0);
+  else if (max === gn) h = (bn - rn) / d + 2;
+  else h = (rn - gn) / d + 4;
+  return { h: (h / 6) * 360, s, l };
+}
+
+function hslToHex(h: number, s: number, l: number): string {
+  const hue = ((h % 360) + 360) % 360;
+  const sat = Math.max(0, Math.min(1, s));
+  const lig = Math.max(0, Math.min(1, l));
+  const c = (1 - Math.abs(2 * lig - 1)) * sat;
+  const x = c * (1 - Math.abs(((hue / 60) % 2) - 1));
+  const m = lig - c / 2;
+  let r1 = 0;
+  let g1 = 0;
+  let b1 = 0;
+  if (hue < 60) [r1, g1, b1] = [c, x, 0];
+  else if (hue < 120) [r1, g1, b1] = [x, c, 0];
+  else if (hue < 180) [r1, g1, b1] = [0, c, x];
+  else if (hue < 240) [r1, g1, b1] = [0, x, c];
+  else if (hue < 300) [r1, g1, b1] = [x, 0, c];
+  else [r1, g1, b1] = [c, 0, x];
+  const toHex = (v: number) =>
+    Math.round((v + m) * 255)
+      .toString(16)
+      .padStart(2, '0');
+  return `#${toHex(r1)}${toHex(g1)}${toHex(b1)}`;
+}
+
+export function hexToHueDegrees(hex: string): number {
+  const { r, g, b } = hexToRgb(hex);
+  return Math.round(rgbToHsl(r, g, b).h);
+}
+
+export function shiftHexHue(hex: string, deltaDeg: number, satBoost = 1, lightShift = 0): string {
+  const { r, g, b } = hexToRgb(hex);
+  const { h, s, l } = rgbToHsl(r, g, b);
+  return hslToHex(
+    h + deltaDeg,
+    Math.min(1, s * satBoost),
+    Math.max(0.08, Math.min(0.94, l + lightShift))
+  );
+}
+
+export function derivePaletteFromHex(
+  hex: string,
+  featureInk: StudioBotFeatureInk = 'auto'
+): StudioPalette {
+  const base = normalizeHexColor(hex);
+  const { r, g, b } = hexToRgb(base);
+  const { h, s, l } = rgbToHsl(r, g, b);
+  const highlight = hslToHex(h, Math.min(1, s * 0.92), Math.min(0.92, l + 0.17));
+  const deep = hslToHex(h, Math.min(1, s * 1.12), Math.max(0.08, l * 0.6));
+  const rim = hslToHex(h, Math.min(1, s * 0.85), Math.min(0.96, l + 0.28));
+  const visorInk = resolveFeatureInkColor(base, featureInk);
+  return {
+    name: base,
+    swatch: base,
+    base,
+    highlight,
+    deep,
+    rim,
+    glow: `rgba(${r}, ${g}, ${b}, 0.36)`,
+    visorInk,
+  };
+}
+
 export function getAvatarPalette(swatchIndex: number): StudioPalette {
   const safe = Number.isFinite(swatchIndex)
     ? ((Math.trunc(swatchIndex) % PALETTES.length) + PALETTES.length) % PALETTES.length
     : 0;
   return PALETTES[safe] ?? PALETTES[0];
+}
+
+export function resolveAvatarPalette(
+  swatchIndex: number,
+  customColor?: string,
+  featureInk: StudioBotFeatureInk = 'auto'
+): StudioPalette {
+  if (customColor && customColor.trim()) {
+    return derivePaletteFromHex(customColor, featureInk);
+  }
+  const basePalette = getAvatarPalette(swatchIndex);
+  if (featureInk === 'auto') {
+    return basePalette;
+  }
+  return {
+    ...basePalette,
+    visorInk: resolveFeatureInkColor(basePalette.base, featureInk),
+  };
 }

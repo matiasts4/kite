@@ -439,4 +439,104 @@ describe('AgentAvatar (Reactive Living Companion)', () => {
     expect(largeEl).not.toHaveClass('agent-avatar--character-compact');
     expect(largeEl).not.toHaveAttribute('data-compact-frame');
   });
+
+  it('renders expanded 2D Shapes finishes, custom hex color, mouths, cheeks, eyes, accessories, and action requests cleanly', () => {
+    const { container, rerender } = render(
+      <AgentAvatar
+        id="agent-shape-expanded"
+        choice={{
+          form: 'clover',
+          swatch: 0,
+          customColor: '#a855f7',
+          finish: 'neon',
+          eyes: 'wink',
+          mouth: 'cat',
+          cheeks: 'blush',
+          eyeSize: 1.15,
+          eyeSpacing: 1.1,
+          accessory: 'halo',
+          aura: 'orbit',
+          auraColor: '#38bdf8',
+          personality: 'energetic',
+        }}
+        size={96}
+        variant="card"
+        actionRequest={{ action: 'spin', seq: 1 }}
+      />
+    );
+
+    const svg = container.querySelector('svg.agent-avatar');
+    expect(svg).toHaveAttribute('data-finish', 'neon');
+    expect(svg).toHaveAttribute('data-personality', 'energetic');
+    expect(svg).toHaveAttribute('data-action', 'spin');
+    expect(svg?.querySelector('[data-ap-eyes="wink"]')).toBeInTheDocument();
+    expect(svg?.querySelector('[data-ap-mouth="cat"]')).toBeInTheDocument();
+    expect(svg?.querySelector('[data-ap-cheeks="blush"]')).toBeInTheDocument();
+    expect(svg?.querySelector('[data-ap-accessory="halo"]')).toBeInTheDocument();
+    expect(svg?.querySelector('[data-ap-aura="orbit"]')).toBeInTheDocument();
+
+    rerender(
+      <AgentAvatar
+        id="agent-shape-expanded"
+        choice={{
+          form: 'star',
+          swatch: 1,
+          finish: 'outlined',
+          eyes: 'happy',
+          mouth: 'wave',
+          cheeks: 'vents',
+          accessory: 'antennae',
+        }}
+        size={96}
+        variant="card"
+      />
+    );
+    expect(container.querySelector('[data-ap-finish="outlined"]')).toBeInTheDocument();
+    expect(container.querySelector('[data-ap-mouth="wave"]')).toBeInTheDocument();
+    expect(container.querySelector('[data-ap-cheeks="vents"]')).toBeInTheDocument();
+    expect(container.querySelector('[data-ap-accessory="antennae"]')).toBeInTheDocument();
+  });
+
+  it('renders expanded Pixel Character visual styles (tint mode, flip, scale, SVG auras, power accent, and stage actions)', () => {
+    const { container } = render(
+      <AgentAvatar
+        id="agent-pixel-expanded"
+        choice={{
+          form: 'squircle',
+          swatch: 0,
+          eyes: 'oval',
+          kind: 'character',
+          character: { packId: 'pack', archetype: 'alpha' },
+          characterStyle: {
+            tintMode: 'neon',
+            tintColor: '#22d3ee',
+            flipX: true,
+            scale: 1.15,
+            powerAccent: '#f472b6',
+          },
+          aura: 'matrix',
+          auraColor: '#38bdf8',
+          personality: 'playful',
+        }}
+        size={96}
+        variant="hero"
+        actionRequest={{ action: 'celebrate', seq: 2 }}
+      />
+    );
+
+    const charEl = container.querySelector('.agent-avatar--character') as HTMLElement;
+    expect(charEl).toBeInTheDocument();
+    expect(charEl).toHaveAttribute('data-character-tint', 'neon');
+    expect(charEl).toHaveAttribute('data-personality', 'playful');
+    expect(charEl).toHaveAttribute('data-action', 'celebrate');
+    expect(charEl.style.getPropertyValue('--px-power-accent')).toBe('#f472b6');
+
+    const fxWrap = container.querySelector('.ap-char-sprite-fx') as HTMLElement;
+    expect(fxWrap.style.filter).toContain('drop-shadow');
+    expect(fxWrap.style.transform).toContain('scaleX(-1)');
+    expect(fxWrap.style.transform).toContain('scale(1.15)');
+
+    expect(container.querySelector('.ap-char-aura--back[data-ap-aura="matrix"]')).toBeInTheDocument();
+    expect(container.querySelector('.ap-char-aura--front[data-ap-aura-front="matrix"]')).toBeInTheDocument();
+  });
 });

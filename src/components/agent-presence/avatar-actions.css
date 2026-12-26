@@ -1,0 +1,229 @@
+/* Shared Avatar Action Choreography, Personality Cadence & Pixel Aura Layers (GPU Compositor Only) */
+
+.ap-char-sprite-fx {
+  position: relative;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform var(--duration-ink, 140ms) cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ap-char-aura {
+  position: absolute;
+  inset: -16%;
+  width: 132%;
+  height: 132%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.ap-char-aura--back {
+  z-index: 0;
+}
+
+.ap-char-aura--front {
+  z-index: 3;
+}
+
+/* Personality motion cadence modifiers for 2D Shapes & Pixel Characters */
+.agent-avatar[data-personality='calm'] {
+  animation-duration: 5.2s;
+}
+
+.agent-avatar[data-personality='focused'] {
+  animation-duration: 4.3s;
+}
+
+.agent-avatar[data-personality='playful'] {
+  animation-duration: 2.7s;
+}
+
+.agent-avatar[data-personality='energetic'] {
+  animation-duration: 2.05s;
+}
+
+/* One-shot stage actions (Jump, Wave, Spin, Celebrate, Pulse, Nudge) for 2D Shapes & Pixel Characters */
+.agent-avatar[data-action='hop'] {
+  animation: ap-action-hop 640ms cubic-bezier(0.22, 1, 0.36, 1) 1 !important;
+}
+
+.agent-avatar[data-action='wave'] {
+  animation: ap-action-wave 760ms cubic-bezier(0.22, 1, 0.36, 1) 1 !important;
+}
+
+.agent-avatar[data-action='spin'] {
+  animation: ap-action-spin 720ms cubic-bezier(0.22, 1, 0.36, 1) 1 !important;
+}
+
+.agent-avatar[data-action='celebrate'] {
+  animation: ap-action-celebrate 900ms cubic-bezier(0.22, 1, 0.36, 1) 1 !important;
+}
+
+.agent-avatar[data-action='pulse'] {
+  animation: ap-action-pulse 620ms cubic-bezier(0.22, 1, 0.36, 1) 1 !important;
+}
+
+.agent-avatar[data-action='nudge'] {
+  animation: ap-action-nudge 580ms cubic-bezier(0.22, 1, 0.36, 1) 1 !important;
+}
+
+@keyframes ap-action-hop {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1, 1);
+  }
+  20% {
+    transform: translate3d(0, 3px, 0) scale(1.12, 0.88);
+  }
+  52% {
+    transform: translate3d(0, -18px, 0) scale(0.94, 1.09);
+  }
+  80% {
+    transform: translate3d(0, 2px, 0) scale(1.04, 0.96);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale(1, 1);
+  }
+}
+
+@keyframes ap-action-wave {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+  20% {
+    transform: translate3d(0, -4px, 0) rotate(-13deg) scale(1.04);
+  }
+  44% {
+    transform: translate3d(0, -6px, 0) rotate(12deg) scale(1.05);
+  }
+  68% {
+    transform: translate3d(0, -3px, 0) rotate(-9deg) scale(1.03);
+  }
+  86% {
+    transform: translate3d(0, -1px, 0) rotate(5deg);
+  }
+}
+
+@keyframes ap-action-spin {
+  0% {
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(1);
+  }
+  42% {
+    transform: translate3d(0, -10px, 0) rotate(190deg) scale(1.08);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) rotate(360deg) scale(1);
+  }
+}
+
+@keyframes ap-action-celebrate {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1) rotate(0deg);
+  }
+  18% {
+    transform: translate3d(0, 3px, 0) scale(1.1, 0.9);
+  }
+  38% {
+    transform: translate3d(0, -18px, 0) scale(1.06) rotate(-10deg);
+  }
+  58% {
+    transform: translate3d(0, -4px, 0) scale(0.98) rotate(8deg);
+  }
+  78% {
+    transform: translate3d(0, -14px, 0) scale(1.05) rotate(-6deg);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale(1) rotate(0deg);
+  }
+}
+
+@keyframes ap-action-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  35% {
+    transform: scale(1.16);
+  }
+  65% {
+    transform: scale(0.94);
+  }
+}
+
+@keyframes ap-action-nudge {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+  32% {
+    transform: translate3d(6px, -4px, 0) rotate(9deg);
+  }
+  68% {
+    transform: translate3d(-4px, -2px, 0) rotate(-6deg);
+  }
+}
+
+/* Smooth synchronized snapshot / live 3D fade-in (zero harsh pop) */
+.studio3d-bot__snapshot {
+  animation: studio3d-snap-fade-in 140ms ease-out 1;
+}
+
+.studio3d-bot__canvas {
+  opacity: 0;
+  transition: opacity 140ms ease-out;
+}
+
+.studio3d-bot__canvas--ready {
+  opacity: 1;
+}
+
+.studio3d-bot__shimmer {
+  display: block;
+  width: 66%;
+  height: 66%;
+  border-radius: var(--dialog-radius, 14px);
+  background: color-mix(in srgb, var(--studio3d-tint, var(--accent)) 28%, var(--glass-elevated-bg, var(--block-fill)));
+  opacity: 0.72;
+  animation: studio3d-shimmer-pulse 1.3s ease-in-out infinite;
+}
+
+@keyframes studio3d-snap-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes studio3d-shimmer-pulse {
+  0%,
+  100% {
+    opacity: 0.42;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 0.78;
+    transform: scale(1);
+  }
+}
+
+html[data-window-state='minimized'] .ap-char-aura,
+html[data-window-state='minimized'] .ap-char-aura *,
+html[data-window-state='minimized'] .studio3d-bot__shimmer,
+html[data-motion='reduce'] .ap-char-aura,
+html[data-motion='reduce'] .ap-char-aura *,
+html[data-motion='reduce'] .studio3d-bot__shimmer,
+html[data-motion='reduce'] .agent-avatar[data-action] {
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ap-char-aura,
+  .ap-char-aura *,
+  .studio3d-bot__shimmer,
+  .agent-avatar[data-action] {
+    animation: none !important;
+  }
+}

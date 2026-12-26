@@ -2770,6 +2770,45 @@ describe('ThreadRoster unified remote threads', () => {
     expect(rowBtn.getAttribute('aria-label')).not.toMatch(/Working/i);
   });
 
+  it('keeps the solid green unread dot visible when an unread finished thread enters auto-compaction', () => {
+    const now = Date.now();
+    render(
+      <ThreadRoster
+        workspaces={[
+          {
+            id: 'ws-kite',
+            displayName: 'Kite',
+            pinned: false,
+            available: true,
+            createdAtUnixMs: now,
+            lastOpenedAtUnixMs: now,
+          },
+        ]}
+        threads={[
+          {
+            id: 't-compact-unread',
+            title: 'Finished unread auto-compacting thread',
+            workspaceId: 'ws-kite',
+            status: 'running',
+            isCompacting: true,
+            compactionTrigger: 'auto',
+            unread: true,
+            isSettled: false,
+            provider: 'antigravity',
+            updatedAtUnixMs: now - 1000,
+          },
+        ]}
+      />,
+    );
+
+    const rowBtn = screen.getByRole('button', { name: /^Finished unread auto-compacting thread,/ });
+    expect(screen.queryByTestId('agent-status-indicator')).toBeNull();
+    const dot = rowBtn.querySelector('.chat-thread-row__dot');
+    expect(dot).not.toBeNull();
+    expect(dot).toHaveClass('chat-thread-row__dot--unread');
+    expect(dot).toHaveAttribute('data-unread', 'true');
+  });
+
   it('unifies remote VPS threads inside TriageInboxView across Needs You and Running with compact host pill and hover prefetch', () => {
     const onSelectRemoteThread = vi.fn();
     mockUseRemoteNodes.mockReturnValue({

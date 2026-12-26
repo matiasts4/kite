@@ -596,3 +596,91 @@ use serde_json::{json, Value};
         let _ = std::fs::remove_dir_all(crate::agent_mind::agents_root().join(&aid));
     }
 
+    #[test]
+    fn list_agent_rail_activity_keeps_unread_dot_and_quiet_running_count_during_auto_compaction() {
+        use crate::chat::runtime::context_pipeline::{begin_compaction_run, on_turn_settled};
+        use crate::chat::runtime::state::{live_turns, TurnRun};
+        use crate::chat::runtime::thread_compaction_ipc::CompactionTrigger;
+
+        crate::persist::initial_state();
+        let created = create_agent(Some(json!({
+            "name": "Rail Compact Unread Tester",
+            "engine": "antigravity",
+            "brief": "Keeps unread green dot visible while auto-compacting"
+        })));
+        let aid = created["id"].as_str().unwrap().to_string();
+        let tid = format!("t-rail-compact-{}", Uuid::new_v4().simple());
+        let rid = format!("run-rail-compact-{}", Uuid::new_v4().simple());
+        let thread_doc = json!({
+            "id": tid,
+            "profileId": aid,
+            "title": "Auto-compacting unread chat",
+            "status": "running",
+            "unread": true,
+            "items": []
+        });
+
+        {
+            threads().lock().unwrap().push(thread_doc.clone());
+            let mut live = live_turns().lock().unwrap();
+            live.by_thread.insert(tid.clone(), rid.clone());
+            live.runs.insert(
+                rid.clone(),
+                TurnRun {
+                    revision: "rev-cmp".into(),
+                    assistant_id: "a-cmp".into(),
+                    assistant_text: String::new(),
+                    events: Vec::new(),
+                    next_sequence: 0,
+                    delivered_through: 0,
+                    started_at_ms: 1_700_000_000_000,
+                    finished_at_ms: None,
+                    closing: false,
+                    finished: false,
+                    child: None,
+                    stdin: None,
+                    routine_id: None,
+                    file_baselines: std::collections::HashMap::new(),
+                },
+            );
+        }
+        let _divider = begin_compaction_run(&tid, &rid, CompactionTrigger::Auto, &thread_doc);
+
+        let rows = list_agent_rail_activity_sync(None);
+        let row = rows
+            .iter()
+            .find(|r| r.get("agentId").and_then(Value::as_str) == Some(aid.as_str()))
+            .expect("agent rail row should exist");
+
+        assert_eq!(
+            row["runningCount"],
+            json!(0),
+            "background compaction must not mark the agent as running"
+        );
+        assert_eq!(
+            row["unreadCount"],
+            json!(1),
+            "unread agent thread undergoing auto-compaction must preserve unreadCount for the green dot"
+        );
+        let child = row["childRuns"]
+            .as_array()
+            .and_then(|arr| arr.iter().find(|c| c["id"] == tid))
+            .expect("compacting unread thread must appear in childRuns");
+        assert_eq!(child["status"], json!("unread"));
+        assert_eq!(child["attention"], json!("unread"));
+        assert_eq!(child["unread"], json!(true));
+
+        let _ = on_turn_settled(&tid, &rid, true, None);
+        {
+            let mut live = live_turns().lock().unwrap();
+            live.by_thread.remove(&tid);
+            live.runs.remove(&rid);
+        }
+        threads()
+            .lock()
+            .unwrap()
+            .retain(|t| t.get("id").and_then(Value::as_str) != Some(tid.as_str()));
+        agents().lock().unwrap().retain(|a| a.id != aid);
+        let _ = std::fs::remove_dir_all(crate::agent_mind::agents_root().join(&aid));
+    }
+

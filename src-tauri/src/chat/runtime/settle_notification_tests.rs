@@ -418,3 +418,211 @@ fn finish_run_resolves_lingering_waiting_approval_notifications_on_cancel_or_set
     live.by_thread.remove(&tid);
     live.runs.remove(&run_id);
 }
+
+#[test]
+fn background_auto_and_idle_compaction_preserve_unread_flag_and_finished_sort_order() {
+    use super::super::auto_compaction::start_compaction_turn;
+    use super::super::thread_compaction_ipc::CompactionTrigger;
+
+    let tid_auto = Uuid::new_v4().to_string();
+    let tid_idle = Uuid::new_v4().to_string();
+    let tid_read_mid = Uuid::new_v4().to_string();
+    let tid_manual = Uuid::new_v4().to_string();
+    let tid_real_working = Uuid::new_v4().to_string();
+    let run_auto_1 = Uuid::new_v4().to_string();
+    let run_idle_1 = Uuid::new_v4().to_string();
+    let run_mid_1 = Uuid::new_v4().to_string();
+    let run_manual_1 = Uuid::new_v4().to_string();
+    let run_working = Uuid::new_v4().to_string();
+
+    {
+        let mut list = threads().lock().unwrap();
+        for (tid, title, completed_at) in [
+            (&tid_auto, "Auto compact unread thread", 1_000i64),
+            (&tid_idle, "Idle compact unread thread", 1_000i64),
+            (&tid_read_mid, "Read during compaction thread", 1_000i64),
+            (&tid_manual, "Manual compact thread", 1_000i64),
+            (&tid_real_working, "Actively running thread", 500i64),
+        ] {
+            let mut t = crate::chat::threads::blank_thread(tid, None, title, "antigravity", None);
+            t["status"] = json!("running");
+            t["createdAtUnixMs"] = json!(completed_at);
+            t["updatedAtUnixMs"] = json!(completed_at);
+            t["items"] = json!([
+                { "id": format!("u-{tid}"), "kind": "user", "text": "Work", "streaming": false, "createdAtUnixMs": completed_at }
+            ]);
+            list.push(t);
+        }
+    }
+    {
+        let mut live = live_turns().lock().unwrap();
+        for (tid, rid) in [
+            (&tid_auto, &run_auto_1),
+            (&tid_idle, &run_idle_1),
+            (&tid_read_mid, &run_mid_1),
+            (&tid_manual, &run_manual_1),
+            (&tid_real_working, &run_working),
+        ] {
+            live.by_thread.insert(tid.clone(), rid.clone());
+            live.runs.insert(rid.clone(), make_turn_run("Done"));
+        }
+    }
+
+    // 1. Real turns finish -> all four settled threads become unread = true with settled notifications.
+    finish_run(&run_auto_1, true, false, "");
+    finish_run(&run_idle_1, true, false, "");
+    finish_run(&run_mid_1, true, false, "");
+    finish_run(&run_manual_1, true, false, "");
+
+    let notif_count_before = notifications()
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|n| n.pointer("/target/id").and_then(Value::as_str) == Some(tid_auto.as_str()))
+        .count();
+    assert_eq!(notif_count_before, 1);
+
+    // 2. Post-turn Auto compaction starts: MUST preserve unread = true while compacting and after settle.
+    let auto_started = start_compaction_turn(&tid_auto, "/compact", CompactionTrigger::Auto);
+    let auto_cmp_run = auto_started["runId"].as_str().unwrap().to_string();
+    assert_eq!(
+        auto_started["thread"]["unread"],
+        json!(true),
+        "auto-compaction start must not wipe unread green dot"
+    );
+
+    let summary_while_compacting = {
+        let list = threads().lock().unwrap();
+        let t = list.iter().find(|t| t["id"] == tid_auto).unwrap();
+        crate::chat::threads::summary_of(t).unwrap()
+    };
+    assert_eq!(summary_while_compacting["unread"], json!(true));
+    assert_eq!(summary_while_compacting["isCompacting"], json!(true));
+    assert_eq!(summary_while_compacting["isSettled"], json!(false));
+
+    // Compacting thread must stay in the finished bucket below genuinely running threads.
+    let hist = crate::chat::threads::history(None);
+    let hist_ids: Vec<&str> = hist["summaries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["id"].as_str())
+        .filter(|id| *id == tid_real_working || *id == tid_auto)
+        .collect();
+    assert_eq!(
+        hist_ids,
+        vec![tid_real_working.as_str(), tid_auto.as_str()],
+        "compacting unread thread must sort below active working threads in history"
+    );
+    let cached = crate::chat::thread_cache::list_filtered_summaries(
+        crate::chat::thread_cache::SummaryScope::TopLevel,
+        false,
+    );
+    let cached_ids: Vec<&str> = cached["summaries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["id"].as_str())
+        .filter(|id| *id == tid_real_working || *id == tid_auto)
+        .collect();
+    assert_eq!(
+        cached_ids,
+        vec![tid_real_working.as_str(), tid_auto.as_str()],
+        "compacting unread thread must sort below active working threads in list_chat_summaries"
+    );
+
+    finish_run(&auto_cmp_run, true, false, "");
+    let summary_after_auto = {
+        let list = threads().lock().unwrap();
+        let t = list.iter().find(|t| t["id"] == tid_auto).unwrap();
+        crate::chat::threads::summary_of(t).unwrap()
+    };
+    assert_eq!(
+        summary_after_auto["unread"],
+        json!(true),
+        "unread green dot must remain true after auto-compaction settles"
+    );
+    assert_eq!(summary_after_auto["isSettled"], json!(false));
+    let notif_count_after = notifications()
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|n| n.pointer("/target/id").and_then(Value::as_str) == Some(tid_auto.as_str()))
+        .count();
+    assert_eq!(
+        notif_count_after, notif_count_before,
+        "auto-compaction settlement must not emit a duplicate notification"
+    );
+
+    // 3. Background Idle compaction also preserves unread = true across start and settle.
+    let idle_started = start_compaction_turn(&tid_idle, "/compact", CompactionTrigger::Idle);
+    let idle_cmp_run = idle_started["runId"].as_str().unwrap().to_string();
+    assert_eq!(idle_started["thread"]["unread"], json!(true));
+    finish_run(&idle_cmp_run, true, false, "");
+    let idle_after = {
+        let list = threads().lock().unwrap();
+        list.iter().find(|t| t["id"] == tid_idle).unwrap()["unread"].clone()
+    };
+    assert_eq!(idle_after, json!(true));
+
+    // 4. Reading a thread WHILE auto-compaction is in flight clears unread and stays read on settle.
+    let mid_started = start_compaction_turn(&tid_read_mid, "/compact", CompactionTrigger::Auto);
+    let mid_cmp_run = mid_started["runId"].as_str().unwrap().to_string();
+    assert_eq!(mid_started["thread"]["unread"], json!(true));
+    let read_res =
+        crate::chat_commands::mark_chat_thread_read_direct(Some(json!({ "threadId": tid_read_mid })));
+    assert_eq!(read_res["changed"], json!(true));
+    finish_run(&mid_cmp_run, true, false, "");
+    let mid_after = {
+        let list = threads().lock().unwrap();
+        list.iter().find(|t| t["id"] == tid_read_mid).unwrap()["unread"].clone()
+    };
+    assert_eq!(
+        mid_after,
+        json!(false),
+        "settling auto-compaction must not resurrect unread after the user already opened the thread"
+    );
+
+    // 5. Manual `/compact` sent by the user clears unread = false as direct interaction.
+    let manual_started = start_compaction_turn(&tid_manual, "/compact", CompactionTrigger::Manual);
+    let manual_cmp_run = manual_started["runId"].as_str().unwrap().to_string();
+    assert_eq!(manual_started["thread"]["unread"], json!(false));
+    finish_run(&manual_cmp_run, true, false, "");
+    let manual_after = {
+        let list = threads().lock().unwrap();
+        list.iter().find(|t| t["id"] == tid_manual).unwrap()["unread"].clone()
+    };
+    assert_eq!(manual_after, json!(false));
+
+    // Cleanup all test fixtures.
+    let all_tids = [tid_auto, tid_idle, tid_read_mid, tid_manual, tid_real_working];
+    let all_rids = [
+        run_auto_1,
+        run_idle_1,
+        run_mid_1,
+        run_manual_1,
+        run_working,
+        auto_cmp_run,
+        idle_cmp_run,
+        mid_cmp_run,
+        manual_cmp_run,
+    ];
+    notifications().lock().unwrap().retain(|n| {
+        let tid_match = n
+            .pointer("/target/id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| all_tids.iter().any(|t| t == id));
+        !tid_match
+    });
+    threads().lock().unwrap().retain(|t| {
+        let id = t.get("id").and_then(Value::as_str);
+        !id.is_some_and(|x| all_tids.iter().any(|y| y == x))
+    });
+    let mut live = live_turns().lock().unwrap();
+    for tid in &all_tids {
+        live.by_thread.remove(tid);
+    }
+    for rid in &all_rids {
+        live.runs.remove(rid);
+    }
+}

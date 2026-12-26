@@ -326,6 +326,50 @@ export async function run(ctx) {
   const agentsBand = page.locator('[data-testid="sidebar-agents-band"]');
   await agentsBand.waitFor({ state: 'visible', timeout: 15_000 });
 
+  // 0. New Thread live 3D hero verification (S2: live 3D, zero steps(2,end), zero pixelated, zero click remount)
+  const newThreadBtn = page.locator('button[aria-label*="New thread"], button[title*="New thread"], button[data-testid="sidebar-new-thread"]').first();
+  if (await newThreadBtn.isVisible().catch(() => false)) {
+    await newThreadBtn.click();
+    await page.waitForTimeout(350);
+  }
+  const newThreadHero = page.locator('.chat-draft-hero [data-testid^="theme-hero-figure-"]').first();
+  if (await newThreadHero.isVisible().catch(() => false)) {
+    await page.waitForFunction(
+      () => {
+        const c = document.querySelector('.chat-draft-hero canvas.studio3d-bot__canvas');
+        if (!c) return false;
+        const r = c.getBoundingClientRect();
+        return r.width >= 60 && r.height >= 60;
+      },
+      null,
+      { timeout: 15_000 }
+    );
+    const newThreadCheck = await page.evaluate(() => {
+      const stage = document.querySelector('.chat-draft-hero .theme-hero-figure__stage');
+      const wrap = document.querySelector('.chat-draft-hero .pack-pose-stage__sprite-wrap');
+      const pixelStage = document.querySelector('.chat-draft-hero .kite-hc__pixel-stage');
+      return {
+        hasLegacyPixelBob: wrap?.classList.contains('pack-pose-stage__sprite-wrap--working') ?? false,
+        hasLiveStudioClass: wrap?.classList.contains('pack-pose-stage__sprite-wrap--studio3d-live') ?? false,
+        imageRendering: pixelStage ? getComputedStyle(pixelStage).imageRendering : null,
+        hasStage: Boolean(stage),
+      };
+    });
+    benchmark.stages.newThreadLive3D = {
+      ...(await readMetrics(page)),
+      ...newThreadCheck,
+    };
+    if (newThreadCheck.hasLegacyPixelBob || !newThreadCheck.hasLiveStudioClass) {
+      throw new Error(`New Thread 3D hero regressed animation class: ${JSON.stringify(newThreadCheck)}`);
+    }
+    if ((benchmark.stages.newThreadLive3D.activeWebGLContexts ?? 0) > 2) {
+      throw new Error(`New Thread exceeded WebGL budget: ${JSON.stringify(benchmark.stages.newThreadLive3D)}`);
+    }
+    await newThreadHero.click();
+    await page.waitForTimeout(260);
+    await captureArtifactScreenshot(page, artifactsDir, '00-new-thread-live3d-dark-1366x840');
+  }
+
   // 1. Sidebar compact 3D offscreen snapshots (zero per-row WebGL contexts)
   await page.waitForFunction(
     () => {
@@ -422,6 +466,15 @@ export async function run(ctx) {
     '.agent-settings',
     '[data-testid="agent-avatar-studio3d"]',
   ]);
+  // Verify upgraded Studio controls (starter presets, camera angles, action pad, and global Perf HUD pin)
+  await page.locator('[data-testid="bot-studio-presets"]').waitFor({ state: 'visible', timeout: 5_000 });
+  await page.locator('[data-testid="bot-studio-camera-front"]').click();
+  await page.waitForTimeout(140);
+  await page.locator('[data-testid="bot-studio-camera-threeQuarter"]').click();
+  await page.locator('[data-testid="bot-studio-action-spin"]').click();
+  await page.waitForTimeout(160);
+  await page.locator('[data-testid="bot-studio-hud-toggle"]').click();
+  await page.locator('[data-testid="studio3d-perf-hud"]').waitFor({ state: 'visible', timeout: 5_000 });
   benchmark.stages.botStudioMaterial = await readMetrics(page);
   if (benchmark.stages.botStudioMaterial.activeWebGLContexts > 2) {
     throw new Error(
@@ -429,6 +482,9 @@ export async function run(ctx) {
     );
   }
   await captureArtifactScreenshot(page, artifactsDir, '03-bot-studio-material-dark-1366x840');
+  // Unpin HUD cleanly before subsequent clean screenshots
+  await page.locator('[data-testid="studio3d-perf-hud-close"]').click();
+  await page.locator('[data-testid="studio3d-perf-hud"]').waitFor({ state: 'hidden', timeout: 5_000 });
 
   // Showcase velvety 12-shell LUT Plush CLOVER-POD + verify real sustained RAF FPS (zero 10fps stall)
   await page.locator('[data-testid="bot-studio-material-plush"]').click();
@@ -648,7 +704,30 @@ export async function run(ctx) {
   if (studioPressed !== 'true') {
     throw new Error(`Expected Studio 3D preset to be default active in Appearance, got aria-pressed=${studioPressed}`);
   }
-  await page.waitForTimeout(450);
+  // Verify Appearance Lab renders live 3D canvas and responds distinctly to Listening / Speaking states
+  await page.waitForFunction(
+    () => {
+      const c = document.querySelector('[data-testid="presence-live-preview"] canvas.studio3d-bot__canvas');
+      if (!c) return false;
+      const r = c.getBoundingClientRect();
+      return r.width >= 60 && r.height >= 60;
+    },
+    null,
+    { timeout: 15_000 }
+  );
+  const listenPill = appearancePane.locator('.customizations-lab__state-pill').filter({ hasText: /Listening|Escuchando/i }).first();
+  if (await listenPill.isVisible().catch(() => false)) {
+    await listenPill.click();
+    await page.waitForTimeout(160);
+    const activity = await appearancePane
+      .locator('[data-testid="presence-live-preview"] [data-testid^="studio3d-pack-actor-"]')
+      .first()
+      .getAttribute('data-studio3d-activity');
+    if (activity !== 'listening') {
+      throw new Error(`Expected Appearance Lab 3D activity=listening, got ${activity}`);
+    }
+  }
+  await page.waitForTimeout(300);
   benchmark.stages.appearanceStudio3D = await readMetrics(page);
   if ((benchmark.stages.appearanceStudio3D.activeWebGLContexts ?? 0) > 2) {
     throw new Error(
@@ -656,6 +735,25 @@ export async function run(ctx) {
     );
   }
   await captureArtifactScreenshot(page, artifactsDir, '10-appearance-studio3d-dark-1366x840');
+
+  // Verify inline Swarm 3D Pack Editor opens, edits an archetype live, and resets cleanly
+  const editPackBtn = appearancePane.locator('[data-testid="customizations-studio3d-edit-pack"]');
+  await editPackBtn.scrollIntoViewIfNeeded();
+  await editPackBtn.click();
+  await appearancePane.locator('[data-testid="studio3d-swarm-pack-editor"]').waitFor({ state: 'visible', timeout: 8_000 });
+  await appearancePane.locator('[data-testid="studio3d-swarm-arch-tracker"]').click();
+  await appearancePane.locator('[data-testid="bot-studio-material-crystal"]').click();
+  await page.waitForTimeout(320);
+  benchmark.stages.appearanceSwarmEditor = await readMetrics(page);
+  if ((benchmark.stages.appearanceSwarmEditor.activeWebGLContexts ?? 0) > 2) {
+    throw new Error(
+      `Swarm Pack Editor exceeded WebGL context budget (<=2): ${JSON.stringify(benchmark.stages.appearanceSwarmEditor)}`
+    );
+  }
+  await captureArtifactScreenshot(page, artifactsDir, '10b-appearance-swarm-pack-editor-dark-1366x840');
+  await appearancePane.locator('[data-testid="studio3d-swarm-reset-char"]').click();
+  await appearancePane.locator('[data-testid="studio3d-swarm-editor-done"]').click();
+  await page.waitForTimeout(180);
 
   // 7. Marketplace -> Characters (launched directly from Appearance): verify Studio 3D built-in + installable collections
   const browseMktBtn = appearancePane.locator('[data-testid="customizations-browse-character-marketplace"]');
@@ -771,6 +869,19 @@ export async function run(ctx) {
   };
 
   benchmark.swarmToolbar1366 = await checkSwarmToolbarGeometry('1366x840');
+  const swarmFluidityCheck = await page.evaluate(() => {
+    const legacyBobCount = document.querySelectorAll(
+      '[data-testid="swarm-territory-map"] .pack-pose-stage--studio3d .pack-pose-stage__sprite-wrap--working'
+    ).length;
+    const smoothCount = document.querySelectorAll(
+      '[data-testid="swarm-territory-map"] .pack-pose-stage--studio3d .pack-pose-stage__sprite-wrap--studio3d-working, [data-testid="swarm-territory-map"] .pack-pose-stage--studio3d .pack-pose-stage__sprite-wrap--studio3d-idle'
+    ).length;
+    return { legacyBobCount, smoothCount };
+  });
+  benchmark.swarmFluidityCheck = swarmFluidityCheck;
+  if (swarmFluidityCheck.legacyBobCount > 0 || swarmFluidityCheck.smoothCount === 0) {
+    throw new Error(`Swarm 3D tokens regressed animation classes: ${JSON.stringify(swarmFluidityCheck)}`);
+  }
   benchmark.stages.swarmTerritoryStudio3D = await readMetrics(page);
   if ((benchmark.stages.swarmTerritoryStudio3D.activeWebGLContexts ?? 0) > 2) {
     throw new Error(

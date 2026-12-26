@@ -9,6 +9,7 @@ import {
   type StudioBotEmotion,
 } from '../../../agent-presence/studio3d/types';
 import { BotStudioMaterialTab } from './BotStudioMaterialTab';
+import { BotStudioPresetsBar } from './BotStudioPresetsBar';
 import { BotStudioStage } from './BotStudioStage';
 import {
   BotStudioAccessoriesTab,
@@ -31,6 +32,7 @@ export interface BotStudioPanelProps {
   config: StudioBot3DConfig;
   saving?: boolean;
   canReset: boolean;
+  hidePresets?: boolean;
   onChangeConfig: (next: StudioBot3DConfig) => void;
   onReset: () => void;
 }
@@ -41,6 +43,7 @@ export const BotStudioPanel: React.FC<BotStudioPanelProps> = ({
   config,
   saving = false,
   canReset,
+  hidePresets = false,
   onChangeConfig,
   onReset,
 }) => {
@@ -70,6 +73,17 @@ export const BotStudioPanel: React.FC<BotStudioPanelProps> = ({
   return (
     <div className="bot-studio" data-testid="agent-avatar-studio3d">
       <div className="bot-studio__controls">
+        {!hidePresets && (
+          <BotStudioPresetsBar
+            currentConfig={stageConfig}
+            disabled={saving}
+            onSelectPreset={(preset) => {
+              setLiveDragColor(null);
+              onChangeConfig(preset);
+            }}
+          />
+        )}
+
         <div
           className="bot-studio__tabs"
           role="tablist"

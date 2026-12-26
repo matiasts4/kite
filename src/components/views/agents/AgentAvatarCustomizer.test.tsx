@@ -12,6 +12,10 @@ import {
   EYE_NAMES,
   getFormPath,
 } from './AgentAvatarCustomizer';
+import {
+  getStudio3DPrefs,
+  resetStudio3DPrefsForTests,
+} from '../../agent-presence/studio3d/studio3dPrefs';
 import type { AvatarChoice } from '../../AgentAvatar';
 import {
   BUILT_IN_CANINE_ARCHETYPE_META,
@@ -520,5 +524,59 @@ describe('AgentAvatarCustomizer (Companion Studio)', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Customize' }));
     expect(screen.getByTestId('agent-avatar-missing-pack')).toHaveTextContent('pocket-monsters');
+  });
+
+  it('provides starter archetype presets, camera angle presets, interactive action pad, and global Perf HUD pin toggle in Bot Studio', () => {
+    resetStudio3DPrefsForTests();
+    const onUpdateAvatar = vi.fn();
+
+    render(
+      <AgentAvatarCustomizer
+        effectiveId="agent-studio-pro"
+        customAvatar={null}
+        defaultExpanded
+        onUpdateAvatar={onUpdateAvatar}
+        onResetAvatar={vi.fn()}
+      />
+    );
+
+    // Starter archetype preset applies curated look in 1 click
+    expect(screen.getByTestId('bot-studio-presets')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('bot-studio-preset-arctic'));
+    expect(onUpdateAvatar).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        kind: 'studio3d',
+        studio3d: expect.objectContaining({
+          material: 'crystal',
+          accessories: expect.objectContaining({ hat: 'beanie', outfit: 'scarf' }),
+        }),
+      })
+    );
+
+    // Camera angle pills switch active angle cleanly
+    const frontCam = screen.getByTestId('bot-studio-camera-front');
+    const sideCam = screen.getByTestId('bot-studio-camera-profile');
+    expect(screen.getByTestId('bot-studio-camera-threeQuarter')).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(frontCam);
+    expect(frontCam).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(sideCam);
+    expect(sideCam).toHaveAttribute('aria-pressed', 'true');
+
+    // Action pad exposes Jump / Wave / Spin / Celebrate / Pulse
+    expect(screen.getByTestId('bot-studio-action-pad')).toBeInTheDocument();
+    for (const act of ['hop', 'wave', 'spin', 'celebrate', 'pulse']) {
+      const btn = screen.getByTestId(`bot-studio-action-${act}`);
+      expect(btn).toBeInTheDocument();
+      fireEvent.click(btn);
+    }
+
+    // Pin Live Performance HUD toggle updates studio3dPrefs cleanly
+    const hudToggle = screen.getByTestId('bot-studio-hud-toggle');
+    expect(hudToggle).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(hudToggle);
+    expect(hudToggle).toHaveAttribute('aria-pressed', 'true');
+    expect(getStudio3DPrefs().perfHudVisible).toBe(true);
+    fireEvent.click(hudToggle);
+    expect(getStudio3DPrefs().perfHudVisible).toBe(false);
   });
 });

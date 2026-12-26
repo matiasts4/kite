@@ -13,6 +13,7 @@ import {
   isStudio3DCharacterPack,
   mapPackPixelStateToStudioEmotion,
   resolveStudio3DPackBot,
+  useStudio3DPackOverridesVersion,
 } from '../../../lib/pack/studio3dCharacterPacks';
 import {
   buildSnapshotCacheKey,
@@ -315,6 +316,7 @@ export const SwarmMentionsConstellation: React.FC<SwarmMentionsConstellationProp
     return items;
   }, [coordPixelState, effectiveGraphData.stallPosts, isStudio3D, layout.workerNodes, pixelPreset]);
 
+  const overridesVersion = useStudio3DPackOverridesVersion();
   useEffect(() => {
     if (!isStudio3D || studioPortraitRequests.length === 0) return undefined;
     const controller = new AbortController();
@@ -335,7 +337,7 @@ export const SwarmMentionsConstellation: React.FC<SwarmMentionsConstellationProp
       });
     }
     return () => controller.abort();
-  }, [isStudio3D, pixelPreset, studioPortraitRequests]);
+  }, [isStudio3D, overridesVersion, pixelPreset, studioPortraitRequests]);
 
   const resolvePortraitHref = (archetype: PackPixelArchetype, state: PackPixelState): string => {
     if (!isStudio3D) {

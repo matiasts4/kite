@@ -1,0 +1,122 @@
+/* Settings -> Appearance: Studio 3D Performance Controls & Swarm Pack Archetype Editor */
+
+.studio3d-appearance__badge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--vl-radius-xs);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 36%, transparent);
+  color: var(--text-primary);
+  font-size: var(--text-meta, 10px);
+  font-weight: var(--weight-semibold, 600);
+  margin-left: 6px;
+}
+
+.studio3d-appearance__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.studio3d-swarm-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+  border-top: 1px solid var(--shell-seam, var(--separator));
+  background: color-mix(in srgb, var(--pane) 45%, transparent);
+}
+
+.studio3d-swarm-editor__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.studio3d-swarm-editor__title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.studio3d-swarm-editor__title {
+  font-size: var(--text-body, 13px);
+  font-weight: var(--weight-semibold, 600);
+  color: var(--text-primary);
+}
+
+.studio3d-swarm-editor__subtitle {
+  font-size: var(--text-badge, 11px);
+  color: var(--text-secondary);
+}
+
+.studio3d-swarm-editor__header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.studio3d-swarm-editor__archetypes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--shell-seam, var(--separator));
+}
+
+.studio3d-swarm-editor__arch-btn {
+  height: var(--control-row, 28px);
+  padding: 0 10px;
+  border-radius: var(--control-radius);
+  border: 1px solid var(--vl-stroke, var(--block-stroke));
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: var(--text-caption, 12px);
+  font-weight: var(--weight-medium, 500);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition:
+    background-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    border-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    color var(--duration-ink, 120ms) var(--ease-ink, ease);
+}
+
+.studio3d-swarm-editor__arch-btn:hover {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+.studio3d-swarm-editor__arch-btn--active {
+  background: var(--selected-fill);
+  border-color: var(--vl-stroke-strong, var(--accent));
+  color: var(--text-primary);
+}
+
+.studio3d-swarm-editor__arch-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--pill-radius);
+  background: var(--editor-arch-color, var(--accent));
+  flex-shrink: 0;
+}
+
+.studio3d-swarm-editor__arch-custom {
+  width: 5px;
+  height: 5px;
+  border-radius: var(--pill-radius);
+  background: var(--status-running);
+  flex-shrink: 0;
+}
+
+.studio3d-swarm-editor .bot-studio {
+  padding-bottom: 4px;
+}

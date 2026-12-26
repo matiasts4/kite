@@ -366,7 +366,11 @@ export const ArgosHeroSvg: React.FC<ArgosHeroSvgProps> = ({
       flags.isError);
   const showSvgOptics =
     variant !== 'miniature' &&
-    (!isStudio3D || flags.isListening || flags.isSpeaking);
+    (!isStudio3D ||
+      flags.isListening ||
+      flags.isSpeaking ||
+      flags.isThinking ||
+      flags.isWriting);
 
   const clickActionCycle: readonly StudioBotAction[] = ['hop', 'wave', 'spin', 'celebrate'];
   const actionRequest = React.useMemo<{ action: StudioBotAction; seq: number } | null>(() => {

@@ -1,7 +1,9 @@
+use super::space_audit::{provision_origin, record_space_op, SpaceAuditDetails};
 use super::{
     PeerInspectView, PeerInspectViewerScope, PeerRadarView, ProvisionScope, ProvisionedWorkspace,
     WorkspaceBackend, WorkspaceBackendKind,
 };
+use std::time::Instant;
 use crate::chat::subagents::{
     auto_merge_ready_mandate_into_integration, merge_subagent_worktree_into_current,
     provision_campaign_worktree, provision_mandate_worktree, provision_routine_worktree,
@@ -36,6 +38,8 @@ impl WorkspaceBackend for NativeGitBackend {
         repo_root: &Path,
         scope: ProvisionScope,
     ) -> Result<ProvisionedWorkspace, String> {
+        let started = Instant::now();
+        let origin = provision_origin(&scope);
         let shared_cargo = resolve_shared_cargo_target_dir(repo_root);
         let mut env = BTreeMap::new();
         if let Some(ref target) = shared_cargo {
@@ -45,7 +49,7 @@ impl WorkspaceBackend for NativeGitBackend {
             );
         }
 
-        match scope {
+        let res: Result<ProvisionedWorkspace, String> = match scope {
             ProvisionScope::Subagent {
                 mode, short_id, ..
             } => {
@@ -108,7 +112,23 @@ impl WorkspaceBackend for NativeGitBackend {
                     env,
                 })
             }
+        };
+        match &res {
+            Ok(p) => record_space_op("native_git", "begin", origin, Some(repo_root), started, SpaceAuditDetails {
+                reused_warm_slot: Some(p.reused_existing),
+                strategy: Some("worktree".to_string()),
+                outcome: "ok".to_string(),
+                ..Default::default()
+            }),
+            Err(e) => record_space_op("native_git", "begin", origin, Some(repo_root), started, SpaceAuditDetails {
+                reused_warm_slot: Some(false),
+                strategy: Some("worktree".to_string()),
+                outcome: "error".to_string(),
+                error_code: Some(e.clone()),
+                ..Default::default()
+            }),
         }
+        res
     }
 
     fn land_subagent_into_current(
@@ -120,15 +140,36 @@ impl WorkspaceBackend for NativeGitBackend {
         workspace_mode: &str,
         cleanup: bool,
     ) -> Result<WorktreeMergeOutcome, String> {
-        let out = merge_subagent_worktree_into_current(
+        let started = Instant::now();
+        let res = merge_subagent_worktree_into_current(
             repo_root,
             wt_path,
             member_name,
             workspace_mode,
             cleanup,
-        )?;
-        crate::git_passive_pool::mark_worktree_mutated(repo_root);
-        Ok(out)
+        );
+        match &res {
+            Ok(out) => {
+                crate::git_passive_pool::mark_worktree_mutated(repo_root);
+                record_space_op("native_git", "land", "swarm", Some(repo_root), started, SpaceAuditDetails {
+                    strategy: Some(out.strategy.clone()),
+                    outcome: "ok".to_string(),
+                    files_changed: out.files_changed.len() as u64,
+                    slot_recycled: Some(out.cleaned_up),
+                    ..Default::default()
+                });
+            }
+            Err(e) => {
+                let is_conflict = e.to_ascii_lowercase().contains("conflict");
+                record_space_op("native_git", "land", "swarm", Some(repo_root), started, SpaceAuditDetails {
+                    strategy: Some("git-merge".to_string()),
+                    outcome: if is_conflict { "conflict".to_string() } else { "error".to_string() },
+                    error_code: Some(e.clone()),
+                    ..Default::default()
+                });
+            }
+        }
+        res
     }
 
     fn land_into_integration(
@@ -138,18 +179,39 @@ impl WorkspaceBackend for NativeGitBackend {
         branch_or_tx: &str,
         existing_merged: &[(String, String)],
     ) -> Result<IntegrationMergeResult, String> {
-        auto_merge_ready_mandate_into_integration(repo_root, id, branch_or_tx, existing_merged)
+        let started = Instant::now();
+        let res = auto_merge_ready_mandate_into_integration(repo_root, id, branch_or_tx, existing_merged);
+        match &res {
+            Ok(out) => record_space_op("native_git", "land", "mandate", Some(repo_root), started, SpaceAuditDetails {
+                strategy: Some("git-merge".to_string()),
+                outcome: if out.merged { "ok".to_string() } else { "conflict".to_string() },
+                ..Default::default()
+            }),
+            Err(e) => record_space_op("native_git", "land", "mandate", Some(repo_root), started, SpaceAuditDetails {
+                strategy: Some("git-merge".to_string()),
+                outcome: "error".to_string(),
+                error_code: Some(e.clone()),
+                ..Default::default()
+            }),
+        }
+        res
     }
 
     fn release_clean(
         &self,
-        _repo_root: Option<&Path>,
+        repo_root: Option<&Path>,
         wt_path: &Path,
         _tx_id: Option<&str>,
         workspace_mode: &str,
         _discard_dirty: bool,
     ) -> Result<(), String> {
+        let started = Instant::now();
         try_remove_clean_worktree_path(&wt_path.to_string_lossy(), workspace_mode);
+        record_space_op("native_git", "abort", "subagent", repo_root, started, SpaceAuditDetails {
+            outcome: if wt_path.exists() { "dirty_preserved".to_string() } else { "ok".to_string() },
+            slot_recycled: Some(!wt_path.exists()),
+            ..Default::default()
+        });
         Ok(())
     }
 

@@ -7,7 +7,9 @@ use super::ipc::{
     empty_pool_status, env_override_kind, get_workspace_backend_status_core,
     probe_repo_readonly_or_live, resolve_target_path, state_dir_for,
 };
+use super::space_audit::{record_space_op, SpaceAuditDetails};
 use super::{active_backend_kind, get_configured_workspace_backend, semantic_bridge};
+use std::time::Instant;
 use crate::persist::{persist, threads};
 use kite_space_core::error::ErrorCode;
 use kite_space_core::exec::{resolve_canonical_repo_root, resolve_git_common_dir};
@@ -345,19 +347,38 @@ pub fn begin_workspace_space_core(request: Option<Value>) -> Result<Value, Strin
         .map(|s| s.trim().to_ascii_lowercase())
         .unwrap_or_else(|| "chat".to_string());
 
+    let started = Instant::now();
     let engine = KiteSpaceEngine::open(&canonical_root).map_err(|e| e.to_string())?;
-    let res = engine
-        .begin(BeginRequest {
-            agent_id,
-            intent: intent.clone(),
-            role,
-            base_ref: None,
-            target_ref: None,
-            scope: Vec::new(),
-            strategy: None,
-            deps: DepsPolicy::Auto,
-        })
-        .map_err(|e| e.to_string())?;
+    let res = match engine.begin(BeginRequest {
+        agent_id,
+        intent: intent.clone(),
+        role,
+        base_ref: None,
+        target_ref: None,
+        scope: Vec::new(),
+        strategy: None,
+        deps: DepsPolicy::Auto,
+    }) {
+        Ok(ok) => {
+            record_space_op("kite_space", "begin", "solo", Some(&canonical_root), started, SpaceAuditDetails {
+                tx_id: Some(ok.tx.tx_id.clone()),
+                reused_warm_slot: Some(ok.reused_warm_slot),
+                strategy: Some(ok.tx.strategy.as_str().to_string()),
+                outcome: "ok".to_string(),
+                ..Default::default()
+            });
+            ok
+        }
+        Err(e) => {
+            let msg = e.to_string();
+            record_space_op("kite_space", "begin", "solo", Some(&canonical_root), started, SpaceAuditDetails {
+                outcome: "error".to_string(),
+                error_code: Some(msg.clone()),
+                ..Default::default()
+            });
+            return Err(msg);
+        }
+    };
 
     let mut created_thread: Option<Value> = None;
     if launch_mode == "chat" {
@@ -441,6 +462,7 @@ pub fn land_workspace_space_core(request: Option<Value>) -> Result<Value, String
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
+    let started = Instant::now();
     let engine = KiteSpaceEngine::open(&canonical_root).map_err(|e| e.to_string())?;
     let prev_path = engine
         .get_transaction(&tx_id)
@@ -457,6 +479,14 @@ pub fn land_workspace_space_core(request: Option<Value>) -> Result<Value, String
         keep_slot,
     }) {
         Ok(outcome) => {
+            record_space_op("kite_space", "land", "solo", Some(&canonical_root), started, SpaceAuditDetails {
+                tx_id: Some(tx_id.clone()),
+                strategy: Some(mode_raw.to_string()),
+                outcome: "ok".to_string(),
+                files_changed: outcome.files_changed.len() as u64,
+                slot_recycled: Some(outcome.slot_recycled),
+                ..Default::default()
+            });
             crate::git_passive_pool::mark_worktree_mutated(&canonical_root);
             if outcome.slot_recycled || outcome.slot_removed {
                 clear_thread_space_binding(&tx_id, prev_path.as_deref());
@@ -471,13 +501,32 @@ pub fn land_workspace_space_core(request: Option<Value>) -> Result<Value, String
                 "status": status,
             }))
         }
-        Err(err) if err.code == ErrorCode::Conflict => Ok(json!({
-            "ok": false,
-            "conflict": true,
-            "error": err.message,
-            "details": err.details,
-        })),
-        Err(err) => Err(err.to_string()),
+        Err(err) if err.code == ErrorCode::Conflict => {
+            record_space_op("kite_space", "land", "solo", Some(&canonical_root), started, SpaceAuditDetails {
+                tx_id: Some(tx_id),
+                strategy: Some(mode_raw.to_string()),
+                outcome: "conflict".to_string(),
+                slot_recycled: Some(false),
+                error_code: Some(err.message.clone()),
+                ..Default::default()
+            });
+            Ok(json!({
+                "ok": false,
+                "conflict": true,
+                "error": err.message,
+                "details": err.details,
+            }))
+        }
+        Err(err) => {
+            record_space_op("kite_space", "land", "solo", Some(&canonical_root), started, SpaceAuditDetails {
+                tx_id: Some(tx_id),
+                strategy: Some(mode_raw.to_string()),
+                outcome: "error".to_string(),
+                error_code: Some(err.to_string()),
+                ..Default::default()
+            });
+            Err(err.to_string())
+        }
     }
 }
 
@@ -495,6 +544,7 @@ pub fn abort_workspace_space_core(request: Option<Value>) -> Result<Value, Strin
         .unwrap_or(false);
     let canonical_root = resolve_canonical_repo_for_action(Some(&req))?;
 
+    let started = Instant::now();
     let engine = KiteSpaceEngine::open(&canonical_root).map_err(|e| e.to_string())?;
     let prev_tx = engine.get_transaction(&tx_id).map_err(|e| e.to_string())?;
     let prev_path = prev_tx.workspace_path.clone();
@@ -520,6 +570,12 @@ pub fn abort_workspace_space_core(request: Option<Value>) -> Result<Value, Strin
                 true,
             );
         }
+        record_space_op("kite_space", "abort", "solo", Some(&canonical_root), started, SpaceAuditDetails {
+            tx_id: Some(tx_id.clone()),
+            outcome: "ok".to_string(),
+            slot_recycled: Some(recycled),
+            ..Default::default()
+        });
         clear_thread_space_binding(&tx_id, prev_path.as_deref());
         let pool_status = engine.pool_status().unwrap_or_else(|_| empty_pool_status());
         return Ok(json!({
@@ -537,6 +593,12 @@ pub fn abort_workspace_space_core(request: Option<Value>) -> Result<Value, Strin
 
     match engine.abort(&tx_id, discard_dirty) {
         Ok(outcome) => {
+            record_space_op("kite_space", "abort", "solo", Some(&canonical_root), started, SpaceAuditDetails {
+                tx_id: Some(tx_id.clone()),
+                outcome: "ok".to_string(),
+                slot_recycled: Some(outcome.slot_recycled),
+                ..Default::default()
+            });
             clear_thread_space_binding(&tx_id, prev_path.as_deref());
             let pool_status = engine.pool_status().unwrap_or_else(|_| empty_pool_status());
             Ok(json!({
@@ -546,12 +608,28 @@ pub fn abort_workspace_space_core(request: Option<Value>) -> Result<Value, Strin
                 "poolStatus": pool_status,
             }))
         }
-        Err(err) if err.code == ErrorCode::DirtyTarget => Ok(json!({
-            "ok": false,
-            "dirtyBlocked": true,
-            "error": err.message,
-        })),
-        Err(err) => Err(err.to_string()),
+        Err(err) if err.code == ErrorCode::DirtyTarget => {
+            record_space_op("kite_space", "abort", "solo", Some(&canonical_root), started, SpaceAuditDetails {
+                tx_id: Some(tx_id),
+                outcome: "dirty_preserved".to_string(),
+                slot_recycled: Some(false),
+                ..Default::default()
+            });
+            Ok(json!({
+                "ok": false,
+                "dirtyBlocked": true,
+                "error": err.message,
+            }))
+        }
+        Err(err) => {
+            record_space_op("kite_space", "abort", "solo", Some(&canonical_root), started, SpaceAuditDetails {
+                tx_id: Some(tx_id),
+                outcome: "error".to_string(),
+                error_code: Some(err.to_string()),
+                ..Default::default()
+            });
+            Err(err.to_string())
+        }
     }
 }
 
@@ -566,8 +644,14 @@ pub fn warm_workspace_slots_core(request: Option<Value>) -> Result<Value, String
         .unwrap_or(super::DEFAULT_WARM_POOL_TARGET)
         .clamp(1, 4);
 
+    let started = Instant::now();
     let engine = KiteSpaceEngine::open(&canonical_root).map_err(|e| e.to_string())?;
     let slots = engine.pool_warm(count).map_err(|e| e.to_string())?;
+    record_space_op("kite_space", "pool_warm", "solo", Some(&canonical_root), started, SpaceAuditDetails {
+        outcome: "ok".to_string(),
+        files_changed: slots.len() as u64,
+        ..Default::default()
+    });
     let pool_status = engine.pool_status().unwrap_or_else(|_| empty_pool_status());
     let status = get_workspace_backend_status_core(Some(json!({
         "workspacePath": canonical_root.to_string_lossy().to_string()

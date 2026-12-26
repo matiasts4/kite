@@ -31,8 +31,29 @@ pub(crate) fn resolve_native_post_compaction_tokens(
     observed_summary_output_tokens: Option<u64>,
     started_at_ms: i64,
 ) -> Option<u64> {
+    resolve_native_post_compaction_tokens_with_source(
+        provider,
+        provider_session_id,
+        tokens_before,
+        observed_post_tokens,
+        observed_summary_output_tokens,
+        started_at_ms,
+    )
+    .0
+}
+
+/// Same as `resolve_native_post_compaction_tokens`, also returning the truthful provenance label
+/// (`wire | checkpoint_scan | billing_output | unknown`) for forensic telemetry.
+pub(crate) fn resolve_native_post_compaction_tokens_with_source(
+    provider: &str,
+    provider_session_id: Option<&str>,
+    tokens_before: Option<u64>,
+    observed_post_tokens: Option<u64>,
+    observed_summary_output_tokens: Option<u64>,
+    started_at_ms: i64,
+) -> (Option<u64>, &'static str) {
     if let Some(exact) = observed_post_tokens.filter(|&n| n > 0) {
-        return Some(exact);
+        return (Some(exact), "wire");
     }
     if provider.eq_ignore_ascii_case("antigravity") {
         if let Some(sid) = provider_session_id {
@@ -44,12 +65,17 @@ pub(crate) fn resolve_native_post_compaction_tokens(
                 )
                 .and_then(|n| accept_shrunk_estimate(n, tokens_before))
                 {
-                    return Some(est);
+                    return (Some(est), "checkpoint_scan");
                 }
             }
         }
     }
-    observed_summary_output_tokens.and_then(|n| accept_shrunk_estimate(n, tokens_before))
+    if let Some(est) =
+        observed_summary_output_tokens.and_then(|n| accept_shrunk_estimate(n, tokens_before))
+    {
+        return (Some(est), "billing_output");
+    }
+    (None, "unknown")
 }
 
 fn accept_shrunk_estimate(candidate: u64, tokens_before: Option<u64>) -> Option<u64> {

@@ -877,4 +877,66 @@ describe('Unified Multi-Account Lifecycle & Cross-Surface Sync (S6.1 & S6.2)', (
     });
     expect(within(popoverDialog).getByText(/Auto 0%: Active/i)).toBeInTheDocument();
   });
+
+  it('shows inline error and success feedback inside the Save session card without duplicating alerts', async () => {
+    const user = userEvent.setup();
+    const ipc = await import('../../lib/ipc');
+
+    render(<AccountVault />);
+    await screen.findByText('Personal');
+
+    const saveBtn = screen.getByRole('button', { name: /Save session/i });
+    const saveCard = saveBtn.closest('.qt-save') as HTMLElement;
+    expect(saveCard).not.toBeNull();
+
+    const input = within(saveCard).getByRole('textbox');
+
+    vi.mocked(ipc.saveCurrentAccountProfile).mockResolvedValueOnce({
+      success: false,
+      error: 'No active Antigravity session detected.',
+    });
+
+    await user.click(saveBtn);
+
+    expect(
+      await within(saveCard).findByText('No active Antigravity session detected.')
+    ).toBeInTheDocument();
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+
+    // Editing the input clears the inline save error immediately.
+    await user.type(input, 'New Account');
+    await waitFor(() => {
+      expect(
+        within(saveCard).queryByText('No active Antigravity session detected.')
+      ).not.toBeInTheDocument();
+    });
+
+    // Save matching the active account label so the overwrite guard does not intercept.
+    await user.clear(input);
+    await user.type(input, 'Personal');
+
+    vi.mocked(ipc.saveCurrentAccountProfile).mockResolvedValueOnce({
+      success: true,
+      profile: {
+        id: 'acc-1',
+        provider: 'agy',
+        label: 'Personal',
+        email: 'personal@kite.local',
+        planName: 'Google AI Pro',
+        isActive: true,
+        lastUsedUnixMs: Date.now(),
+        primaryRemainingPercent: 90,
+        primaryResetAt: null,
+        timeUntilResetMs: null,
+        credentialStatus: 'valid',
+        hasRefreshToken: true,
+      },
+    });
+
+    await user.click(saveBtn);
+
+    expect(
+      await within(saveCard).findByText(/Personal/)
+    ).toBeInTheDocument();
+  });
 });

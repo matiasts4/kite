@@ -528,3 +528,190 @@ fn provider_plan_formatters_normalize_codex_claude_and_cursor_tiers() {
         Some("Cursor Pro+")
     );
 }
+
+#[test]
+fn parse_antigravity_credential_blob_infers_unified_source_and_respects_explicit_source() {
+    let unified_raw = r#"{
+        "token": {
+            "access_token": "ya29.unified-access",
+            "token_type": "Bearer",
+            "refresh_token": "1//unified-refresh",
+            "expiry": "2026-12-26T08:34:12.2714322-03:00"
+        },
+        "auth_method": "consumer",
+        "unified": true,
+        "id_token_email": "unified-user@example.com",
+        "writer_id": "writer-1"
+    }"#;
+    let parsed_unified =
+        parse_antigravity_credential_blob(unified_raw).expect("should parse unified blob");
+    assert_eq!(parsed_unified.email, "unified-user@example.com");
+    assert_eq!(parsed_unified.source, ANTIGRAVITY_UNIFIED_CRED_TARGET);
+    assert!(parsed_unified.has_access_token);
+    assert!(parsed_unified.has_refresh_token);
+
+    let legacy_raw = r#"{
+        "token": {
+            "access_token": "ya29.legacy-access",
+            "refresh_token": "1//legacy-refresh"
+        },
+        "id_token_email": "legacy-user@example.com"
+    }"#;
+    let parsed_legacy =
+        parse_antigravity_credential_blob(legacy_raw).expect("should parse legacy blob");
+    assert_eq!(parsed_legacy.source, ANTIGRAVITY_LEGACY_CRED_TARGET);
+
+    let parsed_override =
+        parse_antigravity_credential_blob_with_source(legacy_raw, ANTIGRAVITY_UNIFIED_CRED_TARGET)
+            .expect("should parse with explicit source");
+    assert_eq!(parsed_override.source, ANTIGRAVITY_UNIFIED_CRED_TARGET);
+
+    assert!(google_identity_is_antigravity_owned(&GoogleIdentity {
+        email: "u@example.com".to_string(),
+        source: ANTIGRAVITY_UNIFIED_CRED_TARGET.to_string(),
+    }));
+    assert!(google_identity_is_antigravity_owned(&GoogleIdentity {
+        email: "u@example.com".to_string(),
+        source: ANTIGRAVITY_LEGACY_CRED_TARGET.to_string(),
+    }));
+    assert!(google_identity_is_antigravity_owned(&GoogleIdentity {
+        email: "u@example.com".to_string(),
+        source: "Antigravity IDE".to_string(),
+    }));
+    assert!(!google_identity_is_antigravity_owned(&GoogleIdentity {
+        email: "u@example.com".to_string(),
+        source: "oauth_creds.json".to_string(),
+    }));
+}
+
+#[test]
+fn choose_and_write_antigravity_credential_targets_prefer_unified_and_preserve_legacy() {
+    let unified_blob = r#"{"token":{"access_token":"ya29.u"},"unified":true,"id_token_email":"u@example.com"}"#;
+    let legacy_blob = r#"{"token":{"access_token":"ya29.l"},"id_token_email":"l@example.com"}"#;
+
+    assert_eq!(
+        choose_antigravity_raw_credential(Some(unified_blob.into()), Some(legacy_blob.into())),
+        Some((unified_blob.into(), ANTIGRAVITY_UNIFIED_CRED_TARGET))
+    );
+    assert_eq!(
+        choose_antigravity_raw_credential(Some("not-json".into()), Some(legacy_blob.into())),
+        Some(("not-json".into(), ANTIGRAVITY_UNIFIED_CRED_TARGET))
+    );
+    assert_eq!(
+        choose_antigravity_raw_credential(Some("   ".into()), Some(legacy_blob.into())),
+        Some((legacy_blob.into(), ANTIGRAVITY_LEGACY_CRED_TARGET))
+    );
+    assert_eq!(
+        choose_antigravity_raw_credential(None, Some(legacy_blob.into())),
+        Some((legacy_blob.into(), ANTIGRAVITY_LEGACY_CRED_TARGET))
+    );
+    assert_eq!(choose_antigravity_raw_credential(None, None), None);
+
+    assert_eq!(
+        resolve_antigravity_write_target_with(legacy_blob, true, false, true),
+        ANTIGRAVITY_UNIFIED_CRED_TARGET
+    );
+    assert_eq!(
+        resolve_antigravity_write_target_with(legacy_blob, false, true, false),
+        ANTIGRAVITY_UNIFIED_CRED_TARGET
+    );
+    assert_eq!(
+        resolve_antigravity_write_target_with(unified_blob, false, false, false),
+        ANTIGRAVITY_UNIFIED_CRED_TARGET
+    );
+    assert_eq!(
+        resolve_antigravity_write_target_with(legacy_blob, false, false, true),
+        ANTIGRAVITY_LEGACY_CRED_TARGET
+    );
+    assert_eq!(
+        resolve_antigravity_write_target_with(legacy_blob, false, false, false),
+        ANTIGRAVITY_LEGACY_CRED_TARGET
+    );
+
+    assert_eq!(
+        antigravity_cred_user_for_target(ANTIGRAVITY_UNIFIED_CRED_TARGET),
+        "antigravity-unified"
+    );
+    assert_eq!(
+        antigravity_cred_user_for_target(ANTIGRAVITY_LEGACY_CRED_TARGET),
+        "antigravity"
+    );
+
+    let prepared_unified =
+        prepare_antigravity_cred_blob_for_target(legacy_blob, ANTIGRAVITY_UNIFIED_CRED_TARGET);
+    let parsed: serde_json::Value = serde_json::from_str(&prepared_unified).unwrap();
+    assert_eq!(parsed["unified"], true);
+    assert_eq!(parsed["id_token_email"], "l@example.com");
+    assert_eq!(parsed["token"]["access_token"], "ya29.l");
+
+    assert_eq!(
+        prepare_antigravity_cred_blob_for_target(legacy_blob, ANTIGRAVITY_LEGACY_CRED_TARGET),
+        legacy_blob
+    );
+    assert_eq!(
+        antigravity_unified_session_marker_path_in(Path::new("/home/dev")),
+        PathBuf::from("/home/dev")
+            .join(".gemini")
+            .join("antigravity-unified-session")
+    );
+}
+
+#[test]
+fn state_vscdb_candidates_include_antigravity_ide_and_order_newest_first() {
+    let home = PathBuf::from("C:/Users/tester");
+    let appdata = PathBuf::from("C:/Users/tester/AppData/Roaming");
+    let candidates = state_vscdb_candidates_in(&home, &appdata);
+    assert!(candidates.contains(
+        &appdata
+            .join("Antigravity")
+            .join("User")
+            .join("globalStorage")
+            .join("state.vscdb")
+    ));
+    assert!(candidates.contains(
+        &appdata
+            .join("Antigravity IDE")
+            .join("User")
+            .join("globalStorage")
+            .join("state.vscdb")
+    ));
+    assert!(candidates.contains(
+        &home
+            .join(".config")
+            .join("Antigravity IDE")
+            .join("User")
+            .join("globalStorage")
+            .join("state.vscdb")
+    ));
+    assert!(candidates.contains(
+        &home
+            .join("Library")
+            .join("Application Support")
+            .join("Antigravity IDE")
+            .join("User")
+            .join("globalStorage")
+            .join("state.vscdb")
+    ));
+
+    let dir = std::env::temp_dir().join(format!(
+        "kite-agy-vscdb-order-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let old_db = dir.join("Antigravity/User/globalStorage/state.vscdb");
+    let new_db = dir.join("Antigravity IDE/User/globalStorage/state.vscdb");
+    std::fs::create_dir_all(old_db.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(new_db.parent().unwrap()).unwrap();
+    let old_file = std::fs::File::create(&old_db).unwrap();
+    old_file
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))
+        .unwrap();
+    let new_file = std::fs::File::create(&new_db).unwrap();
+    new_file
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000))
+        .unwrap();
+
+    let ordered = existing_state_vscdb_paths_in(vec![old_db.clone(), new_db.clone()]);
+    assert_eq!(ordered, vec![new_db, old_db]);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

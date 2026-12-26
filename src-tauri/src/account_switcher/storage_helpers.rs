@@ -30,12 +30,12 @@ pub fn probe_live_provider_identity(provider: &str) -> Option<LiveIdentityProbe>
     let canon = canon_provider(provider);
     match canon.as_str() {
         "agy" => {
-            if let Some((email, name)) = crate::quota::read_antigravity_credential() {
+            if let Some((email, name, source)) = crate::quota::read_antigravity_credential_with_source() {
                 return Some(LiveIdentityProbe {
                     provider: "agy".into(),
                     email,
                     name,
-                    source: "gemini:antigravity".into(),
+                    source: source.into(),
                 });
             }
             if let Some((email, name)) = crate::quota::read_antigravity_ide_identity() {

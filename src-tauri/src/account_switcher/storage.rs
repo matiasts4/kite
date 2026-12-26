@@ -190,12 +190,12 @@ pub(crate) fn snapshot_active_to_profile_with(
 
     if provider == "agy" {
         let raw = cred_store.read_raw().ok_or_else(|| {
-            "No se encontró una credencial activa de Antigravity en Windows Credential Manager (gemini:antigravity). Inicia sesión primero y vuelve a intentar.".to_string()
+            "No se encontró una credencial activa de Antigravity en Windows Credential Manager (gemini:antigravity-unified / gemini:antigravity). Inicia sesión primero y vuelve a intentar.".to_string()
         })?;
         let ident = crate::quota::parse_antigravity_credential_with_tokens(&raw).map_err(|code| {
             match code {
-                "missing_tokens" => "La sesión activa de Antigravity (gemini:antigravity) no contiene tokens OAuth válidos (access_token o refresh_token). Vuelve a iniciar sesión.".to_string(),
-                _ => "La credencial activa de Antigravity (gemini:antigravity) está corrupta o no contiene un email válido.".to_string(),
+                "missing_tokens" => "La sesión activa de Antigravity (gemini:antigravity-unified / gemini:antigravity) no contiene tokens OAuth válidos (access_token o refresh_token). Vuelve a iniciar sesión.".to_string(),
+                _ => "La credencial activa de Antigravity (gemini:antigravity-unified / gemini:antigravity) está corrupta o no contiene un email válido.".to_string(),
             }
         })?;
 
@@ -1207,7 +1207,7 @@ pub(crate) fn apply_profile_to_active_with(
                 let _ = cred_store.write_checked(prev);
             }
             restore_mappings_backup(mappings, &existed, &backup_dir);
-            return Err("No se pudo verificar la nueva credencial en gemini:antigravity tras escribirla (la identidad o los tokens no coincidieron). Se revirtió al perfil anterior.".to_string());
+            return Err("No se pudo verificar la nueva credencial de Antigravity (gemini:antigravity-unified / gemini:antigravity) tras escribirla (la identidad o los tokens no coincidieron). Se revirtió al perfil anterior.".to_string());
         }
 
         if let Some(db_path) = state_vscdb {

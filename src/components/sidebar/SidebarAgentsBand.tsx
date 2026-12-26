@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronRight, PauseCircle } from 'lucide-react';
+import { ChevronRight, Palette, PauseCircle } from 'lucide-react';
 import type { AgentProfile } from '../../types';
 import {
   setSidebarAgentHidden,
@@ -160,6 +160,17 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
     Record<string, LazyAgentConversationsState>
   >({});
   const [pinnedOverrides, setPinnedOverrides] = useState<Record<string, boolean>>({});
+  const [pokedAgentId, setPokedAgentId] = useState<string | null>(null);
+  const pokeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const triggerAvatarPoke = useCallback((agentId: string) => {
+    setPokedAgentId(agentId);
+    if (pokeTimerRef.current !== null) clearTimeout(pokeTimerRef.current);
+    pokeTimerRef.current = setTimeout(() => {
+      setPokedAgentId((cur) => (cur === agentId ? null : cur));
+      pokeTimerRef.current = null;
+    }, 520);
+  }, []);
+  useEffect(() => () => { if (pokeTimerRef.current !== null) clearTimeout(pokeTimerRef.current); }, []);
   const [hoveredAgent, setHoveredAgent] = useState<{
     id: string;
     anchorEl: HTMLElement;
@@ -658,7 +669,10 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
                         className="sidebar-agent-row__select"
                         aria-label={agent.name}
                         aria-current={isSelected ? 'page' : undefined}
-                        onClick={() => onSelectAgent(agent.id)}
+                        onClick={() => {
+                          triggerAvatarPoke(agent.id);
+                          onSelectAgent(agent.id);
+                        }}
                         onContextMenu={(e) => handleRowContextMenu(agent, e)}
                         title={
                           !isInstalled
@@ -669,6 +683,7 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
                         <span
                           className="sidebar-agent-row__avatar"
                           data-gaze-tracking="false"
+                          data-poked={pokedAgentId === agent.id ? 'true' : undefined}
                           style={{ position: 'relative', display: 'inline-flex', flexShrink: 0 }}
                         >
                           <AgentAvatar
@@ -769,6 +784,23 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
 
                       {onOpenAgentSettings && (
                         <span className="sidebar-agent-row__actions">
+                          <button
+                            type="button"
+                            data-testid={`sidebar-agent-customize-${agent.id}`}
+                            aria-label={`${agent.name} 3D Studio`}
+                            title="3D Studio"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              try {
+                                window.sessionStorage.setItem('kite.autoExpandAvatarStudio', agent.id);
+                              } catch {
+                                // Ignore restricted storage contexts
+                              }
+                              onOpenAgentSettings(agent.id);
+                            }}
+                          >
+                            <Palette size={12} aria-hidden="true" />
+                          </button>
                           <button type="button" aria-label={t('settingsForAgentAria', { name: agent.name })} title={t('agentSettingsTitle')} onClick={(e) => { e.stopPropagation(); onOpenAgentSettings(agent.id); }}>
                             <SlidersHorizontalIcon size={13} />
                           </button>

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, act } from '@testing-library/react';
+import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import { CodeEditorPane, type OpenFileTab } from './CodeEditorPane';
 import { rebindOpenFileTabAfterRename } from '../FilesView';
 import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
@@ -512,5 +512,112 @@ describe('CodeEditorPane unified header & media integration', () => {
     fireEvent.click(screen.getByTestId('files-view-mode-code'));
     expect(screen.queryByTestId('html-preview-pane')).not.toBeInTheDocument();
     expect(screen.getByTestId('files-header-meta')).toHaveTextContent('Source');
+  });
+
+  it('copies the path on left-click and opens a copy/reveal context menu on right-click in status bar, unsupported card, and breadcrumbs', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    const onReveal = vi.fn();
+    const tab = makeTextTab();
+
+    const { rerender } = render(
+      <CodeEditorPane
+        openFiles={[tab]}
+        activeFileId={tab.entryId}
+        activeTab={tab}
+        isModified={false}
+        isSaving={false}
+        autoSave={false}
+        isEditMode={false}
+        fileError={null}
+        loadingContent={false}
+        workspaceName="kite"
+        onSelectTab={vi.fn()}
+        onCloseTab={vi.fn()}
+        onSave={vi.fn()}
+        onToggleAutoSave={vi.fn()}
+        onToggleEditMode={vi.fn()}
+        onDiscardAndReload={vi.fn()}
+        onReloadFromDisk={vi.fn()}
+        onDraftChange={vi.fn()}
+        onRevealInExplorer={onReveal}
+      />
+    );
+
+    const statusPathBtn = screen.getByRole('button', { name: 'Copy path src/vite.config.ts' });
+    fireEvent.click(statusPathBtn);
+    expect(writeText).toHaveBeenCalledWith('src/vite.config.ts');
+    expect(screen.getByRole('button', { name: 'Copied src/vite.config.ts' })).toBeInTheDocument();
+
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Copied src/vite.config.ts' }));
+    expect(screen.getByRole('menu')).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Copy path' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('menuitem', { name: /Reveal in File Explorer|Reveal in Finder|Open in File Manager/i }));
+    expect(onReveal).toHaveBeenCalledWith('src/vite.config.ts');
+    await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument());
+
+    // Right-click a folder breadcrumb segment to copy or reveal that folder
+    const srcBreadcrumb = screen.getByRole('button', { name: 'src' });
+    fireEvent.contextMenu(srcBreadcrumb);
+    expect(screen.getByRole('menu')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Copy path' }));
+    expect(writeText).toHaveBeenCalledWith('src');
+    await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument());
+
+    fireEvent.contextMenu(srcBreadcrumb);
+    fireEvent.click(screen.getByRole('menuitem', { name: /Reveal in File Explorer|Reveal in Finder|Open in File Manager/i }));
+    expect(onReveal).toHaveBeenCalledWith('src');
+    await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument());
+
+    // Live es locale check on the context menu
+    act(() => {
+      setAppLocale('es');
+    });
+    fireEvent.contextMenu(srcBreadcrumb);
+    expect(screen.getByRole('menuitem', { name: 'Copiar ruta' })).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument());
+
+    act(() => {
+      setAppLocale('en');
+    });
+
+    // Unsupported binary card path also supports click-to-copy and right-click reveal
+    const binTab = makeTextTab({
+      entryId: 'bin-1',
+      name: 'archive.bin',
+      relativePath: 'dist/archive.bin',
+      isUnsupportedBinary: true,
+    });
+    rerender(
+      <CodeEditorPane
+        openFiles={[binTab]}
+        activeFileId={binTab.entryId}
+        activeTab={binTab}
+        isModified={false}
+        isSaving={false}
+        autoSave={false}
+        isEditMode={false}
+        fileError={null}
+        loadingContent={false}
+        workspaceName="kite"
+        onSelectTab={vi.fn()}
+        onCloseTab={vi.fn()}
+        onSave={vi.fn()}
+        onToggleAutoSave={vi.fn()}
+        onToggleEditMode={vi.fn()}
+        onDiscardAndReload={vi.fn()}
+        onReloadFromDisk={vi.fn()}
+        onDraftChange={vi.fn()}
+        onRevealInExplorer={onReveal}
+      />
+    );
+    const binPathButtons = screen.getAllByRole('button', { name: 'Copy path dist/archive.bin' });
+    expect(binPathButtons).toHaveLength(2);
+    fireEvent.click(binPathButtons[0]);
+    expect(writeText).toHaveBeenCalledWith('dist/archive.bin');
   });
 });

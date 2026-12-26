@@ -3,6 +3,7 @@ import { getFileIcon } from './FileIcons';
 import { tokenizeLine } from './syntax';
 import { useMessages } from '../../../lib/i18n';
 import { filesDiffsMessages } from '../../../lib/i18n/messages/filesDiffs';
+import { FilePathCopyTrigger } from './FilePathCopyTrigger';
 
 const LANGUAGE_NAMES: Record<string, string> = {
   typescript: 'TypeScript',
@@ -51,7 +52,8 @@ export const SidePanelFileView: React.FC<{
   text?: string;
   onClose?: () => void;
   onReload?: () => void;
-}> = ({ name, relativePath, text = '', onClose, onReload }) => {
+  onRevealInExplorer?: (path: string) => void;
+}> = ({ name, relativePath, text = '', onClose, onReload, onRevealInExplorer }) => {
   const { t } = useMessages(filesDiffsMessages);
   return (
     <section aria-label={t('sidePanelFileAria', { name })} className="side-panel-file" data-testid="side-panel-file">
@@ -60,7 +62,11 @@ export const SidePanelFileView: React.FC<{
           {getFileIcon(name)}
         </span>
         <span className="side-panel-file__name">{name}</span>
-        <span className="side-panel-file__path">{relativePath}</span>
+        <FilePathCopyTrigger
+          path={relativePath}
+          className="side-panel-file__path"
+          onRevealInExplorer={onRevealInExplorer}
+        />
       </header>
       <div className="side-panel-file__body">
         <pre className="files-code-text">
@@ -99,7 +105,8 @@ export const FilesCodeView: React.FC<{
   language?: string;
   isEditMode?: boolean;
   onTextChange?: (val: string) => void;
-}> = ({ path, text, language, isEditMode = false, onTextChange }) => {
+  onRevealInExplorer?: (path: string) => void;
+}> = ({ path, text, language, isEditMode = false, onTextChange, onRevealInExplorer }) => {
   const { t } = useMessages(filesDiffsMessages);
   const langKey = language || detectLanguage(path);
   const langName = LANGUAGE_NAMES[langKey] || t('languagePlaintext');
@@ -166,9 +173,11 @@ export const FilesCodeView: React.FC<{
         </div>
       )}
       <footer className="files-status-bar">
-        <span className="files-status-path" title={path}>
-          {path}
-        </span>
+        <FilePathCopyTrigger
+          path={path}
+          className="files-status-path"
+          onRevealInExplorer={onRevealInExplorer}
+        />
         <span className="files-status-position">
           {lineCount === 1 ? t('lineCountOne') : t('lineCountMany', { count: lineCount })} · {langName}
         </span>

@@ -3,7 +3,7 @@ import { useEffectiveLayoutStructure } from '../../lib/templates/useSurfaceSlot'
 import type { SidebarMode } from '../../lib/templates/surfaceSlotTypes';
 import './sidebar-layout-modes.css';
 import type { Workspace } from '../../types';
-import type { ChatThreadSummary, ContextMenuState } from './types';
+import { effectiveSidebarThreadStatus, type ChatThreadSummary, type ContextMenuState } from './types';
 import type { ThreadStatusFilter } from './SidebarQuickNav';
 import {
   THREAD_GRID_CHANGED_EVENT,
@@ -239,10 +239,11 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
     for (const thread of threads) {
       if (thread.sideChat || (thread.parentThreadId && thread.startedByAgent)) continue;
       const activeChildren = activeChildrenByParent.get(thread.id) ?? [];
+      const displayStatus = effectiveSidebarThreadStatus(thread);
       const status =
         activeChildren.length > 0
-          ? parentThreadRollupStatus(thread, activeChildren).effectiveStatus
-          : thread.status;
+          ? parentThreadRollupStatus({ ...thread, status: displayStatus }, activeChildren).effectiveStatus
+          : displayStatus;
       if (status === 'running') count += 1;
     }
     return count;

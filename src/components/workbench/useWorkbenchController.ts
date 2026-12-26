@@ -43,9 +43,12 @@ export interface OpenBrowserTabInput {
   url: string;
   title?: string;
   groupId?: string;
+  workspaceId?: string;
   metadata?: Record<string, unknown>;
   /** When true and the active group shows a thread, open in a companion horizontal split. */
   splitBesideThread?: boolean;
+  /** Optional explicit split direction when creating the first browser tab in this workbench. */
+  splitDirection?: WorkbenchSplitDirection;
 }
 export interface OpenSubagentTabInput {
   threadId: string;
@@ -345,9 +348,7 @@ export function useWorkbenchController(options: UseWorkbenchControllerOptions = 
   const openBrowserTab = useCallback((input: OpenBrowserTabInput) => {
     const url = input.url.trim();
     const title = input.title?.trim() || deriveBrowserTabTitle(url);
-    const existingBrowser = !input.groupId
-      ? listAllTabs(stateRef.current.layout).find((t) => t.kind === 'browser') ?? null
-      : null;
+    const existingBrowser = listAllTabs(stateRef.current.layout).find((t) => t.kind === 'browser') ?? null;
     if (existingBrowser) {
       const loc = findTabLocation(stateRef.current.layout, existingBrowser.id);
       const nextMetadata: Record<string, unknown> = {
@@ -375,10 +376,19 @@ export function useWorkbenchController(options: UseWorkbenchControllerOptions = 
       kind: 'browser',
       title,
       resourceKey: `browser:${url || 'new'}`,
-      workspaceId,
+      workspaceId: input.workspaceId ?? navWorkspaceId ?? workspaceId,
       iconKey: 'browser',
       metadata: { ...(input.metadata ?? {}), ...(url ? { url } : {}) },
     };
+    if (input.splitDirection) {
+      dispatchTracked({
+        type: 'SPLIT_GROUP',
+        groupId: input.groupId,
+        direction: input.splitDirection,
+        newTab: candidate,
+      });
+      return candidate;
+    }
     const target = resolveCompanionTarget(
       stateRef.current,
       input.groupId,

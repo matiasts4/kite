@@ -173,8 +173,9 @@ export function useSidebarWidth({
     const startX = e.clientX;
     const startWidth = effectiveWidth;
     const sign = resizeDeltaSign;
+    const gripEl = e.currentTarget;
     const sidebarEl =
-      e.currentTarget.closest<HTMLElement>('.sidebar') ??
+      gripEl.closest<HTMLElement>('.sidebar') ??
       document.querySelector<HTMLElement>('.sidebar');
     const prevMinWidth = sidebarEl?.style.minWidth ?? '';
     const prevFlexBasis = sidebarEl?.style.flexBasis ?? '';
@@ -183,6 +184,7 @@ export function useSidebarWidth({
     let pendingWidth = startWidth;
 
     const applyDomWidth = (next: number) => {
+      gripEl.setAttribute('aria-valuenow', String(next));
       if (sidebarEl) {
         sidebarEl.style.width = `${next}px`;
         sidebarEl.style.minWidth = `${next}px`;
@@ -213,6 +215,7 @@ export function useSidebarWidth({
       if (next === sidebarWidthRef.current) return;
       sidebarWidthRef.current = next;
       pendingWidth = next;
+      gripEl.setAttribute('aria-valuenow', String(next));
       if (typeof requestAnimationFrame === 'function') {
         if (dragRafId === null) {
           dragRafId = requestAnimationFrame(() => {

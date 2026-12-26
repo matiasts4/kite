@@ -1,6 +1,6 @@
 import { getAppLocale, translate, type AppLocale } from '../../lib/i18n/core';
 import { sidebarNavigationMessages } from '../../lib/i18n/messages/sidebarNavigation';
-import type { ChatThreadSummary } from './types';
+import { effectiveSidebarThreadStatus, type ChatThreadSummary } from './types';
 
 export const TRIAGE_INBOX_STORAGE_KEY = 'kite.triageInboxState.v1';
 
@@ -153,7 +153,7 @@ export function isThreadNeedsYou(thread: TriageThreadInput): boolean {
 }
 
 export function isThreadRunning(thread: TriageThreadInput): boolean {
-  return thread.status === 'running' || (thread.liveSubagentCount ?? 0) > 0;
+  return effectiveSidebarThreadStatus(thread) === 'running' || (thread.liveSubagentCount ?? 0) > 0;
 }
 
 export function shouldAutoWakeSnoozedThread(

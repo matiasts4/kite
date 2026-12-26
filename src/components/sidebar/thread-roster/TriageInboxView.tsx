@@ -6,7 +6,7 @@ import { BrandLogo } from '../../ui/BrandLogo';
 import { AgentStatusIndicator } from '../../ui/AgentStatusIndicator';
 import { RosterRowDecoratorBadges } from '../../mods/RosterRowDecoratorBadges';
 import { ChevronRightIcon } from '../sidebarIcons';
-import { formatThreadTrailing, type ChatThreadSummary } from '../types';
+import { effectiveSidebarThreadStatus, formatThreadTrailing, type ChatThreadSummary } from '../types';
 import {
   formatSnoozeWakeLabel,
   resolveNextTriageThreadId,
@@ -159,12 +159,12 @@ export const TriageInboxView: React.FC<TriageInboxViewProps> = ({
             onContextMenu={(e) => onOpenThreadMenu(thread, e)}
             title={wsName ? `${thread.title} · ${wsName}` : thread.title}
           >
-            {thread.status === 'running' ? (
+            {effectiveSidebarThreadStatus(thread) === 'running' ? (
               <AgentStatusIndicator status="running" size={12} />
             ) : (
               <i
                 aria-hidden="true"
-                className={getStatusDotClass(thread.status, Boolean(thread.unread))}
+                className={getStatusDotClass(effectiveSidebarThreadStatus(thread), Boolean(thread.unread))}
                 data-unread={thread.unread ? 'true' : undefined}
               />
             )}
@@ -177,7 +177,7 @@ export const TriageInboxView: React.FC<TriageInboxViewProps> = ({
             {trailingLabel ? (
               <span
                 aria-hidden="true"
-                className={`chat-thread-row__trailing${getTrailingModifier(thread.status)}`}
+                className={`chat-thread-row__trailing${getTrailingModifier(effectiveSidebarThreadStatus(thread))}`}
               >
                 {trailingLabel}
               </span>

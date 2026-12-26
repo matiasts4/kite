@@ -28,6 +28,7 @@ import { AgentStatusIndicator } from '../../ui/AgentStatusIndicator';
 import { ActiveChildRows } from '../ActiveChildRows';
 import { RosterRowDecoratorBadges } from '../../mods/RosterRowDecoratorBadges';
 import {
+  effectiveSidebarThreadStatus,
   engineDisplayNames,
   formatRelativeTime,
   formatThreadTrailing,
@@ -145,8 +146,9 @@ export const ThreadRosterRow: React.FC<ThreadRosterRowProps> = ({
   const isPinned = Boolean(thread.isPinned || thread.pinned);
   const isMenuOpen = menuTargetId === thread.id;
   const activeChildren = activeChildrenByParent.get(thread.id) ?? [];
-  const rollup = parentThreadRollupStatus(thread, activeChildren);
-  const effectiveStatus = (rollup.effectiveStatus as ChatThreadSummary['status']) ?? thread.status;
+  const displayThreadStatus = effectiveSidebarThreadStatus(thread);
+  const rollup = parentThreadRollupStatus({ ...thread, status: displayThreadStatus }, activeChildren);
+  const effectiveStatus = (rollup.effectiveStatus as ChatThreadSummary['status']) ?? displayThreadStatus;
   const rollupLabel = formatLocalizedRollupBadge(rollup, t);
   const trailingText =
     rollupLabel ?? formatThreadTrailing({ ...thread, status: effectiveStatus }, undefined, locale);

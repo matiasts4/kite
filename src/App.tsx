@@ -27,6 +27,7 @@ import {
   type OpenRightDockSidecarDetail,
 } from './lib/sidecarNav';
 import { ArgosStageOverlay } from './components/ArgosStageOverlay';
+import { Studio3DPerfHud } from './components/agent-presence/studio3d/Studio3DPerfHud';
 import { AppLifecycleBridge } from './components/lifecycle/AppLifecycleBridge';
 const ArgosCompanionBar = lazy(() =>
   import('./components/ArgosCompanionBar').then((m) => ({ default: m.ArgosCompanionBar }))
@@ -94,7 +95,6 @@ import { isBrowserTestLane } from './lib/browserTestLane';
 import { AppIntro } from './motion/AppIntro';
 import { useAppWorkMode } from './components/app/hooks/useAppWorkMode';
 import { useAppBootstrap } from './components/app/hooks/useAppBootstrap';
-
 import { useAppTheme } from './components/app/useAppTheme';
 import { useAppTemplate } from './components/app/useAppTemplate';
 import { useWorkspaceStage } from './lib/stages/useWorkspaceStage';
@@ -1572,7 +1572,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!isTauriEnvironment()) return;
     return subscribeLiveChatRuns((runs) => {
-      const runningCount = runs.filter((r) => r.status !== 'idle').length;
+      const runningCount = runs.filter((r) => r.status !== 'idle' && !r.isCompacting).length;
       const needsYouCount = runs.filter((r) => Boolean(r.needsYou)).length;
       setLiveRunCounts((prev) =>
         prev.runningCount === runningCount && prev.needsYouCount === needsYouCount
@@ -2611,7 +2611,7 @@ export const App: React.FC = () => {
           </Suspense>
         )}
 
-        <ArgosStageOverlay />
+        <ArgosStageOverlay /><Studio3DPerfHud />
 
         {companionBarOpen && (
           <Suspense fallback={null}>

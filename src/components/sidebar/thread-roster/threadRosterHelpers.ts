@@ -1,5 +1,5 @@
 import type { Workspace } from '../../../types';
-import type { ChatThreadSummary, MenuItem } from '../types';
+import { effectiveSidebarThreadStatus, type ChatThreadSummary, type MenuItem } from '../types';
 import type { ThreadStatusFilter } from '../SidebarQuickNav';
 import { sidebarNavigationMessages } from '../../../lib/i18n/messages/sidebarNavigation';
 import {
@@ -90,8 +90,9 @@ export function getStatusDotClass(status?: string, unread?: boolean): string {
 export function isThreadSettled(thread: ChatThreadSummary): boolean {
   if (thread.unread) return false;
   if (thread.isSettled !== undefined) return thread.isSettled;
+  const status = effectiveSidebarThreadStatus(thread);
   const isBusy =
-    thread.status === 'running' || thread.status === 'waiting' || thread.status === 'error';
+    status === 'running' || status === 'waiting' || status === 'error';
   return !isBusy;
 }
 
@@ -101,13 +102,14 @@ export function isPinnedThread(thread: RosterThread): boolean {
 
 export function asShelfThread(thread: RosterThread, now: number): ShelfThread {
   const snoozed = typeof thread.snoozedUntil === 'number' && thread.snoozedUntil > now;
+  const status = effectiveSidebarThreadStatus(thread);
   return {
     id: thread.id,
     pinned: isPinnedThread(thread),
-    status: thread.status,
+    status,
     snoozedUntil: thread.snoozedUntil ?? null,
     settled:
-      snoozed || thread.status === 'running' || thread.status === 'waiting'
+      snoozed || status === 'running' || status === 'waiting'
         ? false
         : isThreadSettled(thread),
   };
@@ -157,12 +159,15 @@ export function withActiveChildrenStatus(
   thread: RosterThread,
   activeChildrenByParent: Map<string, RosterChildCandidate[]>,
 ): RosterThread {
+  const displayStatus = effectiveSidebarThreadStatus(thread);
   const activeChildren = activeChildrenByParent.get(thread.id) ?? [];
-  if (activeChildren.length === 0) return thread;
-  const rollup = parentThreadRollupStatus(thread, activeChildren);
+  if (activeChildren.length === 0) {
+    return displayStatus === thread.status ? thread : { ...thread, status: displayStatus };
+  }
+  const rollup = parentThreadRollupStatus({ ...thread, status: displayStatus }, activeChildren);
   return {
     ...thread,
-    status: (rollup.effectiveStatus as RosterThread['status']) ?? thread.status,
+    status: (rollup.effectiveStatus as RosterThread['status']) ?? displayStatus,
     isSettled: false,
   };
 }

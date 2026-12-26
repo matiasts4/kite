@@ -19,6 +19,7 @@ import {
 } from '../../editor-pro/ImageDiffViewer';
 import { useMessages } from '../../../lib/i18n';
 import { filesDiffsMessages } from '../../../lib/i18n/messages/filesDiffs';
+import { FilePathCopyTrigger } from './FilePathCopyTrigger';
 import '../files.css';
 
 export { CsvTableViewer, ImageDiffViewer };
@@ -155,7 +156,11 @@ export const MediaPreviewPane: React.FC<MediaPreviewPaneProps> = ({
             )}
           </div>
           <h3 className="files-unsupported-title">{name}</h3>
-          <p className="files-unsupported-path">{relativePath}</p>
+          <FilePathCopyTrigger
+            path={relativePath}
+            className="files-unsupported-path"
+            onRevealInExplorer={onRevealInExplorer}
+          />
           <p className="files-unsupported-desc">
             {t('mediaCodecErrorDesc', { format: formatLabel })}
           </p>
@@ -229,9 +234,11 @@ export const MediaPreviewPane: React.FC<MediaPreviewPaneProps> = ({
             <MusicIcon size={34} />
           </div>
           <h3 className="files-audio-title">{name}</h3>
-          <p className="files-audio-path" title={relativePath}>
-            {relativePath}
-          </p>
+          <FilePathCopyTrigger
+            path={relativePath}
+            className="files-audio-path"
+            onRevealInExplorer={onRevealInExplorer}
+          />
           <div className="files-media-caption">
             <span className="files-media-pill">{formatLabel}</span>
             {durationLabel && <span className="files-media-pill">{durationLabel}</span>}

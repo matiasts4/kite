@@ -23,6 +23,38 @@ export type {
 /** Official historical and current releases for Kite Code Desktop */
 export const KITE_RELEASES: RawReleaseNote[] = [
   {
+    version: '0.1.158',
+    tag: 'v0.1.158',
+    date: 'Dec 26, 2026',
+    title: 'Embedded Browser Overhaul, Studio 3D Presets, Unified Auth and Actionable KiteSpace',
+    items: [
+      {
+        kind: 'fixed',
+        description: 'Harden embedded browser single-view auto-reuse, tab lifecycle, resize/viewport resolution sync, stale freeze backdrop eviction, and compact narrow dock tabs',
+      },
+      {
+        kind: 'added',
+        description: 'Ship actionable KiteSpace Spaces lifecycle, unified Spaces mod, and swarm/campaign bridges',
+      },
+      {
+        kind: 'added',
+        description: 'Add Studio 3D bot presets, appearance controls, swarm pack overrides, live fluidity budget, perf HUD, and avatar interactions',
+      },
+      {
+        kind: 'added',
+        description: 'Unify Antigravity credential session and Account Vault sync across desktop accounts',
+      },
+      {
+        kind: 'added',
+        description: 'Add Customizations shell entry with LayoutPreviewHud, AgentHoverCard, file path copy trigger, workspace branch grouping in thread roster, and plugin sidecar availability diagnostics',
+      },
+      {
+        kind: 'fixed',
+        description: 'Harden chat context pipeline, turn settle, global run events, preview curated CDN asset notices, and sidebar resize aria-valuenow updates',
+      },
+    ],
+  },
+  {
     version: '0.1.157',
     tag: 'v0.1.157',
     date: 'Dec 23, 2026',

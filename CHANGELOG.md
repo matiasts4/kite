@@ -6,6 +6,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.1.158] - 2026-12-26
+
+> Embedded Browser Overhaul, Studio 3D Presets, Unified Auth and Actionable KiteSpace
+
+### Added
+- Ship actionable KiteSpace Spaces lifecycle, unified Spaces mod, and swarm/campaign bridges
+- Add Studio 3D bot presets, appearance controls, swarm pack overrides, live fluidity budget, perf HUD, and avatar interactions
+- Unify Antigravity credential session and Account Vault sync across desktop accounts
+- Add Customizations shell entry with LayoutPreviewHud, AgentHoverCard, file path copy trigger, workspace branch grouping in thread roster, and plugin sidecar availability diagnostics
+
+### Fixed
+- Harden embedded browser single-view auto-reuse, tab lifecycle, resize/viewport resolution sync, stale freeze backdrop eviction, and compact narrow dock tabs
+- Harden chat context pipeline, turn settle, global run events, preview curated CDN asset notices, and sidebar resize aria-valuenow updates
+
+---
+
 ## [0.1.157] - 2026-12-23
 
 > kite-ctxd Live Auto-Boot & Post-Compaction Context Backfill

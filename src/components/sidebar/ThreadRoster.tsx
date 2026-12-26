@@ -60,6 +60,7 @@ import {
   RemoteThreadRosterRow,
 } from './thread-roster/RemoteThreadRosterRow';
 import { WorkspaceSpaceBranch, type WorkspaceMergedItem } from './thread-roster/WorkspaceSpaceBranch';
+import { mergeWorkspaceRosterItems } from './thread-roster/workspaceBranchGroups';
 import { TriageInboxView } from './thread-roster/TriageInboxView';
 import { ThreadRosterBottomDock, ThreadRosterToolbar } from './thread-roster/ThreadRosterToolbar';
 import {
@@ -698,29 +699,12 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
             effectiveHostFilter === 'local'
               ? []
               : (remoteThreadsByLocalWorkspace.get(ws.id) ?? []);
-          const mergedWsItems: WorkspaceMergedItem[] =
-            remoteWsThreads.length === 0
-              ? localWsThreads.map((thread) => ({
-                  kind: 'local' as const,
-                  thread,
-                  sortTs: resolveThreadSortTimestamp(thread, (id) =>
-                    workingAnchorRef.current.get(id),
-                  ),
-                }))
-              : [
-                  ...localWsThreads.map((thread) => ({
-                    kind: 'local' as const,
-                    thread,
-                    sortTs: resolveThreadSortTimestamp(thread, (id) =>
-                      workingAnchorRef.current.get(id),
-                    ),
-                  })),
-                  ...remoteWsThreads.map((item) => ({
-                    kind: 'remote' as const,
-                    item,
-                    sortTs: item.summary.updatedAtUnixMs ?? 0,
-                  })),
-                ].sort((a, b) => b.sortTs - a.sortTs);
+          const mergedWsItems: WorkspaceMergedItem[] = mergeWorkspaceRosterItems({
+            localWsThreads,
+            remoteWsThreads,
+            activeChildrenByParent,
+            getWorkingAnchor: (id) => workingAnchorRef.current.get(id),
+          });
 
           if (effectiveHostFilter === 'remote' && mergedWsItems.length === 0) return null;
 

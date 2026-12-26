@@ -203,60 +203,206 @@ pub fn reap_settled_subagent_surfaces(
     closed
 }
 
+/// Selects an existing reusable browser surface for `open` when `surface_id` is omitted,
+/// `new_tab` is false, and `isolated` is false.
+///
+/// Priority:
+/// - Tier 0: Exact `creator_thread_id` match (reuses a thread's or subagent's own tab across
+///   turns, including visible tabs released back to `owner_kind = "user"` on turn settlement).
+/// - Tier 1: Main-thread caller (`creator == dock_owner`) reusing an idle settled agent-created
+///   tab (`creator_thread_id.is_some()`, `owner_kind = "user"`, `!agent_active`) in the same
+///   `dock_owner_thread_id` scope.
+///
+/// Never hijacks isolated tabs, manual user tabs (`creator_thread_id.is_none()`),
+/// `paused_for_auth` / `takeover_requested` tabs, in-flight CDP tabs, another active
+/// subagent's tab, or a visible tab when `reveal == false` (`background: true`).
+pub(super) fn find_reusable_thread_surface_id(
+    map: &HashMap<String, SurfaceRecord>,
+    workspace_id: Option<&str>,
+    dock_owner_thread_id: Option<&str>,
+    creator_thread_id: Option<&str>,
+    reveal: bool,
+    isolated: bool,
+) -> Option<String> {
+    if isolated {
+        return None;
+    }
+    let norm_ws = workspace_id.map(str::trim).filter(|s| !s.is_empty());
+    let norm_dock = dock_owner_thread_id.map(str::trim).filter(|s| !s.is_empty());
+    let norm_creator = creator_thread_id.map(str::trim).filter(|s| !s.is_empty());
+    if norm_creator.is_none() && norm_dock.is_none() {
+        return None;
+    }
+    let is_main_thread_caller = norm_creator == norm_dock || norm_creator.is_none();
+
+    let mut best: Option<(u8, bool, u64, &str)> = None;
+    for record in map.values() {
+        if record.isolated
+            || record.paused_for_auth
+            || record.takeover_requested
+            || record.cdp_inflight_count > 0
+        {
+            continue;
+        }
+        if !reveal && record.visible {
+            continue;
+        }
+        if let (Some(req_ws), Some(rec_ws)) = (norm_ws, record.workspace_id.as_deref()) {
+            if rec_ws != req_ws {
+                continue;
+            }
+        }
+        let tier = if norm_creator.is_some() && record.creator_thread_id.as_deref() == norm_creator
+        {
+            Some(0u8)
+        } else if is_main_thread_caller
+            && norm_dock.is_some()
+            && record.owner_thread_id.as_deref() == norm_dock
+            && record.creator_thread_id.is_some()
+            && record.owner_kind == "user"
+            && !record.agent_active
+        {
+            Some(1u8)
+        } else {
+            None
+        };
+        let Some(tier) = tier else {
+            continue;
+        };
+        let replace = match best {
+            None => true,
+            Some((b_tier, b_hidden, b_last, b_id)) => {
+                (
+                    tier,
+                    !record.visible,
+                    std::cmp::Reverse(record.last_active_ms),
+                    record.surface_id.as_str(),
+                ) < (b_tier, b_hidden, std::cmp::Reverse(b_last), b_id)
+            }
+        };
+        if replace {
+            best = Some((
+                tier,
+                !record.visible,
+                record.last_active_ms,
+                record.surface_id.as_str(),
+            ));
+        }
+    }
+    best.map(|(_, _, _, sid)| sid.to_string())
+}
+
+/// Public lookup helper so `browser_cdp` can snapshot `prior_nav_state` before navigating
+/// an auto-reused surface.
+pub fn find_reusable_thread_surface_id_for_open(
+    workspace_id: Option<&str>,
+    dock_owner_thread_id: Option<&str>,
+    creator_thread_id: Option<&str>,
+    reveal: bool,
+    isolated: bool,
+) -> Option<String> {
+    surfaces().lock().ok().and_then(|map| {
+        find_reusable_thread_surface_id(
+            &map,
+            workspace_id,
+            dock_owner_thread_id,
+            creator_thread_id,
+            reveal,
+            isolated,
+        )
+    })
+}
+
 pub(super) fn plan_release_settled_thread_agent_surfaces(
     map: &mut HashMap<String, SurfaceRecord>,
     thread_id: &str,
-) -> Vec<(String, String, Value)> {
+) -> ReapPlan {
     let tid = thread_id.trim();
     if tid.is_empty() {
-        return Vec::new();
+        return ReapPlan {
+            close_ids: Vec::new(),
+            released_visible: Vec::new(),
+        };
     }
-    let mut matching_ids: Vec<String> = map
+    let mut candidate_ids: Vec<String> = Vec::new();
+    let mut queue: std::collections::VecDeque<String> = map
         .values()
         .filter(|r| {
             r.owner_kind == "agent"
-                && !r.paused_for_auth
-                && !r.takeover_requested
                 && (r.creator_thread_id.as_deref() == Some(tid)
-                    || r.owner_thread_id.as_deref() == Some(tid))
+                    || (r.creator_thread_id.is_none()
+                        && r.owner_thread_id.as_deref() == Some(tid)))
         })
         .map(|r| r.surface_id.clone())
         .collect();
-    matching_ids.sort();
+    let mut seen = std::collections::HashSet::new();
+    while let Some(sid) = queue.pop_front() {
+        if !seen.insert(sid.clone()) {
+            continue;
+        }
+        candidate_ids.push(sid.clone());
+        if let Some(record) = map.get(&sid) {
+            for popup_id in &record.spawned_popups {
+                if !seen.contains(popup_id) {
+                    queue.push_back(popup_id.clone());
+                }
+            }
+        }
+    }
+    candidate_ids.sort();
 
-    let mut released = Vec::new();
-    for sid in matching_ids {
+    let mut close_ids = Vec::new();
+    let mut released_visible = Vec::new();
+    for sid in candidate_ids {
         let Some(record) = map.get_mut(&sid) else {
             continue;
         };
-        record.agent_active = false;
-        record.owner_kind = "user".to_string();
-        record.status_pill = None;
-        record.revision = record.revision.saturating_add(1);
-        released.push((
-            record.surface_id.clone(),
-            record.label.clone(),
-            surface_view(record),
-        ));
+        if record.paused_for_auth || record.takeover_requested || record.owner_kind == "user" {
+            continue;
+        }
+        if record.visible {
+            record.agent_active = false;
+            record.owner_kind = "user".to_string();
+            record.status_pill = None;
+            record.revision = record.revision.saturating_add(1);
+            released_visible.push((
+                record.surface_id.clone(),
+                record.label.clone(),
+                surface_view(record),
+            ));
+        } else if record.cdp_inflight_count == 0 {
+            close_ids.push(sid);
+        }
     }
-    released
+    ReapPlan {
+        close_ids,
+        released_visible,
+    }
 }
 
-/// Releases live agent lock overlays and ownership on browser tabs belonging to a main
-/// thread once its turn finishes (keeping tabs open and preserving auth-paused/takeover tabs).
+/// Settles agent browser tabs for a main thread once its turn finishes:
+/// - Visible tabs stay open and auto-reusable for future turns with lock overlays removed.
+/// - Hidden background tabs (and their spawned popups) are closed immediately to reclaim RAM.
+/// - Auth-paused, user-taken-over, and other active subagents' tabs are never touched.
 pub fn release_settled_thread_agent_surfaces(
     app: &tauri::AppHandle,
     thread_id: &str,
 ) -> usize {
-    let released = {
+    let plan = {
         let mut map = surfaces().lock().unwrap();
         plan_release_settled_thread_agent_surfaces(&mut map, thread_id)
     };
-    let count = released.len();
-    for (sid, label, view) in released {
-        release_visible_surface_overlay(app, &sid, &label, view);
+    let mut settled = 0usize;
+    for sid in plan.close_ids {
+        if close_surface_by_id(app, &sid).unwrap_or(false) {
+            settled += 1;
+        }
     }
-    count
+    for (sid, label, view) in plan.released_visible {
+        release_visible_surface_overlay(app, &sid, &label, view);
+        settled += 1;
+    }
+    settled
 }
 
 fn release_visible_surface_overlay(

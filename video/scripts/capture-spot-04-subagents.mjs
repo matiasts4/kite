@@ -18,6 +18,7 @@ import {
   closeRightDockIfOpen,
   openSubagentsRightDockTab,
   selectThreadProvider,
+  switchWorkModeViaCommandPalette,
   waitForThreadSurfaceSettled,
 } from '../../scripts/e2e/helpers/thread-helpers.mjs';
 
@@ -36,11 +37,11 @@ const COMPOSITOR_DIR = path.join(
 const FFMPEG_EXE = path.join(COMPOSITOR_DIR, 'ffmpeg.exe');
 const FFPROBE_EXE = path.join(COMPOSITOR_DIR, 'ffprobe.exe');
 
-// Native 1.25x HiDPI capture (1800x1125) for 45-60 activeFps fluidity
+// Native 1.5x HiDPI capture (2160x1350) for true 1.40x zero-blur zoom headroom & high activeFps
 const VIEWPORT = { width: 1440, height: 900 };
-const DEVICE_SCALE = 1.25;
-const VIDEO_MAX_WIDTH = 1800;
-const VIDEO_MAX_HEIGHT = 1126;
+const DEVICE_SCALE = 1.5;
+const VIDEO_MAX_WIDTH = 2160;
+const VIDEO_MAX_HEIGHT = 1350;
 
 const REAL_AGY_BIN =
   process.env.KITE_DEMO_REAL_AGY_BIN || 'C:\\Users\\PC\\AppData\\Local\\agy\\bin\\agy.exe';
@@ -267,17 +268,17 @@ const SPOT_04_SCENARIO = {
       promptIncludes: 'Split the webhook idempotency rollout across 3 specialized subagents',
       steps: [
         {
-          delayMs: 800,
+          delayMs: 360,
           thoughtDelta:
             'Planning 3 parallel subagent tracks: Replay Auditor, Dedupe Verifier, and Retry Benchmarker...',
         },
         {
-          delayMs: 120,
-          wordDelayMs: 38,
+          delayMs: 80,
+          wordDelayMs: 20,
           streamWords: 'Splitting the webhook idempotency rollout across 3 specialized subagents…\n\n',
         },
         {
-          staggerMs: 350,
+          staggerMs: 180,
           execParallel: [
             {
               args: [
@@ -286,7 +287,7 @@ const SPOT_04_SCENARIO = {
                 '--via',
                 'thread',
                 '--provider',
-                'antigravity',
+                'claude',
                 '--role',
                 'Replay Auditor',
                 '--workspace',
@@ -301,7 +302,7 @@ const SPOT_04_SCENARIO = {
                 '--via',
                 'thread',
                 '--provider',
-                'antigravity',
+                'codex',
                 '--role',
                 'Dedupe Verifier',
                 '--workspace',
@@ -316,7 +317,7 @@ const SPOT_04_SCENARIO = {
                 '--via',
                 'thread',
                 '--provider',
-                'antigravity',
+                'claude',
                 '--role',
                 'Retry Benchmarker',
                 '--workspace',
@@ -326,10 +327,10 @@ const SPOT_04_SCENARIO = {
             },
           ],
         },
-        { delayMs: 450 },
+        { delayMs: 220 },
         {
-          delayMs: 100,
-          wordDelayMs: 38,
+          delayMs: 80,
+          wordDelayMs: 20,
           streamWords:
             '### Rollout Tracks Verified\n- Replay Auditor: 0 replay races across 48k burst retries; TTL eviction safe.\n- Dedupe Verifier: 24/24 lock-free dedupe and backpressure tests passing.\n- Retry Benchmarker: 1.18ms p99 latency under 256-slot queue cap.\n\nAll 3 rollout tracks verified: 0 replay races, 24/24 tests green, 1.18ms p99.',
         },
@@ -1127,11 +1128,7 @@ async function setCaptureScale(cdp, scale) {
 }
 
 async function enterKiteCoreThread(page, initialModel = 'Gemini 4 Neon') {
-  const threadBtn = page.locator('fieldset[aria-label="Work mode"] button[data-label="Thread"]');
-  await assertVisibleAndClickableRect(threadBtn, 'TitleBar Thread mode toggle');
-  if ((await threadBtn.getAttribute('aria-pressed')) !== 'true') {
-    await threadBtn.click();
-  }
+  await switchWorkModeViaCommandPalette(page, 'chat');
   await page.waitForSelector('[data-testid="sidebar"]', { state: 'visible', timeout: 15_000 });
 
   const alreadyDraftInCore = await page.evaluate(() => {
@@ -1412,22 +1409,22 @@ async function main() {
       page,
       'Split the webhook idempotency rollout across 3 specialized subagents and report back',
       recorder,
-      { msPerChar: 31 },
+      { msPerChar: 18 },
     );
     console.log(`[spot04:afterType] elapsed=${recorder.elapsedMs()}ms`);
 
-    // Calm human pause before clicking Send
-    await sleep(420);
+    // Crisp Linear pause before clicking Send
+    await sleep(200);
 
     const sendBtn = page.locator('.chat-surface--thread button.kite-composer-action-btn--send').first();
     recorder.markEnter();
     await clickLocatorOrganic(page, sendBtn, recorder, {
-      durationMs: 240,
-      hoverDwellMs: 80,
-      settleAfterMs: 80,
+      durationMs: 180,
+      hoverDwellMs: 45,
+      settleAfterMs: 45,
     });
     console.log(`[spot04:afterSend] elapsed=${recorder.elapsedMs()}ms`);
-    await glideCursor(page, 620, 480, { durationMs: 320 });
+    await glideCursor(page, 620, 480, { durationMs: 220 });
 
     await page.waitForFunction(
       () => {
@@ -1468,8 +1465,8 @@ async function main() {
       });
     }
 
-    // Let the viewer see all 3 live PixelFX Hounds running in thread + expanded sidebar tree
-    await sleep(1100);
+    // Let the viewer see all 3 live subagents running in thread + expanded sidebar tree
+    await sleep(550);
 
     // Click the inline Replay Auditor subagent card directly — opens RightDock Subagents inspector immediately (zero timeout stalls)
     const inlineReplayCard = page
@@ -1502,7 +1499,7 @@ async function main() {
     }
     console.log(`[spot04:afterCardClick] elapsed=${recorder.elapsedMs()}ms`);
 
-    // Wait for parent thread synthesis response to finish completely
+    // Wait for parent thread synthesis response to finish cleanly (bounded so clip stays agile)
     await page
       .waitForFunction(
         () =>
@@ -1510,15 +1507,15 @@ async function main() {
             (el.textContent || '').includes('All 3 rollout tracks verified'),
           ),
         null,
-        { timeout: 14_000 },
+        { timeout: 4_500 },
       )
       .catch(() => {});
     console.log(`[spot04:afterParentDone] elapsed=${recorder.elapsedMs()}ms`);
-    await glideCursor(page, 1380, 845, { durationMs: 320 });
+    await glideCursor(page, 1380, 845, { durationMs: 220 });
 
-    await sleep(2200);
-    await recorder.padToMinDuration(20_000);
-    const liveSec = Number(Math.max(20.0, recorder.elapsedMs() / 1000 - 0.12).toFixed(3));
+    await sleep(750);
+    await recorder.padToMinDuration(10_200);
+    const liveSec = Number(Math.max(9.5, recorder.elapsedMs() / 1000 - 0.12).toFixed(3));
     const clipMeta = await recorder.stop('spot-04-subagents.mp4', { liveSec });
 
     for (const f of ['spot-04-subagents.mp4', clipMeta.bridges?.first, clipMeta.bridges?.last].filter(Boolean)) {

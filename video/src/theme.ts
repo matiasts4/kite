@@ -160,3 +160,27 @@ export const EDITORIAL_STAGE = {
     telemetrySize: 12,
   },
 } as const;
+
+/**
+ * Linear-Inspired Architectural Stage Design Tokens (Launch Film v15).
+ *
+ * Precision 1px specular borders, layered deep-obsidian glass cards, subtle drafting hairlines,
+ * and tight Geist Variable display typography — zero CSS blur() or SVG turbulence.
+ */
+export const LINEAR_STAGE = {
+  surfaceGlassTop: 'rgba(20, 23, 31, 0.96)',
+  surfaceGlassBottom: 'rgba(10, 12, 17, 0.98)',
+  surfaceRecessed: '#07080c',
+  surfaceElevated: '#12151e',
+  hairlineGrid: 'rgba(255, 255, 255, 0.042)',
+  hairlineStrong: 'rgba(255, 255, 255, 0.12)',
+  specularRim: 'linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.28) 50%, transparent 100%)',
+  cobaltRim: 'linear-gradient(90deg, transparent 0%, rgba(92, 143, 255, 0.65) 50%, transparent 100%)',
+  goldRim: 'linear-gradient(90deg, transparent 0%, rgba(226, 192, 134, 0.62) 50%, transparent 100%)',
+  emeraldRim: 'linear-gradient(90deg, transparent 0%, rgba(74, 222, 128, 0.58) 50%, transparent 100%)',
+  borderLinear: 'linear-gradient(180deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0.06) 45%, rgba(255, 255, 255, 0.03) 100%)',
+  shadowDeep: '0 40px 96px -24px rgba(0, 0, 0, 0.92), 0 14px 34px -14px rgba(0, 0, 0, 0.82)',
+  shadowFloatingCard: '0 24px 60px -20px rgba(0, 0, 0, 0.88), inset 0 1px 0 rgba(255, 255, 255, 0.11)',
+  textInkMuted: '#8b92a1',
+  textInkDim: '#646b78',
+} as const;

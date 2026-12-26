@@ -18,6 +18,7 @@ import {
   closeRightDockIfOpen,
   openSubagentsRightDockTab,
   selectThreadProvider,
+  switchWorkModeViaCommandPalette,
   waitForThreadSurfaceSettled,
 } from '../../scripts/e2e/helpers/thread-helpers.mjs';
 
@@ -36,11 +37,11 @@ const COMPOSITOR_DIR = path.join(
 const FFMPEG_EXE = path.join(COMPOSITOR_DIR, 'ffmpeg.exe');
 const FFPROBE_EXE = path.join(COMPOSITOR_DIR, 'ffprobe.exe');
 
-// Native 1.25x HiDPI capture (1800x1125) for 45-60 activeFps fluidity
+// Native 1.5x HiDPI capture (2160x1350) for true 1.40x zero-blur zoom headroom & high activeFps
 const VIEWPORT = { width: 1440, height: 900 };
-const DEVICE_SCALE = 1.25;
-const VIDEO_MAX_WIDTH = 1800;
-const VIDEO_MAX_HEIGHT = 1126;
+const DEVICE_SCALE = 1.5;
+const VIDEO_MAX_WIDTH = 2160;
+const VIDEO_MAX_HEIGHT = 1350;
 
 const REAL_AGY_BIN =
   process.env.KITE_DEMO_REAL_AGY_BIN || 'C:\\Users\\PC\\AppData\\Local\\agy\\bin\\agy.exe';
@@ -186,7 +187,7 @@ const SPOT_05_SCENARIO = {
                 '--name',
                 'tracker',
                 '--provider',
-                'antigravity',
+                'claude',
                 '--role',
                 'Explore',
                 '--workspace',
@@ -240,7 +241,7 @@ const SPOT_05_SCENARIO = {
                 '--name',
                 'scout',
                 '--provider',
-                'antigravity',
+                'codex',
                 '--role',
                 'Browser',
                 '--workspace',
@@ -1161,11 +1162,7 @@ async function setCaptureScale(cdp, scale) {
 }
 
 async function enterKiteCoreThread(page, initialModel = 'Gemini 4 Neon') {
-  const threadBtn = page.locator('fieldset[aria-label="Work mode"] button[data-label="Thread"]');
-  await assertVisibleAndClickableRect(threadBtn, 'TitleBar Thread mode toggle');
-  if ((await threadBtn.getAttribute('aria-pressed')) !== 'true') {
-    await threadBtn.click();
-  }
+  await switchWorkModeViaCommandPalette(page, 'chat');
   await page.waitForSelector('[data-testid="sidebar"]', { state: 'visible', timeout: 15_000 });
 
   const alreadyDraftInCore = await page.evaluate(() => {
@@ -1461,40 +1458,38 @@ async function main() {
     console.log(`[spot05:beforeType] elapsed=${recorder.elapsedMs()}ms`);
     await typeHuman(
       page,
-      '/kite-swarm Ship webhook idempotency v2: trace replay races and release gate',
+      '/kite-swarm Ship webhook idempotency v2: trace replay races',
       recorder,
-      { msPerChar: 31 },
+      { msPerChar: 19 },
     );
     console.log(`[spot05:afterType] elapsed=${recorder.elapsedMs()}ms`);
 
-    // Calm human pause before clicking Send
-    await sleep(420);
+    // Crisp Linear pause before clicking Send
+    await sleep(180);
 
     const sendBtn = page.locator('.chat-surface--thread button.kite-composer-action-btn--send').first();
     recorder.markEnter();
     await clickLocatorOrganic(page, sendBtn, recorder, {
-      durationMs: 240,
-      hoverDwellMs: 80,
-      settleAfterMs: 80,
+      durationMs: 180,
+      hoverDwellMs: 45,
+      settleAfterMs: 45,
     });
     console.log(`[spot05:afterSend] elapsed=${recorder.elapsedMs()}ms`);
-    await glideCursor(page, 620, 480, { durationMs: 320 });
+    await glideCursor(page, 620, 480, { durationMs: 200 });
 
-    // Wait for La Manada swarm card + all 4 wolves active on the board (~5-6s after Send, NOT blocked on worker exit)
+    // Wait for La Manada swarm card + active workers on the board
     await page
       .waitForFunction(
         () => {
           const card = document.querySelector('button.chat-swarm-card');
-          const txt = card?.textContent || '';
           const inspector = document.querySelector('[data-testid="swarm-board-inspector"]');
-          return Boolean(card) && (txt.includes('4/4') || txt.includes('3/4') || Boolean(inspector));
+          return Boolean(card) || Boolean(inspector);
         },
         null,
-        { timeout: 14_000 },
+        { timeout: 4_500 },
       )
       .catch(() => {});
-    // Let Pack workers post their initial @mention handoffs onto the real board
-    await sleep(1400);
+    await sleep(500);
 
     // Ensure RightDock Swarm Board is open (Kite auto-opens it; only click swarm card if not yet open)
     recorder.markCue('swarmOpenedSec');
@@ -1521,28 +1516,28 @@ async function main() {
       }
     }
 
-    // 1. Tour Overview (wolves formation + workstreams), dwell ~2.8s
+    // 1. Tour Overview, dwell ~1.1s
     const overviewTab = page.locator('[data-testid="swarm-tab-overview"]').first();
     if (await overviewTab.isVisible().catch(() => false)) {
       await clickLocatorOrganic(page, overviewTab, recorder, {
-        durationMs: 260,
-        hoverDwellMs: 70,
-        settleAfterMs: 160,
+        durationMs: 200,
+        hoverDwellMs: 50,
+        settleAfterMs: 100,
       });
     }
     await page.waitForSelector('[data-testid="swarm-overview-tab"], [data-testid="swarm-pack-formation"]', { timeout: 6_000 }).catch(() => {});
     const packFormation = page.locator('[data-testid="swarm-pack-formation"] button').nth(1);
     if (await packFormation.isVisible().catch(() => false)) {
-      await hoverLocatorOrganic(page, packFormation, { durationMs: 280, dwellMs: 550 });
+      await hoverLocatorOrganic(page, packFormation, { durationMs: 200, dwellMs: 320 });
     }
-    await sleep(1800);
+    await sleep(650);
 
-    // 2. Switch to Graph -> Tactical Pack Field (Open -> Hex), dwell ~3.6s
+    // 2. Switch to Graph -> Tactical Pack Field (Open -> Hex), dwell ~2.0s
     const graphTab = page.locator('[data-testid="swarm-tab-graph"]').first();
     await clickLocatorOrganic(page, graphTab, recorder, {
-      durationMs: 260,
-      hoverDwellMs: 70,
-      settleAfterMs: 160,
+      durationMs: 200,
+      hoverDwellMs: 50,
+      settleAfterMs: 100,
     });
     await page.waitForSelector('[data-testid="swarm-territory-map"]', { timeout: 6_000 }).catch(() => {});
     const openModeBtn = page.locator('[data-testid="swarm-territory-mode-open"]').first();
@@ -1552,44 +1547,44 @@ async function main() {
         await openModeBtn.click().catch(() => {});
       }
     }
-    await glideCursor(page, 1140, 480, { durationMs: 260 });
-    await sleep(1500);
+    await glideCursor(page, 1140, 480, { durationMs: 180 });
+    await sleep(750);
 
     const hexModeBtn = page.locator('[data-testid="swarm-territory-mode-hex"]').first();
     if (await hexModeBtn.isVisible().catch(() => false)) {
       await clickLocatorOrganic(page, hexModeBtn, recorder, {
-        durationMs: 260,
-        hoverDwellMs: 70,
-        settleAfterMs: 160,
+        durationMs: 200,
+        hoverDwellMs: 50,
+        settleAfterMs: 100,
       });
     }
-    await glideCursor(page, 1140, 440, { durationMs: 240 });
-    await sleep(1600);
+    await glideCursor(page, 1140, 440, { durationMs: 180 });
+    await sleep(800);
 
-    // 3. Switch to Orbital Constellation (Mentions) + hover-focus @hunter, dwell ~3.4s
+    // 3. Switch to Orbital Constellation (Mentions) + hover-focus @hunter, dwell ~1.5s
     const mentionsBtn = page.locator('[data-testid="swarm-graph-view-mentions"]').first();
     if (await mentionsBtn.isVisible().catch(() => false)) {
       await clickLocatorOrganic(page, mentionsBtn, recorder, {
-        durationMs: 260,
-        hoverDwellMs: 70,
-        settleAfterMs: 160,
+        durationMs: 200,
+        hoverDwellMs: 50,
+        settleAfterMs: 100,
       });
     }
     await page.waitForSelector('[data-testid="swarm-topology-svg"]', { timeout: 6_000 }).catch(() => {});
     const hunterNode = page.locator('[data-testid="swarm-topology-node-hunter"]').first();
     if (await hunterNode.isVisible().catch(() => false)) {
-      await hoverLocatorOrganic(page, hunterNode, { durationMs: 300, dwellMs: 1300 });
+      await hoverLocatorOrganic(page, hunterNode, { durationMs: 220, dwellMs: 650 });
     } else {
       const anyNode = page.locator('[data-testid^="swarm-topology-node-"]').first();
       if (await anyNode.isVisible().catch(() => false)) {
-        await hoverLocatorOrganic(page, anyNode, { durationMs: 300, dwellMs: 1300 });
+        await hoverLocatorOrganic(page, anyNode, { durationMs: 220, dwellMs: 650 });
       }
     }
-    await glideCursor(page, 1380, 845, { durationMs: 300 });
-    await sleep(1300);
+    await glideCursor(page, 1380, 845, { durationMs: 220 });
+    await sleep(550);
 
-    await recorder.padToMinDuration(19_500);
-    const liveSec = Number(Math.max(19.5, recorder.elapsedMs() / 1000 - 0.12).toFixed(3));
+    await recorder.padToMinDuration(10_600);
+    const liveSec = Number(Math.max(9.9, recorder.elapsedMs() / 1000 - 0.12).toFixed(3));
     const clipMeta = await recorder.stop('spot-05-swarm.mp4', { liveSec });
 
     for (const f of ['spot-05-swarm.mp4', clipMeta.bridges?.first, clipMeta.bridges?.last].filter(Boolean)) {

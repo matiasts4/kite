@@ -25,23 +25,24 @@ function detectBrowserExecutable() {
   return null;
 }
 
-// 15 curated v14 stills covering all 9 active spots (7626f / 127.10s @ 60fps, 90 BPM).
+// 16 curated v15 Linear Agile stills covering all 9 acts (4680f / 78.00s @ 60fps, 120 BPM).
 const STILLS = [
-  { name: '01-cold-open.png', frame: 220 },
-  { name: '02-transition-cold-to-browser.png', frame: 336 },
-  { name: '03-ch01-agentic-browser.png', frame: 390 },
-  { name: '04-ch02-subagents.png', frame: 1510 },
-  { name: '05-ch03-swarm-bridge.png', frame: 2770 },
-  { name: '06-ch03-manada-desktop.png', frame: 2920 },
-  { name: '07-ch04-argos-voice.png', frame: 4220 },
-  { name: '08-ch04-argos-packs.png', frame: 4460 },
-  { name: '09-ch05-agents-bridge.png', frame: 4650 },
-  { name: '10-ch05-agents-execute.png', frame: 4820 },
-  { name: '11-ch06-kite-mobile.png', frame: 6120 },
-  { name: '12-ch07-mode-switch.png', frame: 6420 },
-  { name: '13-ch07-code-diffs.png', frame: 6580 },
-  { name: '14-ch08-closing-matrix.png', frame: 7220 },
-  { name: '15-ch08-closing-logo.png', frame: 7476 },
+  { name: '01-cold-open.png', frame: 156 },
+  { name: '02-ch01-browser-typing.png', frame: 330 },
+  { name: '03-ch01-browser-push.png', frame: 690 },
+  { name: '04-ch02-subagents-pan.png', frame: 1290 },
+  { name: '05-ch03-swarm-bridge.png', frame: 1545 },
+  { name: '06-ch03-manada-desktop.png', frame: 1960 },
+  { name: '07-ch04-argos-voice-dock.png', frame: 2300 },
+  { name: '08-ch04-bot-studio-cast.png', frame: 2450 },
+  { name: '09-ch05-agents-bridge.png', frame: 2625 },
+  { name: '10-ch05-agents-desktop.png', frame: 2980 },
+  { name: '11-ch06-workbench-bridge.png', frame: 3225 },
+  { name: '12-ch06-workbench-diffs.png', frame: 3560 },
+  { name: '13-ch07-mobile-threads.png', frame: 3820 },
+  { name: '14-ch07-mobile-approved.png', frame: 4080 },
+  { name: '15-ch08-closing-matrix.png', frame: 4320 },
+  { name: '16-ch08-closing-logo.png', frame: 4540 },
 ];
 
 async function main() {

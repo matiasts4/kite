@@ -3,7 +3,8 @@ import { useVideoConfig } from 'remotion';
 import spot07Manifest from '../../public/captures/spot-07-manifest.json';
 import { AgentsBridgeHero } from '../components/AgentsBridgeHero';
 import { BridgeToDesktopSpot } from '../components/BridgeToDesktopSpot';
-import { VIDEO_FPS } from '../config';
+import type { CameraKeyframe } from '../components/DesktopSpotFrame';
+import { BRIDGE_FRAMES as OUT_BRIDGE_FRAMES, TIMELINE_CUES, VIDEO_FPS } from '../config';
 import { Spot07AudioTrack } from '../spotAudio';
 import { SPOT_07_AGENTS_CAMPAIGNS } from '../spotsConfig';
 import { EDITORIAL_STAGE } from '../theme';
@@ -24,10 +25,10 @@ export interface Spot07AgentsCampaignsProps {
   disableTailFade?: boolean;
 }
 
-const BRIDGE_FRAMES = 240;
-const OVERLAP_FRAMES = 30;
-const BRIDGE_OFFSET_SEC = (BRIDGE_FRAMES - OVERLAP_FRAMES) / VIDEO_FPS;
-const LEAD_IN_TRIM_SEC = 0.2;
+const HERO_BRIDGE_FRAMES = 150;
+const OVERLAP_FRAMES = 24;
+const BRIDGE_OFFSET_SEC = (HERO_BRIDGE_FRAMES - OVERLAP_FRAMES) / VIDEO_FPS;
+const LEAD_IN_TRIM_SEC = 0.12;
 const shiftDesktopSec = (sec: number) => Math.max(0, Number((sec - LEAD_IN_TRIM_SEC).toFixed(3)));
 
 const CAPTURED_CUES = spot07Manifest.clip.cueEvents as {
@@ -40,18 +41,18 @@ const CAPTURED_CUES = spot07Manifest.clip.cueEvents as {
 };
 
 const DEFAULT_MANIFEST: Required<Spot07AgentsManifest> = {
-  guardianOpenedSec: shiftDesktopSec(CAPTURED_CUES.guardianOpenedSec ?? 2.53),
-  typingStart: shiftDesktopSec(CAPTURED_CUES.typingStart ?? 4.49),
-  typingEnd: shiftDesktopSec(CAPTURED_CUES.typingEnd ?? 7.08),
-  enterSec: shiftDesktopSec(CAPTURED_CUES.enterSec ?? 7.51),
-  liveSec: shiftDesktopSec(spot07Manifest.clip.bridges?.liveSec ?? spot07Manifest.clip.durationSec ?? 17.5),
+  guardianOpenedSec: shiftDesktopSec(CAPTURED_CUES.guardianOpenedSec ?? 1.2),
+  typingStart: shiftDesktopSec(CAPTURED_CUES.typingStart ?? 2.2),
+  typingEnd: shiftDesktopSec(CAPTURED_CUES.typingEnd ?? 3.6),
+  enterSec: shiftDesktopSec(CAPTURED_CUES.enterSec ?? 3.9),
+  liveSec: shiftDesktopSec(spot07Manifest.clip.bridges?.liveSec ?? spot07Manifest.clip.durationSec ?? 7.9),
 };
 
 /**
- * Spot 07 — Autonomous Agents & Campaigns (`21.50s`, `1290f` @ 60fps)
+ * Spot 07 — Autonomous Agents & Campaigns (`10.50s`, `630f` @ 60fps)
  *
- * Pairs the weighted `AgentsBridgeHero` editorial intro (`240f`, `snapFrame={96}`) with
- * a `30f` S-curve dissolve into the uncropped `16:10` Project Guardian desktop capture.
+ * Pairs the Linear depth-autonomy + `kite-ctx` `AgentsBridgeHero` (`150f`, `snapFrame={54}`)
+ * with a `24f` S-curve dissolve into the fresh `v0.1.157` Project Guardian release gate capture.
  */
 export const Spot07AgentsCampaigns: React.FC<Spot07AgentsCampaignsProps> = ({
   manifest,
@@ -63,7 +64,20 @@ export const Spot07AgentsCampaigns: React.FC<Spot07AgentsCampaignsProps> = ({
   const { fps } = useVideoConfig();
   const shouldPlayAudio = enableSpotAudio && enableAudio;
   const resolvedManifest = { ...DEFAULT_MANIFEST, ...manifest };
-  const pushStartSec = Math.max(0.8, resolvedManifest.enterSec + 0.6);
+  const desktopFrames = Math.max(1, sceneFrames - (HERO_BRIDGE_FRAMES - OVERLAP_FRAMES));
+
+  const pushStartF = Math.min(
+    Math.round(desktopFrames * 0.56),
+    Math.max(130, Math.round((resolvedManifest.enterSec + 0.45) * fps)),
+  );
+  const cameraTrack: readonly CameraKeyframe[] = [
+    { frame: 0, zoom: 1.0, focusX: 0.5, focusY: 0.5, rotY: 0, rotX: 0 },
+    { frame: pushStartF, zoom: 1.0, focusX: 0.5, focusY: 0.5, rotY: 0, rotX: 0 },
+    { frame: pushStartF + 58, zoom: 1.24, focusX: 1.0, focusY: 0.10, rotY: -1.4, rotX: 0.5 },
+    { frame: Math.max(pushStartF + 96, desktopFrames - OUT_BRIDGE_FRAMES - 52), zoom: 1.25, focusX: 1.0, focusY: 0.12, rotY: -1.0, rotX: 0.4 },
+    { frame: desktopFrames - OUT_BRIDGE_FRAMES - 8, zoom: 1.0, focusX: 0.5, focusY: 0.5, rotY: 0, rotX: 0 },
+    { frame: desktopFrames, zoom: 1.0, focusX: 0.5, focusY: 0.5, rotY: 0, rotX: 0 },
+  ];
 
   const extraClicks = (CAPTURED_CUES.clicks ?? [])
     .map(shiftDesktopSec)
@@ -72,27 +86,35 @@ export const Spot07AgentsCampaigns: React.FC<Spot07AgentsCampaignsProps> = ({
 
   return (
     <BridgeToDesktopSpot
-      bridgeFrames={BRIDGE_FRAMES}
+      bridgeFrames={HERO_BRIDGE_FRAMES}
       overlapFrames={OVERLAP_FRAMES}
       sceneFrames={sceneFrames}
-      bridgeNode={<AgentsBridgeHero snapFrame={96} sceneFrames={BRIDGE_FRAMES} />}
+      bridgeNode={
+        <AgentsBridgeHero
+          snapFrame={TIMELINE_CUES.agentsBridgeSnapLocal}
+          sceneFrames={HERO_BRIDGE_FRAMES}
+        />
+      }
       desktopProps={{
         videoSrc: 'captures/spot-07-agents.mp4',
         tailImageSrc: 'captures/spot-07-agents-last.png',
+        bridgeFrames: OUT_BRIDGE_FRAMES,
         chapterLabel: '05 · AUTONOMOUS AGENTS',
+        chapterSubtitle: 'Specialists, campaigns & release gates',
         accentColor: EDITORIAL_STAGE.accents.cobalt,
-        pushStartSec,
+        pushStartSec: resolvedManifest.enterSec + 0.45,
         liveSec: resolvedManifest.liveSec,
         startFromSec: LEAD_IN_TRIM_SEC,
         captureWidth: spot07Manifest.clip.width,
         captureHeight: spot07Manifest.clip.height,
         disableTailFade,
+        cameraTrack,
       }}
     >
       {shouldPlayAudio ? (
         <Spot07AudioTrack
           cues={{
-            bridgeSnapSec: 96 / VIDEO_FPS,
+            bridgeSnapSec: TIMELINE_CUES.agentsBridgeSnapLocal / VIDEO_FPS,
             bridgeDissolveSec: BRIDGE_OFFSET_SEC,
             guardianOpenedSec: Number((BRIDGE_OFFSET_SEC + resolvedManifest.guardianOpenedSec).toFixed(3)),
             typingStart: Number((BRIDGE_OFFSET_SEC + resolvedManifest.typingStart).toFixed(3)),

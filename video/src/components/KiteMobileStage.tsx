@@ -1,174 +1,245 @@
 import React from 'react';
-import { Img, interpolate, spring, staticFile, useCurrentFrame, useVideoConfig } from 'remotion';
-import { KITE_MOTION, KITE_THEME, innerRadius } from '../theme';
-import { PixelFxMedallion } from './PixelFxMedallion';
-import { MobileThreadDetailScreen } from './mobile/MobileThreadDetailScreen';
-import { MobileThreadsScreen } from './mobile/MobileThreadsScreen';
+import { Easing, Img, interpolate, spring, staticFile, useCurrentFrame, useVideoConfig } from 'remotion';
+import { Studio3DSprite } from '../teasers/HalftonePrimitives';
+import { TeaserMobileDetailView, TeaserMobileThreadsView } from '../teasers/TeaserMobileScreens';
+import { KITE_MOTION, KITE_THEME, LINEAR_STAGE, innerRadius } from '../theme';
 import { MOBILE_COLORS, MOBILE_FONT, MOBILE_RADII } from './mobile/mobileTheme';
 
 export interface KiteMobileStageProps {
-  /** Total duration of the scene in frames (defaults to 600 = 10.00s @ 60fps). */
+  /** Total duration of the scene in frames (default 510 = 8.50s @ 60fps). */
   sceneFrames?: number;
 }
 
-const TELEMETRY_PILLS = [
+const TELEMETRY_CHIPS = [
   { label: 'Desktop <-> Mobile · 38ms', dot: KITE_THEME.statusRunning },
-  { label: 'Ubuntu VPS · Live', dot: KITE_THEME.accent },
-  { label: 'Push Approvals', dot: KITE_THEME.champagneGold },
+  { label: 'Liquid Glass V2', dot: KITE_THEME.accent },
+  { label: 'Ubuntu VPS · Live', dot: KITE_THEME.champagneGold },
 ] as const;
 
 /**
- * Split Cinema Showcase for Kite Mobile v0.6.9 (`06 · KITE MOBILE`).
+ * Linear-Grade Split Cinema Showcase for Kite Mobile `v0.7.3` Liquid Glass V2-A (`07 · KITE MOBILE V2`).
  *
- * Left rail: Editorial narrative + telemetry + living PixelFX `Argos Companion` medallion.
- * Right rail: Android flagship frame rendering the real `kite-mobile` v0.6.9 UI:
- *   - Phase 1 (`f=0..196`): Real `app/(tabs)/index.tsx` Threads feed + split `FloatingGlassTabBar` & detached Voice Orb.
- *   - Stack push (`f=196..226`): Native Expo Router `slide_from_right` transition on row tap (`f=186`).
- *   - Phase 2 (`f=226..350`): Real `app/thread/[id].tsx` Thread Detail + `ChatWorkGroup` + amber `ApprovalCard` + `ThreadComposer`.
- *   - Phase 3 (`f=354..600`): Tactile tap on `✓ Allow` (`f=350`) resolves cleanly into unboxed assistant confirmation + `ChangedFilesStrip`.
- *
- * Uses calibrated semi-opaque dark gradients + 1px specular bevels over `brand/mobile-backdrop.jpg`
- * (zero CSS `blur()` or `backdrop-filter` per Remotion render rules).
+ * Left rail: Linear editorial header + compact 2.5D Live Desktop Thread Sync Card + native 60fps
+ * Studio 3D `Blueberry Pop` reacting `alert -> happy` when the approval resolves.
+ * Center: Animated dashed `38ms` trajectory arc with traveling cobalt/emerald packet.
+ * Right rail: Machined 2.5D titanium Android flagship frame rendering authentic Kite Mobile v0.7.3
+ * Liquid Glass V2-A (`ApprovalHeroCard` -> Expo Router `slide_from_right` -> Thread Detail `✓ Allow` -> synced).
  */
 export const KiteMobileStage: React.FC<KiteMobileStageProps> = ({
-  sceneFrames = 600,
+  sceneFrames = 510,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
   const isPortrait = height > width;
 
-  // --- Global Entrance & Calm Exit ---
-  const enterProgress = interpolate(frame, [0, 36], [0, 1], {
+  const enterProgress = interpolate(frame, [0, 28], [0, 1], {
     easing: KITE_MOTION.easeCinematic,
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
-  const exitOpacity = interpolate(frame, [sceneFrames - 32, sceneFrames], [1, 0], {
+  const exitOpacity = interpolate(frame, [sceneFrames - 28, sceneFrames], [1, 0], {
     easing: KITE_MOTION.easeCinematic,
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
   const stageOpacity = enterProgress * exitOpacity;
 
-  // --- Phase Timings (600f = 10.00s @ 60fps; locked to v14 audio cues) ---
-  // `mobile-sync-chime` hits at f=144; user taps row 1 at f=186; Stack pushes f=196..226;
-  // `mobile-approve-detent` hits at f=350 on `✓ Allow`; resolved state holds f=354..600.
-  const rowTapFrame = 186;
-  const pushStartFrame = 196;
-  const pushEndFrame = 226;
-  const approveTapFrame = 350;
+  // Exact v15 510f (8.50s) interaction beats matching `TIMELINE_CUES`:
+  //   - `mobileSyncChimeLocal`: 120f
+  //   - `mobileRowTapLocal`: 150f (tap Review -> slide_from_right 156..182f)
+  //   - `mobileApproveLocal`: 294f (tap ✓ Allow -> resolves Phone + Desktop + Blueberry Pop at 297f)
+  const rowTapLocal = 150;
+  const pushStart = 156;
+  const pushEnd = 182;
+  const approveTapLocal = 294;
 
-  const stackPush = interpolate(frame, [pushStartFrame, pushEndFrame], [0, 1], {
+  const stackPush = interpolate(frame, [pushStart, pushEnd], [0, 1], {
     easing: KITE_MOTION.easeCinematic,
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
 
-  const isApproved = frame >= approveTapFrame + 4;
-  const approvalSpring =
-    frame >= approveTapFrame + 4
-      ? spring({
-          frame: frame - (approveTapFrame + 4),
-          fps,
-          config: KITE_MOTION.glide,
-        })
+  const approved = frame >= approveTapLocal + 3;
+  const resolveSpring = approved
+    ? spring({
+        frame: frame - (approveTapLocal + 3),
+        fps,
+        config: KITE_MOTION.glide,
+      })
+    : 0;
+  const resolveProgress = Math.max(0, Math.min(1, resolveSpring));
+
+  // Tactile row tap ripple & press
+  const rowTapP = interpolate(frame, [rowTapLocal - 5, rowTapLocal + 12], [0, 1], {
+    easing: KITE_MOTION.easeOut,
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
+  const rowTapOpacity =
+    frame >= rowTapLocal - 5 && frame <= rowTapLocal + 14
+      ? interpolate(rowTapP, [0, 0.35, 0.72, 1], [0, 0.92, 0.52, 0])
       : 0;
-  const approvalClamp = Math.max(0, Math.min(1, approvalSpring));
-
-  // Subtle weighted 2.5D tilt on the machined Android flagship frame
-  const phoneTiltY = interpolate(frame, [0, sceneFrames], [-4.8, -1.4], {
-    easing: KITE_MOTION.easeCinematic,
-    extrapolateLeft: 'clamp',
-    extrapolateRight: 'clamp',
-  });
-  const phoneTiltX = interpolate(frame, [0, sceneFrames], [2.0, 0.5], {
-    easing: KITE_MOTION.easeCinematic,
-    extrapolateLeft: 'clamp',
-    extrapolateRight: 'clamp',
-  });
-  const phoneFloatY = interpolate(enterProgress, [0, 1], [18, 0]);
-  const phoneScale = isPortrait ? 0.9 : 1.04;
-
-  const leftRailReveal = interpolate(frame, [6, 42], [0, 1], {
-    easing: KITE_MOTION.easeCinematic,
+  const rowScale = interpolate(frame, [rowTapLocal - 3, rowTapLocal, rowTapLocal + 5], [1, 0.95, 1], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
 
-  // Android flagship geometry (`kite_pixel8` aspect proportion; fits cleanly within 1080p at 1.04x)
-  const phoneW = 392;
-  const phoneH = 824;
-  const phoneOuterR = 44;
-  const phoneInnerR = 40;
-  const screenR = 34;
+  // Tactile ✓ Allow tap ripple & press
+  const allowTapP = interpolate(frame, [approveTapLocal - 5, approveTapLocal + 14], [0, 1], {
+    easing: KITE_MOTION.easeOut,
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
+  const allowTapOpacity =
+    frame >= approveTapLocal - 5 && frame <= approveTapLocal + 16
+      ? interpolate(allowTapP, [0, 0.3, 0.72, 1], [0, 0.95, 0.55, 0])
+      : 0;
+  const allowBtnScale = interpolate(
+    frame,
+    [approveTapLocal - 3, approveTapLocal, approveTapLocal + 6],
+    [1, 0.94, 1],
+    { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
+  );
 
-  // Native Stack `slide_from_right` parallax transforms
-  const threadsShiftX = interpolate(stackPush, [0, 1], [0, -88]);
-  const threadsOpacity = interpolate(stackPush, [0, 0.92, 1], [1, 0.25, 0]);
+  // Sync packet trajectory (Desktop -> Phone at 90..146, Phone -> Desktop at 294..332)
+  const outPacketT = interpolate(frame, [88, 146], [0, 1], {
+    easing: Easing.bezier(0.35, 0, 0.25, 1),
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
+  const backPacketT = interpolate(frame, [approveTapLocal, approveTapLocal + 34], [0, 1], {
+    easing: Easing.bezier(0.35, 0, 0.25, 1),
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
+  const quadPoint = (t: number) => {
+    const u = 1 - t;
+    return {
+      x: u * u * 840 + 2 * u * t * 1015 + t * t * 1185,
+      y: u * u * 640 + 2 * u * t * 475 + t * t * 535,
+    };
+  };
+  const sendDot = quadPoint(outPacketT);
+  const returnDot = quadPoint(1 - backPacketT);
+
+  // Phone machined 2.5D gentle poise
+  const phoneW = 382;
+  const phoneH = 786;
+  const phoneRotY = interpolate(frame, [0, sceneFrames], [-6.0, -1.6], {
+    easing: KITE_MOTION.easeCinematic,
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
+  const phoneRotX = interpolate(frame, [0, sceneFrames], [2.2, 0.4], {
+    easing: KITE_MOTION.easeCinematic,
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
+  const phoneFloatY = interpolate(enterProgress, [0, 1], [24, 0]);
+
+  const threadsShiftX = interpolate(stackPush, [0, 1], [0, -86]);
+  const threadsOpacity = interpolate(stackPush, [0, 0.92, 1], [1, 0.2, 0]);
   const detailShiftX = interpolate(stackPush, [0, 1], [phoneW, 0]);
-  const detailShadowOpacity = interpolate(stackPush, [0, 0.15, 0.92, 1], [0, 0.65, 0.45, 0]);
+
+  const approvalOpacity = interpolate(resolveProgress, [0, 0.52], [1, 0], {
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
+  const approvalMaxH = interpolate(resolveProgress, [0, 0.72], [310, 0], {
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
+  const resolvedOpacity = interpolate(resolveProgress, [0.35, 1], [0, 1], {
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
+  const resolvedY = interpolate(resolveProgress, [0.35, 1], [10, 0], {
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
 
   return (
     <div
       style={{
+        position: 'relative',
         width: '100%',
         height: '100%',
         display: 'flex',
         flexDirection: isPortrait ? 'column' : 'row',
         alignItems: 'center',
         justifyContent: 'center',
-        gap: isPortrait ? 36 : 86,
-        padding: isPortrait ? '52px 48px' : '0 106px',
+        gap: isPortrait ? 32 : 112,
+        padding: isPortrait ? '44px 44px' : '0 100px',
         boxSizing: 'border-box',
         opacity: stageOpacity,
       }}
     >
-      {/* Left Editorial Rail */}
+      {/* Subtle 38ms Sync Trajectory Arc between Desktop Sync Card & Titanium Phone (landscape) */}
+      {!isPortrait ? (
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 1920 1080"
+          style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none', zIndex: 10 }}
+        >
+          <path
+            d="M 840 640 Q 1015 475 1185 535"
+            fill="none"
+            stroke={approved ? KITE_THEME.statusRunning : KITE_THEME.accent}
+            strokeWidth="2.5"
+            strokeLinecap="round"
+            strokeDasharray="5 12"
+            strokeDashoffset={-frame * 2.2}
+            opacity={0.72}
+          />
+          {outPacketT > 0.02 && outPacketT < 0.98 ? (
+            <>
+              <circle cx={sendDot.x} cy={sendDot.y} r="10" fill={KITE_THEME.accent} opacity={0.25} />
+              <circle cx={sendDot.x} cy={sendDot.y} r="5.5" fill="#93c5fd" />
+            </>
+          ) : null}
+          {backPacketT > 0.02 && backPacketT < 0.98 ? (
+            <>
+              <circle cx={returnDot.x} cy={returnDot.y} r="11" fill={KITE_THEME.statusRunning} opacity={0.28} />
+              <circle cx={returnDot.x} cy={returnDot.y} r="6" fill="#4ade80" />
+            </>
+          ) : null}
+        </svg>
+      ) : null}
+
+      {/* Left Rail: Linear Editorial Lockup + Live Desktop Sync Card + 60fps Studio 3D Blueberry Pop */}
       <div
         style={{
-          flex: isPortrait ? '0 0 auto' : '0 1 600px',
+          flex: isPortrait ? '0 0 auto' : '0 1 680px',
           display: 'flex',
           flexDirection: 'column',
           alignItems: isPortrait ? 'center' : 'flex-start',
           textAlign: isPortrait ? 'center' : 'left',
-          gap: isPortrait ? 18 : 24,
-          opacity: leftRailReveal,
-          transform: `translate3d(0, ${interpolate(leftRailReveal, [0, 1], [14, 0]).toFixed(2)}px, 0)`,
+          gap: 20,
+          zIndex: 14,
+          transform: `translate3d(0, ${interpolate(enterProgress, [0, 1], [16, 0]).toFixed(2)}px, 0)`,
         }}
       >
-        {/* Chapter Kicker Pill */}
-        <div
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 9,
-            padding: '7px 14px',
-            borderRadius: KITE_THEME.radiusPill,
-            border: '1px solid rgba(92, 143, 255, 0.32)',
-            backgroundColor: 'rgba(13, 16, 24, 0.92)',
-            boxShadow: KITE_THEME.insetHighlight,
-          }}
-        >
+        {/* Chapter Eyebrow */}
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 9 }}>
           <span
             style={{
               width: 7,
               height: 7,
               borderRadius: KITE_THEME.radiusPill,
-              backgroundColor: KITE_THEME.accent,
-              boxShadow: '0 0 0 3px rgba(92, 143, 255, 0.22)',
+              backgroundColor: approved ? KITE_THEME.statusRunning : KITE_THEME.accent,
+              boxShadow: `0 0 0 3px ${approved ? 'rgba(74,222,128,0.22)' : 'rgba(92,143,255,0.22)'}`,
             }}
           />
           <span
             style={{
               fontFamily: KITE_THEME.fontMono,
-              fontSize: 11.5,
+              fontSize: 12,
               fontWeight: 600,
-              letterSpacing: '0.14em',
-              color: '#93c5fd',
-              lineHeight: 1,
+              letterSpacing: '0.15em',
+              color: approved ? '#4ade80' : '#93c5fd',
             }}
           >
-            06 · KITE MOBILE
+            07 · KITE MOBILE V2
           </span>
         </div>
 
@@ -176,208 +247,197 @@ export const KiteMobileStage: React.FC<KiteMobileStageProps> = ({
         <div
           style={{
             fontFamily: KITE_THEME.fontSans,
-            fontSize: isPortrait ? 52 : 62,
+            fontSize: isPortrait ? 48 : 58,
             fontWeight: 600,
-            letterSpacing: '-0.035em',
-            lineHeight: 1.05,
+            letterSpacing: '-0.038em',
+            lineHeight: 1.04,
             color: KITE_THEME.textPrimary,
           }}
         >
           Your threads.
           <br />
-          <span style={{ color: '#b4bccb' }}>Everywhere.</span>
+          <span style={{ color: '#9ca3b5' }}>Everywhere.</span>
         </div>
 
-        {/* Calm Subtitle */}
         <div
           style={{
             fontFamily: KITE_THEME.fontSans,
-            fontSize: isPortrait ? 18 : 20,
-            fontWeight: 400,
+            fontSize: isPortrait ? 17 : 18.5,
             lineHeight: 1.48,
-            color: KITE_THEME.textSecondary,
-            maxWidth: 520,
+            color: LINEAR_STAGE.textInkMuted,
+            maxWidth: 540,
           }}
         >
-          Stream active agent threads, review diffs, and approve work right from your phone.
+          Stream live runs, inspect real diffs, and approve worktrees in one tap — synced to Desktop and VPS in 38ms.
         </div>
 
-        {/* Live Sync Telemetry Pills */}
+        {/* Telemetry Chips */}
         <div
           style={{
             display: 'flex',
             flexWrap: 'wrap',
-            alignItems: 'center',
             justifyContent: isPortrait ? 'center' : 'flex-start',
-            gap: 10,
+            gap: 8,
           }}
         >
-          {TELEMETRY_PILLS.map((pill) => (
+          {TELEMETRY_CHIPS.map((chip) => (
             <div
-              key={pill.label}
+              key={chip.label}
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
-                gap: 8,
-                padding: '8px 13px',
+                gap: 7,
+                padding: '7px 12px',
                 borderRadius: KITE_THEME.radiusControl,
-                background: 'linear-gradient(180deg, rgba(20, 24, 34, 0.92) 0%, rgba(11, 13, 18, 0.96) 100%)',
-                border: '1px solid rgba(255, 255, 255, 0.11)',
-                boxShadow: KITE_THEME.insetHighlight,
+                backgroundColor: LINEAR_STAGE.surfaceRecessed,
+                border: '1px solid rgba(255,255,255,0.10)',
               }}
             >
-              <span
-                style={{
-                  width: 6.5,
-                  height: 6.5,
-                  borderRadius: KITE_THEME.radiusPill,
-                  backgroundColor: pill.dot,
-                }}
-              />
-              <span
-                style={{
-                  fontFamily: KITE_THEME.fontMono,
-                  fontSize: 12,
-                  fontWeight: 500,
-                  color: KITE_THEME.textPrimary,
-                  letterSpacing: '0.01em',
-                  lineHeight: 1,
-                }}
-              >
-                {pill.label}
+              <span style={{ width: 6, height: 6, borderRadius: 999, backgroundColor: chip.dot }} />
+              <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 11.5, color: KITE_THEME.textPrimary }}>
+                {chip.label}
               </span>
             </div>
           ))}
         </div>
 
-        {/* Living PixelFX Argos Companion Medallion */}
-        <div
-          style={{
-            marginTop: isPortrait ? 2 : 6,
-            borderRadius: KITE_THEME.radiusCard,
-            padding: 1,
-            background: isApproved
-              ? 'linear-gradient(180deg, rgba(52, 211, 153, 0.44) 0%, rgba(255, 255, 255, 0.08) 100%)'
-              : 'linear-gradient(180deg, rgba(92, 143, 255, 0.34) 0%, rgba(255, 255, 255, 0.07) 100%)',
-            boxShadow: KITE_THEME.shadowCard,
-            transform: `scale(${(1 + approvalClamp * 0.018).toFixed(4)})`,
-          }}
-        >
+        {/* Floating 2.5D Live Desktop Sync Card + Studio 3D Blueberry Pop */}
+        <div style={{ position: 'relative', width: '100%', maxWidth: 620, marginTop: 4 }}>
           <div
             style={{
-              borderRadius: innerRadius(KITE_THEME.radiusCard),
-              background: 'linear-gradient(180deg, #10141f 0%, #090b0f 100%)',
-              boxShadow: KITE_THEME.insetHighlightStrong,
-              padding: '12px 18px',
-              display: 'flex',
-              alignItems: 'center',
-              gap: 14,
+              borderRadius: KITE_THEME.radiusCard,
+              padding: 1,
+              background: approved
+                ? 'linear-gradient(180deg, rgba(74, 222, 128, 0.45) 0%, rgba(255, 255, 255, 0.08) 100%)'
+                : 'linear-gradient(180deg, rgba(92, 143, 255, 0.36) 0%, rgba(255, 255, 255, 0.08) 100%)',
+              boxShadow: LINEAR_STAGE.shadowFloatingCard,
             }}
           >
-            <PixelFxMedallion
-              size={58}
-              spriteSize={44}
-              spriteSrc={`brand/pixelfx/spirits/sprites/coordinator-${isApproved ? 'special' : 'working'}.png`}
-              spriteFrames={isApproved ? 12 : 8}
-              spriteFps={isApproved ? 14 : 10}
-              auraBackSrc={`brand/pixelfx/spirits/auras/coordinator-${isApproved ? 'surge' : 'active'}-back.png`}
-              auraFrontSrc={`brand/pixelfx/spirits/auras/coordinator-${isApproved ? 'surge' : 'active'}-front.png`}
-              auraFrames={12}
-              auraFps={isApproved ? 18 : 14}
-              accent={isApproved ? '#34d399' : KITE_THEME.accent}
-              startFrame={isApproved ? approveTapFrame + 4 : 0}
-            />
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, textAlign: 'left' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span
-                  style={{
-                    fontFamily: KITE_THEME.fontSans,
-                    fontSize: 14.5,
-                    fontWeight: 600,
-                    color: KITE_THEME.textPrimary,
-                    letterSpacing: '-0.015em',
-                  }}
-                >
-                  Argos Companion
-                </span>
-                <span
-                  style={{
-                    fontFamily: KITE_THEME.fontMono,
-                    fontSize: 10.5,
-                    fontWeight: 600,
-                    letterSpacing: '0.06em',
-                    color: isApproved ? '#34d399' : '#93c5fd',
-                    textTransform: 'uppercase',
-                  }}
-                >
-                  {isApproved ? '· Synced' : '· Streaming'}
-                </span>
-              </div>
-              <span
+            <div
+              style={{
+                borderRadius: innerRadius(KITE_THEME.radiusCard),
+                background: `linear-gradient(180deg, ${LINEAR_STAGE.surfaceGlassTop} 0%, ${LINEAR_STAGE.surfaceGlassBottom} 100%)`,
+                padding: '16px 20px',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 16,
+              }}
+            >
+              {/* Native 60fps Studio 3D `Blueberry Pop` reacting `alert -> happy` */}
+              <div
                 style={{
-                  fontFamily: KITE_THEME.fontSans,
-                  fontSize: 12.5,
-                  color: KITE_THEME.textSecondary,
+                  width: 84,
+                  height: 84,
+                  borderRadius: KITE_THEME.radiusControl,
+                  background: 'radial-gradient(circle at 50% 42%, #192136 0%, #080a0f 85%)',
+                  border: `1px solid ${approved ? 'rgba(74,222,128,0.42)' : 'rgba(251,191,36,0.34)'}`,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                  overflow: 'hidden',
                 }}
               >
-                {isApproved
-                  ? 'Approved & synced across Desktop + Ubuntu VPS'
-                  : 'Watching Webhook Idempotency v2 live'}
-              </span>
+                <Studio3DSprite
+                  packId="studio3d-jelly"
+                  archetype="coordinator"
+                  emotion={approved ? 'happy' : 'alert'}
+                  size={82}
+                />
+              </div>
+
+              <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 7, textAlign: 'left' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                  <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 11.5, color: LINEAR_STAGE.textInkMuted }}>
+                    Kite Code Desktop · feat/oauth-sync
+                  </span>
+                  <span
+                    style={{
+                      padding: '3px 9px',
+                      borderRadius: KITE_THEME.radiusPill,
+                      backgroundColor: approved ? 'rgba(34,197,94,0.16)' : 'rgba(245,158,11,0.16)',
+                      border: `1px solid ${approved ? 'rgba(34,197,94,0.40)' : 'rgba(245,158,11,0.40)'}`,
+                      fontFamily: KITE_THEME.fontMono,
+                      fontSize: 10.5,
+                      fontWeight: 600,
+                      color: approved ? '#4ade80' : '#fbbf24',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {approved ? 'Synced & Merged ✓' : 'Awaiting Mobile'}
+                  </span>
+                </div>
+
+                <div style={{ fontFamily: KITE_THEME.fontSans, fontSize: 16, fontWeight: 600, color: '#fafafa' }}>
+                  Refactor OAuth token rotation
+                </div>
+
+                <div
+                  style={{
+                    fontFamily: KITE_THEME.fontMono,
+                    fontSize: 12,
+                    color: approved ? '#86efac' : '#93c5fd',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                  }}
+                >
+                  <span>{approved ? '+ const key = signSession(ev); // applied' : 'src/oauth.ts · +284 −41 · 8 files'}</span>
+                  <span style={{ color: approved ? '#4ade80' : LINEAR_STAGE.textInkMuted }}>38ms</span>
+                </div>
+              </div>
             </div>
           </div>
         </div>
       </div>
 
-      {/* Right Android Flagship Frame (Real Kite Mobile v0.6.9) */}
+      {/* Right Rail: Machined 2.5D Titanium Android Flagship Frame (Kite Mobile v0.7.3 Liquid Glass V2-A) */}
       <div
         style={{
           position: 'relative',
-          transform: `perspective(1600px) rotateY(${phoneTiltY.toFixed(3)}deg) rotateX(${phoneTiltX.toFixed(3)}deg) translate3d(0, ${phoneFloatY.toFixed(2)}px, 0) scale(${phoneScale})`,
-          willChange: 'transform',
+          transform: `perspective(1600px) translate3d(0, ${phoneFloatY.toFixed(2)}px, 0) rotateY(${phoneRotY.toFixed(2)}deg) rotateX(${phoneRotX.toFixed(2)}deg) scale(${isPortrait ? 0.88 : 1.04})`,
+          transformOrigin: 'center center',
+          zIndex: 18,
           flexShrink: 0,
         }}
       >
-        {/* Outer Machined Titanium Bezel */}
         <div
           style={{
             width: phoneW,
             height: phoneH,
-            borderRadius: phoneOuterR,
+            borderRadius: 44,
             padding: 3,
             background:
-              'linear-gradient(145deg, rgba(226, 232, 240, 0.34) 0%, rgba(148, 163, 184, 0.14) 38%, rgba(30, 41, 59, 0.44) 75%, rgba(226, 192, 134, 0.2) 100%)',
-            boxShadow:
-              '0 44px 100px -24px rgba(0, 0, 0, 0.94), 0 16px 36px -14px rgba(0, 0, 0, 0.82)',
+              'linear-gradient(145deg, rgba(226, 232, 240, 0.36) 0%, rgba(148, 163, 184, 0.14) 38%, rgba(30, 41, 59, 0.48) 76%, rgba(226, 192, 134, 0.24) 100%)',
+            boxShadow: LINEAR_STAGE.shadowDeep,
             boxSizing: 'border-box',
           }}
         >
-          {/* Inner Obsidian Hardware Chassis */}
           <div
             style={{
+              position: 'relative',
               width: '100%',
               height: '100%',
-              borderRadius: phoneInnerR,
+              borderRadius: 41,
+              backgroundColor: '#05070c',
               padding: 7,
-              background: '#08090c',
-              boxShadow: 'inset 0 1px 1px rgba(255, 255, 255, 0.18)',
               boxSizing: 'border-box',
             }}
           >
-            {/* OLED Display Screen (`WallpaperBackdrop` + `CanvasGlow`) */}
+            {/* OLED Screen Viewport */}
             <div
               style={{
                 position: 'relative',
                 width: '100%',
                 height: '100%',
-                borderRadius: screenR,
+                borderRadius: 34,
                 overflow: 'hidden',
                 backgroundColor: MOBILE_COLORS.bg,
                 display: 'flex',
                 flexDirection: 'column',
               }}
             >
-              {/* Atmospheric Alpine Dusk Wallpaper (`WallpaperBackdrop` — zero CSS blur) */}
+              {/* Wallpaper backdrop (zero CSS blur per Remotion rules) */}
               <Img
                 src={staticFile('brand/mobile-backdrop.jpg')}
                 style={{
@@ -386,140 +446,52 @@ export const KiteMobileStage: React.FC<KiteMobileStageProps> = ({
                   width: '100%',
                   height: '100%',
                   objectFit: 'cover',
-                  opacity: 0.72,
+                  filter: 'brightness(0.46) contrast(1.12) saturate(0.88)',
                 }}
               />
-
-              {/* Calibrated Dark Scrim (`0.32 -> 0.46 -> 0.62`, matching real `WallpaperBackdrop`) */}
               <div
+                aria-hidden="true"
                 style={{
                   position: 'absolute',
                   inset: 0,
                   background:
-                    'linear-gradient(180deg, rgba(9, 10, 12, 0.32) 0%, rgba(9, 10, 12, 0.46) 48%, rgba(9, 10, 12, 0.66) 100%)',
+                    'linear-gradient(180deg, rgba(6, 10, 19, 0.56) 0%, rgba(8, 13, 24, 0.42) 48%, rgba(5, 8, 16, 0.78) 100%)',
                 }}
               />
 
-              {/* Subtle Top Cobalt `CanvasGlow` */}
-              <div
-                style={{
-                  position: 'absolute',
-                  inset: 0,
-                  background:
-                    'radial-gradient(ellipse 85% 32% at 50% 0%, rgba(92, 143, 255, 0.14) 0%, rgba(92, 143, 255, 0) 70%)',
-                }}
-              />
-
-              {/* Android Status Bar + Center Punch-Hole Camera */}
+              {/* Android Status Bar + Punch-Hole Camera */}
               <div
                 style={{
                   position: 'relative',
-                  zIndex: 20,
-                  height: 34,
+                  zIndex: 30,
+                  height: 36,
                   padding: '0 22px',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
+                  fontFamily: MOBILE_FONT.sans,
+                  fontSize: 12,
+                  fontWeight: 600,
+                  color: MOBILE_COLORS.textPrimary,
                   flexShrink: 0,
                 }}
               >
-                <span
-                  style={{
-                    fontFamily: MOBILE_FONT.sans,
-                    fontSize: 12,
-                    fontWeight: 600,
-                    color: MOBILE_COLORS.textPrimary,
-                    fontVariantNumeric: 'tabular-nums',
-                    letterSpacing: '0.01em',
-                  }}
-                >
-                  9:41
-                </span>
-
-                {/* Android Center Punch-Hole Front Camera */}
+                <span>9:41</span>
                 <div
                   style={{
-                    position: 'absolute',
-                    left: '50%',
-                    top: 11,
                     width: 12,
                     height: 12,
-                    marginLeft: -6,
                     borderRadius: MOBILE_RADII.pill,
-                    backgroundColor: '#050608',
-                    border: '1px solid rgba(255, 255, 255, 0.1)',
-                    boxShadow: 'inset 0 0 2px rgba(92, 143, 255, 0.25)',
+                    backgroundColor: '#040507',
+                    border: '1px solid rgba(255,255,255,0.08)',
                   }}
                 />
-
-                {/* Right Status Icons (5G + Wi-Fi + Battery) */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <span
-                    style={{
-                      fontFamily: MOBILE_FONT.sans,
-                      fontSize: 10,
-                      fontWeight: 600,
-                      color: MOBILE_COLORS.textPrimary,
-                      letterSpacing: '0.02em',
-                    }}
-                  >
-                    5G
-                  </span>
-                  <svg width={13} height={11} viewBox="0 0 16 12" fill="none">
-                    <rect x={1} y={7} width={2.3} height={4} rx={0.7} fill={MOBILE_COLORS.textPrimary} />
-                    <rect x={5} y={5} width={2.3} height={6} rx={0.7} fill={MOBILE_COLORS.textPrimary} />
-                    <rect x={9} y={3} width={2.3} height={8} rx={0.7} fill={MOBILE_COLORS.textPrimary} />
-                    <rect x={13} y={1} width={2.3} height={10} rx={0.7} fill={MOBILE_COLORS.textPrimary} />
-                  </svg>
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 1.5,
-                    }}
-                  >
-                    <div
-                      style={{
-                        width: 18,
-                        height: 9.5,
-                        borderRadius: 2.5,
-                        border: '1.2px solid rgba(243, 244, 246, 0.78)',
-                        padding: 1.2,
-                        boxSizing: 'border-box',
-                      }}
-                    >
-                      <div
-                        style={{
-                          width: '86%',
-                          height: '100%',
-                          borderRadius: 1,
-                          backgroundColor: MOBILE_COLORS.textPrimary,
-                        }}
-                      />
-                    </div>
-                    <div
-                      style={{
-                        width: 1.6,
-                        height: 4,
-                        borderRadius: '0 1px 1px 0',
-                        backgroundColor: 'rgba(243, 244, 246, 0.7)',
-                      }}
-                    />
-                  </div>
-                </div>
+                <span style={{ fontFamily: MOBILE_FONT.mono, fontSize: 10.5, color: '#cbd5e1' }}>5G · 98%</span>
               </div>
 
-              {/* Navigation Stack Viewport (Tabs -> slide_from_right -> Thread Detail) */}
-              <div
-                style={{
-                  position: 'relative',
-                  zIndex: 10,
-                  flex: 1,
-                  minHeight: 0,
-                  overflow: 'hidden',
-                }}
-              >
-                {/* Screen 1: Real Threads Tab (`app/(tabs)/index.tsx`) */}
+              {/* Native Expo Router Stack Container (`Threads` -> `slide_from_right` -> `Thread Detail`) */}
+              <div style={{ position: 'relative', flex: 1, minHeight: 0, overflow: 'hidden', zIndex: 10 }}>
+                {/* Screen 1: Kite Mobile v0.7.3 Liquid Glass V2-A Threads */}
                 {threadsOpacity > 0.005 ? (
                   <div
                     style={{
@@ -529,54 +501,49 @@ export const KiteMobileStage: React.FC<KiteMobileStageProps> = ({
                       flexDirection: 'column',
                       opacity: threadsOpacity,
                       transform: `translate3d(${threadsShiftX.toFixed(2)}px, 0, 0)`,
-                      willChange: 'transform, opacity',
                     }}
                   >
-                    <MobileThreadsScreen rowTapFrame={rowTapFrame} />
+                    <TeaserMobileThreadsView
+                      localFrame={frame}
+                      rowScale={rowScale}
+                      rowTapP={rowTapP}
+                      rowTapOpacity={rowTapOpacity}
+                    />
                   </div>
                 ) : null}
 
-                {/* Screen 2: Real Thread Detail (`app/thread/[id].tsx`) pushing via `slide_from_right` */}
-                {stackPush > 0.002 ? (
+                {/* Screen 2: Kite Mobile v0.7.3 Liquid Glass Thread Detail + Approval */}
+                {stackPush > 0.005 ? (
                   <div
                     style={{
                       position: 'absolute',
                       inset: 0,
                       display: 'flex',
                       flexDirection: 'column',
+                      backgroundColor: 'rgba(8, 12, 22, 0.94)',
                       transform: `translate3d(${detailShiftX.toFixed(2)}px, 0, 0)`,
-                      boxShadow:
-                        detailShadowOpacity > 0.01
-                          ? `-18px 0 36px rgba(0, 0, 0, ${detailShadowOpacity.toFixed(3)})`
-                          : 'none',
-                      willChange: 'transform',
+                      boxShadow: stackPush < 0.98 ? '-18px 0 38px rgba(0, 0, 0, 0.65)' : undefined,
                     }}
                   >
-                    {/* Subtle tinted backdrop on pushing card so parallax edge reads cleanly */}
-                    <div
-                      style={{
-                        position: 'absolute',
-                        inset: 0,
-                        backgroundColor: 'rgba(9, 10, 12, 0.22)',
-                        pointerEvents: 'none',
-                      }}
+                    <TeaserMobileDetailView
+                      approvalOpacity={approvalOpacity}
+                      approvalMaxH={approvalMaxH}
+                      resolvedOpacity={resolvedOpacity}
+                      resolvedY={resolvedY}
+                      allowBtnScale={allowBtnScale}
+                      allowTapP={allowTapP}
+                      allowTapOpacity={allowTapOpacity}
                     />
-                    <div style={{ position: 'relative', zIndex: 1, flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
-                      <MobileThreadDetailScreen
-                        approveTapFrame={approveTapFrame}
-                        enterFrame={pushStartFrame}
-                      />
-                    </div>
                   </div>
                 ) : null}
               </div>
 
-              {/* Thin Android Gesture Pill */}
+              {/* Android Gesture Navigation Pill */}
               <div
                 style={{
                   position: 'relative',
-                  zIndex: 20,
-                  height: 16,
+                  zIndex: 30,
+                  height: 18,
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
@@ -585,10 +552,10 @@ export const KiteMobileStage: React.FC<KiteMobileStageProps> = ({
               >
                 <div
                   style={{
-                    width: 108,
-                    height: 3.5,
+                    width: 112,
+                    height: 4,
                     borderRadius: MOBILE_RADII.pill,
-                    backgroundColor: 'rgba(243, 244, 246, 0.34)',
+                    backgroundColor: 'rgba(255, 255, 255, 0.34)',
                   }}
                 />
               </div>

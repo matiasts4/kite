@@ -1,5 +1,5 @@
 {
-  "capturedAt": "2026-12-15T00:48:12.763Z",
+  "capturedAt": "2026-12-26T11:29:50.464Z",
   "fps": 60,
   "viewport": {
     "width": 1440,
@@ -62,27 +62,27 @@
     },
     "02-real-agy-code.mp4": {
       "file": "02-real-agy-code.mp4",
-      "durationSec": 11.633,
-      "nbFrames": 698,
+      "durationSec": 10.233,
+      "nbFrames": 614,
       "width": 2520,
       "height": 1574,
-      "rawSnapshots": 431,
-      "activeFps": 37.05,
+      "rawSnapshots": 267,
+      "activeFps": 26.09,
       "cueEvents": {
         "clicks": [
-          1.893
+          2.548
         ],
         "enters": [
-          1.414
+          1.605
         ],
-        "typingStart": 0.086,
-        "typingEnd": 1.342,
-        "enterSec": 1.414
+        "typingStart": 0.067,
+        "typingEnd": 1.529,
+        "enterSec": 1.605
       },
       "bridges": {
         "first": "02-real-agy-code-first.png",
         "last": "02-real-agy-code-last.png",
-        "liveSec": 10.133
+        "liveSec": 7.9
       }
     },
     "03-subagents-expanded.mp4": {
@@ -172,7 +172,7 @@
     "02-real-agy-code.mp4": {
       "first": "02-real-agy-code-first.png",
       "last": "02-real-agy-code-last.png",
-      "liveSec": 10.133
+      "liveSec": 7.9
     },
     "03-subagents-expanded.mp4": {
       "first": "03-subagents-expanded-first.png",
@@ -297,39 +297,32 @@
         "dimming": "31%",
         "blur": "5px"
       },
-      "quotaBadge": "93%",
-      "workModeToggle": {
-        "x": 624,
-        "y": 4,
-        "width": 191,
-        "height": 32,
-        "nx": 0.5,
-        "ny": 0.0222
-      },
+      "quotaBadge": "85%",
+      "workModeToggle": null,
       "sidebar": {
         "x": 0,
-        "y": 41,
+        "y": 0,
         "width": 252,
-        "height": 859,
+        "height": 874,
         "nx": 0.0875,
-        "ny": 0.5225
+        "ny": 0.4856
       },
       "rightDock": {
         "x": 1000,
-        "y": 41,
+        "y": 0,
         "width": 440,
-        "height": 859,
+        "height": 874,
         "nx": 0.8472,
-        "ny": 0.5225
+        "ny": 0.4856
       },
       "composer": null,
       "terminal": {
         "x": 252,
-        "y": 109,
+        "y": 104,
         "width": 748,
-        "height": 791,
+        "height": 770,
         "nx": 0.4347,
-        "ny": 0.5603
+        "ny": 0.5433
       },
       "agentsHub": null
     },

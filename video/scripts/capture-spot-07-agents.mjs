@@ -18,6 +18,7 @@ import {
   closeRightDockIfOpen,
   openSubagentsRightDockTab,
   selectThreadProvider,
+  switchWorkModeViaCommandPalette,
   waitForThreadSurfaceSettled,
 } from '../../scripts/e2e/helpers/thread-helpers.mjs';
 
@@ -36,11 +37,11 @@ const COMPOSITOR_DIR = path.join(
 const FFMPEG_EXE = path.join(COMPOSITOR_DIR, 'ffmpeg.exe');
 const FFPROBE_EXE = path.join(COMPOSITOR_DIR, 'ffprobe.exe');
 
-// Native 1.25x HiDPI capture (1800x1125) for 45-60 activeFps fluidity
+// Native 1.5x HiDPI capture (2160x1350) for true 1.40x zero-blur zoom headroom & high activeFps
 const VIEWPORT = { width: 1440, height: 900 };
-const DEVICE_SCALE = 1.25;
-const VIDEO_MAX_WIDTH = 1800;
-const VIDEO_MAX_HEIGHT = 1126;
+const DEVICE_SCALE = 1.5;
+const VIDEO_MAX_WIDTH = 2160;
+const VIDEO_MAX_HEIGHT = 1350;
 
 const REAL_AGY_BIN =
   process.env.KITE_DEMO_REAL_AGY_BIN || 'C:\\Users\\PC\\AppData\\Local\\agy\\bin\\agy.exe';
@@ -1006,11 +1007,7 @@ async function setCaptureScale(cdp, scale) {
 }
 
 async function enterKiteCoreThread(page, initialModel = 'Gemini 4 Neon') {
-  const threadBtn = page.locator('fieldset[aria-label="Work mode"] button[data-label="Thread"]');
-  await assertVisibleAndClickableRect(threadBtn, 'TitleBar Thread mode toggle');
-  if ((await threadBtn.getAttribute('aria-pressed')) !== 'true') {
-    await threadBtn.click();
-  }
+  await switchWorkModeViaCommandPalette(page, 'chat');
   await page.waitForSelector('[data-testid="sidebar"]', { state: 'visible', timeout: 15_000 });
 
   const alreadyDraftInCore = await page.evaluate(() => {
@@ -1353,11 +1350,8 @@ async function main() {
 
     await closeRightDockIfOpen(page);
 
-    const threadBtn = page.locator('fieldset[aria-label="Work mode"] button[data-label="Thread"]');
-    if ((await threadBtn.getAttribute('aria-pressed').catch(() => null)) !== 'true') {
-      await threadBtn.click().catch(() => {});
-      await sleep(240);
-    }
+    await switchWorkModeViaCommandPalette(page, 'chat');
+    await sleep(180);
 
     const manageAgentsBtn = page.locator('[data-testid="sidebar-agents-manage"]').first();
     await manageAgentsBtn.waitFor({ state: 'visible', timeout: 10_000 });
@@ -1397,71 +1391,54 @@ async function main() {
     await sleep(180);
 
     await recorder.start('spot-07-agents');
-    await sleep(180);
+    await sleep(100);
 
-    // Clean Templates browse (Releases -> PR Diff Reviewer, zero yellow banner)
-    if (await releasesCatBtn.isVisible().catch(() => false)) {
-      await clickLocatorOrganic(page, releasesCatBtn, recorder, {
-        durationMs: 240,
-        hoverDwellMs: 80,
-        settleAfterMs: 240,
-      });
-    }
-    const prReviewerCard = agentsHub.locator('button', { hasText: /PR Diff Reviewer/i }).first();
-    if (await prReviewerCard.isVisible().catch(() => false)) {
-      await clickLocatorOrganic(page, prReviewerCard, recorder, {
-        durationMs: 240,
-        hoverDwellMs: 80,
-        settleAfterMs: 240,
-      });
-    }
-
-    // Open installed specialist Project Guardian from Sidebar Agents Band and execute live Release Gate Audit
+    // Open installed specialist Project Guardian directly from Sidebar Agents Band and execute live Release Gate Audit
     const guardianSidebarBtn = page
       .locator('[data-testid="sidebar-agents-band"] button', { hasText: /Project Guardian/i })
       .first();
     await guardianSidebarBtn.waitFor({ state: 'visible', timeout: 10_000 });
     recorder.markCue('guardianOpenedSec');
     await clickLocatorOrganic(page, guardianSidebarBtn, recorder, {
-      durationMs: 280,
-      hoverDwellMs: 90,
-      settleAfterMs: 220,
+      durationMs: 210,
+      hoverDwellMs: 55,
+      settleAfterMs: 140,
     });
 
     const agentComposer = page.locator('.chat-composer textarea, textarea.kite-composer-textarea').first();
     await agentComposer.waitFor({ state: 'visible', timeout: 10_000 });
     await clickLocatorOrganic(page, agentComposer, recorder, {
-      durationMs: 220,
-      hoverDwellMs: 60,
-      settleAfterMs: 60,
+      durationMs: 170,
+      hoverDwellMs: 45,
+      settleAfterMs: 45,
     });
 
     console.log(`[spot07:beforeType] elapsed=${recorder.elapsedMs()}ms`);
     await typeHuman(
       page,
-      'Audit webhook idempotency contract and release gate safety in Project Guardian',
+      'Audit webhook idempotency contract and release gate',
       recorder,
-      { msPerChar: 31 },
+      { msPerChar: 19 },
     );
     console.log(`[spot07:afterType] elapsed=${recorder.elapsedMs()}ms`);
 
-    // Calm human pause before clicking Send
-    await sleep(420);
+    // Crisp Linear pause before clicking Send
+    await sleep(180);
 
     const agentSendBtn = page.locator('button.kite-composer-action-btn--send').first();
     if (await agentSendBtn.isVisible().catch(() => false)) {
       recorder.markEnter();
       await clickLocatorOrganic(page, agentSendBtn, recorder, {
-        durationMs: 220,
-        hoverDwellMs: 60,
-        settleAfterMs: 60,
+        durationMs: 170,
+        hoverDwellMs: 45,
+        settleAfterMs: 45,
       });
     } else {
       recorder.markEnter();
       await page.keyboard.press('Enter');
     }
     console.log(`[spot07:afterSend] elapsed=${recorder.elapsedMs()}ms`);
-    await glideCursor(page, 1140, 440, { durationMs: 320 });
+    await glideCursor(page, 1140, 440, { durationMs: 220 });
 
     await page
       .waitForFunction(
@@ -1470,15 +1447,15 @@ async function main() {
             (el.textContent || '').includes('Approve webhook dedupe schema v2'),
           ),
         null,
-        { timeout: 22_000 },
+        { timeout: 7_500 },
       )
       .catch(() => {});
     console.log(`[spot07:afterDone] elapsed=${recorder.elapsedMs()}ms`);
-    await glideCursor(page, 1380, 845, { durationMs: 320 });
+    await glideCursor(page, 1380, 845, { durationMs: 220 });
 
-    await sleep(1650);
-    await recorder.padToMinDuration(17_500);
-    const liveSec = Number(Math.max(17.5, recorder.elapsedMs() / 1000 - 0.12).toFixed(3));
+    await sleep(600);
+    await recorder.padToMinDuration(8_800);
+    const liveSec = Number(Math.max(7.9, recorder.elapsedMs() / 1000 - 0.12).toFixed(3));
     const clipMeta = await recorder.stop('spot-07-agents.mp4', { liveSec });
 
     for (const f of ['spot-07-agents.mp4', clipMeta.bridges?.first, clipMeta.bridges?.last].filter(Boolean)) {

@@ -63,8 +63,8 @@ const BridgeLayer: React.FC<{
  * uncropped `16:10` `<DesktopSpotFrame>` with zero dark flash and single-decoder safety.
  */
 export const BridgeToDesktopSpot: React.FC<BridgeToDesktopSpotProps> = ({
-  bridgeFrames = 240,
-  overlapFrames = 30,
+  bridgeFrames = 150,
+  overlapFrames = 24,
   bridgeNode,
   desktopProps,
   sceneFrames,

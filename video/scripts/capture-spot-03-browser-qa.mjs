@@ -17,6 +17,7 @@ import {
 import {
   closeRightDockIfOpen,
   selectThreadProvider,
+  switchWorkModeViaCommandPalette,
   waitForThreadSurfaceSettled,
 } from '../../scripts/e2e/helpers/thread-helpers.mjs';
 
@@ -35,11 +36,11 @@ const COMPOSITOR_DIR = path.join(
 const FFMPEG_EXE = path.join(COMPOSITOR_DIR, 'ffmpeg.exe');
 const FFPROBE_EXE = path.join(COMPOSITOR_DIR, 'ffprobe.exe');
 
-// Native 1.25x HiDPI capture (1800x1125) for 45-60 activeFps fluidity
+// Native 1.5x HiDPI capture (2160x1350) for true 1.40x zero-blur zoom headroom & high activeFps
 const VIEWPORT = { width: 1440, height: 900 };
-const DEVICE_SCALE = 1.25;
-const VIDEO_MAX_WIDTH = 1800;
-const VIDEO_MAX_HEIGHT = 1126;
+const DEVICE_SCALE = 1.5;
+const VIDEO_MAX_WIDTH = 2160;
+const VIDEO_MAX_HEIGHT = 1350;
 
 const REAL_AGY_BIN =
   process.env.KITE_DEMO_REAL_AGY_BIN || 'C:\\Users\\PC\\AppData\\Local\\agy\\bin\\agy.exe';
@@ -1079,11 +1080,7 @@ async function setCaptureScale(cdp, scale) {
 }
 
 async function enterKiteCoreThread(page, initialModel = 'Gemini 4 Neon') {
-  const threadBtn = page.locator('fieldset[aria-label="Work mode"] button[data-label="Thread"]');
-  await assertVisibleAndClickableRect(threadBtn, 'TitleBar Thread mode toggle');
-  if ((await threadBtn.getAttribute('aria-pressed')) !== 'true') {
-    await threadBtn.click();
-  }
+  await switchWorkModeViaCommandPalette(page, 'chat');
   await page.waitForSelector('[data-testid="sidebar"]', { state: 'visible', timeout: 15_000 });
 
   const alreadyDraftInCore = await page.evaluate(() => {
@@ -1534,7 +1531,7 @@ const QA_CONSOLE_HTML = `<!doctype html>
       .qa-banner-title {
         font-family: var(--mono);
         font-weight: 700;
-        font-size: 12px;
+        font-size: 11px;
         color: var(--amber);
       }
       .qa-banner.paid .qa-banner-title { color: #7cc0ff; }
@@ -1971,24 +1968,24 @@ async function main() {
     console.log(`[spot03:beforeType] elapsed=${recorder.elapsedMs()}ms`);
     await typeHuman(
       page,
-      'Test annual checkout and duplicate webhook replay in the embedded browser',
+      'Test annual checkout and duplicate webhook replay',
       recorder,
-      { msPerChar: 31 },
+      { msPerChar: 21 },
     );
     console.log(`[spot03:afterType] elapsed=${recorder.elapsedMs()}ms`);
 
-    // Calm human pause before clicking Send
-    await sleep(420);
+    // Crisp Linear pause before clicking Send
+    await sleep(200);
 
     const sendBtn = page.locator('.chat-surface--thread button.kite-composer-action-btn--send').first();
     recorder.markEnter();
     await clickLocatorOrganic(page, sendBtn, recorder, {
-      durationMs: 240,
-      hoverDwellMs: 80,
-      settleAfterMs: 80,
+      durationMs: 180,
+      hoverDwellMs: 45,
+      settleAfterMs: 45,
     });
     console.log(`[spot03:afterSend] elapsed=${recorder.elapsedMs()}ms`);
-    await glideCursor(page, 620, 460, { durationMs: 320 });
+    await glideCursor(page, 620, 460, { durationMs: 220 });
 
     // Wait for agent thought + announcement before opening embedded browser
     await page.waitForFunction(
@@ -1999,7 +1996,7 @@ async function main() {
       null,
       { timeout: 15_000 },
     );
-    await sleep(450);
+    await sleep(220);
 
     const activeThreadId = await page
       .evaluate(async () => {
@@ -2105,7 +2102,7 @@ async function main() {
               img = document.createElement('img');
               img.id = 'kite-v9-browser-mirror';
               img.style.cssText =
-                'position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:top left;display:block;pointer-events:none;z-index:5;background:#090b10;';
+                'position:absolute;inset:0;width:100%;height:100%;object-fit:contain;object-position:top center;display:block;pointer-events:none;z-index:5;background:#090b10;';
               anchor.appendChild(img);
             }
             img.src = dataUrl;
@@ -2163,47 +2160,47 @@ async function main() {
     }, 140);
 
     try {
-      // Calm pause so viewer absorbs initial Meridian Pay Studio
-      await sleep(750);
+      // Brief pause so viewer absorbs initial Meridian Pay Studio
+      await sleep(340);
 
       // 1. Click Annual · Save 20%
       recorder.markCue('browserActionSec');
       const annualRes = await browserAct({ op: 'click', selector: '#billing-annual-btn' });
       console.log(`[spot03:annual] ok=${annualRes?.ok} elapsed=${recorder.elapsedMs()}ms`);
       if (!annualRes?.ok) throw new Error(`Spot 03 annual click failed: ${JSON.stringify(annualRes)}`);
-      await sleep(140);
+      await sleep(120);
       await mirrorChildFrame();
-      await sleep(750);
+      await sleep(340);
 
       // 2. Hover + Fill #customer-email
       await browserAct({ op: 'hover', selector: '#customer-email' }).catch(() => {});
-      await sleep(160);
+      await sleep(110);
       const fillRes = await browserAct({ op: 'fill', selector: '#customer-email', value: 'qa@meridian.dev' });
       console.log(`[spot03:fill] ok=${fillRes?.ok} elapsed=${recorder.elapsedMs()}ms`);
       if (!fillRes?.ok) throw new Error(`Spot 03 fill failed: ${JSON.stringify(fillRes)}`);
-      await sleep(140);
+      await sleep(120);
       await mirrorChildFrame();
-      await sleep(750);
+      await sleep(340);
 
       // 3. Hover + Click Complete Test Checkout
       await browserAct({ op: 'hover', selector: '#checkout-submit-btn' }).catch(() => {});
-      await sleep(160);
+      await sleep(110);
       const checkoutRes = await browserAct({ op: 'click', selector: '#checkout-submit-btn' });
       console.log(`[spot03:checkout] ok=${checkoutRes?.ok} elapsed=${recorder.elapsedMs()}ms`);
       if (!checkoutRes?.ok) throw new Error(`Spot 03 checkout click failed: ${JSON.stringify(checkoutRes)}`);
-      await sleep(140);
+      await sleep(120);
       await mirrorChildFrame();
-      await sleep(850);
+      await sleep(380);
 
       // 4. Hover + Click Replay Duplicate Webhook
       await browserAct({ op: 'hover', selector: '#replay-webhook-btn' }).catch(() => {});
-      await sleep(160);
+      await sleep(110);
       const replayRes = await browserAct({ op: 'click', selector: '#replay-webhook-btn' });
       console.log(`[spot03:replay] ok=${replayRes?.ok} elapsed=${recorder.elapsedMs()}ms`);
       if (!replayRes?.ok) throw new Error(`Spot 03 replay click failed: ${JSON.stringify(replayRes)}`);
-      await sleep(160);
+      await sleep(130);
       await mirrorChildFrame();
-      await sleep(750);
+      await sleep(380);
 
       const assertRes = await browserAct({
         op: 'assert_text',
@@ -2254,9 +2251,9 @@ async function main() {
       await mirrorChildFrame();
       console.log(`[spot03:afterDone] elapsed=${recorder.elapsedMs()}ms mirroredFrames=${mirroredCount}`);
 
-      await glideCursor(page, 1380, 845, { durationMs: 320 });
-      await sleep(1600);
-      await recorder.padToMinDuration(19_000);
+      await glideCursor(page, 1380, 845, { durationMs: 220 });
+      await sleep(650);
+      await recorder.padToMinDuration(10_200);
       await mirrorChildFrame();
     } finally {
       if (mirrorInterval) {
@@ -2264,7 +2261,7 @@ async function main() {
         mirrorInterval = null;
       }
     }
-    const liveSec = Number(Math.max(19.0, recorder.elapsedMs() / 1000 - 0.12).toFixed(3));
+    const liveSec = Number(Math.max(9.5, recorder.elapsedMs() / 1000 - 0.12).toFixed(3));
     const clipMeta = await recorder.stop('spot-03-browser-qa.mp4', { liveSec });
 
     for (const f of ['spot-03-browser-qa.mp4', clipMeta.bridges?.first, clipMeta.bridges?.last].filter(Boolean)) {

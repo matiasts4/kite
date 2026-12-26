@@ -18,6 +18,7 @@ import {
   closeRightDockIfOpen,
   openSubagentsRightDockTab,
   selectThreadProvider,
+  switchWorkModeViaCommandPalette,
   waitForThreadSurfaceSettled,
 } from '../../scripts/e2e/helpers/thread-helpers.mjs';
 
@@ -3057,9 +3058,7 @@ async function main() {
     // =========================================================================
     if (shouldRun('02-real-agy-code')) {
     await closeRightDockIfOpen(page);
-    const codeBtn = page.locator('fieldset[aria-label="Work mode"] button[data-label="Code"]');
-    await assertVisibleAndClickableRect(codeBtn, 'TitleBar Code mode toggle');
-    await codeBtn.click();
+    await switchWorkModeViaCommandPalette(page, 'code');
 
     await page.waitForSelector('section.workspace-empty', { state: 'visible', timeout: 15_000 });
     const wsItem = page.locator('[data-testid="sidebar"] button', { hasText: 'kite-core' }).first();
@@ -3215,10 +3214,10 @@ async function main() {
     );
     await sleep(300);
 
-    await recorder.padToMinDuration(11_400);
+    await recorder.padToMinDuration(8_800);
     recordFinishedClip(
       '02-real-agy-code.mp4',
-      await recorder.stop('02-real-agy-code.mp4', { liveSec: 10.133 }),
+      await recorder.stop('02-real-agy-code.mp4', { liveSec: 7.9 }),
     );
     await snapKey(page, '02-real-agy-code-key.png', manifest, stageDir);
     }
@@ -3658,7 +3657,7 @@ async function main() {
       ]);
       const currentFiles = await fsp.readdir(CAPTURES_DIR);
       for (const existing of currentFiles) {
-        if (!expectedFiles.has(existing)) {
+        if (!expectedFiles.has(existing) && !existing.startsWith('spot-')) {
           await fsp.rm(path.join(CAPTURES_DIR, existing), { force: true }).catch(() => {});
         }
       }

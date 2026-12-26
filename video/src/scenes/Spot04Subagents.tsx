@@ -1,7 +1,8 @@
 import React from 'react';
 import { useVideoConfig } from 'remotion';
 import spot04Manifest from '../../public/captures/spot-04-manifest.json';
-import { DesktopSpotFrame } from '../components/DesktopSpotFrame';
+import { type CameraKeyframe, DesktopSpotFrame } from '../components/DesktopSpotFrame';
+import { BRIDGE_FRAMES } from '../config';
 import { Spot04AudioTrack } from '../spotAudio';
 import { SPOT_04_SUBAGENTS } from '../spotsConfig';
 import { EDITORIAL_STAGE } from '../theme';
@@ -22,7 +23,7 @@ export interface Spot04SubagentsProps {
   disableTailFade?: boolean;
 }
 
-const LEAD_IN_TRIM_SEC = 0.25;
+const LEAD_IN_TRIM_SEC = 0.12;
 const shiftSec = (sec: number) => Math.max(0, Number((sec - LEAD_IN_TRIM_SEC).toFixed(3)));
 
 const CAPTURED_CUES = spot04Manifest.clip.cueEvents as {
@@ -35,18 +36,18 @@ const CAPTURED_CUES = spot04Manifest.clip.cueEvents as {
 };
 
 const DEFAULT_MANIFEST: Required<Spot04SubagentsManifest> = {
-  typingStart: shiftSec(CAPTURED_CUES.typingStart ?? 0.87),
-  typingEnd: shiftSec(CAPTURED_CUES.typingEnd ?? 3.67),
-  enterSec: shiftSec(CAPTURED_CUES.enterSec ?? 4.10),
-  subagentsSpawnSec: shiftSec(CAPTURED_CUES.subagentsSpawnSec ?? 6.74),
-  liveSec: shiftSec(spot04Manifest.clip.bridges?.liveSec ?? spot04Manifest.clip.durationSec ?? 20.0),
+  typingStart: shiftSec(CAPTURED_CUES.typingStart ?? 0.5),
+  typingEnd: shiftSec(CAPTURED_CUES.typingEnd ?? 2.0),
+  enterSec: shiftSec(CAPTURED_CUES.enterSec ?? 2.3),
+  subagentsSpawnSec: shiftSec(CAPTURED_CUES.subagentsSpawnSec ?? 3.8),
+  liveSec: shiftSec(spot04Manifest.clip.bridges?.liveSec ?? spot04Manifest.clip.durationSec ?? 9.5),
 };
 
 /**
- * Spot 04 — Subagents & Isolation (`20.50s`, `1230f` @ 60fps)
+ * Spot 04 — Subagents & Isolation (`10.50s`, `630f` @ 60fps)
  *
- * Multi-agent delegation and isolated workspace handoffs inside the shared
- * uncropped `16:10` warm-obsidian hardware bezel (`DesktopSpotFrame`).
+ * Two-stage spatial pan: holds 1.0x past typing + send -> glides onto expanded sidebar
+ * subagent tree -> pans continuously onto RightDock Inspector -> returns wide cleanly.
  */
 export const Spot04Subagents: React.FC<Spot04SubagentsProps> = ({
   manifest,
@@ -59,6 +60,23 @@ export const Spot04Subagents: React.FC<Spot04SubagentsProps> = ({
   const shouldPlayAudio = enableSpotAudio && enableAudio;
   const resolvedManifest = { ...DEFAULT_MANIFEST, ...manifest };
 
+  const leftStartF = Math.min(
+    Math.round(sceneFrames * 0.42),
+    Math.max(BRIDGE_FRAMES + 96, BRIDGE_FRAMES + Math.round((resolvedManifest.enterSec + 0.55) * fps)),
+  );
+  const panRightF = Math.min(sceneFrames - BRIDGE_FRAMES - 130, leftStartF + 115);
+
+  const cameraTrack: readonly CameraKeyframe[] = [
+    { frame: 0, zoom: 1.0, focusX: 0.5, focusY: 0.5, rotY: 0, rotX: 0 },
+    { frame: leftStartF, zoom: 1.0, focusX: 0.5, focusY: 0.5, rotY: 0, rotX: 0 },
+    { frame: leftStartF + 56, zoom: 1.21, focusX: 0.0, focusY: 0.14, rotY: 1.3, rotX: 0.5 },
+    { frame: panRightF, zoom: 1.21, focusX: 0.0, focusY: 0.14, rotY: 1.1, rotX: 0.4 },
+    { frame: panRightF + 64, zoom: 1.24, focusX: 1.0, focusY: 0.10, rotY: -1.4, rotX: 0.6 },
+    { frame: sceneFrames - BRIDGE_FRAMES - 52, zoom: 1.24, focusX: 1.0, focusY: 0.12, rotY: -1.0, rotX: 0.4 },
+    { frame: sceneFrames - BRIDGE_FRAMES - 8, zoom: 1.0, focusX: 0.5, focusY: 0.5, rotY: 0, rotX: 0 },
+    { frame: sceneFrames, zoom: 1.0, focusX: 0.5, focusY: 0.5, rotY: 0, rotX: 0 },
+  ];
+
   const extraClicks = (CAPTURED_CUES.clicks ?? [])
     .map(shiftSec)
     .filter((c) => c > 0.1 && Math.abs(c - resolvedManifest.enterSec) > 0.25);
@@ -68,15 +86,18 @@ export const Spot04Subagents: React.FC<Spot04SubagentsProps> = ({
       videoSrc="captures/spot-04-subagents.mp4"
       firstFrameSrc="captures/spot-04-subagents-first.png"
       tailImageSrc="captures/spot-04-subagents-last.png"
+      bridgeFrames={BRIDGE_FRAMES}
       chapterLabel="02 · SUBAGENTS"
+      chapterSubtitle="Parallel delegation & isolated transcripts"
       accentColor={EDITORIAL_STAGE.accents.cobalt}
-      pushStartSec={resolvedManifest.subagentsSpawnSec - 0.8}
+      pushStartSec={resolvedManifest.subagentsSpawnSec}
       liveSec={resolvedManifest.liveSec}
       startFromSec={LEAD_IN_TRIM_SEC}
       captureWidth={spot04Manifest.clip.width}
       captureHeight={spot04Manifest.clip.height}
       sceneFrames={sceneFrames}
       disableTailFade={disableTailFade}
+      cameraTrack={cameraTrack}
     >
       {shouldPlayAudio ? (
         <Spot04AudioTrack

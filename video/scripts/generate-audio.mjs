@@ -18,20 +18,24 @@ import {
   verifyMasteredWav,
 } from './audio-engine.mjs';
 
-const BPM = 90;
-const BEAT_SEC = 60 / BPM; // 0.6666667s
-const BAR_SEC = BEAT_SEC * 4; // 2.6666667s
+// Agile Linear Launch Film v15: exact 120.00 BPM (`1 beat = 0.500s`, `1 bar = 2.000s`, `39` exact bars = `78.000s`)
+const BPM = 120;
+const BEAT_SEC = 60 / BPM; // 0.500s
+const BAR_SEC = BEAT_SEC * 4; // 2.000s
 
-const DEFAULT_V14_ACTS = [
-  { startSec: 0.0, endSec: 5.2, mood: 'calm' },       // Cold Open (0..312)
-  { startSec: 5.2, endSec: 23.9, mood: 'groove' },    // Ch 01: Agentic Browser (312..1434)
-  { startSec: 23.9, endSec: 43.6, mood: 'groove' },   // Ch 02: Subagents (1434..2616)
-  { startSec: 43.6, endSec: 68.8, mood: 'climax' },   // Ch 03: KiteSwarm La Manada (2616..4128)
-  { startSec: 68.8, endSec: 75.0, mood: 'intimate' }, // Ch 04: Argos Voice (4128..4500)
-  { startSec: 75.0, endSec: 95.7, mood: 'groove' },   // Ch 05: Autonomous Agents (4500..5742)
-  { startSec: 95.7, endSec: 104.9, mood: 'intimate' },// Ch 06: Kite Mobile (5742..6294)
-  { startSec: 104.9, endSec: 118.1, mood: 'groove' }, // Ch 07: Code Mode & Diffs (6294..7086)
-  { startSec: 118.1, endSec: 127.1, mood: 'closing' },// Ch 08: Unified Closing (7086..7626)
+const DEFAULT_V15_ACTS = [
+  { startSec: 0.0, endSec: 4.0, mood: 'calm' },       // Bars 0..2:   Cold Open (0..240)
+  { startSec: 4.0, endSec: 14.0, mood: 'groove' },    // Bars 2..7:   Ch 01 Agentic Browser (240..840)
+  { startSec: 14.0, endSec: 24.0, mood: 'groove' },   // Bars 7..12:  Ch 02 Subagents (840..1440)
+  { startSec: 24.0, endSec: 26.0, mood: 'intimate' }, // Bar 12:      SwarmBridge pocket (1440..1560)
+  { startSec: 26.0, endSec: 36.0, mood: 'climax' },   // Bars 13..18: Ch 03 KiteSwarm La Manada (1560..2160)
+  { startSec: 36.0, endSec: 42.0, mood: 'intimate' }, // Bars 18..21: Ch 04 Argos Voice & Living Cast (2160..2520)
+  { startSec: 42.0, endSec: 44.0, mood: 'calm' },     // Bar 21:      AgentsBridge lift (2520..2640)
+  { startSec: 44.0, endSec: 52.0, mood: 'groove' },   // Bars 22..26: Ch 05 Autonomous Agents (2640..3120)
+  { startSec: 52.0, endSec: 54.0, mood: 'intimate' }, // Bar 26:      WorkbenchBridge pocket (3120..3240)
+  { startSec: 54.0, endSec: 62.0, mood: 'groove' },   // Bars 27..31: Ch 06 Unified Workbench & Diffs (3240..3720)
+  { startSec: 62.0, endSec: 70.0, mood: 'intimate' }, // Bars 31..35: Ch 07 Kite Mobile V2 (3720..4200)
+  { startSec: 70.0, endSec: 78.0, mood: 'closing' },  // Bars 35..39: Ch 08 Open Ecosystem & Closing (4200..4680)
 ];
 
 const PROGRESSION = [
@@ -55,50 +59,50 @@ function classifyMood(t, acts) {
 }
 
 /**
- * Synthesizes a continuous, no-seam evolving 90-BPM master score parameterized
- * by exact total duration and act transition timestamps.
+ * Synthesizes an agile, bar-locked 120-BPM Linear-style studio score (`78.000s`, `39` exact bars).
  */
 export function synthesizeMasterScoreBuffers({
-  totalDurationSec = 127.1,
-  actTransitionsSec = DEFAULT_V14_ACTS,
+  totalDurationSec = 78.0,
+  actTransitionsSec = DEFAULT_V15_ACTS,
 } = {}) {
   const n = Math.floor(SAMPLE_RATE * totalDurationSec);
   const dryL = new Float32Array(n);
   const dryR = new Float32Array(n);
   const sendL = new Float32Array(n);
   const sendR = new Float32Array(n);
-  const rng = makeRng(20261399);
+  const rng = makeRng(20261500);
   const playPiano = createPianoPlayer(dryL, dryR, sendL, sendR, rng);
 
-  const usableEnd = Math.max(BAR_SEC, totalDurationSec - 1.6);
+  const usableEnd = Math.max(BAR_SEC, totalDurationSec - 1.35);
   let barIdx = 0;
-  let t = 0.05;
+  let t = 0.0;
 
   while (t < usableEnd) {
     const segDur = Math.min(BAR_SEC, usableEnd - t);
-    if (segDur < 0.8) break;
+    if (segDur < 0.75) break;
 
     const mood = classifyMood(t + segDur * 0.5, actTransitionsSec);
-    const isFinalResolve = t + BAR_SEC >= usableEnd;
+    // Exact Bar 37 (`t = 74.00s`) locks into open warm Dadd9 resolve chord
+    const isFinalResolve = t >= totalDurationSec - 4.1;
     const chord = isFinalResolve
       ? PROGRESSION[PROGRESSION.length - 1]
       : PROGRESSION[barIdx % PROGRESSION.length];
 
     const isCalm = mood === 'calm' || mood === 'intimate' || mood === 'closing';
     const isClimax = mood === 'climax';
-    const padAmp = isClimax ? 0.105 : isCalm ? 0.088 : 0.095;
-    const pianoAmp = isClimax ? 0.16 : isCalm ? 0.14 : 0.15;
-    const bassAmp = isClimax ? 0.24 : isCalm ? 0.20 : 0.22;
+    const padAmp = isClimax ? 0.105 : isCalm ? 0.090 : 0.094;
+    const pianoAmp = isClimax ? 0.165 : isCalm ? 0.145 : 0.155;
+    const bassAmp = isClimax ? 0.25 : isCalm ? 0.19 : 0.23;
 
     renderJunoStringPad(dryL, dryR, {
       freqs: chord.pad,
-      startSec: Math.max(0, t - 0.35),
-      durationSec: segDur + 0.70,
+      startSec: Math.max(0, t - 0.25),
+      durationSec: segDur + 0.55,
       amp: padAmp,
-      fadeInSec: 0.95,
-      fadeOutSec: 1.15,
-      lfoHz: 0.16,
-      cutoffHz: isClimax ? 2200 : isCalm ? 1700 : 1950,
+      fadeInSec: 0.65,
+      fadeOutSec: 0.85,
+      lfoHz: 0.18,
+      cutoffHz: isClimax ? 2300 : isCalm ? 1750 : 2050,
     });
 
     renderWarmBass(dryL, dryR, {
@@ -106,66 +110,69 @@ export function synthesizeMasterScoreBuffers({
       startSec: t,
       durationSec: segDur * 0.96,
       amp: bassAmp,
-      attackSec: isCalm ? 0.22 : 0.10,
-      releaseSec: Math.min(0.9, segDur * 0.35),
-      pluckAmount: isCalm ? 0.16 : 0.28,
+      attackSec: isCalm ? 0.16 : 0.07,
+      releaseSec: Math.min(0.65, segDur * 0.32),
+      pluckAmount: isCalm ? 0.18 : 0.34,
     });
 
-    if (segDur >= 2.1 && !isFinalResolve) {
+    if (segDur >= 1.6 && !isFinalResolve) {
       renderWarmBass(dryL, dryR, {
         hz: chord.bass * 1.498,
-        startSec: t + segDur * 0.5,
-        durationSec: segDur * 0.46,
-        amp: bassAmp * 0.72,
-        attackSec: 0.08,
-        releaseSec: 0.40,
-        pluckAmount: 0.26,
+        startSec: t + BEAT_SEC * 2,
+        durationSec: BEAT_SEC * 1.85,
+        amp: bassAmp * 0.76,
+        attackSec: 0.06,
+        releaseSec: 0.34,
+        pluckAmount: 0.30,
       });
     }
 
-    const pans = [0.38, 0.54, 0.44, 0.62, 0.48];
+    const pans = [0.38, 0.56, 0.43, 0.62, 0.50];
     const noteCount = isCalm ? 4 : chord.notes.length;
     for (let idx = 0; idx < noteCount; idx += 1) {
-      const offset = idx * (isCalm ? 0.13 : 0.09);
+      const offset = idx * (isCalm ? 0.105 : 0.075);
       if (offset >= segDur * 0.65) break;
       playPiano(
         chord.notes[idx],
         t + offset,
-        Math.max(1.2, segDur - offset * 0.6),
-        pianoAmp * (1 - idx * 0.06),
+        Math.max(1.1, segDur - offset * 0.5),
+        pianoAmp * (1 - idx * 0.055),
         pans[idx % pans.length],
-        isClimax ? 0.76 : 0.68,
-        isFinalResolve ? 0.62 : 0.74,
+        isClimax ? 0.80 : 0.72,
+        isFinalResolve ? 0.64 : 0.76,
       );
     }
 
-    // Breathing call-and-response lyrical motif on alternating bars
-    if (barIdx % 2 === 1 && !isFinalResolve && segDur >= 2.0) {
-      const offsets = [0.42, 1.08, 1.78];
+    // Agile Karplus-Strong acoustic-electric pluck motif on active groove & climax bars
+    if ((mood === 'groove' || mood === 'climax') && !isFinalResolve && segDur >= 1.8) {
+      const offsets = isClimax ? [0.25, 0.75, 1.25, 1.625] : [0.50, 1.00, 1.50];
       for (let m = 0; m < offsets.length; m += 1) {
         const mt = t + offsets[m];
-        if (mt + 0.5 > usableEnd) break;
-        const hz = chord.motif[m % chord.motif.length];
-        const amp = (isClimax ? 0.085 : 0.068) * (1 - m * 0.12);
+        if (mt + 0.35 > usableEnd) break;
+        const hz = chord.motif[(m + barIdx) % chord.motif.length];
+        const amp = (isClimax ? 0.088 : 0.068) * (1 - m * 0.09);
         const pan = m % 2 === 0 ? 0.36 : 0.64;
-        renderAcousticPluck(dryL, dryR, { hz, startSec: mt, durationSec: 1.5, amp, pan, decayRate: 2.0 });
-        renderAcousticPluck(sendL, sendR, { hz, startSec: mt, durationSec: 1.5, amp: amp * 0.75, pan, decayRate: 2.1 });
+        renderAcousticPluck(dryL, dryR, { hz, startSec: mt, durationSec: 1.25, amp, pan, decayRate: 2.3 });
+        renderAcousticPluck(sendL, sendR, { hz, startSec: mt, durationSec: 1.25, amp: amp * 0.70, pan, decayRate: 2.3 });
       }
     }
 
-    // Soft brushed percussion during groove & climax acts only
+    // Crisp Linear-style minimal brushed percussion during groove & climax acts
     if ((mood === 'groove' || mood === 'climax') && !isFinalResolve) {
       for (let b = 0; b < 4; b += 1) {
         const bt = t + b * BEAT_SEC;
-        if (bt + 0.3 >= usableEnd) break;
-        if (b % 2 === 0) {
-          renderBrushedKick(dryL, dryR, { startSec: bt, amp: isClimax ? 0.15 : 0.12 });
+        if (bt + 0.25 >= usableEnd) break;
+        if (isClimax || b % 2 === 0) {
+          renderBrushedKick(dryL, dryR, {
+            startSec: bt,
+            amp: isClimax ? (b % 2 === 0 ? 0.18 : 0.12) : 0.14,
+          });
         }
         renderBrushedShaker(dryL, dryR, {
           startSec: bt + BEAT_SEC * 0.5,
-          amp: isClimax ? 0.028 : 0.020,
+          amp: isClimax ? 0.032 : 0.022,
           pan: b % 2 === 0 ? 0.58 : 0.42,
-          seed: 900 + barIdx * 10 + b,
+          seed: 1500 + barIdx * 10 + b,
         });
       }
     }
@@ -175,28 +182,28 @@ export function synthesizeMasterScoreBuffers({
   }
 
   for (let i = 0; i < n; i += 1) {
-    sendL[i] += dryL[i] * 0.30;
-    sendR[i] += dryR[i] * 0.30;
+    sendL[i] += dryL[i] * 0.28;
+    sendR[i] += dryR[i] * 0.28;
   }
 
   return applyStudioBus(dryL, dryR, sendL, sendR, {
-    reverbFeedback: 0.80,
-    reverbDamp: 0.54,
-    wetMix: 0.37,
-    fadeInSec: 1.4,
-    fadeOutStartSec: Math.max(1.8, totalDurationSec - 1.85),
+    reverbFeedback: 0.78,
+    reverbDamp: 0.55,
+    wetMix: 0.34,
+    fadeInSec: 0.65,
+    fadeOutStartSec: Math.max(1.8, totalDurationSec - 1.55),
     durationSec: totalDurationSec,
   });
 }
 
 export async function generateMasterScore({
-  totalDurationSec = 127.1,
-  actTransitionsSec = DEFAULT_V14_ACTS,
-  outPath = path.join(AUDIO_DIR, 'v14-master-score.wav'),
+  totalDurationSec = 78.0,
+  actTransitionsSec = DEFAULT_V15_ACTS,
+  outPath = path.join(AUDIO_DIR, 'v15-master-score.wav'),
 } = {}) {
   const t0 = Date.now();
   await fs.mkdir(path.dirname(outPath), { recursive: true });
-  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kite-master-audio-'));
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kite-master-audio-v15-'));
 
   try {
     const customBedPath = path.join(AUDIO_DIR, 'custom-bed.wav');
@@ -208,14 +215,14 @@ export async function generateMasterScore({
       trimSec = totalDurationSec;
     } else {
       const { outL, outR } = synthesizeMasterScoreBuffers({ totalDurationSec, actTransitionsSec });
-      sourcePath = path.join(tmpDir, 'v14-master-raw-24bit.wav');
+      sourcePath = path.join(tmpDir, 'v15-master-raw-24bit.wav');
       await fs.writeFile(sourcePath, encodeWavStereo24(outL, outR, SAMPLE_RATE));
     }
 
     await masterWithFfmpegLoudnorm(sourcePath, outPath, {
       targetI: -14.0,
       targetTp: -1.6,
-      targetLra: 8.5,
+      targetLra: 8.0,
       trimSec,
     });
 
@@ -224,7 +231,7 @@ export async function generateMasterScore({
       maxTailDb: -75.0,
     });
     console.log(
-      `[master-audio] ${report.file}: duration=${report.durationSec}s (${report.sampleRate}Hz ${report.channels}ch) | LUFS=${report.lufs} | TP=${report.tp} dBTP | LRA=${report.lra} | samplePeak=${report.samplePeak} | clipped=${report.clippedSamples} | tailRMS=${report.tailRms} (${((Date.now() - t0) / 1000).toFixed(2)}s)`,
+      `[master-audio-v15] ${report.file}: duration=${report.durationSec}s (${report.sampleRate}Hz ${report.channels}ch) | LUFS=${report.lufs} | TP=${report.tp} dBTP | LRA=${report.lra} | samplePeak=${report.samplePeak} | clipped=${report.clippedSamples} | tailRMS=${report.tailRms} (${((Date.now() - t0) / 1000).toFixed(2)}s)`,
     );
     return report;
   } finally {
@@ -233,9 +240,9 @@ export async function generateMasterScore({
 }
 
 function parseCliArgs(argv) {
-  let duration = 127.1;
-  let acts = DEFAULT_V14_ACTS;
-  let out = path.join(AUDIO_DIR, 'v14-master-score.wav');
+  let duration = 78.0;
+  let acts = DEFAULT_V15_ACTS;
+  let out = path.join(AUDIO_DIR, 'v15-master-score.wav');
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -250,11 +257,13 @@ function parseCliArgs(argv) {
   return { totalDurationSec: duration, actTransitionsSec: acts, outPath: out };
 }
 
-const isEntrypoint = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
-if (isEntrypoint) {
+const isEntry =
+  process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+
+if (isEntry) {
   const opts = parseCliArgs(process.argv.slice(2));
   generateMasterScore(opts).catch((err) => {
-    console.error('[master-audio] Generation failed:', err);
+    console.error('[master-audio-v15] FAILED:', err);
     process.exit(1);
   });
 }

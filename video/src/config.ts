@@ -1,47 +1,49 @@
 import manifestJson from '../public/captures/manifest.json';
 
 export const VIDEO_FPS = 60;
-export const TRANSITION_FRAMES = 48; // Silky 0.80s @ 60fps feathered cross-dissolve transitions
-export const BRIDGE_FRAMES = 48;     // First & last 48f of each desktop scene render crisp <Img> bridges
+export const TRANSITION_FRAMES = 30; // Crisp 0.50s (1 exact beat @ 120 BPM) Linear cross-dissolve
+export const BRIDGE_FRAMES = 30;     // First & last 30f of each desktop scene render crisp <Img> bridges
 
 /**
- * Locked v14 127.10s (7626 exact frames @ 60fps) 9-spot Master Timeline.
+ * Locked v15 Agile Linear-Style Launch Film — 78.00s (`4680` exact frames @ 60fps, `39` exact bars @ `120.00 BPM`).
  *
  * Frame math:
  *   Sum of 9 spots:
- *     360 + 1170 + 1230 + 1560 + 420 + 1290 + 600 + 840 + 540 = 8010f
- *   Minus 8 silky 48f cross-dissolve transitions (8 * 48 = 384f):
- *     8010 - 384 = 7626 exact frames (127.10s @ 60fps).
+ *     270 + 630 + 630 + 750 + 390 + 630 + 630 + 510 + 480 = 4920f
+ *   Minus 8 beat-locked 30f cross-dissolve transitions (8 * 30 = 240f):
+ *     4920 - 240 = 4680 exact frames (78.000s @ 60fps = 39 exact bars @ 120 BPM).
  *
- *   Every desktop spot opens & closes with a 48f lossless <Img> Freeze-Frame Bridge
- *   (`*-first.png` / `*-last.png`) or 240f editorial bridge, guaranteeing ZERO abrupt
- *   cuts AND strictly <= 1 <OffthreadVideo> decoder active on any frame (0 decoders during
- *   all 8 transitions).
+ *   Every single transition (T1..T8) lands on an exact bar downbeat (multiple of 120f = 2.00s),
+ *   and every desktop scene opens & closes with a 30f lossless <Img> Freeze-Frame Bridge or
+ *   150f bespoke Linear bridge, guaranteeing <= 1 <OffthreadVideo> decoder per frame (0 during transitions).
  */
-export const V14_SPOT_DURATIONS = {
-  spot01ColdOpen: 360,        // 0.00s -> 6.00s     (global 0..360)
-  spot03AgenticBrowser: 1170, // 5.20s -> 24.70s    (global 312..1482)   [01 · AGENTIC BROWSER]
-  spot04Subagents: 1230,      // 23.90s -> 44.40s   (global 1434..2664)  [02 · SUBAGENTS]
-  spot05SwarmLaManada: 1560,  // 43.60s -> 69.60s   (global 2616..4176)  [03 · KITESWARM]
-  spot06ArgosVoicePacks: 420, // 68.80s -> 75.80s   (global 4128..4548)  [04 · ARGOS VOICE]
-  spot07AgentsCampaigns: 1290,// 75.00s -> 96.50s   (global 4500..5790)  [05 · AUTONOMOUS AGENTS]
-  spot08KiteMobile: 600,      // 95.70s -> 105.70s  (global 5742..6342)  [06 · KITE MOBILE]
-  spot09CodeModeDiffs: 840,   // 104.90s -> 118.90s (global 6294..7134)  [07 · CODE MODE & DIFFS]
-  spot10UnifiedClosing: 540,  // 118.10s -> 127.10s (global 7086..7626)  [08 · OPEN ECOSYSTEM]
+export const V15_SPOT_DURATIONS = {
+  spot01ColdOpen: 270,        // 0.00s -> 4.50s    (global 0..270)      [COLD OPEN]
+  spot03AgenticBrowser: 630,  // 4.00s -> 14.50s   (global 240..870)    [01 · AGENTIC BROWSER]
+  spot04Subagents: 630,       // 14.00s -> 24.50s  (global 840..1470)   [02 · SUBAGENTS]
+  spot05SwarmLaManada: 750,   // 24.00s -> 36.50s  (global 1440..2190)  [03 · KITESWARM]
+  spot06ArgosVoicePacks: 390, // 36.00s -> 42.50s  (global 2160..2550)  [04 · ARGOS VOICE]
+  spot07AgentsCampaigns: 630, // 42.00s -> 52.50s  (global 2520..3150)  [05 · AUTONOMOUS AGENTS]
+  spot09CodeModeDiffs: 630,   // 52.00s -> 62.50s  (global 3120..3750)  [06 · WORKBENCH & DIFFS]
+  spot08KiteMobile: 510,      // 62.00s -> 70.50s  (global 3720..4230)  [07 · KITE MOBILE V2]
+  spot10UnifiedClosing: 480,  // 70.00s -> 78.00s  (global 4200..4680)  [08 · OPEN ECOSYSTEM]
 } as const;
+
+/** Backwards-compatible alias for downstream callers during v15 migration. */
+export const V14_SPOT_DURATIONS = V15_SPOT_DURATIONS;
 
 export const TRANSITION_COUNT = 8;
 
 export const TOTAL_DURATION_FRAMES =
-  V14_SPOT_DURATIONS.spot01ColdOpen +
-  V14_SPOT_DURATIONS.spot03AgenticBrowser +
-  V14_SPOT_DURATIONS.spot04Subagents +
-  V14_SPOT_DURATIONS.spot05SwarmLaManada +
-  V14_SPOT_DURATIONS.spot06ArgosVoicePacks +
-  V14_SPOT_DURATIONS.spot07AgentsCampaigns +
-  V14_SPOT_DURATIONS.spot08KiteMobile +
-  V14_SPOT_DURATIONS.spot09CodeModeDiffs +
-  V14_SPOT_DURATIONS.spot10UnifiedClosing -
+  V15_SPOT_DURATIONS.spot01ColdOpen +
+  V15_SPOT_DURATIONS.spot03AgenticBrowser +
+  V15_SPOT_DURATIONS.spot04Subagents +
+  V15_SPOT_DURATIONS.spot05SwarmLaManada +
+  V15_SPOT_DURATIONS.spot06ArgosVoicePacks +
+  V15_SPOT_DURATIONS.spot07AgentsCampaigns +
+  V15_SPOT_DURATIONS.spot09CodeModeDiffs +
+  V15_SPOT_DURATIONS.spot08KiteMobile +
+  V15_SPOT_DURATIONS.spot10UnifiedClosing -
   TRANSITION_FRAMES * TRANSITION_COUNT;
 
 export const SCENE_DURATIONS = {
@@ -59,23 +61,30 @@ export const SCENE_DURATIONS = {
   unifiedClosing: 640,
 } as const;
 
-/** Global & local frame indices for v14 audio/visual synchronization anchors. */
+/** Global & local frame indices for v15 120 BPM audio/visual synchronization anchors (`4680f` / `78.00s`). */
 export const TIMELINE_CUES = {
-  t1StartGlobal: 312,               // 5.20s -> Ch 01 Agentic Browser
-  t2StartGlobal: 1434,              // 23.90s -> Ch 02 Subagents
-  t3StartGlobal: 2616,              // 43.60s -> Ch 03 KiteSwarm
-  t4StartGlobal: 4128,              // 68.80s -> Ch 04 Argos Voice
-  t5StartGlobal: 4500,              // 75.00s -> Ch 05 Autonomous Agents
-  t6StartGlobal: 5742,              // 95.70s -> Ch 06 Kite Mobile
-  t7StartGlobal: 6294,              // 104.90s -> Ch 07 Code Mode & Diffs
-  t8StartGlobal: 7086,              // 118.10s -> Ch 08 Open Ecosystem / Closing
-  swarmBridgeSnapLocal: 96,
-  argosVoicePhase2Local: 136,
-  argosVoicePhase3Local: 276,
-  agentsBridgeSnapLocal: 96,
-  modePillSnapLocal: 90,
-  closingChimeGlobal: 7374,         // 7086 + 288 (122.90s)
-  closingChimeLocal: 288,
+  t1StartGlobal: 240,               // 4.00s  (Bar 2)  -> Ch 01 Agentic Browser
+  t2StartGlobal: 840,               // 14.00s (Bar 7)  -> Ch 02 Subagents
+  t3StartGlobal: 1440,              // 24.00s (Bar 12) -> Ch 03 KiteSwarm
+  t4StartGlobal: 2160,              // 36.00s (Bar 18) -> Ch 04 Argos Voice
+  t5StartGlobal: 2520,              // 42.00s (Bar 21) -> Ch 05 Autonomous Agents
+  t6StartGlobal: 3120,              // 52.00s (Bar 26) -> Ch 06 Workbench & Diffs
+  t7StartGlobal: 3720,              // 62.00s (Bar 31) -> Ch 07 Kite Mobile V2
+  t8StartGlobal: 4200,              // 70.00s (Bar 35) -> Ch 08 Open Ecosystem / Closing
+  swarmBridgeSnapLocal: 54,
+  swarmDissolveLocal: 126,
+  argosVoicePhase2Local: 114,
+  argosVoicePhase3Local: 222,
+  agentsBridgeSnapLocal: 54,
+  agentsDissolveLocal: 126,
+  workbenchBridgeSnapLocal: 54,
+  workbenchDissolveLocal: 126,
+  modePillSnapLocal: 54,
+  mobileSyncChimeLocal: 120,
+  mobileRowTapLocal: 150,
+  mobileApproveLocal: 294,
+  closingChimeGlobal: 4440,         // 4200 + 240 (74.00s, Bar 37 exact downbeat)
+  closingChimeLocal: 240,
 } as const;
 
 export type CaptureClipKey =

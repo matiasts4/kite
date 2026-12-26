@@ -2494,6 +2494,105 @@ describe('ThreadRoster unified remote threads', () => {
     expect(screen.getByText('Terraform Apply')).toBeInTheDocument();
   });
 
+  it('keeps local and remote working threads above finished threads and sorts finished by completion time when matched remote threads exist', () => {
+    mockUseRemoteNodes.mockReturnValue({
+      nodes: [remoteNode],
+      connectedNodes: [remoteNode],
+    });
+    mockUseAllRemoteThreads.mockReturnValue([
+      {
+        node: remoteNode,
+        entry: {
+          nodeId: 'node-vps-1',
+          bootstrap: null,
+          workspaces: [{ id: 'rws-kite', name: 'kite', displayName: 'Kite', path: '/srv/kite' }],
+          agents: [],
+          threads: [
+            {
+              id: 'rthr-run',
+              title: 'Remote Working',
+              workspaceId: 'rws-kite',
+              status: 'running',
+              updatedAtUnixMs: 6_000,
+            },
+            {
+              id: 'rthr-old',
+              title: 'Remote Old Idle',
+              workspaceId: 'rws-kite',
+              status: 'idle',
+              updatedAtUnixMs: 500,
+            },
+          ],
+          liveRuns: [{ threadId: 'rthr-run', status: 'running' }],
+          pendingApprovals: [],
+          hostProfile: remoteNode.hostProfile,
+          pendingOutboxCount: 0,
+          lastEventSeq: 1,
+          syncState: 'idle',
+          bootstrappedAtMs: 1700000000000,
+          error: null,
+          threadDetails: {},
+        },
+      },
+    ]);
+
+    render(
+      <ThreadRoster
+        threads={[
+          thread({
+            id: 'l-work-new',
+            title: 'Local Working New',
+            workspaceId: 'ws',
+            status: 'running',
+            lastTurnAtUnixMs: 10_000,
+            updatedAtUnixMs: 10_000,
+          }),
+          thread({
+            id: 'l-work-old-turn',
+            title: 'Local Working Older Turn',
+            workspaceId: 'ws',
+            status: 'running',
+            lastTurnAtUnixMs: 1_000,
+            updatedAtUnixMs: 9_000,
+          }),
+          thread({
+            id: 'l-done-started-later',
+            title: 'Idle Started Later',
+            workspaceId: 'ws',
+            status: 'idle',
+            lastTurnAtUnixMs: 7_000,
+            lastCompletedAtUnixMs: 7_100,
+            updatedAtUnixMs: 7_100,
+          }),
+          thread({
+            id: 'l-done-finished-later',
+            title: 'Idle Finished Later',
+            workspaceId: 'ws',
+            status: 'idle',
+            lastTurnAtUnixMs: 5_000,
+            lastCompletedAtUnixMs: 8_500,
+            updatedAtUnixMs: 8_500,
+          }),
+        ]}
+        workspaces={[workspace]}
+      />,
+    );
+
+    const kiteRegion = screen.getByRole('region', { name: 'Kite threads' });
+    const titles = Array.from(kiteRegion.querySelectorAll('.chat-thread-row__title')).map(
+      (el) => el.textContent,
+    );
+
+    expect(titles).toEqual([
+      'Local Working New',
+      'Remote Working',
+      'Local Working Older Turn',
+      'Idle Finished Later',
+      'Idle Started Later',
+      'Remote Old Idle',
+    ]);
+  });
+
   it('shows unregistered workingDirectory folder tag in Other threads and exposes Add as project in context menu', async () => {
     resetAppLocaleForTests('en');
     const ipcCore = await import('../../lib/ipc/core');

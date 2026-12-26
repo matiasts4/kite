@@ -1,6 +1,13 @@
 import { buildRemoteThreadKey } from '../../../lib/remote/workspaceMatcher';
 import {
+  isWorkingThreadStatus,
+  resolveThreadCompletedTimestamp,
+  resolveThreadSortTimestamp,
+  type RosterChildCandidate,
+} from '../../views/chat/threadInteraction';
+import {
   extractWorktreeLabel,
+  withActiveChildrenStatus,
   type RemoteRosterEntry,
   type RosterThread,
 } from './threadRosterHelpers';
@@ -17,6 +24,80 @@ export interface WorkspaceBranchGroup {
   items: WorkspaceMergedItem[];
   latestSortTs: number;
   hasSelected: boolean;
+}
+
+function mergeTierItems(
+  localItems: WorkspaceMergedItem[],
+  remoteItems: WorkspaceMergedItem[],
+): WorkspaceMergedItem[] {
+  const out: WorkspaceMergedItem[] = [];
+  let li = 0;
+  let ri = 0;
+  while (li < localItems.length && ri < remoteItems.length) {
+    if (remoteItems[ri].sortTs > localItems[li].sortTs) {
+      out.push(remoteItems[ri++]);
+    } else {
+      out.push(localItems[li++]);
+    }
+  }
+  while (li < localItems.length) out.push(localItems[li++]);
+  while (ri < remoteItems.length) out.push(remoteItems[ri++]);
+  return out;
+}
+
+/**
+ * Merges pre-sorted local workspace threads with matched remote threads while keeping
+ * every working/waiting thread above finished threads, using completion timestamps
+ * for finished local threads, and preserving local manual drag order inside each tier.
+ */
+export function mergeWorkspaceRosterItems(params: {
+  localWsThreads: RosterThread[];
+  remoteWsThreads: RemoteRosterEntry[];
+  activeChildrenByParent: Map<string, RosterChildCandidate[]>;
+  getWorkingAnchor: (id: string) => number | undefined;
+}): WorkspaceMergedItem[] {
+  const { localWsThreads, remoteWsThreads, activeChildrenByParent, getWorkingAnchor } = params;
+  const localWorking: WorkspaceMergedItem[] = [];
+  const localFinished: WorkspaceMergedItem[] = [];
+
+  for (const thread of localWsThreads) {
+    const eff = withActiveChildrenStatus(thread, activeChildrenByParent);
+    const working = isWorkingThreadStatus(eff.status);
+    const entry: WorkspaceMergedItem = {
+      kind: 'local',
+      thread,
+      sortTs: working
+        ? resolveThreadSortTimestamp(thread, getWorkingAnchor)
+        : resolveThreadCompletedTimestamp(thread),
+    };
+    if (working) localWorking.push(entry);
+    else localFinished.push(entry);
+  }
+
+  if (remoteWsThreads.length === 0) {
+    return [...localWorking, ...localFinished];
+  }
+
+  const remoteWorking: WorkspaceMergedItem[] = [];
+  const remoteFinished: WorkspaceMergedItem[] = [];
+  for (const item of remoteWsThreads) {
+    const working =
+      item.isRunning || item.hasPendingApproval || item.summary.status === 'waiting';
+    const entry: WorkspaceMergedItem = {
+      kind: 'remote',
+      item,
+      sortTs: item.summary.updatedAtUnixMs ?? 0,
+    };
+    if (working) remoteWorking.push(entry);
+    else remoteFinished.push(entry);
+  }
+  remoteWorking.sort((a, b) => b.sortTs - a.sortTs);
+  remoteFinished.sort((a, b) => b.sortTs - a.sortTs);
+
+  return [
+    ...mergeTierItems(localWorking, remoteWorking),
+    ...mergeTierItems(localFinished, remoteFinished),
+  ];
 }
 
 export function slugifyBranchKey(label: string): string {

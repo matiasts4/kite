@@ -472,7 +472,8 @@ pub(crate) fn is_low_signal_greeting(candidate: &str) -> bool {
 /// Cleans a raw prompt or response snippet into a concise single-line thread title,
 /// stripping markdown markers, PUA tokens, and ES/EN conversational filler preambles.
 pub fn clean_heuristic_title(raw: &str, max_chars: usize) -> Option<String> {
-    let normalized = replace_pua_tokens(raw)
+    let unwrapped_swarm = crate::chat::title_swarm::unwrap_swarm_command_prefix(raw);
+    let normalized = replace_pua_tokens(&unwrapped_swarm)
         .replace("\r\n", "\n")
         .replace('\r', "\n");
 
@@ -2767,7 +2768,7 @@ pub fn llm_titles_disabled() -> bool {
             })
 }
 
-fn emit_title_updated_event(thread_id: &str, title: &str, title_origin: &str, updated_at: i64) {
+pub(crate) fn emit_title_updated_event(thread_id: &str, title: &str, title_origin: &str, updated_at: i64) {
     if let Some(app) = crate::get_app_handle() {
         use tauri::Emitter;
         let _ = app.emit(
@@ -2788,12 +2789,12 @@ pub(crate) fn is_background_title_excluded_thread(thread: &Value) -> bool {
     {
         return true;
     }
+    let has_swarm_state = thread.get("swarmState").is_some_and(Value::is_object);
     [
         "routineId",
         "campaignId",
         "parentThreadId",
         "swarmParentThreadId",
-        "swarmId",
         "subagentRole",
         "swarmMemberName",
     ]
@@ -2803,7 +2804,11 @@ pub(crate) fn is_background_title_excluded_thread(thread: &Value) -> bool {
             .get(*key)
             .and_then(Value::as_str)
             .is_some_and(|s| !s.trim().is_empty())
-    })
+    }) || (!has_swarm_state
+        && thread
+            .get("swarmId")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty()))
 }
 
 fn fold_accent_char(ch: char) -> char {
@@ -3163,7 +3168,7 @@ pub(crate) fn classify_title_job(thread: &Value) -> Option<TitleJob> {
     }
 }
 
-fn bump_revision_preserving_timestamp(thread: &mut Value) -> i64 {
+pub(crate) fn bump_revision_preserving_timestamp(thread: &mut Value) -> i64 {
     let existing_updated = thread
         .get("updatedAtUnixMs")
         .and_then(Value::as_i64)

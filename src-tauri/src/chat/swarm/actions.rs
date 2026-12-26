@@ -1494,11 +1494,8 @@ pub fn execute_swarm_action(
     }
 
     launch_pending_turns(&coord_tid, cwd, launcher, pending_launches);
-
-    if maybe_wake_coord {
-        maybe_wake_idle_coordinator(&coord_tid, cwd, launcher);
-    }
-
+    if maybe_wake_coord { maybe_wake_idle_coordinator(&coord_tid, cwd, launcher); }
+    if let SwarmCommand::Title { title } = command { crate::chat::title_swarm::apply_swarm_title_if_eligible(&coord_tid, title); }
     Ok(result_text)
 }
 

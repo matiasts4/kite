@@ -23,6 +23,7 @@ pub mod thread_cache;
 pub mod thread_index;
 pub mod threads;
 pub mod title_gen;
+pub(crate) mod title_swarm;
 pub mod turn_pipeline;
 pub mod utils;
 

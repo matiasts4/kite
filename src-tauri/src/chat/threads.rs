@@ -1586,12 +1586,15 @@ pub fn apply_derived_title_if_needed(
         .and_then(|v| v.as_str())
         .unwrap_or("");
     let should_derive = is_placeholder_title(current_title)
+        || crate::chat::title_swarm::is_swarm_command_title(current_title)
         || (refine_provisional && current_origin == "provisional");
     if !should_derive {
         return false;
     }
 
-    let Some(derived) = derive_thread_title_from_thread(thread) else {
+    let Some(derived) = crate::chat::title_swarm::swarm_title_from_thread(thread)
+        .or_else(|| derive_thread_title_from_thread(thread))
+    else {
         return false;
     };
 

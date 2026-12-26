@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { PackCharacterAvatar, PackPoseFigure } from './PackCharacterAvatar';
+import { ThemeHeroFigure } from '../theme/ThemeHeroFigure';
 import {
   PACK_PIXEL_PRESET_STORAGE_KEY,
   ensureAllPixelPacksLoaded,
@@ -384,6 +385,62 @@ describe('PackCharacterAvatar & PackPoseFigure', () => {
     );
     expect(fig.querySelector('[data-testid="pixelfx-char-aura-active-back"]')?.className).toContain(
       'kite-pxfx--static',
+    );
+  });
+
+  it('uses smooth Studio 3D GPU choreography (zero steps(2, end) / zero retro pedestal) and shows tactile power ring + pill on click', () => {
+    render(<PackPoseFigure name="tracker" state="working" animated size="stage" />);
+    const fig = screen.getByTestId('pack-pose-figure');
+    expect(fig).toHaveAttribute('data-pack-render', 'studio3d');
+    expect(fig.querySelector('.pack-pose-stage__pedestal')).toBeNull();
+    const wrap = fig.querySelector('.pack-pose-stage__sprite-wrap');
+    expect(wrap?.className).toContain('pack-pose-stage__sprite-wrap--studio3d-working');
+    expect(wrap?.className).not.toContain('pack-pose-stage__sprite-wrap--working');
+
+    fireEvent.click(fig);
+    expect(fig).toHaveAttribute('data-casting-power', 'true');
+    expect(fig.querySelector('.pack-pose-stage__power-ring')).not.toBeNull();
+    expect(screen.getByTestId('pack-pose-power-pill')).toHaveTextContent('Vector Dash');
+  });
+
+  it('enables live 3D hero by default in ThemeHeroFigure, differentiates all Appearance states, and avoids remounting stage on click', () => {
+    const { container, rerender } = render(
+      <ThemeHeroFigure character="argos-hound-profile" figure="argos-presence" status="idle" variant="hero" />
+    );
+    const stageBefore = container.querySelector('.theme-hero-figure__stage');
+    const actorIdle = screen.getByTestId('studio3d-pack-actor-coordinator');
+    expect(actorIdle).toHaveAttribute('data-studio3d-mode', 'live');
+    expect(actorIdle).toHaveAttribute('data-studio3d-activity', 'idle');
+
+    // Clicking must trigger reaction without unmounting/remounting the stage DOM node
+    const heroBtn = screen.getByTestId('theme-hero-figure-argos-presence');
+    fireEvent.click(heroBtn);
+    expect(container.querySelector('.theme-hero-figure__stage')).toBe(stageBefore);
+    expect(heroBtn).toHaveAttribute('data-reaction', 'excited');
+
+    // Every Appearance Lab state maps distinctly on Studio 3D instead of collapsing to working
+    rerender(
+      <ThemeHeroFigure character="argos-hound-profile" figure="argos-presence" voiceState="listening" variant="hero" />
+    );
+    expect(screen.getByTestId('studio3d-pack-actor-coordinator')).toHaveAttribute(
+      'data-studio3d-activity',
+      'listening'
+    );
+
+    rerender(
+      <ThemeHeroFigure character="argos-hound-profile" figure="argos-presence" status="thinking" variant="hero" />
+    );
+    expect(screen.getByTestId('studio3d-pack-actor-coordinator')).toHaveAttribute(
+      'data-studio3d-activity',
+      'thinking'
+    );
+
+    rerender(
+      <ThemeHeroFigure character="argos-hound-profile" figure="argos-presence" voiceState="speaking" voiceLevel={0.7} variant="hero" />
+    );
+    expect(screen.getByTestId('studio3d-pack-actor-coordinator')).toHaveAttribute(
+      'data-studio3d-activity',
+      'speaking'
     );
   });
 });

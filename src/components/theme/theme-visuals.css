@@ -318,6 +318,19 @@ html[data-theme='light'] .kite-hc__sculpture-aura {
   image-rendering: pixelated;
 }
 
+.kite-hc__pixel-stage[data-pack-render='studio3d'] {
+  image-rendering: auto;
+}
+
+.kite-hc[data-pack-render='studio3d'] .kite-hc__sculpture-aura,
+.kite-hc[data-pack-render='studio3d'] .kite-hc__sculpture-shadow {
+  opacity: 0;
+}
+
+.theme-hero-figure--hero .kite-hc[data-pack-render='studio3d'] .kite-hc__sculpture-img {
+  pointer-events: auto;
+}
+
 .kite-hc[data-pack-render='pixel'] .kite-hc__sculpture-shadow {
   opacity: 0;
 }

@@ -798,6 +798,12 @@ async function auditFilesViewAndMedia(page, sandbox, artifactsDir) {
 }
 
 async function auditRightDockDiffsReviewFirst(page, artifactsDir) {
+  const diffsContainer = page.locator('.diffs-container').first();
+  await diffsContainer.waitFor({ state: 'visible', timeout: 15_000 });
+
+  // Wait for initial git changes to load so DiffsView is mounted and listening
+  await diffsContainer.locator('article.diff-file-card').first().waitFor({ state: 'visible', timeout: 15_000 });
+
   // Dispatch a chat-style Open diff focus request targeting vite.config.ts and verify review-first auto-expand.
   await page.evaluate(() => {
     window.dispatchEvent(
@@ -811,9 +817,6 @@ async function auditRightDockDiffsReviewFirst(page, artifactsDir) {
       }),
     );
   });
-
-  const diffsContainer = page.locator('.diffs-container').first();
-  await diffsContainer.waitFor({ state: 'visible', timeout: 10_000 });
 
   const commitToggle = diffsContainer.locator('[data-testid="diffs-commit-drawer-toggle"]');
   await commitToggle.waitFor({ state: 'visible', timeout: 10_000 });

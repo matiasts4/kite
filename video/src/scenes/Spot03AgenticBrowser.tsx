@@ -69,12 +69,12 @@ export const Spot03AgenticBrowser: React.FC<Spot03AgenticBrowserProps> = ({
     Math.max(BRIDGE_FRAMES + 90, BRIDGE_FRAMES + Math.round((resolvedManifest.enterSec + 0.5) * fps)),
   );
   const cameraTrack: readonly CameraKeyframe[] = [
-    { frame: 0, zoom: 1.0, focusX: 0.5, focusY: 0.5, rotY: 0, rotX: 0 },
-    { frame: pushStartF, zoom: 1.0, focusX: 0.5, focusY: 0.5, rotY: 0, rotX: 0 },
-    { frame: pushStartF + 72, zoom: 1.24, focusX: 1.0, focusY: 0.08, rotY: -1.5, rotX: 0.7 },
-    { frame: Math.max(pushStartF + 120, sceneFrames - BRIDGE_FRAMES - 66), zoom: 1.26, focusX: 1.0, focusY: 0.14, rotY: -1.2, rotX: 0.5 },
-    { frame: sceneFrames - BRIDGE_FRAMES - 10, zoom: 1.0, focusX: 0.5, focusY: 0.5, rotY: 0, rotX: 0 },
-    { frame: sceneFrames, zoom: 1.0, focusX: 0.5, focusY: 0.5, rotY: 0, rotX: 0 },
+    { frame: 0, zoom: 1.0, focusX: 0.5, focusY: 0.0, rotY: 0, rotX: 0 },
+    { frame: pushStartF, zoom: 1.0, focusX: 0.5, focusY: 0.0, rotY: 0, rotX: 0 },
+    { frame: pushStartF + 72, zoom: 1.195, focusX: 1.0, focusY: 0.0, rotY: -1.4, rotX: 0.5 },
+    { frame: Math.max(pushStartF + 120, sceneFrames - BRIDGE_FRAMES - 66), zoom: 1.195, focusX: 1.0, focusY: 0.0, rotY: -1.0, rotX: 0.4 },
+    { frame: sceneFrames - BRIDGE_FRAMES - 10, zoom: 1.0, focusX: 0.5, focusY: 0.0, rotY: 0, rotX: 0 },
+    { frame: sceneFrames, zoom: 1.0, focusX: 0.5, focusY: 0.0, rotY: 0, rotX: 0 },
   ];
 
   const extraClicks = (CAPTURED_CUES.clicks ?? [])

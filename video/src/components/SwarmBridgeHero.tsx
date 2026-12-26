@@ -171,10 +171,10 @@ export const SwarmBridgeHero: React.FC<SwarmBridgeHeroProps> = ({
   };
 
   const conduits = [
-    { x0: 660, y0: 278, cx: 520, cy: 205, x1: 422, y1: 158, color: KITE_THEME.champagneGold, offset: 0 },
-    { x0: 820, y0: 278, cx: 960, cy: 205, x1: 1058, y1: 158, color: KITE_THEME.accent, offset: 0.25 },
-    { x0: 660, y0: 312, cx: 520, cy: 385, x1: 422, y1: 432, color: KITE_THEME.statusRunning, offset: 0.5 },
-    { x0: 820, y0: 312, cx: 960, cy: 385, x1: 1058, y1: 432, color: KITE_THEME.opticalCyan, offset: 0.75 },
+    { x0: 626, y0: 256, cx: 536, cy: 192, x1: 446, y1: 122, color: KITE_THEME.champagneGold, offset: 0 },
+    { x0: 854, y0: 256, cx: 944, cy: 192, x1: 1034, y1: 122, color: KITE_THEME.accent, offset: 0.25 },
+    { x0: 626, y0: 298, cx: 536, cy: 336, x1: 446, y1: 372, color: KITE_THEME.statusRunning, offset: 0.5 },
+    { x0: 854, y0: 298, cx: 944, cy: 336, x1: 1034, y1: 372, color: KITE_THEME.opticalCyan, offset: 0.75 },
   ] as const;
 
   const stageW = isPortrait ? 920 : 1480;

@@ -1451,52 +1451,43 @@ async function main() {
     }
 
     const expandSidebarSubBtn = page
-      .locator('[data-testid="sidebar"] button[aria-label^="Expand subagents for"]')
+      .locator('[data-testid="sidebar"] button[aria-label*="subagent" i], [data-testid="sidebar"] .chat-thread-row__subagents-toggle, [data-testid="sidebar"] button:has-text("subagents")')
       .first();
-    await expandSidebarSubBtn.waitFor({ state: 'visible', timeout: 10_000 }).catch(() => {});
+    await expandSidebarSubBtn.waitFor({ state: 'visible', timeout: 1_800 }).catch(() => {});
     console.log(
       `[spot04:sidebarExpand] elapsed=${recorder.elapsedMs()}ms visible=${await expandSidebarSubBtn.isVisible().catch(() => false)}`,
     );
     if (await expandSidebarSubBtn.isVisible().catch(() => false)) {
-      await clickLocatorOrganic(page, expandSidebarSubBtn, recorder, {
-        durationMs: 220,
-        hoverDwellMs: 50,
-        settleAfterMs: 120,
-      });
+      await expandSidebarSubBtn.click().catch(() => {});
     }
 
-    // Let the viewer see all 3 live subagents running in thread + expanded sidebar tree
-    await sleep(550);
+    await sleep(450);
 
-    // Click the inline Replay Auditor subagent card directly — opens RightDock Subagents inspector immediately (zero timeout stalls)
-    const inlineReplayCard = page
-      .locator('[data-testid="subagent-disclosure-group"] button', {
-        hasText: /Replay Auditor/i,
-      })
-      .first();
-    const inlineAnyCard = page
-      .locator('[data-testid="subagent-disclosure-group"] button', {
-        hasText: /Replay Auditor|Dedupe Verifier|Retry Benchmarker/i,
-      })
-      .first();
-    const targetCard = (await inlineReplayCard.isVisible().catch(() => false))
-      ? inlineReplayCard
-      : inlineAnyCard;
-    if (await targetCard.isVisible().catch(() => false)) {
-      await clickLocatorOrganic(page, targetCard, recorder, {
-        durationMs: 260,
-        hoverDwellMs: 70,
-        settleAfterMs: 140,
-      });
-      await page
-        .waitForSelector('[data-testid="subagent-readonly-footer"], [data-testid="subagent-inspector-view"]', {
-          timeout: 3_500,
-        })
-        .catch(() => {});
-      await glideCursor(page, 1140, 420, { durationMs: 260 });
+    // Open RightDock Agents -> Sub-agents tab cleanly with bounded timeouts (zero 30s stalls)
+    const inlineCard = page
+      .locator('[data-testid="subagent-disclosure-group"] button')
+      .nth(1);
+    const inlineVisible = await inlineCard.isVisible().catch(() => false);
+    if (inlineVisible) {
+      await inlineCard.click().catch(() => {});
     } else {
-      await openSubagentsRightDockTab(page);
+      const dockToggle = page.locator('[data-testid="side-panel-toggle"]:visible').first();
+      if (await dockToggle.isVisible().catch(() => false)) {
+        await dockToggle.click().catch(() => {});
+        await sleep(300);
+      }
+      const agentsTab = page.locator('.side-panel-tab[data-kind="agents"] button.side-panel-tab__select').first();
+      if (await agentsTab.isVisible().catch(() => false)) {
+        await agentsTab.click().catch(() => {});
+        await sleep(250);
+      }
     }
+    const subScopeBtn = page.locator('button', { hasText: /Sub-agents/i }).first();
+    if (await subScopeBtn.isVisible().catch(() => false)) {
+      await subScopeBtn.click().catch(() => {});
+      await sleep(350);
+    }
+    await glideCursor(page, 1140, 420, { durationMs: 220 });
     console.log(`[spot04:afterCardClick] elapsed=${recorder.elapsedMs()}ms`);
 
     // Wait for parent thread synthesis response to finish cleanly (bounded so clip stays agile)
@@ -1507,7 +1498,7 @@ async function main() {
             (el.textContent || '').includes('All 3 rollout tracks verified'),
           ),
         null,
-        { timeout: 4_500 },
+        { timeout: 3_500 },
       )
       .catch(() => {});
     console.log(`[spot04:afterParentDone] elapsed=${recorder.elapsedMs()}ms`);

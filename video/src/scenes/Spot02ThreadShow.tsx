@@ -1,6 +1,5 @@
 import React from 'react';
 import { useVideoConfig } from 'remotion';
-import spot02Manifest from '../../public/captures/spot-02-manifest.json';
 import { DesktopSpotFrame } from '../components/DesktopSpotFrame';
 import { Spot02AudioTrack } from '../spotAudio';
 import { SPOT_02_THREAD_SHOW } from '../spotsConfig';
@@ -23,28 +22,16 @@ export interface Spot02ThreadShowProps {
   disableTailFade?: boolean;
 }
 
-const CAPTURED_CUES = spot02Manifest.clip.cueEvents as {
-  clicks?: number[];
-  enters?: number[];
-  typingStart?: number;
-  typingEnd?: number;
-  enterSec?: number;
-  showOpenedSec?: number;
-  showChoiceClickSec?: number;
-};
-
 const LEAD_IN_TRIM_SEC = 0.2;
 const shiftSec = (sec: number) => Math.max(0, Number((sec - LEAD_IN_TRIM_SEC).toFixed(3)));
 
 const DEFAULT_MANIFEST: Required<Spot02ThreadShowManifest> = {
-  typingStart: shiftSec(CAPTURED_CUES.typingStart ?? 0.61),
-  typingEnd: shiftSec(CAPTURED_CUES.typingEnd ?? 3.32),
-  enterSec: shiftSec(CAPTURED_CUES.enterSec ?? 3.75),
-  showOpenedSec: shiftSec(
-    CAPTURED_CUES.showOpenedSec ?? Number(((CAPTURED_CUES.enterSec ?? 3.75) + 6.4).toFixed(3)),
-  ),
-  showChoiceClickSec: shiftSec(CAPTURED_CUES.showChoiceClickSec ?? 14.54),
-  liveSec: shiftSec(spot02Manifest.clip.bridges?.liveSec ?? spot02Manifest.clip.durationSec ?? 21.5),
+  typingStart: shiftSec(0.61),
+  typingEnd: shiftSec(3.32),
+  enterSec: shiftSec(3.75),
+  showOpenedSec: shiftSec(10.15),
+  showChoiceClickSec: shiftSec(14.54),
+  liveSec: shiftSec(21.5),
 };
 
 /**
@@ -64,14 +51,7 @@ export const Spot02ThreadShow: React.FC<Spot02ThreadShowProps> = ({
   const shouldPlayAudio = enableSpotAudio && enableAudio;
   const resolvedManifest = { ...DEFAULT_MANIFEST, ...manifest };
 
-  const extraClicks = (CAPTURED_CUES.clicks ?? [])
-    .map(shiftSec)
-    .filter(
-      (c) =>
-        c > 0.1 &&
-        Math.abs(c - resolvedManifest.enterSec) > 0.25 &&
-        Math.abs(c - resolvedManifest.showChoiceClickSec) > 0.25,
-    );
+  const extraClicks: number[] = [];
 
   return (
     <DesktopSpotFrame
@@ -83,8 +63,8 @@ export const Spot02ThreadShow: React.FC<Spot02ThreadShowProps> = ({
       pushStartSec={resolvedManifest.showOpenedSec - 0.5}
       liveSec={resolvedManifest.liveSec}
       startFromSec={LEAD_IN_TRIM_SEC}
-      captureWidth={spot02Manifest.clip.width}
-      captureHeight={spot02Manifest.clip.height}
+      captureWidth={2520}
+      captureHeight={1574}
       sceneFrames={sceneFrames}
       disableTailFade={disableTailFade}
     >

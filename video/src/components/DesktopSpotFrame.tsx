@@ -174,7 +174,7 @@ export const DesktopSpotFrame: React.FC<DesktopSpotFrameProps> = ({
   const usableLiveSec = Math.max(0.5, liveSec - 0.04);
   const playbackRate =
     usableLiveSec > slotLiveSec
-      ? Number(Math.min(1.48, usableLiveSec / slotLiveSec).toFixed(3))
+      ? Number(Math.min(2.05, usableLiveSec / slotLiveSec).toFixed(3))
       : 1.0;
   const liveEndFrame = Math.min(
     maxTailStart,

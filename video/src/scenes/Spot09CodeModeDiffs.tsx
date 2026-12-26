@@ -37,14 +37,14 @@ export const Spot09CodeModeDiffs: React.FC<Spot09CodeModeDiffsProps> = ({
 
   // Hold wide 1.0x past real agy.exe prompt typing & Enter, glide left onto CLI review, pan right to Diffs
   const cameraTrack: readonly CameraKeyframe[] = [
-    { frame: 0, zoom: 1.0, focusX: 0.5, focusY: 0.5, rotY: 0, rotX: 0 },
-    { frame: 132, zoom: 1.0, focusX: 0.5, focusY: 0.5, rotY: 0, rotX: 0 },
-    { frame: 196, zoom: 1.18, focusX: 0.16, focusY: 0.10, rotY: 1.2, rotX: 0.4 },
-    { frame: 266, zoom: 1.18, focusX: 0.16, focusY: 0.10, rotY: 0.8, rotX: 0.3 },
-    { frame: 336, zoom: 1.22, focusX: 1.0, focusY: 0.08, rotY: -1.4, rotX: 0.5 },
-    { frame: desktopFrames - OUT_BRIDGE_FRAMES - 44, zoom: 1.22, focusX: 1.0, focusY: 0.08, rotY: -1.0, rotX: 0.3 },
-    { frame: desktopFrames - OUT_BRIDGE_FRAMES - 6, zoom: 1.0, focusX: 0.5, focusY: 0.5, rotY: 0, rotX: 0 },
-    { frame: desktopFrames, zoom: 1.0, focusX: 0.5, focusY: 0.5, rotY: 0, rotX: 0 },
+    { frame: 0, zoom: 1.0, focusX: 0.5, focusY: 0.0, rotY: 0, rotX: 0 },
+    { frame: 132, zoom: 1.0, focusX: 0.5, focusY: 0.0, rotY: 0, rotX: 0 },
+    { frame: 196, zoom: 1.18, focusX: 0.18, focusY: 0.0, rotY: 1.1, rotX: 0.3 },
+    { frame: 266, zoom: 1.18, focusX: 0.18, focusY: 0.0, rotY: 0.8, rotX: 0.25 },
+    { frame: 336, zoom: 1.195, focusX: 1.0, focusY: 0.0, rotY: -1.3, rotX: 0.4 },
+    { frame: desktopFrames - OUT_BRIDGE_FRAMES - 44, zoom: 1.195, focusX: 1.0, focusY: 0.0, rotY: -0.9, rotX: 0.3 },
+    { frame: desktopFrames - OUT_BRIDGE_FRAMES - 6, zoom: 1.0, focusX: 0.5, focusY: 0.0, rotY: 0, rotX: 0 },
+    { frame: desktopFrames, zoom: 1.0, focusX: 0.5, focusY: 0.0, rotY: 0, rotX: 0 },
   ];
 
   return (

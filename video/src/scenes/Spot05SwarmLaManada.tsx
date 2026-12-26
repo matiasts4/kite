@@ -28,7 +28,7 @@ export interface Spot05SwarmLaManadaProps {
 const HERO_BRIDGE_FRAMES = 150;
 const OVERLAP_FRAMES = 24;
 const BRIDGE_OFFSET_SEC = (HERO_BRIDGE_FRAMES - OVERLAP_FRAMES) / VIDEO_FPS;
-const LEAD_IN_TRIM_SEC = 0.12;
+const LEAD_IN_TRIM_SEC = 14.5;
 const shiftDesktopSec = (sec: number) => Math.max(0, Number((sec - LEAD_IN_TRIM_SEC).toFixed(3)));
 
 const CAPTURED_CUES = spot05Manifest.clip.cueEvents as {
@@ -72,12 +72,12 @@ export const Spot05SwarmLaManada: React.FC<Spot05SwarmLaManadaProps> = ({
     Math.max(100, Math.round((resolvedManifest.enterSec + 0.55) * fps)),
   );
   const cameraTrack: readonly CameraKeyframe[] = [
-    { frame: 0, zoom: 1.0, focusX: 0.5, focusY: 0.5, rotY: 0, rotX: 0 },
-    { frame: pushStartF, zoom: 1.0, focusX: 0.5, focusY: 0.5, rotY: 0, rotX: 0 },
-    { frame: pushStartF + 64, zoom: 1.28, focusX: 1.0, focusY: 0.06, rotY: -2.0, rotX: 0.6 },
-    { frame: Math.max(pushStartF + 120, desktopFrames - OUT_BRIDGE_FRAMES - 64), zoom: 1.30, focusX: 1.0, focusY: 0.08, rotY: -0.6, rotX: 0.3 },
-    { frame: desktopFrames - OUT_BRIDGE_FRAMES - 8, zoom: 1.0, focusX: 0.5, focusY: 0.5, rotY: 0, rotX: 0 },
-    { frame: desktopFrames, zoom: 1.0, focusX: 0.5, focusY: 0.5, rotY: 0, rotX: 0 },
+    { frame: 0, zoom: 1.0, focusX: 0.5, focusY: 0.0, rotY: 0, rotX: 0 },
+    { frame: pushStartF, zoom: 1.0, focusX: 0.5, focusY: 0.0, rotY: 0, rotX: 0 },
+    { frame: pushStartF + 64, zoom: 1.195, focusX: 1.0, focusY: 0.0, rotY: -1.8, rotX: 0.5 },
+    { frame: Math.max(pushStartF + 120, desktopFrames - OUT_BRIDGE_FRAMES - 64), zoom: 1.195, focusX: 1.0, focusY: 0.0, rotY: -0.6, rotX: 0.3 },
+    { frame: desktopFrames - OUT_BRIDGE_FRAMES - 8, zoom: 1.0, focusX: 0.5, focusY: 0.0, rotY: 0, rotX: 0 },
+    { frame: desktopFrames, zoom: 1.0, focusX: 0.5, focusY: 0.0, rotY: 0, rotX: 0 },
   ];
 
   const extraClicks = (CAPTURED_CUES.clicks ?? [])

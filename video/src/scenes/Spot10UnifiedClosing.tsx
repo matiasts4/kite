@@ -272,8 +272,8 @@ export const Spot10UnifiedClosing: React.FC<Spot10UnifiedClosingProps> = ({
   const innerR = innerRadius(outerR);
   const tileSize = isPortrait ? 42 : 48;
   const logoSize = isPortrait ? 20 : 22;
-  const colWidth = isPortrait ? 62 : 68;
-  const colGap = isPortrait ? 12 : 14;
+  const colWidth = isPortrait ? 62 : 76;
+  const colGap = isPortrait ? 12 : 18;
   const rowGap = isPortrait ? 14 : 16;
 
   const microLabelStyle: React.CSSProperties = {

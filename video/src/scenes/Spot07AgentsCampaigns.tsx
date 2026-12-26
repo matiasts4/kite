@@ -28,7 +28,7 @@ export interface Spot07AgentsCampaignsProps {
 const HERO_BRIDGE_FRAMES = 150;
 const OVERLAP_FRAMES = 24;
 const BRIDGE_OFFSET_SEC = (HERO_BRIDGE_FRAMES - OVERLAP_FRAMES) / VIDEO_FPS;
-const LEAD_IN_TRIM_SEC = 0.12;
+const LEAD_IN_TRIM_SEC = 4.0;
 const shiftDesktopSec = (sec: number) => Math.max(0, Number((sec - LEAD_IN_TRIM_SEC).toFixed(3)));
 
 const CAPTURED_CUES = spot07Manifest.clip.cueEvents as {
@@ -71,12 +71,12 @@ export const Spot07AgentsCampaigns: React.FC<Spot07AgentsCampaignsProps> = ({
     Math.max(130, Math.round((resolvedManifest.enterSec + 0.45) * fps)),
   );
   const cameraTrack: readonly CameraKeyframe[] = [
-    { frame: 0, zoom: 1.0, focusX: 0.5, focusY: 0.5, rotY: 0, rotX: 0 },
-    { frame: pushStartF, zoom: 1.0, focusX: 0.5, focusY: 0.5, rotY: 0, rotX: 0 },
-    { frame: pushStartF + 58, zoom: 1.24, focusX: 1.0, focusY: 0.10, rotY: -1.4, rotX: 0.5 },
-    { frame: Math.max(pushStartF + 96, desktopFrames - OUT_BRIDGE_FRAMES - 52), zoom: 1.25, focusX: 1.0, focusY: 0.12, rotY: -1.0, rotX: 0.4 },
-    { frame: desktopFrames - OUT_BRIDGE_FRAMES - 8, zoom: 1.0, focusX: 0.5, focusY: 0.5, rotY: 0, rotX: 0 },
-    { frame: desktopFrames, zoom: 1.0, focusX: 0.5, focusY: 0.5, rotY: 0, rotX: 0 },
+    { frame: 0, zoom: 1.0, focusX: 0.5, focusY: 0.0, rotY: 0, rotX: 0 },
+    { frame: pushStartF, zoom: 1.0, focusX: 0.5, focusY: 0.0, rotY: 0, rotX: 0 },
+    { frame: pushStartF + 58, zoom: 1.195, focusX: 1.0, focusY: 0.0, rotY: -1.3, rotX: 0.4 },
+    { frame: Math.max(pushStartF + 96, desktopFrames - OUT_BRIDGE_FRAMES - 52), zoom: 1.195, focusX: 1.0, focusY: 0.0, rotY: -0.9, rotX: 0.3 },
+    { frame: desktopFrames - OUT_BRIDGE_FRAMES - 8, zoom: 1.0, focusX: 0.5, focusY: 0.0, rotY: 0, rotX: 0 },
+    { frame: desktopFrames, zoom: 1.0, focusX: 0.5, focusY: 0.0, rotY: 0, rotX: 0 },
   ];
 
   const extraClicks = (CAPTURED_CUES.clicks ?? [])

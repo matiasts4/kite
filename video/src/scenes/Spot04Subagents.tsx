@@ -23,7 +23,7 @@ export interface Spot04SubagentsProps {
   disableTailFade?: boolean;
 }
 
-const LEAD_IN_TRIM_SEC = 0.12;
+const LEAD_IN_TRIM_SEC = 16.0;
 const shiftSec = (sec: number) => Math.max(0, Number((sec - LEAD_IN_TRIM_SEC).toFixed(3)));
 
 const CAPTURED_CUES = spot04Manifest.clip.cueEvents as {
@@ -67,14 +67,14 @@ export const Spot04Subagents: React.FC<Spot04SubagentsProps> = ({
   const panRightF = Math.min(sceneFrames - BRIDGE_FRAMES - 130, leftStartF + 115);
 
   const cameraTrack: readonly CameraKeyframe[] = [
-    { frame: 0, zoom: 1.0, focusX: 0.5, focusY: 0.5, rotY: 0, rotX: 0 },
-    { frame: leftStartF, zoom: 1.0, focusX: 0.5, focusY: 0.5, rotY: 0, rotX: 0 },
-    { frame: leftStartF + 56, zoom: 1.21, focusX: 0.0, focusY: 0.14, rotY: 1.3, rotX: 0.5 },
-    { frame: panRightF, zoom: 1.21, focusX: 0.0, focusY: 0.14, rotY: 1.1, rotX: 0.4 },
-    { frame: panRightF + 64, zoom: 1.24, focusX: 1.0, focusY: 0.10, rotY: -1.4, rotX: 0.6 },
-    { frame: sceneFrames - BRIDGE_FRAMES - 52, zoom: 1.24, focusX: 1.0, focusY: 0.12, rotY: -1.0, rotX: 0.4 },
-    { frame: sceneFrames - BRIDGE_FRAMES - 8, zoom: 1.0, focusX: 0.5, focusY: 0.5, rotY: 0, rotX: 0 },
-    { frame: sceneFrames, zoom: 1.0, focusX: 0.5, focusY: 0.5, rotY: 0, rotX: 0 },
+    { frame: 0, zoom: 1.0, focusX: 0.5, focusY: 0.0, rotY: 0, rotX: 0 },
+    { frame: leftStartF, zoom: 1.0, focusX: 0.5, focusY: 0.0, rotY: 0, rotX: 0 },
+    { frame: leftStartF + 56, zoom: 1.16, focusX: 0.0, focusY: 0.0, rotY: 1.2, rotX: 0.4 },
+    { frame: panRightF, zoom: 1.16, focusX: 0.0, focusY: 0.0, rotY: 1.0, rotX: 0.3 },
+    { frame: panRightF + 64, zoom: 1.195, focusX: 1.0, focusY: 0.0, rotY: -1.3, rotX: 0.5 },
+    { frame: sceneFrames - BRIDGE_FRAMES - 52, zoom: 1.195, focusX: 1.0, focusY: 0.0, rotY: -1.0, rotX: 0.3 },
+    { frame: sceneFrames - BRIDGE_FRAMES - 8, zoom: 1.0, focusX: 0.5, focusY: 0.0, rotY: 0, rotX: 0 },
+    { frame: sceneFrames, zoom: 1.0, focusX: 0.5, focusY: 0.0, rotY: 0, rotX: 0 },
   ];
 
   const extraClicks = (CAPTURED_CUES.clicks ?? [])

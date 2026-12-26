@@ -115,8 +115,8 @@ export const KiteMobileStage: React.FC<KiteMobileStageProps> = ({
   const quadPoint = (t: number) => {
     const u = 1 - t;
     return {
-      x: u * u * 840 + 2 * u * t * 1015 + t * t * 1185,
-      y: u * u * 640 + 2 * u * t * 475 + t * t * 535,
+      x: u * u * 994 + 2 * u * t * 1076 + t * t * 1152,
+      y: u * u * 690 + 2 * u * t * 576 + t * t * 586,
     };
   };
   const sendDot = quadPoint(outPacketT);
@@ -182,7 +182,7 @@ export const KiteMobileStage: React.FC<KiteMobileStageProps> = ({
           style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none', zIndex: 10 }}
         >
           <path
-            d="M 840 640 Q 1015 475 1185 535"
+            d="M 994 690 Q 1076 576 1152 586"
             fill="none"
             stroke={approved ? KITE_THEME.statusRunning : KITE_THEME.accent}
             strokeWidth="2.5"

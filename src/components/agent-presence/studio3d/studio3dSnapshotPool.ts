@@ -73,9 +73,9 @@ export function buildSnapshotCacheKey(
 }
 
 export function resolveSnapshotBucket(size: number): number {
-  if (size <= 44) return 112;
   if (size <= 64) return 96;
-  return 168;
+  if (size <= 96) return 144;
+  return 192;
 }
 
 function resolveSupersampleFactor(sizeBucket: number): number {

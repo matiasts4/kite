@@ -5,8 +5,18 @@ import {
   resolveStudio3DPackBot,
   type Studio3DPackArchetype,
 } from '../../lib/pack/studio3dCharacterPacks';
-import { StudioBot3DCanvas } from '../agent-presence/studio3d/StudioBot3DCanvas';
-import { resolveFeatureInkColor, type StudioBot3DConfig } from '../agent-presence/studio3d/types';
+import {
+  StudioBot3DCanvas,
+  type StudioBotActionRequest,
+} from '../agent-presence/studio3d/StudioBot3DCanvas';
+import type { Studio3DLivePriority } from '../agent-presence/studio3d/studio3dLiveBudget';
+import {
+  resolveFeatureInkColor,
+  type StudioBot3DConfig,
+  type StudioBotActivityState,
+  type StudioBotCameraPreset,
+  type StudioBotEmotion,
+} from '../agent-presence/studio3d/types';
 import '../agent-presence/agent-presence.css';
 
 export interface Studio3DPackActorProps {
@@ -15,8 +25,15 @@ export interface Studio3DPackActorProps {
   pixelState?: PackPixelState;
   size: number;
   mode?: 'snapshot' | 'live';
+  livePriority?: Studio3DLivePriority;
   allowOrbit?: boolean;
+  emotionOverride?: StudioBotEmotion;
+  activityState?: StudioBotActivityState;
+  voiceLevel?: number;
+  cameraPreset?: StudioBotCameraPreset;
   triggerKey?: string | number;
+  actionRequest?: StudioBotActionRequest | null;
+  onPoke?: () => void;
   ariaLabel?: string;
   className?: string;
 }
@@ -62,8 +79,15 @@ export const Studio3DPackActor: React.FC<Studio3DPackActorProps> = ({
   pixelState = 'waiting',
   size,
   mode = 'snapshot',
+  livePriority = 'hero',
   allowOrbit = false,
+  emotionOverride,
+  activityState,
+  voiceLevel = 0,
+  cameraPreset,
   triggerKey,
+  actionRequest = null,
+  onPoke,
   ariaLabel,
   className = '',
 }) => {
@@ -74,7 +98,16 @@ export const Studio3DPackActor: React.FC<Studio3DPackActorProps> = ({
 
   if (!config) return null;
 
-  const emotion = mapPackPixelStateToStudioEmotion(pixelState);
+  const emotion = emotionOverride ?? mapPackPixelStateToStudioEmotion(pixelState);
+  const resolvedActivity: StudioBotActivityState =
+    activityState ??
+    (pixelState === 'working'
+      ? 'writing'
+      : pixelState === 'needs_you'
+        ? 'needsYou'
+        : pixelState === 'issue'
+          ? 'error'
+          : 'idle');
   const avatarState =
     pixelState === 'working'
       ? 'running'
@@ -94,6 +127,7 @@ export const Studio3DPackActor: React.FC<Studio3DPackActorProps> = ({
       data-studio3d-material={config.material}
       data-studio3d-mode={mode}
       data-studio3d-emotion={emotion}
+      data-studio3d-activity={resolvedActivity}
       role={ariaLabel ? 'img' : undefined}
       aria-label={ariaLabel}
       aria-hidden={ariaLabel ? undefined : true}
@@ -107,15 +141,21 @@ export const Studio3DPackActor: React.FC<Studio3DPackActorProps> = ({
       }}
     >
       <StudioBot3DCanvas
+        actionRequest={actionRequest}
+        activityState={resolvedActivity}
         allowOrbit={allowOrbit}
+        cameraPreset={cameraPreset}
         config={config}
         emotion={emotion}
         fallback={<Studio3DFallbackGlyph config={config} size={size} />}
+        livePriority={livePriority}
         mode={mode}
         mood={avatarMood}
+        onPoke={onPoke}
         size={size}
         state={avatarState}
         triggerKey={triggerKey}
+        voiceLevel={voiceLevel}
       />
     </span>
   );

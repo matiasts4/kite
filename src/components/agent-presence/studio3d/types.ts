@@ -60,6 +60,25 @@ export type StudioBotEmotion =
   | 'alert'
   | 'error';
 
+export type StudioBotAction =
+  | 'hop'
+  | 'wave'
+  | 'spin'
+  | 'celebrate'
+  | 'pulse'
+  | 'nudge';
+
+export type StudioBotCameraPreset = 'front' | 'threeQuarter' | 'profile';
+
+export type StudioBotActivityState =
+  | 'idle'
+  | 'listening'
+  | 'thinking'
+  | 'writing'
+  | 'speaking'
+  | 'needsYou'
+  | 'error';
+
 export interface StudioBot3DEyesConfig {
   shape: StudioBotEyeShape;
   size: number;
@@ -206,6 +225,21 @@ export const STUDIO3D_EMOTIONS: readonly StudioBotEmotion[] = [
   'working',
   'alert',
   'error',
+];
+
+export const STUDIO3D_ACTIONS: readonly StudioBotAction[] = [
+  'hop',
+  'wave',
+  'spin',
+  'celebrate',
+  'pulse',
+  'nudge',
+];
+
+export const STUDIO3D_CAMERA_PRESETS: readonly StudioBotCameraPreset[] = [
+  'front',
+  'threeQuarter',
+  'profile',
 ];
 
 export const STUDIO3D_SWATCHES: readonly { hex: string; name: string }[] = [

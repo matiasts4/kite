@@ -103,6 +103,11 @@ export const AgentAvatar: React.FC<AgentAvatarProps> = ({
   interactive,
   allowOrbit = false,
   studioRenderMode,
+  livePriority,
+  activityState,
+  voiceLevel,
+  cameraPreset,
+  actionRequest,
   onStudioReady,
   triggerKey,
   label,
@@ -365,10 +370,17 @@ export const AgentAvatar: React.FC<AgentAvatarProps> = ({
       style={{ width: size, height: size }}
     >
       <StudioBot3DCanvas
+        actionRequest={actionRequest}
+        activityState={activityState}
         allowOrbit={allowOrbit}
+        cameraPreset={cameraPreset}
         config={activeStudio3D}
         emotion={emotion}
         fallback={companionFallbackSvg}
+        livePriority={
+          livePriority ??
+          (variant === 'hero' ? 'hero' : 'companion')
+        }
         mode={effectiveStudioMode}
         mood={mood}
         onPoke={triggerPoke}
@@ -376,6 +388,7 @@ export const AgentAvatar: React.FC<AgentAvatarProps> = ({
         size={size}
         state={state}
         triggerKey={poked ? `poke-${triggerKey ?? 'click'}` : triggerKey}
+        voiceLevel={voiceLevel}
       />
       {hasBadge && (
         <span

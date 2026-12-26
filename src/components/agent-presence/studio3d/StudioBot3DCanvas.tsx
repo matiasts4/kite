@@ -1,6 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { AvatarMood, AvatarState } from '../types';
 import {
+  registerLiveStudio3DLease,
+  type LiveStudio3DLeaseHandle,
+  type Studio3DLivePriority,
+} from './studio3dLiveBudget';
+import { getStudio3DQualityProfile, useStudio3DPrefs } from './studio3dPrefs';
+import {
   isWebGLSupported,
   mountLiveStudio3D,
   resolveEffectiveEmotion,
@@ -15,18 +21,31 @@ import {
 import {
   serializeStudioBot3DConfig,
   type StudioBot3DConfig,
+  type StudioBotAction,
+  type StudioBotActivityState,
+  type StudioBotCameraPreset,
   type StudioBotEmotion,
 } from './types';
+
+export interface StudioBotActionRequest {
+  action: StudioBotAction;
+  seq: number;
+}
 
 export interface StudioBot3DCanvasProps {
   config: StudioBot3DConfig;
   size: number;
   mode: 'live' | 'snapshot';
+  livePriority?: Studio3DLivePriority;
   state?: AvatarState;
   mood?: AvatarMood;
   emotion?: StudioBotEmotion;
+  activityState?: StudioBotActivityState;
+  voiceLevel?: number;
+  cameraPreset?: StudioBotCameraPreset;
   allowOrbit?: boolean;
   triggerKey?: string | number;
+  actionRequest?: StudioBotActionRequest | null;
   fallback?: React.ReactNode;
   onPoke?: () => void;
   onReady?: () => void;
@@ -37,17 +56,27 @@ export const StudioBot3DCanvas: React.FC<StudioBot3DCanvasProps> = ({
   config,
   size,
   mode,
+  livePriority = 'hero',
   state = 'idle',
   mood = 'idle',
   emotion,
+  activityState,
+  voiceLevel = 0,
+  cameraPreset,
   allowOrbit = false,
   triggerKey,
+  actionRequest = null,
   fallback = null,
   onPoke,
   onReady,
   className = '',
 }) => {
   const webglSupported = useMemo(() => isWebGLSupported(), []);
+  const prefs = useStudio3DPrefs();
+  const qualityProfile = getStudio3DQualityProfile(prefs.qualityMode);
+  const qualityAllowsLive = livePriority === 'studio' || qualityProfile.allowLiveHero;
+  const wantsLive = mode === 'live' && webglSupported && qualityAllowsLive;
+
   const effectiveEmotion = resolveEffectiveEmotion(emotion, state, mood);
   const configKey = useMemo(() => serializeStudioBot3DConfig(config), [config]);
 
@@ -58,13 +87,16 @@ export const StudioBot3DCanvas: React.FC<StudioBot3DCanvasProps> = ({
   );
 
   const [snapshotUrl, setSnapshotUrl] = useState<string | null>(() =>
-    mode === 'snapshot' ? getCachedStudio3DSnapshot(snapKey) : null
+    getCachedStudio3DSnapshot(snapKey)
   );
+  const [leaseGranted, setLeaseGranted] = useState(false);
   const [liveReady, setLiveReady] = useState(false);
   const [liveUnavailable, setLiveUnavailable] = useState(!webglSupported);
 
+  const wrapRef = useRef<HTMLSpanElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const controllerRef = useRef<LiveStudio3DController | null>(null);
+  const leaseRef = useRef<LiveStudio3DLeaseHandle | null>(null);
   const dragRef = useRef<{
     active: boolean;
     moved: boolean;
@@ -74,10 +106,74 @@ export const StudioBot3DCanvas: React.FC<StudioBot3DCanvasProps> = ({
     startY: number;
   }>({ active: false, moved: false, lastX: 0, lastY: 0, startX: 0, startY: 0 });
   const prevTriggerRef = useRef<string | number | undefined>(triggerKey);
+  const prevActionSeqRef = useRef<number | null>(actionRequest?.seq ?? null);
+  const onReadyRef = useRef(onReady);
+  onReadyRef.current = onReady;
 
-  // Snapshot mode: render via shared offscreen LRU pool (0 per-row WebGL contexts, cancellable on rapid edits)
+  const shouldRunLive = wantsLive && !liveUnavailable && leaseGranted;
+  const needsSnapshot = mode === 'snapshot' || (mode === 'live' && !shouldRunLive);
+
+  // Register visibility-gated priority WebGL lease when live mode is requested
   useEffect(() => {
-    if (mode !== 'snapshot') return;
+    if (!wantsLive) {
+      setLeaseGranted(false);
+      if (mode === 'live') {
+        onReadyRef.current?.();
+      }
+      return;
+    }
+
+    const lease = registerLiveStudio3DLease(livePriority, (granted) => {
+      setLeaseGranted(granted);
+    });
+    leaseRef.current = lease;
+
+    const el = wrapRef.current;
+    let isIntersecting = true;
+    const syncVisibility = () => {
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const hasBox = rect.width > 1 && rect.height > 1;
+      const inViewport =
+        rect.bottom > -40 &&
+        rect.right > -40 &&
+        rect.top < (window.innerHeight || 1200) + 40 &&
+        rect.left < (window.innerWidth || 1800) + 40;
+      lease.setVisible(hasBox && isIntersecting && inViewport);
+    };
+
+    syncVisibility();
+
+    let io: IntersectionObserver | null = null;
+    if (el && typeof IntersectionObserver !== 'undefined') {
+      io = new IntersectionObserver(
+        (entries) => {
+          isIntersecting = entries.some((entry) => entry.isIntersecting);
+          syncVisibility();
+        },
+        { threshold: 0.02 }
+      );
+      io.observe(el);
+    }
+
+    let ro: ResizeObserver | null = null;
+    if (el && typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => syncVisibility());
+      ro.observe(el);
+    }
+
+    return () => {
+      io?.disconnect();
+      ro?.disconnect();
+      lease.dispose();
+      leaseRef.current = null;
+      setLeaseGranted(false);
+    };
+  }, [livePriority, mode, wantsLive]);
+
+  // Snapshot mode (and parked/eco fallback for live canvases): shared offscreen LRU pool (0 extra WebGL contexts)
+  useEffect(() => {
+    if (!needsSnapshot) return;
     const cached = getCachedStudio3DSnapshot(snapKey);
     if (cached) {
       setSnapshotUrl(cached);
@@ -96,18 +192,11 @@ export const StudioBot3DCanvas: React.FC<StudioBot3DCanvasProps> = ({
     return () => {
       controller.abort();
     };
-  }, [config, configKey, effectiveEmotion, mode, size, snapKey, webglSupported]);
+  }, [config, configKey, effectiveEmotion, needsSnapshot, size, snapKey, webglSupported]);
 
-  const onReadyRef = useRef(onReady);
-  onReadyRef.current = onReady;
-
-  // Live mode: mount interactive Three.js renderer with full cleanup on unmount
+  // Live mode: mount interactive Three.js renderer strictly while lease is granted, with full disposal on unmount/preemption
   useEffect(() => {
-    if (mode !== 'live') return;
-    if (!webglSupported) {
-      onReadyRef.current?.();
-      return;
-    }
+    if (!shouldRunLive) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
 
@@ -119,6 +208,9 @@ export const StudioBot3DCanvas: React.FC<StudioBot3DCanvasProps> = ({
       state,
       mood,
       emotion,
+      activityState,
+      voiceLevel,
+      cameraPreset,
       allowOrbit,
       onReady: () => {
         setLiveReady(true);
@@ -136,21 +228,36 @@ export const StudioBot3DCanvas: React.FC<StudioBot3DCanvasProps> = ({
       controllerRef.current = null;
       setLiveReady(false);
     };
-    // Intentionally mount/dispose only on mode/support toggle; live config updates flow via controller.update()
+    // Intentionally mount/dispose only on lease/support transitions; live prop edits flow via controller.update()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, webglSupported]);
+  }, [shouldRunLive]);
 
   useEffect(() => {
-    if (mode !== 'live' || !controllerRef.current) return;
+    if (!shouldRunLive || !controllerRef.current) return;
     controllerRef.current.update({
       config,
       size,
       state,
       mood,
       emotion,
+      activityState,
+      voiceLevel,
+      cameraPreset,
       allowOrbit,
     });
-  }, [allowOrbit, config, configKey, emotion, mode, mood, size, state]);
+  }, [
+    activityState,
+    allowOrbit,
+    cameraPreset,
+    config,
+    configKey,
+    emotion,
+    mood,
+    shouldRunLive,
+    size,
+    state,
+    voiceLevel,
+  ]);
 
   useEffect(() => {
     if (prevTriggerRef.current !== triggerKey) {
@@ -159,9 +266,17 @@ export const StudioBot3DCanvas: React.FC<StudioBot3DCanvasProps> = ({
     }
   }, [triggerKey]);
 
+  useEffect(() => {
+    if (!actionRequest) return;
+    if (prevActionSeqRef.current !== actionRequest.seq) {
+      prevActionSeqRef.current = actionRequest.seq;
+      controllerRef.current?.triggerAction(actionRequest.action);
+    }
+  }, [actionRequest]);
+
   // Subtle cursor gaze tracking while live 3D bot is mounted (zero React re-renders)
   useEffect(() => {
-    if (mode !== 'live' || !liveReady || typeof window === 'undefined') return;
+    if (!shouldRunLive || !liveReady || typeof window === 'undefined') return;
     const onPointerMove = (e: PointerEvent) => {
       const canvas = canvasRef.current;
       const ctrl = controllerRef.current;
@@ -184,9 +299,10 @@ export const StudioBot3DCanvas: React.FC<StudioBot3DCanvasProps> = ({
       window.removeEventListener('pointermove', onPointerMove);
       document.removeEventListener('pointerleave', onPointerLeave);
     };
-  }, [liveReady, mode]);
+  }, [liveReady, shouldRunLive]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    leaseRef.current?.touch();
     if (!allowOrbit) return;
     dragRef.current = {
       active: true,
@@ -254,6 +370,7 @@ export const StudioBot3DCanvas: React.FC<StudioBot3DCanvasProps> = ({
   if (liveUnavailable || !webglSupported) {
     return (
       <span
+        ref={wrapRef}
         className={`studio3d-bot__fallback ${className}`.trim()}
         data-studio3d-render="fallback"
         data-studio3d-material={config.material}
@@ -263,15 +380,59 @@ export const StudioBot3DCanvas: React.FC<StudioBot3DCanvasProps> = ({
     );
   }
 
+  if (!shouldRunLive) {
+    return (
+      <span
+        ref={wrapRef}
+        className={`studio3d-bot__live-wrap studio3d-bot__live-wrap--parked ${className}`.trim()}
+        data-studio3d-render={snapshotUrl ? 'snapshot-parked' : 'fallback'}
+        data-studio3d-material={config.material}
+        data-studio3d-priority={livePriority}
+        onPointerEnter={() => leaseRef.current?.touch()}
+        onClick={() => {
+          leaseRef.current?.touch();
+          onPoke?.();
+        }}
+      >
+        {snapshotUrl ? (
+          <img
+            src={snapshotUrl}
+            alt=""
+            aria-hidden="true"
+            width={size}
+            height={size}
+            draggable={false}
+            className="studio3d-bot__snapshot"
+          />
+        ) : (
+          fallback
+        )}
+      </span>
+    );
+  }
+
   return (
     <span
+      ref={wrapRef}
       className={`studio3d-bot__live-wrap ${allowOrbit ? 'studio3d-bot__live-wrap--orbit' : ''} ${className}`.trim()}
       data-studio3d-render={liveReady ? 'live' : 'loading'}
       data-studio3d-material={config.material}
+      data-studio3d-priority={livePriority}
     >
-      {!liveReady && fallback ? (
+      {!liveReady && (snapshotUrl || fallback) ? (
         <span className="studio3d-bot__placeholder" aria-hidden="true">
-          {fallback}
+          {snapshotUrl ? (
+            <img
+              src={snapshotUrl}
+              alt=""
+              width={size}
+              height={size}
+              draggable={false}
+              className="studio3d-bot__snapshot"
+            />
+          ) : (
+            fallback
+          )}
         </span>
       ) : null}
       <canvas
@@ -287,6 +448,7 @@ export const StudioBot3DCanvas: React.FC<StudioBot3DCanvasProps> = ({
           allowOrbit
             ? undefined
             : () => {
+                leaseRef.current?.touch();
                 controllerRef.current?.poke();
                 onPoke?.();
               }

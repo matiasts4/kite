@@ -2,10 +2,21 @@ import {
   deriveStudioBot3DConfig,
   sanitizeStudioBot3DConfig,
   type StudioBot3DConfig,
+  type StudioBotAction,
+  type StudioBotActivityState,
+  type StudioBotCameraPreset,
   type StudioBotEmotion,
 } from './studio3d/types';
+import type { Studio3DLivePriority } from './studio3d/studio3dLiveBudget';
 
-export type { StudioBot3DConfig, StudioBotEmotion };
+export type {
+  StudioBot3DConfig,
+  StudioBotAction,
+  StudioBotActivityState,
+  StudioBotCameraPreset,
+  StudioBotEmotion,
+  Studio3DLivePriority,
+};
 
 export type AvatarForm =
   | 'squircle'
@@ -96,6 +107,11 @@ export interface AgentAvatarProps {
   interactive?: boolean;
   allowOrbit?: boolean;
   studioRenderMode?: 'live' | 'snapshot';
+  livePriority?: Studio3DLivePriority;
+  activityState?: StudioBotActivityState;
+  voiceLevel?: number;
+  cameraPreset?: StudioBotCameraPreset;
+  actionRequest?: { action: StudioBotAction; seq: number } | null;
   onStudioReady?: () => void;
   triggerKey?: string | number;
   label?: string;

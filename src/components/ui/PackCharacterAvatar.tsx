@@ -51,6 +51,12 @@ import {
   isStudio3DCharacterPack,
 } from '../../lib/pack/studio3dCharacterPacks';
 import { Studio3DPackActor } from './Studio3DPackActor';
+import type { StudioBotActionRequest } from '../agent-presence/studio3d/StudioBot3DCanvas';
+import type { Studio3DLivePriority } from '../agent-presence/studio3d/studio3dLiveBudget';
+import type {
+  StudioBotActivityState,
+  StudioBotEmotion,
+} from '../agent-presence/studio3d/types';
 import {
   PixelFxAuraSprite,
   PixelFxSprite,
@@ -277,6 +283,11 @@ export interface PackPoseFigureProps extends ResolvePackCharacterInput {
   pixelArchetype?: PackPixelArchetype;
   pixelState?: PackPixelState;
   preferLiveStudio3D?: boolean;
+  livePriority?: Studio3DLivePriority;
+  studioEmotion?: StudioBotEmotion;
+  activityState?: StudioBotActivityState;
+  voiceLevel?: number;
+  actionRequest?: StudioBotActionRequest | null;
   ariaLabel?: string;
   showCaption?: boolean;
   className?: string;
@@ -350,6 +361,11 @@ const PackPoseFigureBase: React.FC<PackPoseFigureProps> = ({
   pixelArchetype: pixelArchetypeProp,
   pixelState: pixelStateProp,
   preferLiveStudio3D = false,
+  livePriority = 'hero',
+  studioEmotion,
+  activityState,
+  voiceLevel = 0,
+  actionRequest = null,
   ariaLabel,
   showCaption = false,
   className = '',
@@ -505,8 +521,17 @@ const PackPoseFigureBase: React.FC<PackPoseFigureProps> = ({
   const pedTopId = `kite-pack-top-${safeUid}`;
   const pedRimId = `kite-pack-rim-${safeUid}`;
 
-  const motionClass =
-    !useBakedStrip && isMotionActive
+  const motionClass = isStudio3D
+    ? preferLiveStudio3D
+      ? 'pack-pose-stage__sprite-wrap--studio3d-live'
+      : pixelState === 'working'
+        ? 'pack-pose-stage__sprite-wrap--studio3d-working'
+        : pixelState === 'needs_you' || pixelState === 'issue'
+          ? 'pack-pose-stage__sprite-wrap--studio3d-alert'
+          : pixelState === 'retired'
+            ? ''
+            : 'pack-pose-stage__sprite-wrap--studio3d-idle'
+    : !useBakedStrip && isMotionActive
       ? pixelState === 'working'
         ? resolvedPreset === 'prowl'
           ? ''
@@ -515,14 +540,14 @@ const PackPoseFigureBase: React.FC<PackPoseFigureProps> = ({
       : '';
 
   const stageActorW = isStudio3D
-    ? Math.max(48, Math.round(stagePx * 0.92))
+    ? Math.max(48, Math.round(stagePx * 0.96))
     : bakedPreset === 'prowl'
       ? prowlActorW
       : useBakedStrip
         ? v2ActorPx
         : spriteWidthPx;
   const stageActorH = isStudio3D
-    ? Math.max(48, Math.round(stagePx * 0.92))
+    ? Math.max(48, Math.round(stagePx * 0.96))
     : bakedPreset === 'prowl'
       ? prowlActorH
       : useBakedStrip
@@ -531,7 +556,7 @@ const PackPoseFigureBase: React.FC<PackPoseFigureProps> = ({
 
   return (
     <span
-      className={`pack-pose-stage pack-pose-stage--${size} pack-pose-stage--${variant} ${meta.toneClass} pack-pose-stage--${normalizedState} pack-pose-stage--pixel-${pixelState}${isStudio3D ? ' pack-pose-stage--studio3d' : ''}${useBakedStrip ? ' pack-pose-stage--v2' : ''}${bakedPreset === 'prowl' ? ' pack-pose-stage--prowl' : ''}${canCastPower ? ' pack-pose-stage--interactive' : ''}${isCastingActive ? ' pack-pose-stage--casting' : ''}${className ? ` ${className}` : ''}`}
+      className={`pack-pose-stage pack-pose-stage--${size} pack-pose-stage--${variant} ${meta.toneClass} pack-pose-stage--${normalizedState} pack-pose-stage--pixel-${pixelState}${isStudio3D ? ' pack-pose-stage--studio3d' : ''}${isStudio3D && preferLiveStudio3D ? ' pack-pose-stage--studio3d-live' : ''}${useBakedStrip ? ' pack-pose-stage--v2' : ''}${bakedPreset === 'prowl' ? ' pack-pose-stage--prowl' : ''}${canCastPower ? ' pack-pose-stage--interactive' : ''}${isCastingActive ? ' pack-pose-stage--casting' : ''}${className ? ` ${className}` : ''}`}
       data-testid="pack-pose-figure"
       data-pack-pose={pose.id}
       data-pack-archetype={meta.id}
@@ -546,6 +571,11 @@ const PackPoseFigureBase: React.FC<PackPoseFigureProps> = ({
       data-pack-pixel-state={pixelState}
       data-casting-power={isCastingActive ? 'true' : undefined}
       data-power-name={isCastingActive && effectivePowerName ? effectivePowerName : undefined}
+      style={
+        isStudio3D
+          ? ({ '--px-power-accent': effectivePowerAccent } as React.CSSProperties)
+          : undefined
+      }
       title={
         canCastPower && effectivePowerName
           ? `${studioArchetypeMeta?.label ?? meta.name} · ${effectivePowerName}`
@@ -564,71 +594,82 @@ const PackPoseFigureBase: React.FC<PackPoseFigureProps> = ({
           } as React.CSSProperties
         }
       >
-        <svg
-          className="pack-pose-stage__pedestal"
-          width={stagePx}
-          height={Math.round(stagePx * 0.46)}
-          viewBox="0 0 64 28"
-          aria-hidden="true"
-          focusable="false"
-        >
-          <defs>
-            <radialGradient id={pedGlowId} cx="50%" cy="55%" r="52%">
-              <stop offset="0%" stopColor={pedestal.accent} stopOpacity="0.44" />
-              <stop offset="65%" stopColor={pedestal.accent} stopOpacity="0.14" />
-              <stop offset="100%" stopColor={pedestal.accent} stopOpacity="0" />
-            </radialGradient>
-            <radialGradient id={pedTopId} cx="50%" cy="28%" r="72%">
-              <stop offset="0%" stopColor={pedestal.topCenter} stopOpacity="0.98" />
-              <stop offset="60%" stopColor={pedestal.topMid} stopOpacity="0.99" />
-              <stop offset="100%" stopColor={pedestal.topOuter} stopOpacity="1" />
-            </radialGradient>
-            <linearGradient id={pedRimId} x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stopColor={pedestal.rimStart} stopOpacity="0.72" />
-              <stop offset="48%" stopColor={pedestal.rimMid} stopOpacity="0.92" />
-              <stop offset="76%" stopColor={pedestal.rimHighlight} stopOpacity="0.88" />
-              <stop offset="100%" stopColor={pedestal.rimMid} stopOpacity="0.96" />
-            </linearGradient>
-          </defs>
-          <ellipse
-            cx="32"
-            cy="15"
-            rx="28"
-            ry="10.5"
-            fill={`url(#${pedGlowId})`}
-            className={isMotionActive ? 'pack-pedestal__glow pack-pedestal__glow--pulse' : 'pack-pedestal__glow'}
+        {!isStudio3D && (
+          <svg
+            className="pack-pose-stage__pedestal"
+            width={stagePx}
+            height={Math.round(stagePx * 0.46)}
+            viewBox="0 0 64 28"
+            aria-hidden="true"
+            focusable="false"
+          >
+            <defs>
+              <radialGradient id={pedGlowId} cx="50%" cy="55%" r="52%">
+                <stop offset="0%" stopColor={pedestal.accent} stopOpacity="0.44" />
+                <stop offset="65%" stopColor={pedestal.accent} stopOpacity="0.14" />
+                <stop offset="100%" stopColor={pedestal.accent} stopOpacity="0" />
+              </radialGradient>
+              <radialGradient id={pedTopId} cx="50%" cy="28%" r="72%">
+                <stop offset="0%" stopColor={pedestal.topCenter} stopOpacity="0.98" />
+                <stop offset="60%" stopColor={pedestal.topMid} stopOpacity="0.99" />
+                <stop offset="100%" stopColor={pedestal.topOuter} stopOpacity="1" />
+              </radialGradient>
+              <linearGradient id={pedRimId} x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stopColor={pedestal.rimStart} stopOpacity="0.72" />
+                <stop offset="48%" stopColor={pedestal.rimMid} stopOpacity="0.92" />
+                <stop offset="76%" stopColor={pedestal.rimHighlight} stopOpacity="0.88" />
+                <stop offset="100%" stopColor={pedestal.rimMid} stopOpacity="0.96" />
+              </linearGradient>
+            </defs>
+            <ellipse
+              cx="32"
+              cy="15"
+              rx="28"
+              ry="10.5"
+              fill={`url(#${pedGlowId})`}
+              className={isMotionActive ? 'pack-pedestal__glow pack-pedestal__glow--pulse' : 'pack-pedestal__glow'}
+            />
+            <ellipse
+              cx="32"
+              cy="13.6"
+              rx="26.5"
+              ry="11.4"
+              fill={pedestal.rimBase}
+              stroke={`url(#${pedRimId})`}
+              strokeWidth="1.6"
+              className="pack-pedestal__rim-base"
+            />
+            <ellipse
+              cx="32"
+              cy="10.8"
+              rx="25.5"
+              ry="10.4"
+              fill={`url(#${pedTopId})`}
+              stroke={`url(#${pedRimId})`}
+              strokeWidth="1.15"
+            />
+            <ellipse
+              cx="32"
+              cy="10.8"
+              rx="19.5"
+              ry="7.4"
+              fill="none"
+              stroke={`url(#${pedRimId})`}
+              strokeWidth="0.95"
+              strokeOpacity="0.5"
+            />
+            <ellipse cx="32" cy="10.8" rx="13.5" ry="4.4" fill={pedestal.shadow} className="pack-pedestal__shadow" />
+          </svg>
+        )}
+
+        {isStudio3D && isCastingActive && (
+          <span
+            key={studioPokeSeq}
+            className="pack-pose-stage__power-ring"
+            aria-hidden="true"
+            style={{ '--px-power-accent': effectivePowerAccent } as React.CSSProperties}
           />
-          <ellipse
-            cx="32"
-            cy="13.6"
-            rx="26.5"
-            ry="11.4"
-            fill={pedestal.rimBase}
-            stroke={`url(#${pedRimId})`}
-            strokeWidth="1.6"
-            className="pack-pedestal__rim-base"
-          />
-          <ellipse
-            cx="32"
-            cy="10.8"
-            rx="25.5"
-            ry="10.4"
-            fill={`url(#${pedTopId})`}
-            stroke={`url(#${pedRimId})`}
-            strokeWidth="1.15"
-          />
-          <ellipse
-            cx="32"
-            cy="10.8"
-            rx="19.5"
-            ry="7.4"
-            fill="none"
-            stroke={`url(#${pedRimId})`}
-            strokeWidth="0.95"
-            strokeOpacity="0.5"
-          />
-          <ellipse cx="32" cy="10.8" rx="13.5" ry="4.4" fill={pedestal.shadow} className="pack-pedestal__shadow" />
-        </svg>
+        )}
 
         {showPixelFx &&
           (customAura ? (
@@ -658,14 +699,19 @@ const PackPoseFigureBase: React.FC<PackPoseFigureProps> = ({
         >
           {isStudio3D ? (
             <Studio3DPackActor
-              presetId={resolvedPreset}
-              archetype={pixelArchetype}
-              pixelState={pixelState}
-              size={stageActorH}
-              mode={preferLiveStudio3D ? 'live' : 'snapshot'}
+              actionRequest={actionRequest}
+              activityState={activityState}
               allowOrbit={preferLiveStudio3D}
-              triggerKey={studioPokeSeq}
+              archetype={pixelArchetype}
               className="pack-pose-stage__studio3d"
+              emotionOverride={studioEmotion}
+              livePriority={livePriority}
+              mode={preferLiveStudio3D ? 'live' : 'snapshot'}
+              pixelState={pixelState}
+              presetId={resolvedPreset}
+              size={stageActorH}
+              triggerKey={studioPokeSeq}
+              voiceLevel={voiceLevel}
             />
           ) : bakedPreset ? (
             <PixelCharacterV2Sprite

@@ -118,7 +118,9 @@ export const ChangedFilesCard = memo(function ChangedFilesCard({
               }`}
             />
           )}
-          <span>{open ? t('collapse') : t('expand')}</span>
+          <span className={isComposerTop ? 'kite-composer-top-strip__expand-label' : undefined}>
+            {open ? t('collapse') : t('expand')}
+          </span>
         </button>
         <button
           type="button"

@@ -1,6 +1,7 @@
 import React from 'react';
 import { useMessages } from '../../lib/i18n';
 import { filesDiffsMessages } from '../../lib/i18n/messages/filesDiffs';
+import './diffStatBadge.css';
 
 export interface DiffStatBadgeProps {
   additions: number;

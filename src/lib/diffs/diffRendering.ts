@@ -28,6 +28,7 @@ export interface ConvertDiffOptions {
  */
 export const DIFF_SURFACE_THEME_UNSAFE_CSS = `
 :host {
+  --diffs-overflow-override: auto;
   --diffs-font-family: var(--font-mono, ui-monospace, SFMono-Regular, Consolas, monospace);
   --diffs-header-font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
   --diffs-font-size: 12px;
@@ -102,6 +103,37 @@ export const DIFF_SURFACE_THEME_UNSAFE_CSS = `
 [data-line-type="change-addition"] [data-diff-span],
 [data-line-type="change-deletion"] [data-diff-span] {
   border-radius: var(--vl-radius-xs, 4px);
+}
+
+[data-overflow="wrap"] [data-code] {
+  overflow-x: hidden;
+}
+
+[data-code] {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--text-secondary, #a1a1a1) 32%, transparent) transparent;
+}
+
+[data-code]::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+[data-code]::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+[data-code]::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text-secondary, #a1a1a1) 30%, transparent);
+  border-radius: 9999px;
+}
+
+[data-code]::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--text-secondary, #a1a1a1) 50%, transparent);
+}
+
+[data-code]::-webkit-scrollbar-button {
+  display: none;
 }
 `;
 

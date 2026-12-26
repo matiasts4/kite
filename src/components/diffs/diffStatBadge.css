@@ -1,0 +1,29 @@
+.diffs-stat-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  padding: 2px 7px;
+  border-radius: var(--pill-radius, 9999px);
+  background: var(--chip-fill);
+  border: 1px solid var(--block-stroke);
+}
+
+.diffs-stat-badge--compact {
+  padding: 1px 6px;
+  gap: 4px;
+  font-size: 10.5px;
+}
+
+.diffs-stat-add {
+  color: var(--diff-addition, var(--status-running));
+  font-weight: 600;
+}
+
+.diffs-stat-del {
+  color: var(--diff-deletion, var(--status-failed));
+  font-weight: 600;
+}

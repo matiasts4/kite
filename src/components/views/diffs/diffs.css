@@ -275,12 +275,28 @@
   display: none;
 }
 
+.diffs-toolbar--narrow {
+  padding: 0 6px;
+  gap: 4px;
+}
+
+.diffs-toolbar--narrow .diffs-toolbar-left {
+  gap: 2px;
+}
+
+.diffs-toolbar--narrow .diffs-toolbar-right {
+  gap: 2px;
+}
+
 .diffs-toolbar--narrow .diffs-folder-btn {
-  max-width: 100px;
+  max-width: 82px;
+  padding: 0 6px;
+  gap: 4px;
 }
 
 .diffs-toolbar--narrow .diffs-filter-pill {
-  padding: 0 6px;
+  padding: 0 5px;
+  gap: 3px;
   font-size: 10.5px;
   white-space: nowrap;
   flex-shrink: 0;
@@ -395,29 +411,6 @@
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
-}
-
-.diffs-stat-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-family: var(--font-mono, monospace);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  padding: 2px 7px;
-  border-radius: var(--pill-radius, 9999px);
-  background: var(--chip-fill);
-  border: 1px solid var(--block-stroke);
-}
-
-.diffs-stat-add {
-  color: var(--diff-addition, var(--status-running));
-  font-weight: 600;
-}
-
-.diffs-stat-del {
-  color: var(--diff-deletion, var(--status-failed));
-  font-weight: 600;
 }
 
 .diffs-tool-btn {

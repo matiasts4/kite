@@ -112,13 +112,8 @@
   background: color-mix(in srgb, var(--status-running, #10b981) 12%, transparent);
 }
 
-/* Compact diff stat badge variant for toolbar and tree rows */
-.diffs-stat-badge {
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.diffs-stat-badge--compact {
+/* Dense file tree rows keep compact stat badges borderless */
+.diffs-tree-list .diffs-stat-badge--compact {
   padding: 0 4px;
   gap: 3px;
   font-size: 10px;

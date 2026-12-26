@@ -203,87 +203,93 @@ export const MandateApprovalCard: React.FC<MandateApprovalCardProps> = ({
       aria-label={`Mandate: ${current.title}`}
       data-testid="mandate-approval-card"
     >
-      <div className="mandate-card__header">
-        <div className="mandate-card__badges">
-          <span className={`mandate-card__badge mandate-card__badge--lane-${current.lane}`}>
-            {LANE_LABELS[current.lane]}
-          </span>
-          <span className={`mandate-card__badge mandate-card__badge--status-${current.status}`}>
-            {STATUS_LABELS[current.status]}
-          </span>
-          <span className="mandate-card__badge">{current.host || 'local'}</span>
-        </div>
-      </div>
-
-      <h4 className="mandate-card__title">{current.title}</h4>
-      <p className="mandate-card__scope">{current.scope}</p>
-
-      <div className="mandate-card__meta-grid">
-        {current.linkedOdd ? (
-          <div className="mandate-card__meta-item">
-            <span className="mandate-card__meta-label">ODD</span>
-            <span className="mandate-card__meta-value">{current.linkedOdd}</span>
-          </div>
-        ) : null}
-        <div className="mandate-card__meta-item">
-          <span className="mandate-card__meta-label">Est. Cost</span>
-          <span className="mandate-card__meta-value">
-            ${current.estimatedCostUsd.toFixed(2)}
-          </span>
-        </div>
-        <div className="mandate-card__meta-item">
-          <span className="mandate-card__meta-label">Est. Time</span>
-          <span className="mandate-card__meta-value">{current.estimatedMinutes} min</span>
-        </div>
-        <div className="mandate-card__meta-item">
-          <span className="mandate-card__meta-label">Est. Tokens</span>
-          <span className="mandate-card__meta-value">
-            {current.estimatedTokens.toLocaleString('en-US')} tok
-          </span>
-        </div>
-        {current.worktreeBranch ? (
-          <div className="mandate-card__meta-item">
-            <span className="mandate-card__meta-label">Branch</span>
-            <span className="mandate-card__meta-value">{current.worktreeBranch}</span>
-          </div>
-        ) : null}
-      </div>
-
-      {showProgress ? (
-        <div className="mandate-card__progress-wrap">
-          <div className="mandate-card__progress-head">
-            <span>
-              Budget used: {current.spentTokens.toLocaleString('en-US')} /{' '}
-              {current.budgetTokens.toLocaleString('en-US')} tok · {current.spentMinutes} /{' '}
-              {current.budgetMinutes} min
-            </span>
-            <span>
-              ${current.spentUsd.toFixed(2)} / ${current.budgetUsd.toFixed(2)} ({budgetPercent}%)
-            </span>
-          </div>
-          <div
-            className="mandate-card__progress-track"
-            role="progressbar"
-            aria-label="Mandate budget usage"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={budgetPercent}
-          >
-            <div
-              className={`mandate-card__progress-fill${
-                current.status === 'paused_budget' ? ' mandate-card__progress-fill--paused' : ''
-              }`}
-              style={{ '--mandate-progress': `${budgetPercent}%` } as React.CSSProperties}
+      <div className="mandate-card__main">
+        <div className="mandate-card__header">
+          <div className="mandate-card__badges">
+            <span
+              className={`mandate-card__status-dot mandate-card__status-dot--${current.status}`}
+              aria-hidden="true"
             />
+            <span className={`mandate-card__status-text mandate-card__status-text--${current.status}`}>
+              {STATUS_LABELS[current.status]}
+            </span>
+            <span className={`mandate-card__badge mandate-card__badge--lane-${current.lane}`}>
+              {LANE_LABELS[current.lane]}
+            </span>
           </div>
+          <span className="mandate-card__host">{current.host || 'local'}</span>
         </div>
-      ) : null}
 
-      {error ? (
-        <p className="mandate-card__error" role="alert">
-          {error}
-        </p>
-      ) : null}
+        <h4 className="mandate-card__title">{current.title}</h4>
+        <p className="mandate-card__scope">{current.scope}</p>
+
+        <div className="mandate-card__meta-grid">
+          {current.linkedOdd ? (
+            <div className="mandate-card__meta-item">
+              <span className="mandate-card__meta-label">ODD</span>
+              <span className="mandate-card__meta-value">{current.linkedOdd}</span>
+            </div>
+          ) : null}
+          <div className="mandate-card__meta-item">
+            <span className="mandate-card__meta-label">Est. Cost</span>
+            <span className="mandate-card__meta-value">
+              ${current.estimatedCostUsd.toFixed(2)}
+            </span>
+          </div>
+          <div className="mandate-card__meta-item">
+            <span className="mandate-card__meta-label">Est. Time</span>
+            <span className="mandate-card__meta-value">{current.estimatedMinutes} min</span>
+          </div>
+          <div className="mandate-card__meta-item">
+            <span className="mandate-card__meta-label">Est. Tokens</span>
+            <span className="mandate-card__meta-value">
+              {current.estimatedTokens.toLocaleString('en-US')} tok
+            </span>
+          </div>
+          {current.worktreeBranch ? (
+            <div className="mandate-card__meta-item">
+              <span className="mandate-card__meta-label">Branch</span>
+              <span className="mandate-card__meta-value">{current.worktreeBranch}</span>
+            </div>
+          ) : null}
+        </div>
+
+        {showProgress ? (
+          <div className="mandate-card__progress-wrap">
+            <div className="mandate-card__progress-head">
+              <span>
+                Budget used: {current.spentTokens.toLocaleString('en-US')} /{' '}
+                {current.budgetTokens.toLocaleString('en-US')} tok · {current.spentMinutes} /{' '}
+                {current.budgetMinutes} min
+              </span>
+              <span>
+                ${current.spentUsd.toFixed(2)} / ${current.budgetUsd.toFixed(2)} ({budgetPercent}%)
+              </span>
+            </div>
+            <div
+              className="mandate-card__progress-track"
+              role="progressbar"
+              aria-label="Mandate budget usage"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={budgetPercent}
+            >
+              <div
+                className={`mandate-card__progress-fill${
+                  current.status === 'paused_budget' ? ' mandate-card__progress-fill--paused' : ''
+                }`}
+                style={{ '--mandate-progress': `${budgetPercent}%` } as React.CSSProperties}
+              />
+            </div>
+          </div>
+        ) : null}
+
+        {error ? (
+          <p className="mandate-card__error" role="alert">
+            {error}
+          </p>
+        ) : null}
+      </div>
 
       {showActions ? (
         <div className="mandate-card__actions">

@@ -62,12 +62,12 @@ function isHighRisk(risk: string): boolean {
 }
 
 function renderRiskIcon(risk: string, isSensitive: boolean) {
-  if (isSensitive) return <ShieldAlert size={13} strokeWidth={2.2} aria-hidden="true" />;
-  if (risk === 'command') return <Terminal size={13} strokeWidth={2.2} aria-hidden="true" />;
-  if (risk === 'fileChange') return <FileDiff size={13} strokeWidth={2.2} aria-hidden="true" />;
-  if (risk === 'externalWrite') return <Globe size={13} strokeWidth={2.2} aria-hidden="true" />;
-  if (risk === 'creditUse') return <Coins size={13} strokeWidth={2.2} aria-hidden="true" />;
-  return <ShieldCheck size={13} strokeWidth={2.2} aria-hidden="true" />;
+  if (isSensitive) return <ShieldAlert size={14} strokeWidth={1.75} aria-hidden="true" />;
+  if (risk === 'command') return <Terminal size={14} strokeWidth={1.75} aria-hidden="true" />;
+  if (risk === 'fileChange') return <FileDiff size={14} strokeWidth={1.75} aria-hidden="true" />;
+  if (risk === 'externalWrite') return <Globe size={14} strokeWidth={1.75} aria-hidden="true" />;
+  if (risk === 'creditUse') return <Coins size={14} strokeWidth={1.75} aria-hidden="true" />;
+  return <ShieldCheck size={14} strokeWidth={1.75} aria-hidden="true" />;
 }
 
 function summarizeDetailPreview(detail: string, isDiff: boolean, locale: AppLocale): string {
@@ -291,12 +291,15 @@ export const ChatApprovalCard: React.FC<ChatApprovalCardProps> = ({
       <div className="chat-approval-card__main">
         <header className="chat-approval-card__head">
           <div className="chat-approval-card__band">
-            <span className="chat-approval-card__icon-well">
+            <span className="chat-approval-card__icon">
               {renderRiskIcon(approval.risk, isSensitive)}
             </span>
-            <span className="chat-approval-card__risk-chip">{riskLabel}</span>
+            <span className="chat-approval-card__risk-label">{riskLabel}</span>
             {showToolBadge ? (
-              <span className="chat-approval-card__tool-chip">{approval.toolName}</span>
+              <>
+                <span className="chat-approval-card__sep" aria-hidden="true">·</span>
+                <span className="chat-approval-card__tool-tag">{approval.toolName}</span>
+              </>
             ) : null}
             {sensitiveModules.map((mod) => (
               <span key={mod} className="chat-approval-card__module-pill">

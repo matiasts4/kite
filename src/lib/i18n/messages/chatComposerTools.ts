@@ -84,6 +84,8 @@ export const chatComposerToolsMessages = defineMessages({
     agentQuestionAria: 'Agent question',
     stepOfTotal: '{current} of {total}',
     customAnswerAria: 'Custom answer',
+    customAnswerPlaceholder: 'Write a custom answer…',
+    sendAnswerLabel: 'Send',
     attachFiles: 'Attach files',
 
     // EffortPicker & EffortSliderPopover & effortGlyph
@@ -553,6 +555,8 @@ export const chatComposerToolsMessages = defineMessages({
     agentQuestionAria: 'Pregunta del agente',
     stepOfTotal: '{current} de {total}',
     customAnswerAria: 'Respuesta personalizada',
+    customAnswerPlaceholder: 'Escribe una respuesta personalizada…',
+    sendAnswerLabel: 'Enviar',
     attachFiles: 'Adjuntar archivos',
 
     // EffortPicker & EffortSliderPopover & effortGlyph

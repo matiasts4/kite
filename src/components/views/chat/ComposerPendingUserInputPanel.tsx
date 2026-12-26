@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
+import { Check, HelpCircle, Paperclip, Send } from 'lucide-react';
 import { useMessages } from '../../../lib/i18n/react';
 import { chatComposerToolsMessages } from '../../../lib/i18n/messages/chatComposerTools';
+import './styles/pending-user-input.css';
 
 export interface PendingQuestion {
   id: string;
@@ -21,19 +23,54 @@ export function ComposerPendingUserInputPanel({
   const { t } = useMessages(chatComposerToolsMessages);
   const [index, setIndex] = useState(0);
   const [answers, setAnswers] = useState<Record<string, string>>({});
+  const [selectedMulti, setSelectedMulti] = useState<Record<string, string[]>>({});
   const [custom, setCustom] = useState('');
   const question = questions[index];
-  const choose = (option: string) => {
-    if (!question) return;
-    const next = { ...answers, [question.id]: option };
-    setAnswers(next);
-    if (question.multiSelect) return;
+
+  const advanceOrSubmit = (nextAnswers: Record<string, string>) => {
+    setAnswers(nextAnswers);
+    setCustom('');
     if (index + 1 < questions.length) {
-      window.setTimeout(() => setIndex(index + 1), 200);
+      setIndex(index + 1);
       return;
     }
-    onSubmit(next);
+    onSubmit(nextAnswers);
   };
+
+  const choose = (option: string) => {
+    if (!question) return;
+    if (question.multiSelect) {
+      const current = selectedMulti[question.id] ?? [];
+      const exists = current.includes(option);
+      const nextList = exists ? current.filter((item) => item !== option) : [...current, option];
+      setSelectedMulti((prev) => ({ ...prev, [question.id]: nextList }));
+      setAnswers((prev) => ({ ...prev, [question.id]: nextList.join(', ') }));
+      return;
+    }
+    const next = { ...answers, [question.id]: option };
+    advanceOrSubmit(next);
+  };
+
+  const handleCustomSubmit = (event: React.FormEvent) => {
+    event.preventDefault();
+    const trimmed = custom.trim();
+    if (!question || !trimmed) return;
+    const next = { ...answers, [question.id]: trimmed };
+    advanceOrSubmit(next);
+  };
+
+  const handleMultiContinue = () => {
+    if (!question) return;
+    const currentList = selectedMulti[question.id] ?? [];
+    const customTrimmed = custom.trim();
+    const combined = customTrimmed ? [...currentList, customTrimmed] : currentList;
+    const next = {
+      ...answers,
+      ...(combined.length > 0 ? { [question.id]: combined.join(', ') } : {}),
+    };
+    advanceOrSubmit(next);
+  };
+
   useEffect(() => {
     if (!question || question.multiSelect) return undefined;
     const onKey = (event: KeyboardEvent) => {
@@ -48,27 +85,100 @@ export function ComposerPendingUserInputPanel({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [question, index, answers]);
+  }, [question, index, answers, questions.length, onSubmit]);
+
   if (!question) return null;
+
+  const activeMultiSelections = selectedMulti[question.id] ?? [];
+  const hasFooter = Boolean(question.allowAttachments || question.multiSelect);
+
   return (
-    <section className="rounded-card border border-border p-3" aria-label={t('agentQuestionAria')}>
-      <p>{t('stepOfTotal', { current: index + 1, total: questions.length })}</p>
-      <h3>{question.header}</h3>
-      <ul>
-        {question.options.map((option, optionIndex) => (
-          <li key={option}>
-            <button type="button" onClick={() => choose(option)}>
-              {optionIndex + 1}. {option}
-            </button>
-          </li>
-        ))}
+    <section
+      className="pending-input-card"
+      data-testid="composer-pending-user-input"
+      aria-label={t('agentQuestionAria')}
+    >
+      <header className="pending-input-card__head">
+        <div className="pending-input-card__title-group">
+          <HelpCircle size={14} strokeWidth={1.75} className="pending-input-card__icon" aria-hidden="true" />
+          <h3 className="pending-input-card__heading">{question.header}</h3>
+        </div>
+        <p className="pending-input-card__step">
+          {t('stepOfTotal', { current: index + 1, total: questions.length })}
+        </p>
+      </header>
+
+      <ul className="pending-input-card__options">
+        {question.options.map((option, optionIndex) => {
+          const isSelected = question.multiSelect
+            ? activeMultiSelections.includes(option)
+            : answers[question.id] === option;
+          return (
+            <li key={option}>
+              <button
+                type="button"
+                className={`pending-input-card__option${
+                  isSelected ? ' pending-input-card__option--selected' : ''
+                }`}
+                aria-pressed={question.multiSelect ? isSelected : undefined}
+                onClick={() => choose(option)}
+              >
+                <kbd className="pending-input-card__keycap" data-testid="pending-input-keycap">
+                  {optionIndex + 1}
+                </kbd>
+                <span className="pending-input-card__option-label">{option}</span>
+                {isSelected ? (
+                  <Check size={14} strokeWidth={2} className="pending-input-card__option-check" aria-hidden="true" />
+                ) : null}
+              </button>
+            </li>
+          );
+        })}
       </ul>
+
       {question.allowCustomAnswer ? (
-        <input aria-label={t('customAnswerAria')} value={custom} onChange={(event) => setCustom(event.target.value)} />
+        <form className="pending-input-card__custom-form" onSubmit={handleCustomSubmit}>
+          <input
+            type="text"
+            className="pending-input-card__input"
+            aria-label={t('customAnswerAria')}
+            placeholder={t('customAnswerPlaceholder')}
+            value={custom}
+            onChange={(event) => setCustom(event.target.value)}
+          />
+          {!question.multiSelect ? (
+            <button
+              type="submit"
+              className="pending-input-card__btn pending-input-card__btn--primary"
+              disabled={!custom.trim()}
+            >
+              <Send size={13} aria-hidden="true" />
+              <span>{t('sendAnswerLabel')}</span>
+            </button>
+          ) : null}
+        </form>
       ) : null}
-      {question.allowAttachments ? <button type="button">{t('attachFiles')}</button> : null}
-      {question.multiSelect ? (
-        <button type="button" onClick={() => onSubmit(answers)}>{t('continueLabel')}</button>
+
+      {hasFooter ? (
+        <footer className="pending-input-card__footer">
+          <div>
+            {question.allowAttachments ? (
+              <button type="button" className="pending-input-card__btn">
+                <Paperclip size={13} aria-hidden="true" />
+                <span>{t('attachFiles')}</span>
+              </button>
+            ) : null}
+          </div>
+          {question.multiSelect ? (
+            <button
+              type="button"
+              className="pending-input-card__btn pending-input-card__btn--primary"
+              onClick={handleMultiContinue}
+            >
+              {t('continueLabel')}
+            </button>
+          ) : null}
+        </footer>
       ) : null}
     </section>
   );

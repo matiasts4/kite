@@ -52,36 +52,55 @@
 }
 
 .browser-approval-banner {
+  position: relative;
   display: flex;
   flex: none;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 10px;
-  min-height: var(--control-row, 28px);
-  border-bottom: 1px solid color-mix(in srgb, var(--warning-text, var(--accent)) 40%, var(--pane));
-  background: color-mix(in srgb, var(--warning-text, var(--accent)) 12%, var(--pane));
+  padding: 6px 12px 6px 14px;
+  min-height: var(--vl-control-md);
+  border-bottom: 1px solid var(--shell-seam, var(--separator));
+  background: var(--glass-elevated-bg, var(--composer));
   font-size: var(--text-caption, 11px);
   color: var(--text-primary);
+}
+
+.browser-approval-banner::before {
+  content: '';
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  left: 0;
+  width: 2px;
+  border-radius: var(--pill-radius);
+  background: var(--warning);
+  pointer-events: none;
 }
 
 .browser-approval-banner__info {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
   flex: 1 1 180px;
+}
+
+.browser-approval-banner__info > svg {
+  color: var(--warning-text);
+  flex: 0 0 auto;
 }
 
 .browser-approval-banner__badge {
   display: inline-flex;
   align-items: center;
-  min-height: var(--vl-control-sm, 26px);
-  padding: 0 7px;
-  border-radius: var(--vl-radius-sm, 6px);
-  background: color-mix(in srgb, var(--warning-text, var(--accent)) 18%, transparent);
-  color: var(--warning-text, var(--accent));
+  padding: 2px 6px;
+  border-radius: var(--vl-radius-xs);
+  border: 1px solid color-mix(in srgb, var(--warning) 30%, var(--separator));
+  background: var(--warning-tint, color-mix(in srgb, var(--warning) 10%, transparent));
+  color: var(--warning-text);
+  font-size: var(--text-meta);
   font-weight: var(--weight-semibold, 600);
   white-space: nowrap;
 }
@@ -111,37 +130,60 @@
 .browser-approval-banner__btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
+  height: var(--vl-control-sm, 26px);
   min-height: var(--vl-control-sm, 26px);
-  padding: 0 8px;
+  padding: 0 10px;
   border-radius: var(--control-radius, 8px);
-  border: 1px solid var(--browser-border, var(--panel-stroke));
-  background: var(--browser-control-bg, var(--pane));
+  border: 1px solid var(--vl-stroke, var(--block-stroke));
+  background: transparent;
   color: var(--text-primary);
   font-size: var(--text-caption, 11px);
   font-weight: var(--weight-medium, 500);
   cursor: pointer;
   white-space: nowrap;
+  transition:
+    background-color var(--duration-ink) var(--ease-ink),
+    border-color var(--duration-ink) var(--ease-ink);
 }
 
 .browser-approval-banner__btn:hover:not(:disabled) {
-  background: var(--browser-control-hover-bg, var(--hover-fill));
+  background: var(--hover-fill);
+  border-color: var(--vl-stroke-strong, var(--control-stroke));
+}
+
+.browser-approval-banner__btn:focus-visible {
+  outline: 2px solid var(--vl-focus, var(--accent));
+  outline-offset: -2px;
 }
 
 .browser-approval-banner__btn:disabled {
-  opacity: 0.55;
-  cursor: default;
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .browser-approval-banner__btn--primary {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--pane));
-  background: color-mix(in srgb, var(--accent) 16%, var(--pane));
-  color: var(--accent);
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: var(--weight-semibold, 600);
+}
+
+.browser-approval-banner__btn--primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 88%, var(--text-primary));
+  border-color: transparent;
 }
 
 .browser-approval-banner__btn--deny {
-  border-color: color-mix(in srgb, var(--danger-text, var(--accent)) 45%, var(--pane));
-  color: var(--danger-text, var(--accent));
+  border-color: transparent;
+  color: var(--text-secondary);
+}
+
+.browser-approval-banner__btn--deny:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--status-failed) 34%, transparent);
+  background: var(--danger-fill);
+  color: var(--danger-ink);
 }
 
 .browser-cost-strip {

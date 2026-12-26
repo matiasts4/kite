@@ -1160,7 +1160,7 @@ fn main() {
             get_ctx_economy_config,
             set_ctx_economy_config,
             workspace_mods_ipc::list_workspace_scripts, workspace_mods_ipc::list_git_timeline_snapshot,
-            git_workbench_ipc::git_workbench_commit_detail, git_workbench_ipc::git_workbench_run_action, git_workbench_ipc::git_workbench_pr_summary, db_explorer_ipc::db_explorer_discover, db_explorer_ipc::db_explorer_sqlite_schema, db_explorer_ipc::db_explorer_sqlite_query, services_hub_ipc::services_hub_list, services_hub_ipc::services_hub_start, services_hub_ipc::services_hub_stop, services_hub_ipc::services_hub_logs, notifications_focus::notification_focus_target, android_grpc_stream::android_stream_start, android_grpc_stream::android_stream_stop, android_grpc_stream::android_stream_status,
+            git_workbench_ipc::git_workbench_commit_detail, git_workbench_ipc::git_workbench_worktree_diff, git_workbench_ipc::git_workbench_run_action, git_workbench_ipc::git_workbench_pr_summary, db_explorer_ipc::db_explorer_discover, db_explorer_ipc::db_explorer_sqlite_schema, db_explorer_ipc::db_explorer_sqlite_query, services_hub_ipc::services_hub_list, services_hub_ipc::services_hub_start, services_hub_ipc::services_hub_stop, services_hub_ipc::services_hub_logs, notifications_focus::notification_focus_target, android_grpc_stream::android_stream_start, android_grpc_stream::android_stream_stop, android_grpc_stream::android_stream_status,
             get_android_qa_state,
             takeover_android_qa,
             resume_android_qa,

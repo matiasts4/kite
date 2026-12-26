@@ -2,24 +2,26 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   CheckCircle2,
+  Clock,
   GitBranch,
   MessagesSquare,
   Send,
   Server,
   Trash2,
   XCircle,
-  Clock,
 } from 'lucide-react';
 import { useMessages } from '../../../../lib/i18n';
 import { agentControlPanelMessages } from '../../../../lib/i18n/messages/agentControlPanel';
 import { DiffFileTree } from '../../diffs/DiffFileTree';
 import { DiffCodeViewer } from '../../diffs/DiffCodeViewer';
 import type { DiffData } from '../../chat/types';
+import { useTriageWorktreeDiff } from './useTriageWorktreeDiff';
 import type { CheckBadgeStatus, ReadyReviewSource, ReviewReadyItem } from './types';
 
 export interface ReadyToReviewTabProps {
   items: ReviewReadyItem[];
   selectedId: string | null;
+  refreshSeq?: number;
   onSelect: (id: string) => void;
   onApprove: (item: ReviewReadyItem) => Promise<void>;
   onDiscard: (item: ReviewReadyItem) => Promise<void>;
@@ -38,21 +40,21 @@ const SOURCE_LABEL_KEYS: Record<ReadyReviewSource, MessageKey> = {
 
 const CHECK_STATUS_META: Record<
   CheckBadgeStatus,
-  { key: MessageKey; badgeClass: string; Icon: typeof CheckCircle2 }
+  { key: MessageKey; statusClass: string; Icon: typeof CheckCircle2 }
 > = {
   passed: {
     key: 'triageReadyCheckPassed',
-    badgeClass: 'agent-triage__badge agent-triage__badge--success',
+    statusClass: 'agent-triage__status-pill agent-triage__status-pill--success',
     Icon: CheckCircle2,
   },
   failed: {
     key: 'triageReadyCheckFailed',
-    badgeClass: 'agent-triage__badge agent-triage__badge--danger',
+    statusClass: 'agent-triage__status-pill agent-triage__status-pill--danger',
     Icon: XCircle,
   },
   pending: {
     key: 'triageReadyCheckPending',
-    badgeClass: 'agent-triage__badge',
+    statusClass: 'agent-triage__status-pill',
     Icon: Clock,
   },
 };
@@ -65,6 +67,7 @@ function toDiffData(raw: DiffData | string | null): DiffData | null {
 export const ReadyToReviewTab: React.FC<ReadyToReviewTabProps> = ({
   items,
   selectedId,
+  refreshSeq = 0,
   onSelect,
   onApprove,
   onDiscard,
@@ -82,16 +85,36 @@ export const ReadyToReviewTab: React.FC<ReadyToReviewTabProps> = ({
     [items, selectedId],
   );
 
+  const { loadedDiff, loadingDiff } = useTriageWorktreeDiff(
+    selectedItem && !selectedItem.diffData && selectedItem.files.length === 0
+      ? selectedItem.worktreePath
+      : null,
+    refreshSeq,
+  );
+
+  const resolvedFiles = useMemo(
+    () => (selectedItem?.files.length ? selectedItem.files : loadedDiff?.files ?? []),
+    [selectedItem, loadedDiff],
+  );
+
   useEffect(() => {
     setSteerText('');
     setSteerNotice(null);
-    setActiveFilePath(selectedItem?.files[0]?.path ?? selectedItem?.targetPaths[0] ?? null);
   }, [selectedItem?.id]);
+
+  useEffect(() => {
+    setActiveFilePath((prev) => {
+      if (prev && resolvedFiles.some((file) => file.path === prev)) {
+        return prev;
+      }
+      return resolvedFiles[0]?.path ?? selectedItem?.targetPaths[0] ?? null;
+    });
+  }, [selectedItem?.id, resolvedFiles, selectedItem?.targetPaths]);
 
   if (items.length === 0) {
     return (
       <div className="agent-triage__empty" data-testid="triage-ready-empty">
-        <GitBranch size={24} aria-hidden="true" />
+        <GitBranch size={16} strokeWidth={1.6} aria-hidden="true" />
         <h2 className="agent-triage__empty-title">{t('triageReadyEmptyTitle')}</h2>
         <p className="agent-triage__empty-desc">{t('triageReadyEmptyDesc')}</p>
       </div>
@@ -134,8 +157,13 @@ export const ReadyToReviewTab: React.FC<ReadyToReviewTabProps> = ({
 
   const checkMeta = selectedItem ? CHECK_STATUS_META[selectedItem.checkStatus] : null;
   const CheckIcon = checkMeta?.Icon ?? Clock;
-  const parsedDiff = selectedItem ? toDiffData(selectedItem.diffData) : null;
-  const hasFilesTree = Boolean(selectedItem && selectedItem.files.length > 0);
+  const itemDiff = selectedItem ? toDiffData(selectedItem.diffData) : null;
+  const parsedDiff =
+    itemDiff ??
+    (activeFilePath && loadedDiff?.fileDiffs[activeFilePath]
+      ? loadedDiff.fileDiffs[activeFilePath]
+      : loadedDiff?.fullDiff ?? null);
+  const hasFilesTree = resolvedFiles.length > 0;
 
   return (
     <div className="agent-triage__split" data-testid="triage-ready-tab">
@@ -168,7 +196,7 @@ export const ReadyToReviewTab: React.FC<ReadyToReviewTabProps> = ({
                 {item.branchName ? (
                   <>
                     <span>·</span>
-                    <span>{item.branchName}</span>
+                    <span className="agent-triage__mono">{item.branchName}</span>
                   </>
                 ) : null}
                 <span>·</span>
@@ -181,56 +209,63 @@ export const ReadyToReviewTab: React.FC<ReadyToReviewTabProps> = ({
 
       <div className="agent-triage__detail">
         {selectedItem ? (
-          <>
-            <div className="agent-triage__card">
+          <div className="agent-triage__document">
+            <div className="agent-triage__section">
               <div className="agent-triage__detail-header">
                 <h2 className="agent-triage__detail-title">{selectedItem.title}</h2>
                 {checkMeta ? (
-                  <span className={checkMeta.badgeClass}>
+                  <span className={checkMeta.statusClass}>
                     <CheckIcon size={12} aria-hidden="true" />
                     <span>{t(checkMeta.key)}</span>
                   </span>
                 ) : null}
               </div>
 
-              <div className="agent-triage__meta-strip">
-                <span className="agent-triage__badge agent-triage__badge--accent">
-                  {selectedItem.agentName}
-                </span>
-                <span className="agent-triage__badge">
-                  {t(SOURCE_LABEL_KEYS[selectedItem.source])}
-                </span>
+              <div className="agent-triage__meta-line">
+                <span className="agent-triage__meta-agent">{selectedItem.agentName}</span>
+                <span className="agent-triage__meta-sep" aria-hidden="true">·</span>
+                <span>{t(SOURCE_LABEL_KEYS[selectedItem.source])}</span>
                 {selectedItem.branchName ? (
-                  <span className="agent-triage__badge">
-                    <GitBranch size={12} aria-hidden="true" />
-                    <span>{selectedItem.branchName}</span>
-                  </span>
+                  <>
+                    <span className="agent-triage__meta-sep" aria-hidden="true">·</span>
+                    <span className="agent-triage__meta-token">
+                      <GitBranch size={11} aria-hidden="true" />
+                      <span>{selectedItem.branchName}</span>
+                    </span>
+                  </>
                 ) : null}
-                <span className="agent-triage__badge">
-                  <Server size={12} aria-hidden="true" />
+                <span className="agent-triage__meta-sep" aria-hidden="true">·</span>
+                <span className="agent-triage__meta-token">
+                  <Server size={11} aria-hidden="true" />
                   <span>{selectedItem.host}</span>
                 </span>
                 {selectedItem.diffStat ? (
-                  <span className="agent-triage__badge">{selectedItem.diffStat}</span>
+                  <>
+                    <span className="agent-triage__meta-sep" aria-hidden="true">·</span>
+                    <span className="agent-triage__mono">{selectedItem.diffStat}</span>
+                  </>
                 ) : null}
               </div>
+            </div>
 
+            <div className="agent-triage__section">
               <p className="agent-triage__section-label">{t('triageReadySummaryHeading')}</p>
               <p className="agent-triage__summary-text">{selectedItem.summary}</p>
             </div>
 
-            <div className="agent-triage__card">
+            <div className="agent-triage__section">
               <p className="agent-triage__section-label">{t('triageReadyDiffHeading')}</p>
               {parsedDiff || hasFilesTree ? (
                 <div
                   className={`agent-triage__diff-shell${
                     hasFilesTree ? '' : ' agent-triage__diff-shell--single'
                   }`}
+                  data-testid="triage-diff-shell"
                 >
                   {hasFilesTree ? (
                     <div className="agent-triage__diff-tree">
                       <DiffFileTree
-                        files={selectedItem.files}
+                        files={resolvedFiles}
                         activePath={activeFilePath}
                         onSelectFile={setActiveFilePath}
                       />
@@ -246,12 +281,16 @@ export const ReadyToReviewTab: React.FC<ReadyToReviewTabProps> = ({
                     />
                   </div>
                 </div>
+              ) : loadingDiff ? (
+                <p className="agent-triage__subtitle" role="status">
+                  {t('triageLoading')}
+                </p>
               ) : (
-                <div className="agent-triage__summary-text">
+                <div className="agent-triage__fallback-block">
                   {selectedItem.targetPaths.length > 0 ? (
                     <div className="agent-triage__meta-strip">
                       {selectedItem.targetPaths.map((p) => (
-                        <span key={p} className="agent-triage__badge">
+                        <span key={p} className="agent-triage__tag">
                           {p}
                         </span>
                       ))}
@@ -262,7 +301,7 @@ export const ReadyToReviewTab: React.FC<ReadyToReviewTabProps> = ({
               )}
             </div>
 
-            <div className="agent-triage__card">
+            <div className="agent-triage__section agent-triage__section--footer">
               <form className="agent-triage__steer-row" onSubmit={handleSteerSubmit}>
                 <input
                   type="text"
@@ -328,7 +367,7 @@ export const ReadyToReviewTab: React.FC<ReadyToReviewTabProps> = ({
                 </button>
               </div>
             </div>
-          </>
+          </div>
         ) : (
           <div className="agent-triage__empty">
             <p className="agent-triage__empty-desc">{t('triageReadySelectPrompt')}</p>

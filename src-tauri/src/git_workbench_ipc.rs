@@ -45,6 +45,15 @@ pub struct GitCommitDetailDto {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct GitWorktreeDiffDto {
+    pub branch: Option<String>,
+    pub files: Vec<GitCommitFileStatDto>,
+    pub patch: String,
+    pub patch_truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct GitWorkbenchActionResultDto {
     pub ok: bool,
     pub action: String,
@@ -568,6 +577,54 @@ pub fn git_workbench_pr_summary_sync(workspace_path: &str) -> Result<GitPrSummar
     }
 }
 
+pub fn git_workbench_worktree_diff_sync(
+    workspace_path: &str,
+) -> Result<GitWorktreeDiffDto, String> {
+    let canon_dir = validate_workspace_dir(workspace_path)?;
+
+    let branch = run_git(&canon_dir, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .filter(|b| !b.is_empty() && b != "HEAD");
+
+    let mut numstat_out = run_git(&canon_dir, &["diff", "--numstat", "HEAD"])
+        .map_err(|err| err.message)?;
+    let mut patch_out = run_git(&canon_dir, &["diff", "HEAD"]).map_err(|err| err.message)?;
+
+    let mut files = if numstat_out.status.success() {
+        parse_numstat(&String::from_utf8_lossy(&numstat_out.stdout))
+    } else {
+        Vec::new()
+    };
+    let mut patch_raw = if patch_out.status.success() {
+        String::from_utf8_lossy(&patch_out.stdout).into_owned()
+    } else {
+        String::new()
+    };
+
+    if files.is_empty() && patch_raw.trim().is_empty() {
+        numstat_out = run_git(&canon_dir, &["show", "--numstat", "--format=", "HEAD"])
+            .map_err(|err| err.message)?;
+        patch_out = run_git(&canon_dir, &["show", "--format=", "--patch", "HEAD"])
+            .map_err(|err| err.message)?;
+        if numstat_out.status.success() {
+            files = parse_numstat(&String::from_utf8_lossy(&numstat_out.stdout));
+        }
+        if patch_out.status.success() {
+            patch_raw = String::from_utf8_lossy(&patch_out.stdout).into_owned();
+        }
+    }
+
+    let (patch, patch_truncated) = truncate_utf8_bytes(&patch_raw, MAX_PATCH_BYTES);
+    Ok(GitWorktreeDiffDto {
+        branch,
+        files,
+        patch,
+        patch_truncated,
+    })
+}
+
 #[tauri::command]
 pub async fn git_workbench_commit_detail(
     workspace_path: String,
@@ -592,6 +649,15 @@ pub async fn git_workbench_run_action(
     })
     .await
     .map_err(|err| format!("git_workbench_run_action task failed: {err}"))?
+}
+
+#[tauri::command]
+pub async fn git_workbench_worktree_diff(
+    workspace_path: String,
+) -> Result<GitWorktreeDiffDto, String> {
+    tauri::async_runtime::spawn_blocking(move || git_workbench_worktree_diff_sync(&workspace_path))
+        .await
+        .map_err(|err| format!("git_workbench_worktree_diff task failed: {err}"))?
 }
 
 #[tauri::command]

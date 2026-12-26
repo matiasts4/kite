@@ -24,6 +24,13 @@ export interface GitCommitDetailDto {
   patchTruncated: boolean;
 }
 
+export interface GitWorktreeDiffDto {
+  branch: string | null;
+  files: GitCommitFileStatDto[];
+  patch: string;
+  patchTruncated: boolean;
+}
+
 export interface GitWorkbenchActionResultDto {
   ok: boolean;
   action: string;
@@ -72,6 +79,17 @@ export async function getGitCommitDetail(
   return invokeFlatCommand<GitCommitDetailDto>('git_workbench_commit_detail', {
     workspacePath,
     commitHash,
+  });
+}
+
+export async function getGitWorktreeDiff(
+  workspacePath: string,
+): Promise<GitWorktreeDiffDto | null> {
+  if (!isTauriEnvironment()) return null;
+  const trimmed = workspacePath.trim();
+  if (!trimmed) return null;
+  return invokeFlatCommand<GitWorktreeDiffDto>('git_workbench_worktree_diff', {
+    workspacePath: trimmed,
   });
 }
 

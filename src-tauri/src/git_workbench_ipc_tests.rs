@@ -164,3 +164,32 @@ fn parses_gh_pr_json_and_handles_missing_pr_gracefully() {
     assert!(!summary.available);
     assert!(summary.unavailable_reason.is_some());
 }
+
+#[test]
+fn reads_worktree_diff_for_dirty_tree_and_clean_head_fallback() {
+    let tmp = init_temp_repo("worktree-diff");
+    let ws = tmp.path.to_string_lossy().into_owned();
+
+    // 1. Dirty uncommitted edit against HEAD
+    fs::write(tmp.path.join("README.md"), "# Demo\nUpdated line\n").unwrap();
+    let dirty = git_workbench_worktree_diff_sync(&ws).expect("dirty worktree diff should succeed");
+    assert_eq!(dirty.branch.as_deref(), Some("main"));
+    assert_eq!(dirty.files.len(), 1);
+    assert_eq!(dirty.files[0].path, "README.md");
+    assert!(dirty.patch.contains("+Updated line"));
+    assert!(!dirty.patch_truncated);
+
+    // 2. Committed clean tree falls back to HEAD commit patch
+    assert!(run_git(&tmp.path, &["add", "README.md"]).unwrap().status.success());
+    assert!(run_git(&tmp.path, &["commit", "-m", "docs: update readme"])
+        .unwrap()
+        .status
+        .success());
+    let clean = git_workbench_worktree_diff_sync(&ws).expect("clean HEAD fallback diff should succeed");
+    assert_eq!(clean.files.len(), 1);
+    assert_eq!(clean.files[0].path, "README.md");
+    assert!(clean.patch.contains("+Updated line"));
+
+    // 3. Invalid path is rejected cleanly
+    assert!(git_workbench_worktree_diff_sync("").is_err());
+}

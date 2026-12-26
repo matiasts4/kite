@@ -2,11 +2,11 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   Check,
+  CheckCircle2,
   GitBranch,
   MessagesSquare,
   Send,
   ShieldAlert,
-  Sparkles,
   X,
 } from 'lucide-react';
 import { useMessages } from '../../../../lib/i18n';
@@ -50,7 +50,7 @@ export const DecisionsTab: React.FC<DecisionsTabProps> = ({
   if (items.length === 0) {
     return (
       <div className="agent-triage__empty" data-testid="triage-decisions-empty">
-        <Sparkles size={24} aria-hidden="true" />
+        <CheckCircle2 size={16} strokeWidth={1.6} aria-hidden="true" />
         <h2 className="agent-triage__empty-title">{t('triageDecisionsEmptyTitle')}</h2>
         <p className="agent-triage__empty-desc">{t('triageDecisionsEmptyDesc')}</p>
       </div>
@@ -128,7 +128,7 @@ export const DecisionsTab: React.FC<DecisionsTabProps> = ({
                 {item.sensitiveModules.length > 0 ? (
                   <>
                     <span>·</span>
-                    <span>{item.sensitiveModules[0]}</span>
+                    <span className="agent-triage__mono">{item.sensitiveModules[0]}</span>
                   </>
                 ) : null}
               </div>
@@ -139,8 +139,8 @@ export const DecisionsTab: React.FC<DecisionsTabProps> = ({
 
       <div className="agent-triage__detail">
         {selectedItem ? (
-          <>
-            <div className="agent-triage__card">
+          <div className="agent-triage__document">
+            <div className="agent-triage__section">
               <div className="agent-triage__detail-header">
                 <h2 className="agent-triage__detail-title">{selectedItem.title}</h2>
                 {selectedItem.linkedThreadId ? (
@@ -157,29 +157,33 @@ export const DecisionsTab: React.FC<DecisionsTabProps> = ({
                 ) : null}
               </div>
 
-              <div className="agent-triage__meta-strip">
-                <span className="agent-triage__badge agent-triage__badge--accent">
-                  {selectedItem.agentName}
-                </span>
-                <span className="agent-triage__badge">
+              <div className="agent-triage__meta-line">
+                <span className="agent-triage__meta-agent">{selectedItem.agentName}</span>
+                <span className="agent-triage__meta-sep" aria-hidden="true">·</span>
+                <span>
                   {selectedItem.source === 'mandate_proposal'
                     ? t('triageSourceMandateProposal')
                     : t('triageSourceNeedsYou')}
                 </span>
                 {selectedItem.worktreeBranch ? (
-                  <span className="agent-triage__badge">
-                    <GitBranch size={12} aria-hidden="true" />
-                    <span>{selectedItem.worktreeBranch}</span>
-                  </span>
+                  <>
+                    <span className="agent-triage__meta-sep" aria-hidden="true">·</span>
+                    <span className="agent-triage__meta-token">
+                      <GitBranch size={11} aria-hidden="true" />
+                      <span>{selectedItem.worktreeBranch}</span>
+                    </span>
+                  </>
                 ) : null}
                 {selectedItem.sensitiveModules.map((mod) => (
-                  <span key={mod} className="agent-triage__badge agent-triage__badge--danger">
-                    <ShieldAlert size={12} aria-hidden="true" />
+                  <span key={mod} className="agent-triage__tag agent-triage__tag--danger">
+                    <ShieldAlert size={11} aria-hidden="true" />
                     <span>{t('sensitiveModuleTag', { module: mod })}</span>
                   </span>
                 ))}
               </div>
+            </div>
 
+            <div className="agent-triage__section">
               <p className="agent-triage__section-label">{t('triageDecisionsContextHeading')}</p>
               {selectedItem.question ? (
                 <p className="agent-triage__summary-text">{selectedItem.question}</p>
@@ -194,7 +198,7 @@ export const DecisionsTab: React.FC<DecisionsTabProps> = ({
               ) : null}
               {selectedItem.source === 'mandate_proposal' &&
               (selectedItem.estimatedTokens || selectedItem.estimatedMinutes) ? (
-                <p className="agent-triage__subtitle">
+                <p className="agent-triage__subtitle agent-triage__mono">
                   <strong>{t('triageDecisionsEstimateLabel')}:</strong>{' '}
                   {t('triageDecisionsEstimateTokens', {
                     tokens: selectedItem.estimatedTokens ?? 0,
@@ -205,7 +209,7 @@ export const DecisionsTab: React.FC<DecisionsTabProps> = ({
               ) : null}
             </div>
 
-            <div className="agent-triage__card">
+            <div className="agent-triage__section">
               <p className="agent-triage__section-label">{t('triageDecisionsOptionsHeading')}</p>
 
               {selectedItem.source === 'mandate_proposal' ? (
@@ -246,7 +250,7 @@ export const DecisionsTab: React.FC<DecisionsTabProps> = ({
                           <span className="agent-triage__option-label">
                             <span>{opt.label}</span>
                             {opt.recommended ? (
-                              <span className="agent-triage__badge agent-triage__badge--accent">
+                              <span className="agent-triage__tag agent-triage__tag--accent">
                                 {t('recommendedTag')}
                               </span>
                             ) : null}
@@ -285,10 +289,10 @@ export const DecisionsTab: React.FC<DecisionsTabProps> = ({
                 </>
               )}
             </div>
-          </>
+          </div>
         ) : (
           <div className="agent-triage__empty">
-            <AlertCircle size={20} aria-hidden="true" />
+            <AlertCircle size={16} strokeWidth={1.6} aria-hidden="true" />
             <p className="agent-triage__empty-desc">{t('triageDecisionsSelectPrompt')}</p>
           </div>
         )}

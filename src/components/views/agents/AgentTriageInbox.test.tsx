@@ -5,9 +5,12 @@ import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import type { AgentProfile } from '../../../types';
 
 const mockInvokeCommand = vi.fn();
+const mockInvokeFlatCommand = vi.fn();
 
 vi.mock('../../../lib/ipc/core', () => ({
   invokeCommand: (...args: unknown[]) => mockInvokeCommand(...args),
+  invokeFlatCommand: (...args: unknown[]) => mockInvokeFlatCommand(...args),
+  isTauriEnvironment: () => true,
 }));
 
 vi.mock('../diffs/DiffCodeViewer', () => ({
@@ -352,6 +355,20 @@ describe('AgentTriageInbox', () => {
   beforeEach(() => {
     resetAppLocaleForTests('en');
     mockInvokeCommand.mockReset();
+    mockInvokeFlatCommand.mockReset();
+    mockInvokeFlatCommand.mockResolvedValue({
+      branch: 'feat/triage-inbox',
+      files: [{ path: 'src/triage.ts', additions: 4, deletions: 1, isBinary: false }],
+      patch: [
+        'diff --git a/src/triage.ts b/src/triage.ts',
+        '--- a/src/triage.ts',
+        '+++ b/src/triage.ts',
+        '@@ -1,2 +1,3 @@',
+        ' export const ready = true;',
+        '+export const unified = true;',
+      ].join('\n'),
+      patchTruncated: false,
+    });
     setupDefaultMocks();
   });
 
@@ -547,5 +564,23 @@ describe('AgentTriageInbox', () => {
     const readyTab = screen.getByTestId('triage-tab-ready');
     fireEvent.keyDown(readyTab, { key: 'ArrowRight' });
     expect(screen.getByTestId('triage-decisions-tab')).toBeInTheDocument();
+  });
+
+  it('hydrates real worktree diffs via git_workbench_worktree_diff and uses single command bar', async () => {
+    const { container } = render(<AgentTriageInbox agents={agents} />);
+
+    await waitFor(() => {
+      expect(mockInvokeFlatCommand).toHaveBeenCalledWith('git_workbench_worktree_diff', {
+        workspacePath: '/tmp/wt-triage',
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('triage-diff-shell')).toBeInTheDocument();
+      expect(screen.getByTestId('mock-diff-code-viewer')).toHaveTextContent('src/triage.ts');
+    });
+
+    expect(container.querySelector('.agent-triage__topbar')).toBeTruthy();
+    expect(container.querySelector('.agent-triage__tabs-bar')).toBeNull();
   });
 });

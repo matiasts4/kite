@@ -117,6 +117,7 @@ export const AgentTriageInbox: React.FC<AgentTriageInboxProps> = ({
 
   const [selectedReadyId, setSelectedReadyId] = useState<string | null>(null);
   const [selectedDecisionId, setSelectedDecisionId] = useState<string | null>(null);
+  const [refreshSeq, setRefreshSeq] = useState(0);
   const [dismissedRoutineRunIds, setDismissedRoutineRunIds] = useState<Set<string>>(() => new Set());
 
   const loadSeqRef = useRef(0);
@@ -124,6 +125,7 @@ export const AgentTriageInbox: React.FC<AgentTriageInboxProps> = ({
 
   const refreshAll = useCallback(async () => {
     const seq = ++loadSeqRef.current;
+    setRefreshSeq(seq);
     setLoading(true);
     setLoadError(null);
     let partialFailure = false;
@@ -764,39 +766,12 @@ export const AgentTriageInbox: React.FC<AgentTriageInboxProps> = ({
       aria-label={t('triageInboxAriaLabel')}
       data-testid="agent-triage-inbox"
     >
-      <header className="agent-triage__header">
-        <div className="agent-triage__title-block">
-          <div className="agent-triage__title-row">
-            <Inbox size={16} className="agent-triage__title-icon" aria-hidden="true" />
-            <h1 className="agent-triage__title">{t('triageInboxTitle')}</h1>
-          </div>
-          <p className="agent-triage__subtitle">{t('triageInboxSubtitle')}</p>
+      <header className="agent-triage__topbar">
+        <div className="agent-triage__topbar-lead">
+          <Inbox size={14} strokeWidth={1.75} className="agent-triage__title-icon" aria-hidden="true" />
+          <h1 className="agent-triage__title">{t('triageInboxTitle')}</h1>
         </div>
 
-        <div className="agent-triage__header-actions">
-          <button
-            type="button"
-            className="agent-triage__btn agent-triage__btn--compact"
-            onClick={() => void refreshAll()}
-            disabled={loading}
-          >
-            <RefreshCw size={13} aria-hidden="true" />
-            <span>{t('triageRefresh')}</span>
-          </button>
-          {onBackToChats ? (
-            <button
-              type="button"
-              className="agent-triage__btn agent-triage__btn--compact"
-              onClick={onBackToChats}
-            >
-              <ArrowLeft size={13} aria-hidden="true" />
-              <span>{t('triageBackToChats')}</span>
-            </button>
-          ) : null}
-        </div>
-      </header>
-
-      <div className="agent-triage__tabs-bar">
         <div
           className="agent-triage__segmented ui-segmented"
           role="tablist"
@@ -832,17 +807,38 @@ export const AgentTriageInbox: React.FC<AgentTriageInboxProps> = ({
           })}
         </div>
 
-        {loading ? (
-          <span className="agent-triage__subtitle" role="status" aria-live="polite">
-            {t('triageLoading')}
-          </span>
-        ) : readyItems.length === 0 && decisionItems.length === 0 && !loadError ? (
-          <span className="agent-triage__badge agent-triage__badge--success">
-            <CheckCircle2 size={12} aria-hidden="true" />
-            <span>{t('triageDecisionsEmptyTitle')}</span>
-          </span>
-        ) : null}
-      </div>
+        <div className="agent-triage__header-actions">
+          {loading ? (
+            <span className="agent-triage__status-cue" role="status" aria-live="polite">
+              {t('triageLoading')}
+            </span>
+          ) : readyItems.length === 0 && decisionItems.length === 0 && !loadError ? (
+            <span className="agent-triage__status-cue agent-triage__status-cue--ok">
+              <CheckCircle2 size={12} aria-hidden="true" />
+              <span>{t('triageDecisionsEmptyTitle')}</span>
+            </span>
+          ) : null}
+          <button
+            type="button"
+            className="agent-triage__btn agent-triage__btn--compact"
+            onClick={() => void refreshAll()}
+            disabled={loading}
+          >
+            <RefreshCw size={13} aria-hidden="true" />
+            <span>{t('triageRefresh')}</span>
+          </button>
+          {onBackToChats ? (
+            <button
+              type="button"
+              className="agent-triage__btn agent-triage__btn--compact"
+              onClick={onBackToChats}
+            >
+              <ArrowLeft size={13} aria-hidden="true" />
+              <span>{t('triageBackToChats')}</span>
+            </button>
+          ) : null}
+        </div>
+      </header>
 
       {loadError || actionError ? (
         <div className="agent-triage__banner" role="alert">
@@ -856,6 +852,7 @@ export const AgentTriageInbox: React.FC<AgentTriageInboxProps> = ({
           <ReadyToReviewTab
             items={readyItems}
             selectedId={selectedReadyId}
+            refreshSeq={refreshSeq}
             onSelect={setSelectedReadyId}
             onApprove={handleApproveReady}
             onDiscard={handleDiscardReady}

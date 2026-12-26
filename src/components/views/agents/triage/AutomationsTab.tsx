@@ -71,15 +71,15 @@ export const AutomationsTab: React.FC<AutomationsTabProps> = ({
     <div className="agent-triage__automations" data-testid="triage-automations-tab">
       <div className="agent-triage__policy-strip">
         <div className="agent-triage__policy-left">
-          <ShieldCheck size={15} aria-hidden="true" />
+          <ShieldCheck size={14} strokeWidth={1.75} aria-hidden="true" />
           <span className="agent-triage__policy-title">
             {t('triageAutoSummaryPolicyTitle')}:
           </span>
           <span>{t('triageAutoPolicySummary')}</span>
         </div>
 
-        <span className="agent-triage__badge" data-testid="triage-quiet-archived-count">
-          <Clock size={12} aria-hidden="true" />
+        <span className="agent-triage__tag" data-testid="triage-quiet-archived-count">
+          <Clock size={11} aria-hidden="true" />
           <span>
             {t(
               quietArchivedCount === 1
@@ -93,7 +93,7 @@ export const AutomationsTab: React.FC<AutomationsTabProps> = ({
 
       {automations.length === 0 ? (
         <div className="agent-triage__empty" data-testid="triage-automations-empty">
-          <Zap size={22} aria-hidden="true" />
+          <Zap size={16} strokeWidth={1.6} aria-hidden="true" />
           <h2 className="agent-triage__empty-title">{t('triageAutoEmptyTitle')}</h2>
           <p className="agent-triage__empty-desc">{t('triageAutoEmptyDesc')}</p>
         </div>
@@ -111,26 +111,29 @@ export const AutomationsTab: React.FC<AutomationsTabProps> = ({
               >
                 <div className="agent-triage__routine-info">
                   <span className="agent-triage__routine-name">{routine.name}</span>
-                  <div className="agent-triage__meta-strip">
-                    <span className="agent-triage__badge agent-triage__badge--accent">
-                      {entry.agentName}
-                    </span>
-                    <span className="agent-triage__badge">
-                      <Server size={12} aria-hidden="true" />
+                  <div className="agent-triage__meta-line">
+                    <span className="agent-triage__meta-agent">{entry.agentName}</span>
+                    <span className="agent-triage__meta-sep" aria-hidden="true">·</span>
+                    <span className="agent-triage__meta-token">
+                      <Server size={11} aria-hidden="true" />
                       <span>{entry.hostLabel}</span>
                     </span>
-                    <span className="agent-triage__badge">
-                      <GitBranch size={12} aria-hidden="true" />
+                    <span className="agent-triage__meta-sep" aria-hidden="true">·</span>
+                    <span className="agent-triage__meta-token">
+                      <GitBranch size={11} aria-hidden="true" />
                       <span>
                         {entry.isWorktree
                           ? t('triageAutoModeWorktree')
                           : t('triageAutoModeAudit')}
                       </span>
                     </span>
+                    <span className="agent-triage__meta-sep" aria-hidden="true">·</span>
                     <span
-                      className={`agent-triage__badge${
-                        routine.enabled ? ' agent-triage__badge--success' : ''
-                      }`}
+                      className={
+                        routine.enabled
+                          ? 'agent-triage__status-pill agent-triage__status-pill--success'
+                          : 'agent-triage__status-pill'
+                      }
                     >
                       {routine.enabled ? t('triageAutoEnabled') : t('triageAutoPaused')}
                     </span>
@@ -172,7 +175,7 @@ export const AutomationsTab: React.FC<AutomationsTabProps> = ({
         </div>
       )}
 
-      <div className="agent-triage__card">
+      <div className="agent-triage__undo-section">
         <button
           type="button"
           className="agent-triage__collapse-btn"
@@ -205,11 +208,11 @@ export const AutomationsTab: React.FC<AutomationsTabProps> = ({
                       <div className="agent-triage__queue-meta">
                         <span>{item.agentName}</span>
                         <span>·</span>
-                        <span>{item.action.toolName}</span>
+                        <span className="agent-triage__mono">{item.action.toolName}</span>
                         {item.action.targetPath ? (
                           <>
                             <span>·</span>
-                            <span>{item.action.targetPath}</span>
+                            <span className="agent-triage__mono">{item.action.targetPath}</span>
                           </>
                         ) : null}
                       </div>

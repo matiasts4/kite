@@ -59,7 +59,7 @@ const DRIVER_FACTS: &[DriverFacts] = &[
     DriverFacts {
         driver: "antigravity",
         inherited_names: &[],
-        auth_source: "~/.gemini/antigravity*; Windows Credential Manager entry gemini:antigravity",
+        auth_source: "~/.gemini/antigravity*; Windows Credential Manager entry gemini:antigravity-unified (legacy: gemini:antigravity)",
         recovery: None,
         mcp_sources: &[
             "~/.gemini/antigravity-cli/mcp/*",

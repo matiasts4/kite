@@ -152,21 +152,11 @@ pub(crate) fn build_antigravity_auth_telemetry_from_parts(
 }
 
 pub(crate) fn build_antigravity_auth_telemetry(live_ident: Option<&LiveIdentityProbe>) -> Value {
-    let raw_cred = crate::quota::read_antigravity_raw_credential();
-    let parsed_cred = raw_cred
-        .as_deref()
-        .and_then(crate::quota::parse_antigravity_credential_blob);
+    let raw_with_src = crate::quota::read_antigravity_raw_credential_with_source();
+    let parsed_cred = raw_with_src.as_ref().and_then(|(r, s)| crate::quota::parse_antigravity_credential_blob_with_source(r, s));
     let fallback_cred_ident = parsed_cred.or_else(|| {
-        crate::quota::read_antigravity_credential().map(|(email, name)| {
-            crate::quota::AntigravityCredentialIdentity {
-                email,
-                name,
-                auth_method: None,
-                has_access_token: false,
-                has_refresh_token: false,
-                expiry: None,
-                source: "gemini:antigravity".to_string(),
-            }
+        crate::quota::read_antigravity_credential_with_source().map(|(email, name, s)| crate::quota::AntigravityCredentialIdentity {
+            email, name, auth_method: None, has_access_token: false, has_refresh_token: false, expiry: None, source: s.to_string(),
         })
     }).or_else(|| {
         live_ident
@@ -530,7 +520,7 @@ pub(crate) fn save_account_profile_with(
     if provider == "agy" && live_ident.is_none() {
         return json!({
             "success": false,
-            "error": "No se detectó una sesión activa de Antigravity en el sistema (gemini:antigravity). Inicia sesión primero."
+            "error": "No se detectó una sesión activa de Antigravity en el sistema (gemini:antigravity-unified / gemini:antigravity). Inicia sesión primero."
         });
     }
 
@@ -719,7 +709,7 @@ pub fn save_current_account_profile_direct(provider: String, label: String) -> V
     if provider == "agy" && live_ident.is_none() {
         return json!({
             "success": false,
-            "error": "No se detectó una sesión activa de Antigravity en el sistema (gemini:antigravity). Inicia sesión primero."
+            "error": "No se detectó una sesión activa de Antigravity en el sistema (gemini:antigravity-unified / gemini:antigravity). Inicia sesión primero."
         });
     }
 
@@ -1939,12 +1929,12 @@ pub struct DetectedCliAccount {
 fn detect_antigravity_cli_account() -> DetectedCliAccount {
     let bin = crate::acp::resolve_antigravity_acp_binary()
         .map(|p| p.to_string_lossy().to_string());
-    let (email, name, source) = if let Some((e, n)) = crate::quota::read_antigravity_credential() {
-        (Some(e), n, "Windows Credential Manager (gemini:antigravity)")
+    let (email, name, source) = if let Some((e, n, s)) = crate::quota::read_antigravity_credential_with_source() {
+        (Some(e), n, format!("Windows Credential Manager ({s})"))
     } else if let Some((e, n)) = crate::quota::read_antigravity_ide_identity() {
-        (Some(e), n, "Antigravity IDE (state.vscdb)")
+        (Some(e), n, "Antigravity IDE (state.vscdb)".to_string())
     } else {
-        (None, None, "")
+        (None, None, String::new())
     };
 
     let auth_state = if email.is_some() {
@@ -1963,7 +1953,7 @@ fn detect_antigravity_cli_account() -> DetectedCliAccount {
         email,
         plan_name: get_cached_live_quota("agy").and_then(|q| q.plan),
         binary_path: bin,
-        config_path: if source.is_empty() { None } else { Some(source.into()) },
+        config_path: if source.is_empty() { None } else { Some(source.clone()) },
         details: if source.is_empty() {
             None
         } else {
@@ -2608,12 +2598,12 @@ pub(crate) fn start_account_login_flow_with(
     let mut previous_save_warning: Option<String> = None;
     if cred_status == "valid" {
         if let Some(ref em) = previous_email {
-            let live_ident = Some(LiveIdentityProbe {
-                provider: "agy".to_string(),
-                email: em.clone(),
-                name: None,
-                source: "gemini:antigravity".to_string(),
-            });
+            let source = if raw_cred.as_deref().map_or(false, crate::quota::antigravity_cred_blob_is_unified) {
+                crate::quota::ANTIGRAVITY_UNIFIED_CRED_TARGET
+            } else {
+                crate::quota::ANTIGRAVITY_LEGACY_CRED_TARGET
+            };
+            let live_ident = Some(LiveIdentityProbe { provider: "agy".into(), email: em.clone(), name: None, source: source.into() });
             let saved = save_account_profile_with(
                 root,
                 "agy",

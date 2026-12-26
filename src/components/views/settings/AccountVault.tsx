@@ -62,6 +62,8 @@ export const AccountVault: React.FC<AccountVaultProps> = ({ onChanged, quotas: e
   }, [descriptors]);
   const [provider, setProvider] = useState<string>(multiAccountProviders[0]?.id ?? 'antigravity');
   const [label, setLabel] = useState('');
+  const [manualSaveError, setManualSaveError] = useState<string | null>(null);
+  const [manualSaveSucceeded, setManualSaveSucceeded] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingLabel, setEditingLabel] = useState('');
   const [refreshingQuota, setRefreshingQuota] = useState(false);
@@ -86,9 +88,19 @@ export const AccountVault: React.FC<AccountVaultProps> = ({ onChanged, quotas: e
   useEffect(() => {
     setEditingId(null);
     setEditingLabel('');
+    setManualSaveError(null);
+    setManualSaveSucceeded(false);
     vault.clearFeedback();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [provider]);
+
+  useEffect(() => {
+    if (!vault.error) setManualSaveError(null);
+  }, [vault.error]);
+
+  useEffect(() => {
+    if (!vault.notice) setManualSaveSucceeded(false);
+  }, [vault.notice]);
 
   useEffect(() => {
     if (externalQuotas !== undefined) return;
@@ -112,13 +124,23 @@ export const AccountVault: React.FC<AccountVaultProps> = ({ onChanged, quotas: e
   };
 
   const handleSave = async (overrideLabel?: string) => {
+    const isManualSave = overrideLabel === undefined;
+    if (isManualSave) {
+      setManualSaveError(null);
+      setManualSaveSucceeded(false);
+    }
     const res = await vault.saveCurrentAccount(
       overrideLabel ?? label,
       { source: overrideLabel ? 'unregistered' : 'manual' }
     );
     if (res.success) {
-      if (!overrideLabel) setLabel('');
+      if (isManualSave) {
+        setLabel('');
+        setManualSaveSucceeded(true);
+      }
       onChanged?.();
+    } else if (isManualSave && !res.prompted && res.error) {
+      setManualSaveError(res.error);
     }
   };
 
@@ -551,7 +573,10 @@ export const AccountVault: React.FC<AccountVaultProps> = ({ onChanged, quotas: e
             style={{ flex: 1 }}
             placeholder={t('vaultAccountNamePlaceholder')}
             value={label}
-            onChange={(e) => setLabel(e.target.value)}
+            onChange={(e) => {
+              setLabel(e.target.value);
+              if (manualSaveError) setManualSaveError(null);
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Enter') void handleSave();
             }}
@@ -575,6 +600,26 @@ export const AccountVault: React.FC<AccountVaultProps> = ({ onChanged, quotas: e
             {isConnectingNew ? t('vaultPreparing') : t('vaultConnectNewAccount')}
           </button>
         </div>
+        {manualSaveError ? (
+          <div
+            className="qt-banner"
+            data-tone="error"
+            aria-live="polite"
+            style={{ gridColumn: '1 / -1' }}
+          >
+            {manualSaveError}
+          </div>
+        ) : null}
+        {manualSaveSucceeded && vault.notice ? (
+          <div
+            className="qt-banner"
+            data-tone="ok"
+            aria-live="polite"
+            style={{ gridColumn: '1 / -1' }}
+          >
+            {vault.notice}
+          </div>
+        ) : null}
       </div>
 
       {provider === 'antigravity' ? (

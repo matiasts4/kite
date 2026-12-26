@@ -8,6 +8,14 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 pub const WIN32_CRED_MAX_BLOB_BYTES: usize = 2560;
+pub const ANTIGRAVITY_UNIFIED_CRED_TARGET: &str = "gemini:antigravity-unified";
+pub const ANTIGRAVITY_LEGACY_CRED_TARGET: &str = "gemini:antigravity";
+pub const ANTIGRAVITY_CRED_TARGETS: [&str; 2] = [
+    ANTIGRAVITY_UNIFIED_CRED_TARGET,
+    ANTIGRAVITY_LEGACY_CRED_TARGET,
+];
+pub const ANTIGRAVITY_UNIFIED_CRED_USER: &str = "antigravity-unified";
+pub const ANTIGRAVITY_LEGACY_CRED_USER: &str = "antigravity";
 
 pub const IDE_AUTH_STATE_KEYS: [&str; 4] = [
     "antigravityAuthStatus",
@@ -16,8 +24,79 @@ pub const IDE_AUTH_STATE_KEYS: [&str; 4] = [
     "antigravity.profileUrl",
 ];
 
+pub fn antigravity_unified_session_marker_path_in(home: &Path) -> PathBuf {
+    home.join(".gemini").join("antigravity-unified-session")
+}
+
+pub fn antigravity_cred_user_for_target(target: &str) -> &'static str {
+    if target == ANTIGRAVITY_UNIFIED_CRED_TARGET {
+        ANTIGRAVITY_UNIFIED_CRED_USER
+    } else {
+        ANTIGRAVITY_LEGACY_CRED_USER
+    }
+}
+
+pub fn antigravity_cred_blob_is_unified(raw: &str) -> bool {
+    serde_json::from_str::<Value>(raw)
+        .ok()
+        .and_then(|val| val.get("unified").and_then(Value::as_bool))
+        .unwrap_or(false)
+}
+
+/// Picks the authoritative Antigravity credential entry, preferring the unified target.
+/// A non-empty corrupt unified entry is preserved instead of silently masking it with legacy.
+pub fn choose_antigravity_raw_credential(
+    unified: Option<String>,
+    legacy: Option<String>,
+) -> Option<(String, &'static str)> {
+    if let Some(raw) = unified {
+        if !raw.trim().is_empty() {
+            return Some((raw, ANTIGRAVITY_UNIFIED_CRED_TARGET));
+        }
+    }
+    if let Some(raw) = legacy {
+        if !raw.trim().is_empty() {
+            return Some((raw, ANTIGRAVITY_LEGACY_CRED_TARGET));
+        }
+    }
+    None
+}
+
+pub fn resolve_antigravity_write_target_with(
+    blob_json: &str,
+    has_unified_entry: bool,
+    has_unified_marker: bool,
+    has_legacy_entry: bool,
+) -> &'static str {
+    if has_unified_entry || has_unified_marker || antigravity_cred_blob_is_unified(blob_json) {
+        ANTIGRAVITY_UNIFIED_CRED_TARGET
+    } else if has_legacy_entry {
+        ANTIGRAVITY_LEGACY_CRED_TARGET
+    } else {
+        ANTIGRAVITY_LEGACY_CRED_TARGET
+    }
+}
+
+pub fn prepare_antigravity_cred_blob_for_target(blob_json: &str, target: &str) -> String {
+    if target != ANTIGRAVITY_UNIFIED_CRED_TARGET {
+        return blob_json.to_string();
+    }
+    let Ok(mut val) = serde_json::from_str::<Value>(blob_json) else {
+        return blob_json.to_string();
+    };
+    if let Some(obj) = val.as_object_mut() {
+        if obj.get("unified").and_then(Value::as_bool) != Some(true) {
+            obj.insert("unified".to_string(), Value::Bool(true));
+            if let Ok(serialized) = serde_json::to_string(&val) {
+                return serialized;
+            }
+        }
+    }
+    blob_json.to_string()
+}
+
 #[cfg(windows)]
-pub fn read_antigravity_raw_credential() -> Option<String> {
+fn read_win32_generic_credential(target: &str) -> Option<String> {
     use std::ptr::null_mut;
 
     #[repr(C)]
@@ -42,7 +121,6 @@ pub fn read_antigravity_raw_credential() -> Option<String> {
         fn CredFree(credential: *mut std::ffi::c_void);
     }
 
-    let target = "gemini:antigravity";
     let target_utf16: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
     let mut cred_ptr: *mut CREDENTIALW = null_mut();
 
@@ -56,6 +134,22 @@ pub fn read_antigravity_raw_credential() -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(windows)]
+pub fn read_antigravity_raw_credential_with_source() -> Option<(String, &'static str)> {
+    let unified = read_win32_generic_credential(ANTIGRAVITY_UNIFIED_CRED_TARGET);
+    let legacy = if unified.as_deref().map_or(true, |raw| raw.trim().is_empty()) {
+        read_win32_generic_credential(ANTIGRAVITY_LEGACY_CRED_TARGET)
+    } else {
+        None
+    };
+    choose_antigravity_raw_credential(unified, legacy)
+}
+
+#[cfg(windows)]
+pub fn read_antigravity_raw_credential() -> Option<String> {
+    read_antigravity_raw_credential_with_source().map(|(raw, _)| raw)
 }
 
 pub fn antigravity_cli_oauth_token_path_in(home: &Path) -> PathBuf {
@@ -75,8 +169,19 @@ pub fn read_antigravity_raw_credential_from_file_at(home: &Path) -> Option<Strin
 }
 
 #[cfg(not(windows))]
+pub fn read_antigravity_raw_credential_with_source() -> Option<(String, &'static str)> {
+    let raw = read_antigravity_raw_credential_from_file_at(&user_home_dir())?;
+    let source = if antigravity_cred_blob_is_unified(&raw) {
+        ANTIGRAVITY_UNIFIED_CRED_TARGET
+    } else {
+        ANTIGRAVITY_LEGACY_CRED_TARGET
+    };
+    Some((raw, source))
+}
+
+#[cfg(not(windows))]
 pub fn read_antigravity_raw_credential() -> Option<String> {
-    read_antigravity_raw_credential_from_file_at(&user_home_dir())
+    read_antigravity_raw_credential_with_source().map(|(raw, _)| raw)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,7 +212,10 @@ fn read_token_string_field(val: &Value, key: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-pub fn parse_antigravity_credential_blob(raw: &str) -> Option<AntigravityCredentialIdentity> {
+pub fn parse_antigravity_credential_blob_with_source(
+    raw: &str,
+    source: &str,
+) -> Option<AntigravityCredentialIdentity> {
     let val: Value = serde_json::from_str(raw).ok()?;
 
     let mut email: Option<String> = None;
@@ -177,8 +285,17 @@ pub fn parse_antigravity_credential_blob(raw: &str) -> Option<AntigravityCredent
         has_access_token,
         has_refresh_token,
         expiry,
-        source: "gemini:antigravity".to_string(),
+        source: source.to_string(),
     })
+}
+
+pub fn parse_antigravity_credential_blob(raw: &str) -> Option<AntigravityCredentialIdentity> {
+    let source = if antigravity_cred_blob_is_unified(raw) {
+        ANTIGRAVITY_UNIFIED_CRED_TARGET
+    } else {
+        ANTIGRAVITY_LEGACY_CRED_TARGET
+    };
+    parse_antigravity_credential_blob_with_source(raw, source)
 }
 
 /// Validates JSON structure, email identity, and presence of usable OAuth
@@ -230,10 +347,15 @@ pub fn inspect_antigravity_credential_file(cred_file: &Path) -> (&'static str, b
     (status, has_refresh)
 }
 
+pub fn read_antigravity_credential_with_source() -> Option<(String, Option<String>, &'static str)> {
+    let (raw, source) = read_antigravity_raw_credential_with_source()?;
+    let identity = parse_antigravity_credential_blob_with_source(&raw, source)?;
+    Some((identity.email, identity.name, source))
+}
+
 pub fn read_antigravity_credential() -> Option<(String, Option<String>)> {
-    let raw = read_antigravity_raw_credential()?;
-    let identity = parse_antigravity_credential_blob(&raw)?;
-    Some((identity.email, identity.name))
+    let (email, name, _source) = read_antigravity_credential_with_source()?;
+    Some((email, name))
 }
 
 #[cfg(windows)]
@@ -259,7 +381,17 @@ pub fn write_antigravity_credential_checked(blob_json: &str) -> Result<(), Strin
         fn CredWriteW(credential: *const CREDENTIALW, flags: u32) -> i32;
     }
 
-    let mut blob_bytes = blob_json.as_bytes().to_vec();
+    let has_unified_entry = read_win32_generic_credential(ANTIGRAVITY_UNIFIED_CRED_TARGET).is_some();
+    let has_unified_marker = antigravity_unified_session_marker_path_in(&user_home_dir()).exists();
+    let has_legacy_entry = read_win32_generic_credential(ANTIGRAVITY_LEGACY_CRED_TARGET).is_some();
+    let target = resolve_antigravity_write_target_with(
+        blob_json,
+        has_unified_entry,
+        has_unified_marker,
+        has_legacy_entry,
+    );
+    let prepared_blob = prepare_antigravity_cred_blob_for_target(blob_json, target);
+    let mut blob_bytes = prepared_blob.as_bytes().to_vec();
     if blob_bytes.len() > WIN32_CRED_MAX_BLOB_BYTES {
         return Err(format!(
             "La credencial de Antigravity ({} bytes) excede el límite de {} bytes del Administrador de credenciales de Windows.",
@@ -268,8 +400,9 @@ pub fn write_antigravity_credential_checked(blob_json: &str) -> Result<(), Strin
         ));
     }
 
-    let mut target_utf16: Vec<u16> = "gemini:antigravity".encode_utf16().chain(std::iter::once(0)).collect();
-    let mut user_utf16: Vec<u16> = "antigravity".encode_utf16().chain(std::iter::once(0)).collect();
+    let user = antigravity_cred_user_for_target(target);
+    let mut target_utf16: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut user_utf16: Vec<u16> = user.encode_utf16().chain(std::iter::once(0)).collect();
 
     let cred = CREDENTIALW {
         flags: 0,
@@ -292,7 +425,8 @@ pub fn write_antigravity_credential_checked(blob_json: &str) -> Result<(), Strin
     } else {
         let err = std::io::Error::last_os_error();
         Err(format!(
-            "Error del Administrador de credenciales de Windows al escribir gemini:antigravity ({} bytes, límite Win32 {} bytes): código {:?} — {}",
+            "Error del Administrador de credenciales de Windows al escribir {} ({} bytes, límite Win32 {} bytes): código {:?} — {}",
+            target,
             blob_bytes.len(),
             WIN32_CRED_MAX_BLOB_BYTES,
             err.raw_os_error(),
@@ -310,7 +444,7 @@ pub fn write_antigravity_credential_checked(blob_json: &str) -> Result<(), Strin
             WIN32_CRED_MAX_BLOB_BYTES
         ));
     }
-    Err("La escritura de credenciales en gemini:antigravity solo está soportada en Windows en esta versión.".to_string())
+    Err("La escritura de credenciales en gemini:antigravity-unified / gemini:antigravity solo está soportada en Windows en esta versión.".to_string())
 }
 
 pub fn write_antigravity_credential(blob_json: &str) -> bool {
@@ -318,13 +452,13 @@ pub fn write_antigravity_credential(blob_json: &str) -> bool {
 }
 
 #[cfg(windows)]
-pub fn delete_antigravity_credential() -> bool {
+fn delete_win32_generic_credential(target: &str) -> bool {
     #[link(name = "advapi32")]
     extern "system" {
         fn CredDeleteW(target_name: *const u16, cred_type: u32, flags: u32) -> i32;
     }
 
-    let target_utf16: Vec<u16> = "gemini:antigravity".encode_utf16().chain(std::iter::once(0)).collect();
+    let target_utf16: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
         if CredDeleteW(target_utf16.as_ptr(), 1 /* CRED_TYPE_GENERIC */, 0) != 0 {
             true
@@ -333,6 +467,17 @@ pub fn delete_antigravity_credential() -> bool {
             err == Some(1168)
         }
     }
+}
+
+#[cfg(windows)]
+pub fn delete_antigravity_credential() -> bool {
+    let mut all_ok = true;
+    for target in ANTIGRAVITY_CRED_TARGETS {
+        if !delete_win32_generic_credential(target) {
+            all_ok = false;
+        }
+    }
+    all_ok
 }
 
 #[cfg(not(windows))]
@@ -347,20 +492,25 @@ pub struct IdeAuthStateSnapshot {
     pub keys: BTreeMap<String, String>,
 }
 
-pub fn state_vscdb_candidates() -> Vec<PathBuf> {
-    let home = user_home_dir();
-    let appdata = std::env::var("APPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| home.join("AppData").join("Roaming"));
-
+pub fn state_vscdb_candidates_in(home: &Path, appdata: &Path) -> Vec<PathBuf> {
     vec![
         appdata
             .join("Antigravity")
             .join("User")
             .join("globalStorage")
             .join("state.vscdb"),
+        appdata
+            .join("Antigravity IDE")
+            .join("User")
+            .join("globalStorage")
+            .join("state.vscdb"),
         home.join(".config")
             .join("Antigravity")
+            .join("User")
+            .join("globalStorage")
+            .join("state.vscdb"),
+        home.join(".config")
+            .join("Antigravity IDE")
             .join("User")
             .join("globalStorage")
             .join("state.vscdb"),
@@ -370,11 +520,43 @@ pub fn state_vscdb_candidates() -> Vec<PathBuf> {
             .join("User")
             .join("globalStorage")
             .join("state.vscdb"),
+        home.join("Library")
+            .join("Application Support")
+            .join("Antigravity IDE")
+            .join("User")
+            .join("globalStorage")
+            .join("state.vscdb"),
     ]
 }
 
+pub fn state_vscdb_candidates() -> Vec<PathBuf> {
+    let home = user_home_dir();
+    let appdata = std::env::var("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| home.join("AppData").join("Roaming"));
+    state_vscdb_candidates_in(&home, &appdata)
+}
+
+pub fn existing_state_vscdb_paths_in(candidates: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut existing: Vec<(usize, std::time::SystemTime, PathBuf)> = candidates
+        .into_iter()
+        .enumerate()
+        .filter(|(_, p)| p.is_file())
+        .map(|(idx, p)| {
+            let modified = std::fs::metadata(&p)
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            (idx, modified, p)
+        })
+        .collect();
+    existing.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    existing.into_iter().map(|(_, _, p)| p).collect()
+}
+
 pub fn find_existing_state_vscdb() -> Option<PathBuf> {
-    state_vscdb_candidates().into_iter().find(|p| p.is_file())
+    existing_state_vscdb_paths_in(state_vscdb_candidates())
+        .into_iter()
+        .next()
 }
 
 fn open_state_db_readonly(db_path: &Path) -> Result<rusqlite::Connection, String> {
@@ -617,10 +799,7 @@ pub fn restore_ide_auth_rows_to_db(
 }
 
 pub fn read_antigravity_ide_identity() -> Option<(String, Option<String>)> {
-    for db in state_vscdb_candidates() {
-        if !db.exists() {
-            continue;
-        }
+    for db in existing_state_vscdb_paths_in(state_vscdb_candidates()) {
         if let Ok(conn) = open_state_db_readonly(&db) {
             if let Ok(Some(raw)) = conn.query_row(
                 "SELECT value FROM ItemTable WHERE key = 'antigravityAuthStatus'",
@@ -640,13 +819,13 @@ pub fn read_antigravity_ide_identity() -> Option<(String, Option<String>)> {
 }
 
 pub fn enrich_antigravity_identity(status: &mut ProviderQuotaStatus) {
-    // 1. Try Windows Credential Manager gemini:antigravity first (authoritative active CLI session)
-    if let Some((email, name)) = read_antigravity_credential() {
+    // 1. Try Windows Credential Manager (unified target first, legacy fallback)
+    if let Some((email, name, source)) = read_antigravity_credential_with_source() {
         status.metadata.insert("email".to_string(), json!(email));
         if let Some(n) = name {
             status.metadata.insert("userName".to_string(), json!(n));
         }
-        status.metadata.insert("accountSource".to_string(), json!("gemini:antigravity"));
+        status.metadata.insert("accountSource".to_string(), json!(source));
     }
 
     // 2. Check Antigravity IDE state.vscdb
@@ -713,7 +892,7 @@ pub fn read_google_identity() -> Option<GoogleIdentity> {
 pub fn google_identity_is_antigravity_owned(identity: &GoogleIdentity) -> bool {
     matches!(
         identity.source.as_str(),
-        "gemini:antigravity" | "Antigravity IDE"
+        ANTIGRAVITY_UNIFIED_CRED_TARGET | ANTIGRAVITY_LEGACY_CRED_TARGET | "Antigravity IDE"
     )
 }
 

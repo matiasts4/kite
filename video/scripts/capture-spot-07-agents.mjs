@@ -1188,29 +1188,14 @@ async function seedSpecialistsViaIpc(page, workspacePath) {
         const existing = await call('list_agent_work_items', { agentId: guardian.id });
         const existingItems = Array.isArray(existing?.items) ? existing.items : [];
         if (existingItems.length === 0) {
+          // Seed ONLY 1 historical completed item before recording so Inbox starts with 0 pending approvals;
+          // the live `needs_you` approval arrives causally on camera right after Project Guardian finishes its audit.
           const itemsToSeed = [
             {
               agentId: guardian.id,
               title: 'Audit migration rollback safety',
               description: 'Confirmed backward-compatible webhook schema and zero-downtime rollback.',
               status: 'done',
-            },
-            {
-              agentId: guardian.id,
-              title: 'Verify retry backoff & IPC contract parity',
-              description: 'Checking FramedIpcRouter backpressure errors and 256-slot cap invariants.',
-              status: 'working',
-            },
-            {
-              agentId: guardian.id,
-              title: 'Approve webhook dedupe schema v2',
-              description: 'Confirm 300s TTL dedupe window and 256-slot cap before tagging release.',
-              status: 'needs_you',
-              question: 'Approve webhook dedupe schema v2 for release?',
-              options: [
-                { id: 'approve', label: 'Approve schema v2', recommended: true },
-                { id: 'fallback', label: 'Keep v1 fallback' },
-              ],
             },
           ];
           for (const item of itemsToSeed) {
@@ -1343,7 +1328,7 @@ async function main() {
 
     await waitForBootCoverCleared(page);
     await page.setViewportSize(VIEWPORT);
-    await seedSpecialistsViaIpc(page, demoWorkspaceDir);
+    const seedMeta = await seedSpecialistsViaIpc(page, demoWorkspaceDir);
     await applyClaroDeLunaAndLiveQuotas(page);
     await setCaptureScale(cdp, DEVICE_SCALE);
     await applyMinimalPrivacyHygiene(page);
@@ -1353,30 +1338,8 @@ async function main() {
     await switchWorkModeViaCommandPalette(page, 'chat');
     await sleep(180);
 
-    const manageAgentsBtn = page.locator('[data-testid="sidebar-agents-manage"]').first();
-    await manageAgentsBtn.waitFor({ state: 'visible', timeout: 10_000 });
-    await manageAgentsBtn.click();
-
-    const agentsHub = page.locator('section.agents-hub');
-    await agentsHub.waitFor({ state: 'visible', timeout: 10_000 });
-    const hubTabs = agentsHub.locator('[role="tablist"][aria-label="Agents workspace sections"]');
-    const templatesTab = hubTabs.getByRole('tab', { name: /Templates/i });
-    await templatesTab.click();
-    await sleep(240);
-
-    // Pre-select a clean template (Frontend Polish Specialist) so frame 0 has zero yellow banner
-    const codingCatBtn = agentsHub.locator('button', { hasText: /^Coding$/ }).first();
-    if (await codingCatBtn.isVisible().catch(() => false)) {
-      await codingCatBtn.click().catch(() => {});
-      await sleep(160);
-    }
-    const cleanCodingCard = agentsHub.locator('button', { hasText: /Frontend Polish Specialist/i }).first();
-    if (await cleanCodingCard.isVisible().catch(() => false)) {
-      await cleanCodingCard.click().catch(() => {});
-      await sleep(180);
-    }
-
-    // Expand Sidebar Agents Band (+2 more) before recording so Project Guardian is visibly listed on frame 0
+    // Expand Sidebar Agents Band (+2 more) and open Project Guardian BEFORE recording so frame 0 opens
+    // cleanly inside Project Guardian with Inbox visible and 0 pending approvals (causal arrival on camera!)
     const showMoreAgentsBtn = page
       .locator('[data-testid="sidebar-agents-band"] button', { hasText: /^\+\d+\s+more/i })
       .first();
@@ -1385,28 +1348,37 @@ async function main() {
       await sleep(180);
     }
 
-    const releasesCatBtn = agentsHub.locator('button', { hasText: /^Releases$/ }).first();
-    const releasesBox = await releasesCatBtn.boundingBox().catch(() => null);
-    await placeCursorSilently(page, (releasesBox?.x ?? 380) + 20, (releasesBox?.y ?? 220) + 45);
-    await sleep(180);
-
-    await recorder.start('spot-07-agents');
-    await sleep(100);
-
-    // Open installed specialist Project Guardian directly from Sidebar Agents Band and execute live Release Gate Audit
     const guardianSidebarBtn = page
       .locator('[data-testid="sidebar-agents-band"] button', { hasText: /Project Guardian/i })
       .first();
     await guardianSidebarBtn.waitFor({ state: 'visible', timeout: 10_000 });
-    recorder.markCue('guardianOpenedSec');
-    await clickLocatorOrganic(page, guardianSidebarBtn, recorder, {
-      durationMs: 210,
-      hoverDwellMs: 55,
-      settleAfterMs: 140,
-    });
+    await guardianSidebarBtn.click();
+    await sleep(320);
+
+    // Ensure Right Inbox rail is open before recording (showing 0 Needs You -> only 1 completed Work item)
+    const inboxToggleBtn = page.locator('button', { hasText: /^Inbox/i }).first();
+    if (await inboxToggleBtn.isVisible().catch(() => false)) {
+      const inboxAlreadyVisible = await page
+        .locator('text=Upcoming')
+        .first()
+        .isVisible()
+        .catch(() => false);
+      if (!inboxAlreadyVisible) {
+        await inboxToggleBtn.click().catch(() => {});
+        await sleep(220);
+      }
+    }
 
     const agentComposer = page.locator('.chat-composer textarea, textarea.kite-composer-textarea').first();
     await agentComposer.waitFor({ state: 'visible', timeout: 10_000 });
+    const composerBox = await agentComposer.boundingBox().catch(() => null);
+    await placeCursorSilently(page, (composerBox?.x ?? 420) + 120, (composerBox?.y ?? 790) + 22);
+    await sleep(180);
+
+    await recorder.start('spot-07-agents');
+    recorder.markCue('guardianOpenedSec');
+    await sleep(100);
+
     await clickLocatorOrganic(page, agentComposer, recorder, {
       durationMs: 170,
       hoverDwellMs: 45,
@@ -1418,28 +1390,52 @@ async function main() {
       page,
       'Audit webhook idempotency contract and release gate',
       recorder,
-      { msPerChar: 19 },
+      { msPerChar: 15 },
     );
     console.log(`[spot07:afterType] elapsed=${recorder.elapsedMs()}ms`);
 
-    // Crisp Linear pause before clicking Send
-    await sleep(180);
+    await sleep(160);
 
     const agentSendBtn = page.locator('button.kite-composer-action-btn--send').first();
     if (await agentSendBtn.isVisible().catch(() => false)) {
       recorder.markEnter();
       await clickLocatorOrganic(page, agentSendBtn, recorder, {
-        durationMs: 170,
-        hoverDwellMs: 45,
-        settleAfterMs: 45,
+        durationMs: 160,
+        hoverDwellMs: 40,
+        settleAfterMs: 40,
       });
     } else {
       recorder.markEnter();
       await page.keyboard.press('Enter');
     }
     console.log(`[spot07:afterSend] elapsed=${recorder.elapsedMs()}ms`);
-    await glideCursor(page, 1140, 440, { durationMs: 220 });
+    await glideCursor(page, 620, 460, { durationMs: 200 });
 
+    // 1. As soon as Project Guardian begins verifying IPC/rollback gate, push the live `working` work item
+    await page
+      .waitForFunction(
+        () => (document.body.innerText || '').includes('Verify IPC & rollback safety gate'),
+        null,
+        { timeout: 6_000 },
+      )
+      .catch(() => {});
+    if (seedMeta?.guardianId) {
+      await page.evaluate(async (agentId) => {
+        const invoke = window.__TAURI_INTERNALS__?.invoke;
+        if (typeof invoke !== 'function') return;
+        await invoke('create_agent_work_item', {
+          request: {
+            agentId,
+            title: 'Verify retry backoff & IPC contract parity',
+            description: 'Checking FramedIpcRouter backpressure errors and 256-slot cap invariants.',
+            status: 'working',
+          },
+        }).catch(() => {});
+        window.dispatchEvent(new CustomEvent('kite:agent-items-changed', { detail: { agentId } }));
+      }, seedMeta.guardianId);
+    }
+
+    // 2. Wait for Project Guardian to finish its Release Gate Audit and ask for sign-off in the center thread
     await page
       .waitForFunction(
         () =>
@@ -1447,13 +1443,43 @@ async function main() {
             (el.textContent || '').includes('Approve webhook dedupe schema v2'),
           ),
         null,
-        { timeout: 7_500 },
+        { timeout: 8_500 },
       )
       .catch(() => {});
-    console.log(`[spot07:afterDone] elapsed=${recorder.elapsedMs()}ms`);
+    console.log(`[spot07:afterAuditComplete] elapsed=${recorder.elapsedMs()}ms`);
+
+    // 3. CAUSAL ARRIVAL: Right after the audit asks for sign-off, deliver the live `needs_you` approval into Inbox!
+    recorder.markCue('approvalArrivedSec');
+    if (seedMeta?.guardianId) {
+      const created = await page.evaluate(async (agentId) => {
+        const invoke = window.__TAURI_INTERNALS__?.invoke;
+        if (typeof invoke !== 'function') return false;
+        await invoke('create_agent_work_item', {
+          request: {
+            agentId,
+            title: 'Approve webhook dedupe schema v2',
+            description: 'Confirm 300s TTL dedupe window and 256-slot cap before tagging release.',
+            status: 'needs_you',
+            question: 'Approve webhook dedupe schema v2 for release?',
+            options: [
+              { id: 'approve', label: 'Approve schema v2', recommended: true },
+              { id: 'fallback', label: 'Keep v1 fallback' },
+            ],
+          },
+        }).catch(() => {});
+        window.dispatchEvent(new CustomEvent('kite:agent-items-changed', { detail: { agentId } }));
+        window.dispatchEvent(new Event('focus'));
+        return true;
+      }, seedMeta.guardianId);
+      console.log(`[spot07:approvalArrived] created=${created} elapsed=${recorder.elapsedMs()}ms`);
+    }
+
+    // Smoothly glide cursor to frame the freshly arrived `Needs You` authorization card, then park cleanly
+    await glideCursor(page, 1140, 320, { durationMs: 260 });
+    await sleep(950);
     await glideCursor(page, 1380, 845, { durationMs: 220 });
 
-    await sleep(600);
+    await sleep(750);
     await recorder.padToMinDuration(8_800);
     const liveSec = Number(Math.max(7.9, recorder.elapsedMs() / 1000 - 0.12).toFixed(3));
     const clipMeta = await recorder.stop('spot-07-agents.mp4', { liveSec });

@@ -907,6 +907,14 @@ class CdpVideoRecorder {
     this.active.cueEvents.typingEnd = Math.max(0, t);
   }
 
+  markCue(key) {
+    if (!this.active) return 0;
+    const t = Number(((Date.now() - this.active.startedAtMs) / 1000).toFixed(3));
+    const sec = Math.max(0, t);
+    this.active.cueEvents[key] = sec;
+    return sec;
+  }
+
   async start(clipName, { format = 'jpeg', quality = 82 } = {}) {
     if (this.active) {
       throw new Error(`Recorder already active for ${this.active.clipName}`);
@@ -3090,9 +3098,15 @@ async function main() {
       });
     };
 
-    // Pre-trust `~/.kite-demo/kite-core` & pre-warm `Diffs` once BEFORE recording so Clip 2
-    // opens straight into the genuine official colorful Antigravity CLI logo (`>` ready) and
-    // `Diffs` opens instantaneously side-by-side when clicked!
+    // Start `02-real-agy-code` on a 100% CLEAN git working tree (0 changed files) so Diffs never
+    // shows pre-baked edits before real `agy.exe` actually edits `src/runtime.ts` on camera!
+    await execFileAsync('git', ['checkout', '--', 'src/runtime.ts'], {
+      cwd: demoWorkspaceDir,
+      windowsHide: true,
+    }).catch(() => {});
+
+    // Pre-trust `~/.kite-demo/kite-core` BEFORE recording so Clip 2 opens straight into the
+    // genuine official colorful Antigravity CLI logo (`>` ready).
     await resetCanvasStats();
     await agyCard.click();
     const termCanvas = page.locator('canvas.terminal-canvas-surface').first();
@@ -3115,27 +3129,7 @@ async function main() {
     }
     await sleep(300);
 
-    const preWarmDiffsBtn = page
-      .locator('button.code-workbench-action-btn[aria-label="Diffs"]')
-      .first();
-    if (await preWarmDiffsBtn.isVisible().catch(() => false)) {
-      await preWarmDiffsBtn.click().catch(() => {});
-      await page
-        .waitForFunction(
-          () =>
-            Boolean(
-              document.querySelector('[data-testid="app-browser-sidebar"] .diffs-focused-content') &&
-                !document.body.innerText.includes('Loading diff for'),
-            ),
-          null,
-          { timeout: 12_000 },
-        )
-        .catch(() => {});
-      await closeRightDockIfOpen(page);
-    }
-
     // Focus terminal, dismiss any mode hint, and clear any stray ConPTY resize sequence (`Ctrl+U`)
-    // so the official rainbow logo + `>` prompt start 100% spotless.
     await termCanvas.click().catch(() => {});
     await page.keyboard.press('Escape');
     await sleep(320);
@@ -3149,12 +3143,12 @@ async function main() {
     await recorder.start('02-real-agy-code');
     await sleep(60);
 
-    // Give real `agy.exe` an actual substantive engineering task on `src/runtime.ts`
+    // Give real `agy.exe` (`--mode auto`) a real edit task on `src/runtime.ts`
     await typeHuman(
       page,
-      'Review src/runtime.ts backpressure in 3 bullets',
+      'Add export const BACKPRESSURE_POLICY = { maxQueueDepth: 256, dedupeWindowMs: 300_000 } to src/runtime.ts and summarize in 2 bullets',
       recorder,
-      { minCharMs: 20, spanMs: 8, chunkSize: 1, useInsertText: true },
+      { minCharMs: 14, spanMs: 5, chunkSize: 1, useInsertText: true },
     );
     await page.evaluate(() => {
       if (window.__kiteCanvasStats) {
@@ -3165,16 +3159,48 @@ async function main() {
     recorder.markEnter();
     await page.keyboard.press('Enter');
     console.log(`[clip2:afterEnter] elapsed=${recorder.elapsedMs()}ms`);
-    await sleep(100);
 
-    // Immediately open Code Mode's `Diffs` (`focused` mode) side-by-side while `agy.exe` works & streams live!
+    // WAIT CAUSALLY until real `agy.exe` genuinely modifies `src/runtime.ts` on disk AND streams output!
+    const editDeadline = Date.now() + 34_000;
+    let fileEdited = false;
+    while (Date.now() < editDeadline) {
+      const { stdout } = await execFileAsync('git', ['status', '--porcelain', 'src/runtime.ts'], {
+        cwd: demoWorkspaceDir,
+        windowsHide: true,
+      }).catch(() => ({ stdout: '' }));
+      if ((stdout || '').trim().length > 0) {
+        fileEdited = true;
+        break;
+      }
+      await sleep(350);
+    }
+    recorder.markCue('editLandedSec');
+    console.log(`[clip2:editLanded] fileEdited=${fileEdited} elapsed=${recorder.elapsedMs()}ms`);
+
+    // Wait briefly for `agy.exe` to finish printing its 2-bullet summary right after the edit lands
+    await page
+      .waitForFunction(
+        () => Boolean(window.__kiteCanvasStats?.hasTaskOutput && (window.__kiteCanvasStats?.taskOutputCount || 0) >= 3),
+        null,
+        { timeout: 6_500 },
+      )
+      .catch(() => {});
+    await sleep(950);
+    console.log(
+      `[clip2:taskOutput] elapsed=${recorder.elapsedMs()}ms stats=${JSON.stringify(
+        await page.evaluate(() => window.__kiteCanvasStats || null),
+      )}`,
+    );
+
+    // ONLY NOW — AFTER `agy.exe` edited `src/runtime.ts` and responded — open Right `Diffs` causally!
+    recorder.markCue('diffsOpenedSec');
     const diffsToggleBtn = page
       .locator('button.code-workbench-action-btn[aria-label="Diffs"]')
       .first();
     if (await diffsToggleBtn.isVisible().catch(() => false)) {
       await clickLocatorOrganic(page, diffsToggleBtn, recorder, {
-        durationMs: 200,
-        hoverDwellMs: 40,
+        durationMs: 220,
+        hoverDwellMs: 45,
         settleAfterMs: 80,
       });
       const retryBtn = page
@@ -3195,29 +3221,18 @@ async function main() {
         )
         .catch(() => {});
       console.log(`[clip2:afterDiffs] elapsed=${recorder.elapsedMs()}ms`);
-      await glideCursor(page, 1140, 440, { durationMs: 320 });
+      await glideCursor(page, 1140, 440, { durationMs: 260 });
     }
 
-    // Park cursor cleanly off the diff code lines (bottom-right quiet chrome) while real `agy.exe` streams on the left
-    await glideCursor(page, 1392, 858, { durationMs: 340 });
-    const remainingBudgetMs = Math.max(1500, 9_600 - recorder.elapsedMs());
-    const taskOutputReady = await page
-      .waitForFunction(() => Boolean(window.__kiteCanvasStats?.hasTaskOutput), null, {
-        timeout: remainingBudgetMs,
-      })
-      .then(() => true)
-      .catch(() => false);
-    console.log(
-      `[clip2:taskOutput] ready=${taskOutputReady} elapsed=${recorder.elapsedMs()}ms stats=${JSON.stringify(
-        await page.evaluate(() => window.__kiteCanvasStats || null),
-      )}`,
-    );
-    await sleep(300);
+    // Park cursor cleanly off the diff code lines and dwell 2.0s so viewer inspects both completed Terminal & fresh Diffs
+    await glideCursor(page, 1392, 858, { durationMs: 260 });
+    await sleep(1_850);
 
     await recorder.padToMinDuration(8_800);
+    const liveSec = Number(Math.max(7.9, recorder.elapsedMs() / 1000 - 0.12).toFixed(3));
     recordFinishedClip(
       '02-real-agy-code.mp4',
-      await recorder.stop('02-real-agy-code.mp4', { liveSec: 7.9 }),
+      await recorder.stop('02-real-agy-code.mp4', { liveSec }),
     );
     await snapKey(page, '02-real-agy-code-key.png', manifest, stageDir);
     }

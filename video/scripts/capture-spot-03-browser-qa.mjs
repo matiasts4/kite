@@ -181,7 +181,7 @@ const SPOT_03_SCENARIO = {
           },
         },
         {
-          delayMs: 750,
+          delayMs: 420,
           toolCall: {
             id: 'acp-spot3-open',
             name: 'kite_browser',
@@ -203,7 +203,7 @@ const SPOT_03_SCENARIO = {
           },
         },
         {
-          delayMs: 750,
+          delayMs: 560,
           toolCall: {
             id: 'acp-spot3-annual',
             name: 'kite_browser',
@@ -225,7 +225,7 @@ const SPOT_03_SCENARIO = {
           },
         },
         {
-          delayMs: 750,
+          delayMs: 560,
           toolCall: {
             id: 'acp-spot3-fill',
             name: 'kite_browser',
@@ -247,7 +247,7 @@ const SPOT_03_SCENARIO = {
           },
         },
         {
-          delayMs: 850,
+          delayMs: 620,
           toolCall: {
             id: 'acp-spot3-checkout',
             name: 'kite_browser',
@@ -269,7 +269,7 @@ const SPOT_03_SCENARIO = {
           },
         },
         {
-          delayMs: 850,
+          delayMs: 620,
           toolCall: {
             id: 'acp-spot3-replay',
             name: 'kite_browser',
@@ -2159,48 +2159,57 @@ async function main() {
       mirrorChildFrame().catch(() => {});
     }, 140);
 
+    const waitForThreadToolText = async (snippet, timeoutMs = 2_600) => {
+      await page
+        .waitForFunction(
+          (needle) => (document.querySelector('.chat-surface--thread')?.textContent || '').includes(needle),
+          snippet,
+          { timeout: timeoutMs },
+        )
+        .catch(() => {});
+    };
+
     try {
-      // Brief pause so viewer absorbs initial Meridian Pay Studio
-      await sleep(340);
+      // Lock each live DOM action strictly behind its matching left-thread `kite_browser` tool call!
+      await waitForThreadToolText('click #billing-annual-btn');
 
       // 1. Click Annual · Save 20%
       recorder.markCue('browserActionSec');
       const annualRes = await browserAct({ op: 'click', selector: '#billing-annual-btn' });
       console.log(`[spot03:annual] ok=${annualRes?.ok} elapsed=${recorder.elapsedMs()}ms`);
       if (!annualRes?.ok) throw new Error(`Spot 03 annual click failed: ${JSON.stringify(annualRes)}`);
-      await sleep(120);
-      await mirrorChildFrame();
-      await sleep(340);
-
-      // 2. Hover + Fill #customer-email
-      await browserAct({ op: 'hover', selector: '#customer-email' }).catch(() => {});
       await sleep(110);
+      await mirrorChildFrame();
+
+      // 2. Wait for left thread fill tool call -> Hover + Fill #customer-email
+      await waitForThreadToolText('fill #customer-email');
+      await browserAct({ op: 'hover', selector: '#customer-email' }).catch(() => {});
+      await sleep(90);
       const fillRes = await browserAct({ op: 'fill', selector: '#customer-email', value: 'qa@meridian.dev' });
       console.log(`[spot03:fill] ok=${fillRes?.ok} elapsed=${recorder.elapsedMs()}ms`);
       if (!fillRes?.ok) throw new Error(`Spot 03 fill failed: ${JSON.stringify(fillRes)}`);
-      await sleep(120);
-      await mirrorChildFrame();
-      await sleep(340);
-
-      // 3. Hover + Click Complete Test Checkout
-      await browserAct({ op: 'hover', selector: '#checkout-submit-btn' }).catch(() => {});
       await sleep(110);
+      await mirrorChildFrame();
+
+      // 3. Wait for left thread checkout tool call -> Hover + Click Complete Test Checkout
+      await waitForThreadToolText('click #checkout-submit-btn');
+      await browserAct({ op: 'hover', selector: '#checkout-submit-btn' }).catch(() => {});
+      await sleep(90);
       const checkoutRes = await browserAct({ op: 'click', selector: '#checkout-submit-btn' });
       console.log(`[spot03:checkout] ok=${checkoutRes?.ok} elapsed=${recorder.elapsedMs()}ms`);
       if (!checkoutRes?.ok) throw new Error(`Spot 03 checkout click failed: ${JSON.stringify(checkoutRes)}`);
-      await sleep(120);
-      await mirrorChildFrame();
-      await sleep(380);
-
-      // 4. Hover + Click Replay Duplicate Webhook
-      await browserAct({ op: 'hover', selector: '#replay-webhook-btn' }).catch(() => {});
       await sleep(110);
+      await mirrorChildFrame();
+
+      // 4. Wait for left thread replay tool call -> Hover + Click Replay Duplicate Webhook
+      await waitForThreadToolText('click #replay-webhook-btn');
+      await browserAct({ op: 'hover', selector: '#replay-webhook-btn' }).catch(() => {});
+      await sleep(90);
       const replayRes = await browserAct({ op: 'click', selector: '#replay-webhook-btn' });
       console.log(`[spot03:replay] ok=${replayRes?.ok} elapsed=${recorder.elapsedMs()}ms`);
       if (!replayRes?.ok) throw new Error(`Spot 03 replay click failed: ${JSON.stringify(replayRes)}`);
-      await sleep(130);
+      await sleep(120);
       await mirrorChildFrame();
-      await sleep(380);
 
       const assertRes = await browserAct({
         op: 'assert_text',

@@ -160,7 +160,7 @@ const SPOT_04_SCENARIO = {
       promptIncludes: 'Audit duplicate webhook replay races',
       steps: [
         {
-          delayMs: 450,
+          delayMs: 320,
           thoughtDelta: 'Scanning src/runtime.ts for duplicate webhook replay races and TTL eviction...',
         },
         {
@@ -174,7 +174,7 @@ const SPOT_04_SCENARIO = {
           },
         },
         {
-          delayMs: 950,
+          delayMs: 750,
           toolCall: {
             id: 'acp-spot4-child-1',
             name: 'Read',
@@ -186,9 +186,9 @@ const SPOT_04_SCENARIO = {
           },
         },
         {
-          delayMs: 300,
+          delayMs: 180,
           streamWords: 'Replay Auditor complete: 0 replay races across 48k burst retries; 300s TTL eviction safe.',
-          wordDelayMs: 28,
+          wordDelayMs: 22,
         },
       ],
     },
@@ -196,7 +196,7 @@ const SPOT_04_SCENARIO = {
       promptIncludes: 'Verify lock-free dedupe unit tests',
       steps: [
         {
-          delayMs: 480,
+          delayMs: 360,
           thoughtDelta: 'Running lock-free dedupe and bounded queue invariant suite...',
         },
         {
@@ -210,7 +210,7 @@ const SPOT_04_SCENARIO = {
           },
         },
         {
-          delayMs: 950,
+          delayMs: 820,
           toolCall: {
             id: 'acp-spot4-child-2',
             name: 'Bash',
@@ -222,9 +222,9 @@ const SPOT_04_SCENARIO = {
           },
         },
         {
-          delayMs: 300,
+          delayMs: 180,
           streamWords: 'Dedupe Verifier complete: 24/24 lock-free dedupe and backpressure tests passing.',
-          wordDelayMs: 28,
+          wordDelayMs: 22,
         },
       ],
     },
@@ -232,7 +232,7 @@ const SPOT_04_SCENARIO = {
       promptIncludes: 'Benchmark retry worker throughput',
       steps: [
         {
-          delayMs: 520,
+          delayMs: 420,
           thoughtDelta: 'Benchmarking retry worker throughput and p99 latency under 256-slot cap...',
         },
         {
@@ -246,7 +246,7 @@ const SPOT_04_SCENARIO = {
           },
         },
         {
-          delayMs: 980,
+          delayMs: 900,
           toolCall: {
             id: 'acp-spot4-child-3',
             name: 'Bash',
@@ -258,9 +258,9 @@ const SPOT_04_SCENARIO = {
           },
         },
         {
-          delayMs: 300,
+          delayMs: 180,
           streamWords: 'Retry Benchmarker complete: 1.18ms p99 latency under 256-slot queue cap.',
-          wordDelayMs: 28,
+          wordDelayMs: 22,
         },
       ],
     },
@@ -268,17 +268,17 @@ const SPOT_04_SCENARIO = {
       promptIncludes: 'Split the webhook idempotency rollout across 3 specialized subagents',
       steps: [
         {
-          delayMs: 360,
+          delayMs: 260,
           thoughtDelta:
             'Planning 3 parallel subagent tracks: Replay Auditor, Dedupe Verifier, and Retry Benchmarker...',
         },
         {
-          delayMs: 80,
-          wordDelayMs: 20,
+          delayMs: 60,
+          wordDelayMs: 18,
           streamWords: 'Splitting the webhook idempotency rollout across 3 specialized subagents…\n\n',
         },
         {
-          staggerMs: 180,
+          staggerMs: 140,
           execParallel: [
             {
               args: [
@@ -327,10 +327,11 @@ const SPOT_04_SCENARIO = {
             },
           ],
         },
-        { delayMs: 220 },
+        // Wait for all 3 subagents to finish visibly in the Right Sidebar BEFORE streaming final summary!
+        { delayMs: 2900 },
         {
           delayMs: 80,
-          wordDelayMs: 20,
+          wordDelayMs: 18,
           streamWords:
             '### Rollout Tracks Verified\n- Replay Auditor: 0 replay races across 48k burst retries; TTL eviction safe.\n- Dedupe Verifier: 24/24 lock-free dedupe and backpressure tests passing.\n- Retry Benchmarker: 1.18ms p99 latency under 256-slot queue cap.\n\nAll 3 rollout tracks verified: 0 replay races, 24/24 tests green, 1.18ms p99.',
         },
@@ -1409,22 +1410,21 @@ async function main() {
       page,
       'Split the webhook idempotency rollout across 3 specialized subagents and report back',
       recorder,
-      { msPerChar: 18 },
+      { msPerChar: 13 },
     );
     console.log(`[spot04:afterType] elapsed=${recorder.elapsedMs()}ms`);
 
-    // Crisp Linear pause before clicking Send
-    await sleep(200);
+    await sleep(140);
 
     const sendBtn = page.locator('.chat-surface--thread button.kite-composer-action-btn--send').first();
     recorder.markEnter();
     await clickLocatorOrganic(page, sendBtn, recorder, {
-      durationMs: 180,
-      hoverDwellMs: 45,
-      settleAfterMs: 45,
+      durationMs: 160,
+      hoverDwellMs: 40,
+      settleAfterMs: 40,
     });
     console.log(`[spot04:afterSend] elapsed=${recorder.elapsedMs()}ms`);
-    await glideCursor(page, 620, 480, { durationMs: 220 });
+    await glideCursor(page, 620, 480, { durationMs: 180 });
 
     await page.waitForFunction(
       () => {
@@ -1453,44 +1453,54 @@ async function main() {
     const expandSidebarSubBtn = page
       .locator('[data-testid="sidebar"] button[aria-label*="subagent" i], [data-testid="sidebar"] .chat-thread-row__subagents-toggle, [data-testid="sidebar"] button:has-text("subagents")')
       .first();
-    await expandSidebarSubBtn.waitFor({ state: 'visible', timeout: 1_800 }).catch(() => {});
-    console.log(
-      `[spot04:sidebarExpand] elapsed=${recorder.elapsedMs()}ms visible=${await expandSidebarSubBtn.isVisible().catch(() => false)}`,
-    );
+    await expandSidebarSubBtn.waitFor({ state: 'visible', timeout: 1_200 }).catch(() => {});
     if (await expandSidebarSubBtn.isVisible().catch(() => false)) {
       await expandSidebarSubBtn.click().catch(() => {});
     }
 
-    await sleep(450);
+    await sleep(260);
 
-    // Open RightDock Agents -> Sub-agents tab cleanly with bounded timeouts (zero 30s stalls)
-    const inlineCard = page
-      .locator('[data-testid="subagent-disclosure-group"] button')
-      .nth(1);
-    const inlineVisible = await inlineCard.isVisible().catch(() => false);
-    if (inlineVisible) {
-      await inlineCard.click().catch(() => {});
-    } else {
-      const dockToggle = page.locator('[data-testid="side-panel-toggle"]:visible').first();
-      if (await dockToggle.isVisible().catch(() => false)) {
+    // Open RightDock Agents -> Sub-agents tab AND drill into the parent group so all 3 individual subagent cards show live!
+    const dockToggle = page.locator('[data-testid="side-panel-toggle"]:visible').first();
+    if (await dockToggle.isVisible().catch(() => false)) {
+      const dockOpen = await page
+        .locator('[data-testid="app-browser-sidebar"]')
+        .first()
+        .isVisible()
+        .catch(() => false);
+      if (!dockOpen) {
         await dockToggle.click().catch(() => {});
-        await sleep(300);
-      }
-      const agentsTab = page.locator('.side-panel-tab[data-kind="agents"] button.side-panel-tab__select').first();
-      if (await agentsTab.isVisible().catch(() => false)) {
-        await agentsTab.click().catch(() => {});
-        await sleep(250);
+        await sleep(220);
       }
     }
-    const subScopeBtn = page.locator('button', { hasText: /Sub-agents/i }).first();
+    const agentsTab = page.locator('.side-panel-tab[data-kind="agents"] button.side-panel-tab__select').first();
+    if (await agentsTab.isVisible().catch(() => false)) {
+      await agentsTab.click().catch(() => {});
+      await sleep(180);
+    }
+    const subScopeBtn = page
+      .locator('[data-testid="app-browser-sidebar"] button', { hasText: /Sub-agents/i })
+      .first();
     if (await subScopeBtn.isVisible().catch(() => false)) {
       await subScopeBtn.click().catch(() => {});
-      await sleep(350);
+      await sleep(240);
     }
-    await glideCursor(page, 1140, 420, { durationMs: 220 });
+    // Click the parent thread group card in RightDock Sub-agents to reveal all 3 individual live child cards
+    const parentGroupCard = page
+      .locator('[data-testid="app-browser-sidebar"] button, [data-testid="app-browser-sidebar"] [role="button"]')
+      .filter({ hasText: /Split the webhook idempotency/i })
+      .first();
+    if (await parentGroupCard.isVisible().catch(() => false)) {
+      await clickLocatorOrganic(page, parentGroupCard, recorder, {
+        durationMs: 180,
+        hoverDwellMs: 40,
+        settleAfterMs: 120,
+      });
+    }
+    await glideCursor(page, 1140, 420, { durationMs: 200 });
     console.log(`[spot04:afterCardClick] elapsed=${recorder.elapsedMs()}ms`);
 
-    // Wait for parent thread synthesis response to finish cleanly (bounded so clip stays agile)
+    // Wait for parent thread synthesis response to finish AFTER all 3 subagents complete in the Right Sidebar!
     await page
       .waitForFunction(
         () =>
@@ -1498,14 +1508,14 @@ async function main() {
             (el.textContent || '').includes('All 3 rollout tracks verified'),
           ),
         null,
-        { timeout: 3_500 },
+        { timeout: 10_000 },
       )
       .catch(() => {});
     console.log(`[spot04:afterParentDone] elapsed=${recorder.elapsedMs()}ms`);
     await glideCursor(page, 1380, 845, { durationMs: 220 });
 
-    await sleep(750);
-    await recorder.padToMinDuration(10_200);
+    await sleep(650);
+    await recorder.padToMinDuration(9_400);
     const liveSec = Number(Math.max(9.5, recorder.elapsedMs() / 1000 - 0.12).toFixed(3));
     const clipMeta = await recorder.stop('spot-04-subagents.mp4', { liveSec });
 

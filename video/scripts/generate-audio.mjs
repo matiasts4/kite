@@ -25,10 +25,10 @@ const BAR_SEC = BEAT_SEC * 4; // 2.000s
 
 const DEFAULT_V15_ACTS = [
   { startSec: 0.0, endSec: 4.0, mood: 'calm' },       // Bars 0..2:   Cold Open (0..240)
-  { startSec: 4.0, endSec: 14.0, mood: 'groove' },    // Bars 2..7:   Ch 01 Agentic Browser (240..840)
-  { startSec: 14.0, endSec: 24.0, mood: 'groove' },   // Bars 7..12:  Ch 02 Subagents (840..1440)
-  { startSec: 24.0, endSec: 26.0, mood: 'intimate' }, // Bar 12:      SwarmBridge pocket (1440..1560)
-  { startSec: 26.0, endSec: 36.0, mood: 'climax' },   // Bars 13..18: Ch 03 KiteSwarm La Manada (1560..2160)
+  { startSec: 4.0, endSec: 14.0, mood: 'groove' },    // Bars 2..7:   Ch 01 Threads & Subagents (240..840)
+  { startSec: 14.0, endSec: 16.0, mood: 'intimate' }, // Bar 7:       SwarmBridge pocket (840..960)
+  { startSec: 16.0, endSec: 26.0, mood: 'climax' },   // Bars 8..13:  Ch 02 KiteSwarm La Manada (960..1560)
+  { startSec: 26.0, endSec: 36.0, mood: 'groove' },   // Bars 13..18: Ch 03 Agentic Browser (1560..2160)
   { startSec: 36.0, endSec: 42.0, mood: 'intimate' }, // Bars 18..21: Ch 04 Argos Voice & Living Cast (2160..2520)
   { startSec: 42.0, endSec: 44.0, mood: 'calm' },     // Bar 21:      AgentsBridge lift (2520..2640)
   { startSec: 44.0, endSec: 52.0, mood: 'groove' },   // Bars 22..26: Ch 05 Autonomous Agents (2640..3120)

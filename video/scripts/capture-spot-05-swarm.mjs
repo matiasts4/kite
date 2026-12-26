@@ -156,10 +156,23 @@ const SPOT_05_SCENARIO = {
     ],
   },
   rules: [
+    // Distinct wakeup messages prevent repeating identical text in the Coordinator thread
+    {
+      promptIncludes: 'Verified 24/24 load tests',
+      steps: [
+        { delayMs: 120, streamWords: '• **Load & lock gate green** — 24/24 load invariants verified with zero regressions.' },
+      ],
+    },
+    {
+      promptIncludes: 'Verified Show Canvas telemetry',
+      steps: [
+        { delayMs: 120, streamWords: '• **CDP layout & telemetry verified** — Webhook Idempotency v2 ready to merge.' },
+      ],
+    },
     {
       promptIncludes: '[Swarm Coordinator Wakeup',
       steps: [
-        { delayMs: 120, streamWords: 'Alpha coordinated Webhook Idempotency v2 handoffs across the pack.' },
+        { delayMs: 60 },
       ],
     },
     {
@@ -280,7 +293,7 @@ const SPOT_05_SCENARIO = {
                 workstreams: [
                   { id: 'ws-replay', title: 'Replay Race Trace', owners: ['tracker'], state: 'running' },
                   { id: 'ws-retry', title: 'Retry Worker & Cap', owners: ['hunter', 'sentinel'], state: 'running' },
-                  { id: 'ws-gate', title: 'Load & CDP Gate', owners: ['scout'], state: 'done' },
+                  { id: 'ws-gate', title: 'Load & CDP Gate', owners: ['scout'], state: 'running' },
                 ],
               }),
             ],
@@ -355,7 +368,7 @@ const SPOT_05_SCENARIO = {
     {
       promptIncludes: 'Verify webhook telemetry Show Canvas and diff layout over CDP',
       steps: [
-        { delayMs: 1150, streamWords: 'Verified `Webhook Queue Telemetry` Show Canvas and `1440x900` Diffs layout over CDP.' },
+        { delayMs: 2800, streamWords: 'Verified `Webhook Queue Telemetry` Show Canvas and `1440x900` Diffs layout over CDP.' },
         {
           exec: {
             args: [

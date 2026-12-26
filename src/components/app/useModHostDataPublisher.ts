@@ -28,7 +28,7 @@ import { hasPendingQuestion } from '../../lib/show/types';
 import { getActiveAgentTerminals } from '../../lib/terminalRegistry';
 import type { WorkspaceGitSummary } from '../../hooks/useWorkspaceGitSummary';
 import type { AgentProfile, Workspace } from '../../types';
-import type { ChatThreadSummary, WorkMode, WorkspaceSessionTab } from '../sidebar/types';
+import { effectiveSidebarThreadStatus, type ChatThreadSummary, type WorkMode, type WorkspaceSessionTab } from '../sidebar/types';
 import { translate, useMessages } from '../../lib/i18n';
 import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
 
@@ -373,12 +373,15 @@ export function useModHostDataPublisher(params: UseModHostDataPublisherParams): 
     }
     if (needsAgents) partial.agents = buildAgentSlice(liveRuns, agents, activeWorkspaceId, now);
     if (needsThreads) {
-      partial.threads = threads.map<ModThreadItem>((t) => ({
-        id: t.id, title: t.title || translate(rightDockChromeMessages, 'untitledThread', undefined, locale), workspaceId: t.workspaceId ?? null,
-        status: t.status === 'waiting' ? 'needs-you' : t.status === 'running' || t.status === 'error' ? t.status : 'idle',
-        isActive: t.id === selectedThreadId, unreadCount: t.unread ? 1 : 0,
-        needsYou: Boolean(t.pendingApproval || t.pendingUserInput || t.status === 'waiting'), updatedAtMs: t.updatedAtUnixMs,
-      }));
+      partial.threads = threads.map<ModThreadItem>((t) => {
+        const effStatus = effectiveSidebarThreadStatus(t);
+        return {
+          id: t.id, title: t.title || translate(rightDockChromeMessages, 'untitledThread', undefined, locale), workspaceId: t.workspaceId ?? null,
+          status: effStatus === 'waiting' ? 'needs-you' : effStatus === 'running' || effStatus === 'error' ? effStatus : 'idle',
+          isActive: t.id === selectedThreadId, unreadCount: t.unread ? 1 : 0,
+          needsYou: Boolean(t.pendingApproval || t.pendingUserInput || effStatus === 'waiting'), updatedAtMs: t.updatedAtUnixMs,
+        };
+      });
     }
     if (needsAsks) partial.asks = buildAskSlice(threads, showAsks, liveRuns, now);
     publishSlicesIfChanged(partial);

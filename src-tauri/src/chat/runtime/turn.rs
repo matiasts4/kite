@@ -1129,7 +1129,9 @@ fn start_turn_with_display_prompt_inner(
             obj.remove("turnFailure");
         }
         stored["status"] = json!("running");
-        stored["unread"] = json!(false);
+        if !super::context_pipeline::is_background_compaction_divider(compaction_divider_item.as_ref()) {
+            stored["unread"] = json!(false);
+        }
         upsert_item(stored, &user_item);
         if let Some(ref cmp_item) = compaction_divider_item { upsert_item(stored, cmp_item); }
         upsert_item(stored, &assistant_item);

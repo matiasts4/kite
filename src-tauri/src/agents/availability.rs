@@ -140,7 +140,11 @@ pub fn list_agent_rail_activity_sync(request: Option<Value>) -> Vec<Value> {
                         .get("campaignStage")
                         .and_then(Value::as_str)
                         .is_some_and(|s| !s.trim().is_empty());
-                let live_run = running.iter().find(|(id, _, _)| id == tid);
+                let is_compacting =
+                    crate::chat::runtime::context_pipeline::is_compaction_active_for_thread(tid);
+                let live_run = (!is_compacting)
+                    .then(|| running.iter().find(|(id, _, _)| id == tid))
+                    .flatten();
                 let has_pending_approval = thread
                     .get("pendingApproval")
                     .map(|value| !value.is_null())
@@ -152,7 +156,8 @@ pub fn list_agent_rail_activity_sync(request: Option<Value>) -> Vec<Value> {
                     .unwrap_or(false);
                 let is_waiting =
                     has_pending_approval || has_pending_user_input || t_status == "waiting";
-                let is_running = live_run.is_some() || (!is_child && t_status == "running");
+                let is_running =
+                    !is_compacting && (live_run.is_some() || (!is_child && t_status == "running"));
                 let is_unread = !is_child
                     && !is_running
                     && !is_waiting

@@ -1010,6 +1010,15 @@ pub fn all_agent_history() -> Value {
     history_for_scope(HistoryScope::AllAgents)
 }
 
+pub(crate) fn is_summary_working(s: &Value) -> bool {
+    let status = s.get("status").and_then(Value::as_str);
+    let is_compacting = s.get("isCompacting").and_then(Value::as_bool).unwrap_or(false);
+    (status == Some("running") && !is_compacting)
+        || status == Some("waiting")
+        || s.get("liveSubagentCount").and_then(Value::as_u64).unwrap_or(0) > 0
+        || s.get("waitingSubagentCount").and_then(Value::as_u64).unwrap_or(0) > 0
+}
+
 fn history_for_scope(scope: HistoryScope<'_>) -> Value {
     let (filtered, mutated): (Vec<Value>, bool) = {
         let mut items = threads().lock().unwrap();
@@ -1049,22 +1058,8 @@ fn history_for_scope(scope: HistoryScope<'_>) -> Value {
     let mut summaries: Vec<Value> = filtered.iter().filter_map(summary_of).collect();
     if matches!(scope, HistoryScope::TopLevel | HistoryScope::AllAgents) {
         summaries.sort_by(|a, b| {
-            let is_working = |s: &Value| -> bool {
-                matches!(
-                    s.get("status").and_then(Value::as_str),
-                    Some("running" | "waiting")
-                ) || s
-                    .get("liveSubagentCount")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0)
-                    > 0
-                    || s.get("waitingSubagentCount")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0)
-                        > 0
-            };
-            let working_a = is_working(a);
-            let working_b = is_working(b);
+            let working_a = is_summary_working(a);
+            let working_b = is_summary_working(b);
             let working_cmp = working_b.cmp(&working_a);
             if working_cmp != std::cmp::Ordering::Equal {
                 return working_cmp;

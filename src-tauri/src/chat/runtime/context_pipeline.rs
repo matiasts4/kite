@@ -183,6 +183,15 @@ pub(crate) fn prepare_turn_compaction(
     Some(begin_compaction_run(thread_id, run_id, trigger, thread))
 }
 
+/// Returns true when a compaction divider belongs to a background (`auto` or `idle`)
+/// compaction turn rather than an explicit human `/compact` command.
+pub(crate) fn is_background_compaction_divider(item: Option<&Value>) -> bool {
+    item.is_some_and(|it| {
+        it.pointer("/compaction/auto").and_then(Value::as_bool) == Some(true)
+            || it.pointer("/compaction/idle").and_then(Value::as_bool) == Some(true)
+    })
+}
+
 fn usage_throttle() -> &'static Mutex<TurnContextUsageThrottle> {
     static THROTTLE: OnceLock<Mutex<TurnContextUsageThrottle>> = OnceLock::new();
     THROTTLE.get_or_init(|| Mutex::new(TurnContextUsageThrottle::new()))

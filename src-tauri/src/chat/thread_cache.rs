@@ -576,12 +576,10 @@ pub fn list_filtered_summaries(scope: SummaryScope<'_>, is_agent_chat: bool) -> 
     if mutated { persist_async(); }
     if matches!(scope, SummaryScope::TopLevel | SummaryScope::AllAgents) {
         summaries.sort_by(|a, b| {
-            let is_working = |s: &Value| -> bool {
-                matches!(str_field(s, "status"), Some("running" | "waiting"))
-                    || s.get("liveSubagentCount").and_then(Value::as_u64).unwrap_or(0) > 0
-                    || s.get("waitingSubagentCount").and_then(Value::as_u64).unwrap_or(0) > 0
-            };
-            let (wa, wb) = (is_working(a), is_working(b));
+            let (wa, wb) = (
+                crate::chat::threads::is_summary_working(a),
+                crate::chat::threads::is_summary_working(b),
+            );
             let sort_ts = |s: &Value, w: bool| -> i64 {
                 if w { i64_field(s, "lastTurnAtUnixMs") } else { i64_field(s, "lastCompletedAtUnixMs").or_else(|| i64_field(s, "lastTurnAtUnixMs")) }
                     .or_else(|| i64_field(s, "updatedAtUnixMs"))

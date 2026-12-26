@@ -45,6 +45,7 @@ fn parses_command_ignores_unknown_fields_and_missing_file_starts_nothing() {
         LEGACY_BROWSER_ROLE_V3,
         LEGACY_BROWSER_ROLE_V4,
         LEGACY_BROWSER_ROLE_V5,
+        LEGACY_BROWSER_ROLE_V6,
     ] {
         fs::write(rdir.join("browser.md"), legacy).unwrap();
         ensure_sample_role(&dir).unwrap();
@@ -53,6 +54,8 @@ fn parses_command_ignores_unknown_fields_and_missing_file_starts_nothing() {
         assert!(upgraded.contains("hostFacts"));
         assert!(upgraded.contains("floating bottom Stop button"));
         assert!(upgraded.contains("surface_id"));
+        assert!(upgraded.contains("new_tab: true"));
+        assert!(upgraded.contains("automatically reuses your thread's existing tab"));
         assert!(upgraded.contains("interactive_only"));
         assert!(upgraded.contains("viewport_only"));
         assert!(upgraded.contains("emulate"));

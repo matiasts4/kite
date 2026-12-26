@@ -253,7 +253,7 @@ pub(super) fn tool_and_ctx_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "kite_browser",
-            "description": "Control Kite's embedded RightDock browser via native in-process CDP with kite-ctx semantic AX diffs, batched actions, deterministic replay recipes, and console/network diagnostics.",
+            "description": "Control Kite's embedded browser (Workbench split or RightDock) via native in-process CDP with kite-ctx semantic AX diffs, batched actions, deterministic replay recipes, automatic per-thread tab reuse, and console/network diagnostics.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -281,10 +281,10 @@ pub(super) fn tool_and_ctx_definitions() -> Vec<Value> {
                             "resume",
                             "receipt"
                         ],
-                        "description": "Browser operation. open returns an initial compressed AX snapshot + availableRecipes in 1 turn; prefer discover -> open -> replay or batch(autoSaveIntent) -> errors -> receipt; use screenshot only for visual checks."
+                        "description": "Browser operation. Start with discover/tabs to inspect open surfaces and dev servers. open auto-reuses this thread's existing browser tab unless new_tab=true or isolated=true, and returns an initial compressed AX snapshot + availableRecipes in 1 turn; prefer discover -> open -> replay or batch(autoSaveIntent) -> errors -> receipt -> close (for disposable tabs); use screenshot only for visual checks."
                     },
                     "url": { "type": "string", "description": "Target URL (for action='open')." },
-                    "surface_id": { "type": "string", "description": "Target browser tab/surface ID." },
+                    "surface_id": { "type": "string", "description": "Target browser tab/surface ID. Pass to target a specific tab; omitted on action='open' automatically reuses this thread's existing tab unless new_tab=true." },
                     "mode": {
                         "type": "string",
                         "enum": ["auto", "diff", "full", "interactive_only", "summary"],
@@ -377,8 +377,9 @@ pub(super) fn tool_and_ctx_definitions() -> Vec<Value> {
                     "auto_save_intent": { "type": "string", "description": "Optional recipe intent key to auto-save a verified batch as a reusable 0-token replay recipe." },
                     "params": { "type": "object", "description": "Parameter bindings for action='replay'." },
                     "script": { "type": "string", "description": "JavaScript expression (for action='eval', subject to browser policy)." },
-                    "wait_for_approval": { "type": "boolean", "default": true, "description": "When blocked by an `ask` policy rule, wait for the user's RightDock approval decision instead of failing immediately." },
-                    "background": { "type": "boolean", "default": false, "description": "Set true to keep tab hidden in background; default false reveals the live tab safely inside RightDock so the user can watch." },
+                    "wait_for_approval": { "type": "boolean", "default": true, "description": "When blocked by an `ask` policy rule, wait for the user's browser approval decision instead of failing immediately." },
+                    "background": { "type": "boolean", "default": false, "description": "Set true to keep tab hidden in background (auto-reaped on turn settle); default false reveals the live tab inside the active Workbench or RightDock browser pane." },
+                    "new_tab": { "type": "boolean", "default": false, "description": "Set true on action='open' to explicitly open a brand-new tab instead of auto-reusing this thread's existing browser tab." },
                     "isolated": { "type": "boolean", "default": false, "description": "Use an isolated InPrivate browser profile (for action='open')." },
                     "quiet_overlay": { "type": "boolean", "default": false, "description": "Suppress the in-page live agent activity pulse overlay during a batch run." },
                     "format": { "type": "string", "enum": ["jpeg", "png"], "description": "Screenshot encoding format (default: 'jpeg')." },

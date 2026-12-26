@@ -10,6 +10,7 @@ import { prepareFakeDriverSandbox } from '../fake-driver/setup.mjs';
 import { enterActiveThreadComposer } from '../helpers/thread-helpers.mjs';
 import {
   openBrowserRightDockTab,
+  verifyAgentTabAutoReuseAndSingleView,
   verifyCenterWorkbenchBrowserSplitResize,
   verifyViewportFidelityAndDeviceZoom,
 } from '../helpers/browser-viewport-checks.mjs';
@@ -1053,6 +1054,12 @@ export async function run(ctx) {
       assertNativeHwndMatchesAnchor,
       captureArtifactScreenshot,
       artifactsDir,
+    });
+    await verifyAgentTabAutoReuseAndSingleView({
+      page,
+      targetUrl: target.url,
+      invokeBrowserAgent,
+      extraSurfaceIds,
     });
 
     if (pageErrors.length > 0) {

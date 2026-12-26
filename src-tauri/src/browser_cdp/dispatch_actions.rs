@@ -281,7 +281,23 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                 .get("background")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let new_tab = request
+                .get("newTab")
+                .or_else(|| request.get("new_tab"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let requested_sid = explicit_surface_id(request);
+            let candidate_reuse_sid = if requested_sid.is_none() && !new_tab {
+                browser::find_reusable_thread_surface_id_for_open(
+                    ws_id,
+                    dock_owner_thread_id.as_deref(),
+                    creator_thread_id,
+                    !background,
+                    isolated,
+                )
+            } else {
+                None
+            };
             let wait_until = request
                 .get("waitUntil")
                 .or_else(|| request.get("wait_until"))
@@ -303,9 +319,12 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
 
-            let prior_nav_state = requested_sid.as_deref().and_then(|sid| {
-                browser::surface_loading_state(sid).map(|(_, seq, prev_url)| (seq, prev_url))
-            });
+            let prior_nav_state = requested_sid
+                .as_deref()
+                .or(candidate_reuse_sid.as_deref())
+                .and_then(|sid| {
+                    browser::surface_loading_state(sid).map(|(_, seq, prev_url)| (seq, prev_url))
+                });
 
             let _cdp_permit = browser_cdp_concurrency_semaphore().acquire().await.ok();
             match browser::open_or_navigate_agent_surface_for_creator(
@@ -317,10 +336,11 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                 creator_thread_id,
                 !background,
                 isolated,
+                new_tab,
             )
             .await
             {
-                Ok((placement, webview, actually_revealed)) => {
+                Ok((placement, webview, actually_revealed, reused_existing)) => {
                     let _surface_lease = browser::acquire_surface_cdp_lease(
                         app_handle,
                         &placement.surface_id,
@@ -464,6 +484,7 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                         "ok": true,
                         "action": "open",
                         "surfaceId": placement.surface_id,
+                        "reused": reused_existing,
                         "isolated": placement.isolated,
                         "revealed": actually_revealed,
                         "navigatedReady": navigated_ready,

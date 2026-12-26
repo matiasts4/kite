@@ -324,21 +324,21 @@ pub fn compose_browser_skill() -> String {
     "\
 ---
 name: kite-browser
-description: \"Trigger: browser, web UI, test web app, localhost, kite_browser, --role browser, screenshot, recipe, browser cost. Control Kite's embedded RightDock browser with kite-ctx compression, recipes, live cursor, approvals, and cost telemetry.\"
+description: \"Trigger: browser, web UI, test web app, localhost, kite_browser, --role browser, screenshot, recipe, browser cost. Control Kite's embedded browser (Workbench or RightDock) with kite-ctx compression, auto-reused tabs, recipes, live cursor, approvals, and cost telemetry.\"
 ---
 
 # Kite Embedded Browser (`kite_browser` & `--role browser`)
 
 ## 1. Delegate Multi-Step Web QA (Cost Optimization)
 - When a thread uses a heavier reasoning/orchestrator model, delegate web UI verification, E2E testing, and evidence capture to `kite_subagent_run` with `role: \"browser\"` — and OMIT `provider`/`model` so Kite automatically selects the configured lightweight Browser / Default Subagent model from `Settings -> Subagents`.
-- Use `kite_browser` directly only inside the browser worker or for a quick single read-only check (`discover`, `errors`, `receipt`).
+- Use `kite_browser` directly only inside the browser worker or for a quick single read-only check (`discover`, `tabs`, `errors`, `receipt`).
 
 ## 2. Low-Cost Execution Loop (`kite-ctx`)
-1. `discover`: locate active localhost dev servers (`knownRoutes`, `recipeCount`) and already-open `surfaceId`s before opening a new URL.
-2. `open`: pass `surface_id` on subsequent visits/actions to reuse an open tab instead of cloning tabs. Pass `wait_until: \"load\"` (or `\"networkidle\"` for SPAs) and `include_snapshot: true` to receive the compressed AX tree, `availableRecipes`, and `originAtlas` in **one turn**.
-   - `background: true`: preferred for parallel multi-agent fan-outs and silent checks — screenshots, AX snapshots, and interactions still work cleanly via on-demand wake without hijacking RightDock or burning idle GPU.
-   - `background: false` (default): use when live visual observation in RightDock is needed (reveals the Browser tab with soft edge glow, live animated cursor, input lock, and floating bottom-center `Stop` button).
-   - `isolated: true`: clean InPrivate profile (no inherited cookies/storage).
+1. `discover` / `tabs`: inspect active localhost dev servers (`knownRoutes`, `recipeCount`) and already-open `surfaceId`s (with live URL and `ownerThreadId`) before opening a new URL.
+2. `open`: automatically reuses your thread's existing browser tab when `surface_id` is omitted (pass `surface_id` to target a specific tab, or `new_tab: true` only when a second tab is genuinely required). Pass `wait_until: \"load\"` (or `\"networkidle\"` for SPAs) and `include_snapshot: true` to receive the compressed AX tree, `availableRecipes`, and `originAtlas` in **one turn**.
+   - `background: true`: preferred for parallel multi-agent fan-outs and silent checks — screenshots, AX snapshots, and interactions still work cleanly via on-demand wake without hijacking the active pane or burning idle GPU, and hidden tabs auto-reap when the turn settles.
+   - `background: false` (default): use when live visual observation is needed (reveals the single active Workbench or RightDock browser pane with subtle edge highlight, live animated cursor, input lock, and floating bottom-center `Stop` button; lock releases automatically at turn end while keeping the visible tab reusable).
+   - `isolated: true`: clean InPrivate profile (no inherited cookies/storage; never auto-reused).
 3. `replay`: if `availableRecipes` lists a matching `intent`, replay first (~0 LLM DOM tokens) with `params` for any `paramSlots` listed; failed locators auto-heal from the refreshed AX tree.
 4. `snapshot`: prefer `mode: \"auto\"` (semantic AX diff / unchanged stub); use `mode: \"interactive_only\"` for action-heavy forms/tables, `mode: \"summary\"` for quick orientation, and `scope` (`'main'`|`'dialog'`|`'@eN'`), `viewport_only: true`, `query`, or `max_nodes` on dense pages.
 5. `batch` (over single `act`): group sequential UI steps (`click`, `right_click`, `fill`, `type`, `press`, `hover`, `scroll`, `select`, `drag`, `upload`, `dialog`, `extract`, `wait_for`, `assert_text`, `assert_url`, `assert_no_errors`) into one `batch` call and pass `auto_save_intent` when repeatable. New-window/`target=\"_blank\"` tabs appear in `hostFacts.spawnedPopups`.
@@ -506,6 +506,8 @@ mod tests {
         assert!(skill.contains("background: true"));
         assert!(skill.contains("parallel multi-agent fan-outs"));
         assert!(skill.contains("on-demand wake"));
+        assert!(skill.contains("automatically reuses your thread's existing browser tab"));
+        assert!(skill.contains("new_tab: true"));
         assert!(skill.contains("10. `close`: close disposable tabs"));
     }
 

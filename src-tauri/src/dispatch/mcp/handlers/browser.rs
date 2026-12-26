@@ -99,6 +99,12 @@ pub(crate) fn append_host_facts_line(out: &mut String, parsed: &Value) {
     }
 }
 
+fn surface_display_url(val: &Value) -> &str {
+    val.get("displayUrl")
+        .or_else(|| val.get("url"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+}
 
 pub(crate) fn format_compact_browser_mcp_output(action: &str, parsed: &Value) -> Option<String> {
     if parsed.get("ok").and_then(Value::as_bool) != Some(true) {
@@ -116,14 +122,23 @@ pub(crate) fn format_compact_browser_mcp_output(action: &str, parsed: &Value) ->
         "open" => {
             let ready = parsed.get("navigatedReady").and_then(Value::as_bool).unwrap_or(false);
             let iso = parsed.get("isolated").and_then(Value::as_bool).unwrap_or(false);
+            let reused = parsed.get("reused").and_then(Value::as_bool);
             let revealed = parsed.get("revealed").and_then(Value::as_bool);
-            let url = parsed
-                .get("surface")
-                .and_then(|s| s.get("url"))
-                .or_else(|| parsed.get("snapshot").and_then(|s| s.get("url")))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let mut out = format!("[browser:open] surface={sid} ready={ready} isolated={iso} url={url}");
+            let surface_url = parsed.get("surface").map(surface_display_url).unwrap_or("");
+            let url = if !surface_url.is_empty() {
+                surface_url
+            } else {
+                parsed
+                    .get("snapshot")
+                    .and_then(|s| s.get("url"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+            };
+            let mut out = format!("[browser:open] surface={sid} ready={ready} isolated={iso}");
+            if let Some(was_reused) = reused {
+                out.push_str(&format!(" reused={was_reused}"));
+            }
+            out.push_str(&format!(" url={url}"));
             if revealed == Some(false) {
                 out.push_str(" revealed=false");
             }
@@ -401,10 +416,25 @@ pub(crate) fn format_compact_browser_mcp_output(action: &str, parsed: &Value) ->
             if let Some(arr) = tabs {
                 for t in arr {
                     let tid = t.get("surfaceId").and_then(Value::as_str).unwrap_or("-");
-                    let url = t.get("url").and_then(Value::as_str).unwrap_or("");
+                    let url = surface_display_url(t);
                     let owner = t.get("ownerKind").and_then(Value::as_str).unwrap_or("-");
                     let vis = t.get("visible").and_then(Value::as_bool).unwrap_or(false);
-                    out.push_str(&format!("\n  tab {tid} owner={owner} visible={vis} {url}"));
+                    let thread_seg = t
+                        .get("ownerThreadId")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|s| format!(" thread={s}"))
+                        .unwrap_or_default();
+                    let title = t.get("title").and_then(Value::as_str).unwrap_or("").trim();
+                    if title.is_empty() {
+                        out.push_str(&format!(
+                            "\n  tab {tid} owner={owner} visible={vis}{thread_seg} {url}"
+                        ));
+                    } else {
+                        out.push_str(&format!(
+                            "\n  tab {tid} owner={owner} visible={vis}{thread_seg} {url} \"{title}\""
+                        ));
+                    }
                 }
             }
             Some(out)
@@ -415,11 +445,19 @@ pub(crate) fn format_compact_browser_mcp_output(action: &str, parsed: &Value) ->
             if let Some(arr) = tabs {
                 for t in arr {
                     let tid = t.get("surfaceId").and_then(Value::as_str).unwrap_or("-");
-                    let url = t.get("url").and_then(Value::as_str).unwrap_or("");
+                    let url = surface_display_url(t);
                     let title = t.get("title").and_then(Value::as_str).unwrap_or("");
                     let owner = t.get("ownerKind").and_then(Value::as_str).unwrap_or("-");
                     let vis = t.get("visible").and_then(Value::as_bool).unwrap_or(false);
-                    out.push_str(&format!("\n  {tid} owner={owner} visible={vis} {url} \"{title}\""));
+                    let thread_seg = t
+                        .get("ownerThreadId")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|s| format!(" thread={s}"))
+                        .unwrap_or_default();
+                    out.push_str(&format!(
+                        "\n  {tid} owner={owner} visible={vis}{thread_seg} {url} \"{title}\""
+                    ));
                 }
             }
             Some(out)
@@ -697,37 +735,5 @@ pub(crate) fn handle_browser(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn compact_open_output_surfaces_revealed_false_nav_error_and_discovered_servers() {
-        let payload = json!({
-            "ok": true,
-            "action": "open",
-            "surfaceId": "agent-tab-1",
-            "isolated": false,
-            "revealed": false,
-            "navigatedReady": false,
-            "surface": { "url": "http://localhost:3000/login" },
-            "navigationError": {
-                "code": "ERR_CONNECTION_REFUSED",
-                "title": "Local server isn't running",
-                "message": "Nothing is responding at http://localhost:3000/login.",
-                "url": "http://localhost:3000/login",
-                "isLocalhost": true,
-                "occurredAtMs": 12345
-            },
-            "discoveredServers": ["http://localhost:5173", "http://127.0.0.1:4173"]
-        });
-        let compact = format_compact_browser_mcp_output("open", &payload)
-            .expect("compact open output");
-        assert!(compact.contains("revealed=false"), "got: {compact}");
-        assert!(compact.contains("ERR_CONNECTION_REFUSED"), "got: {compact}");
-        assert!(compact.contains("Nothing is responding"), "got: {compact}");
-        assert!(
-            compact.contains("reachableLocalServers: http://localhost:5173, http://127.0.0.1:4173"),
-            "got: {compact}"
-        );
-    }
-}
+#[path = "browser_tests.rs"]
+mod tests;

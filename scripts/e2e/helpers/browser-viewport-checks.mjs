@@ -255,3 +255,108 @@ export async function verifyCenterWorkbenchBrowserSplitResize({
   await assertNoHorizontalOverflow(page, 'Center Workbench split browser 1366x840');
   await captureArtifactScreenshot(page, artifactsDir, '11-workbench-browser-split-1366x840');
 }
+
+/**
+ * Verifies automatic per-thread tab reuse, explicit `newTab: true`, non-empty `displayUrl` /
+ * `ownerThreadId` in `tabs`, and the single-BrowserView invariant (never splitting a second
+ * BrowserView or popping RightDock when Workbench already owns the active browser pane).
+ */
+export async function verifyAgentTabAutoReuseAndSingleView({
+  page,
+  targetUrl,
+  invokeBrowserAgent,
+  extraSurfaceIds,
+}) {
+  const reuseThreadId = 'e2e-reuse-thread';
+  const reuseSessionId = 'e2e-reuse-sess';
+
+  const base = targetUrl.endsWith('/') ? targetUrl : `${targetUrl}/`;
+
+  const first = await invokeBrowserAgent(page, {
+    action: 'open',
+    url: `${base}reuse-1`,
+    threadId: reuseThreadId,
+    sessionId: reuseSessionId,
+    waitUntil: 'load',
+    includeSnapshot: false,
+  });
+  if (!first?.ok || !first?.surfaceId || first.reused !== false) {
+    throw new Error(`Expected first thread open to create a new surface (reused=false), got: ${JSON.stringify(first)}`);
+  }
+  extraSurfaceIds?.add(first.surfaceId);
+
+  const tabsRes = await invokeBrowserAgent(page, {
+    action: 'tabs',
+    threadId: reuseThreadId,
+    sessionId: reuseSessionId,
+  });
+  const matchedTab = Array.isArray(tabsRes?.tabs)
+    ? tabsRes.tabs.find((t) => t.surfaceId === first.surfaceId)
+    : null;
+  if (
+    !matchedTab ||
+    !String(matchedTab.displayUrl || '').includes('/reuse-1') ||
+    matchedTab.ownerThreadId !== reuseThreadId
+  ) {
+    throw new Error(
+      `Expected tabs listing to expose displayUrl + ownerThreadId for ${first.surfaceId}, got: ${JSON.stringify(matchedTab || tabsRes)}`,
+    );
+  }
+
+  // Second open on same thread WITHOUT surfaceId must reuse the exact same tab, keep RightDock closed,
+  // and keep a single Workbench BrowserView (zero dual left+right browser split).
+  const second = await invokeBrowserAgent(page, {
+    action: 'open',
+    url: `${base}reuse-2`,
+    threadId: reuseThreadId,
+    sessionId: reuseSessionId,
+    waitUntil: 'load',
+    includeSnapshot: false,
+  });
+  if (
+    !second?.ok ||
+    second.surfaceId !== first.surfaceId ||
+    second.reused !== true ||
+    !String(second.surface?.displayUrl || '').includes('/reuse-2')
+  ) {
+    throw new Error(
+      `Expected second open without surfaceId on same thread to auto-reuse ${first.surfaceId} with reused=true, got: ${JSON.stringify(second)}`,
+    );
+  }
+
+  // Explicitly dispatching a split browser event while Workbench already hosts a browser must reuse it in place.
+  await page.evaluate((url) => {
+    window.dispatchEvent(
+      new CustomEvent('kite:workbench:open-browser', {
+        cancelable: true,
+        detail: { url, split: 'horizontal' },
+      }),
+    );
+  }, `${base}split-dup`);
+  await page.waitForTimeout(150);
+
+  const wbStage = page.locator('[data-testid="unified-workbench-stage-layer"]');
+  const wbBrowserCount = await wbStage.locator('.browser-runtime__anchor').count();
+  if (wbBrowserCount !== 1) {
+    throw new Error(`Expected single Workbench BrowserView (count=1) after auto-reuse + split event, got ${wbBrowserCount}`);
+  }
+  if (await page.locator('[data-testid="app-browser-sidebar"]').isVisible().catch(() => false)) {
+    throw new Error('Expected RightDock to remain closed when Workbench already hosts the active BrowserView');
+  }
+
+  // Explicit newTab: true opens a distinct background surface on the same thread.
+  const third = await invokeBrowserAgent(page, {
+    action: 'open',
+    url: `${base}newtab-1`,
+    threadId: reuseThreadId,
+    sessionId: reuseSessionId,
+    background: true,
+    newTab: true,
+    waitUntil: 'none',
+    includeSnapshot: false,
+  });
+  if (!third?.ok || !third?.surfaceId || third.surfaceId === first.surfaceId || third.reused !== false) {
+    throw new Error(`Expected newTab=true to mint a distinct surface with reused=false, got: ${JSON.stringify(third)}`);
+  }
+  extraSurfaceIds?.add(third.surfaceId);
+}

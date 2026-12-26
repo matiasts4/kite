@@ -3626,9 +3626,11 @@ fn evict_excess_agent_surfaces_before_open(
 /// Opens a new agent-owned tab or navigates an existing tab safely offscreen.
 ///
 /// Agent-opened tabs ALWAYS mount hidden (`visible: false`) and never steal whole-window
-/// coordinates. When `reveal` is `true` (`background: false`), this emits
-/// `browser:reveal-surface` ONLY if doing so does not hijack RightDock away from a user-owned
-/// visible tab or another active subagent's visible tab. Returns `(placement, webview, actually_revealed)`.
+/// coordinates. When `requested_surface_id` is `None` and `!new_tab`, this automatically reuses
+/// an eligible surface belonging to the same thread instead of cloning duplicate tabs. When
+/// `reveal` is `true` (`background: false`), this emits `browser:reveal-surface` ONLY if doing
+/// so does not hijack RightDock away from a user-owned visible tab or another active subagent's
+/// visible tab. Returns `(placement, webview, actually_revealed, reused_existing)`.
 pub async fn open_or_navigate_agent_surface_for_creator(
     app: &tauri::AppHandle,
     requested_surface_id: Option<&str>,
@@ -3638,16 +3640,31 @@ pub async fn open_or_navigate_agent_surface_for_creator(
     creator_thread_id: Option<&str>,
     reveal: bool,
     isolated: bool,
-) -> Result<(SurfacePlacement, tauri::Webview, bool), String> {
+    new_tab: bool,
+) -> Result<(SurfacePlacement, tauri::Webview, bool, bool), String> {
     let (stored_url, _) = browser_urls(url).ok_or_else(|| ERR_INVALID.to_string())?;
     let norm_creator = creator_thread_id
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    if let Some(sid) = requested_surface_id {
-        let existing_match = {
-            let mut map = surfaces().lock().unwrap();
-            let updated = map.get_mut(sid).map(|record| {
+    let existing_match = {
+        let mut map = surfaces().lock().unwrap();
+        let target_sid = requested_surface_id.map(str::to_string).or_else(|| {
+            if new_tab {
+                None
+            } else {
+                find_reusable_thread_surface_id(
+                    &map,
+                    workspace_id,
+                    dock_owner_thread_id,
+                    norm_creator,
+                    reveal,
+                    isolated,
+                )
+            }
+        });
+        let updated = target_sid.as_deref().and_then(|sid| {
+            map.get_mut(sid).map(|record| {
                 if record.url != stored_url {
                     record.history.truncate(record.history_index + 1);
                     record.history.push(stored_url.clone());
@@ -3669,42 +3686,25 @@ pub async fn open_or_navigate_agent_surface_for_creator(
                 record.last_active_ms = now_epoch_ms();
                 record.revision = record.revision.saturating_add(1);
                 placement_of(record)
-            });
-            updated.map(|placement| {
-                let actually_revealed = should_reveal_agent_surface(
-                    &map,
-                    &placement.surface_id,
-                    workspace_id,
-                    dock_owner_thread_id,
-                    norm_creator,
-                    reveal,
-                );
-                (placement, actually_revealed)
             })
-        };
-        if let Some((placement, actually_revealed)) = existing_match {
-            if let Some(wv) = app.get_webview(&placement.label) {
-                wake_surface_if_suspended(&placement.surface_id, &wv);
-                let parsed: tauri::Url = placement.url.parse().map_err(|_| ERR_INVALID.to_string())?;
-                wv.navigate(parsed).map_err(|_| ERR_UNAVAILABLE.to_string())?;
-                let _ = app.emit("browser:surface-updated", placement.view.clone());
-                if actually_revealed {
-                    let _ = app.emit(
-                        "browser:reveal-surface",
-                        json!({
-                            "surfaceId": placement.surface_id,
-                            "workspaceId": placement.workspace_id,
-                            "ownerThreadId": placement.owner_thread_id,
-                            "view": placement.view,
-                        }),
-                    );
-                }
-                return Ok((placement, wv, actually_revealed));
-            }
-            mount_browser(app, &placement).await?;
-            let wv = app
-                .get_webview(&placement.label)
-                .ok_or_else(|| ERR_UNAVAILABLE.to_string())?;
+        });
+        updated.map(|placement| {
+            let actually_revealed = should_reveal_agent_surface(
+                &map,
+                &placement.surface_id,
+                workspace_id,
+                dock_owner_thread_id,
+                norm_creator,
+                reveal,
+            );
+            (placement, actually_revealed)
+        })
+    };
+    if let Some((placement, actually_revealed)) = existing_match {
+        if let Some(wv) = app.get_webview(&placement.label) {
+            wake_surface_if_suspended(&placement.surface_id, &wv);
+            let parsed: tauri::Url = placement.url.parse().map_err(|_| ERR_INVALID.to_string())?;
+            wv.navigate(parsed).map_err(|_| ERR_UNAVAILABLE.to_string())?;
             let _ = app.emit("browser:surface-updated", placement.view.clone());
             if actually_revealed {
                 let _ = app.emit(
@@ -3717,8 +3717,25 @@ pub async fn open_or_navigate_agent_surface_for_creator(
                     }),
                 );
             }
-            return Ok((placement, wv, actually_revealed));
+            return Ok((placement, wv, actually_revealed, true));
         }
+        mount_browser(app, &placement).await?;
+        let wv = app
+            .get_webview(&placement.label)
+            .ok_or_else(|| ERR_UNAVAILABLE.to_string())?;
+        let _ = app.emit("browser:surface-updated", placement.view.clone());
+        if actually_revealed {
+            let _ = app.emit(
+                "browser:reveal-surface",
+                json!({
+                    "surfaceId": placement.surface_id,
+                    "workspaceId": placement.workspace_id,
+                    "ownerThreadId": placement.owner_thread_id,
+                    "view": placement.view,
+                }),
+            );
+        }
+        return Ok((placement, wv, actually_revealed, true));
     }
 
     let surface_id = requested_surface_id
@@ -3783,7 +3800,7 @@ pub async fn open_or_navigate_agent_surface_for_creator(
             }),
         );
     }
-    Ok((placement, wv, actually_revealed))
+    Ok((placement, wv, actually_revealed, false))
 }
 
 pub async fn open_or_navigate_agent_surface(
@@ -3795,7 +3812,7 @@ pub async fn open_or_navigate_agent_surface(
     reveal: bool,
     isolated: bool,
 ) -> Result<(SurfacePlacement, tauri::Webview), String> {
-    let (placement, wv, _revealed) = open_or_navigate_agent_surface_for_creator(
+    let (placement, wv, _revealed, _reused) = open_or_navigate_agent_surface_for_creator(
         app,
         requested_surface_id,
         url,
@@ -3804,6 +3821,7 @@ pub async fn open_or_navigate_agent_surface(
         None,
         reveal,
         isolated,
+        false,
     )
     .await?;
     Ok((placement, wv))

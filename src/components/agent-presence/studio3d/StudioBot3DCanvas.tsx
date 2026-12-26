@@ -107,6 +107,8 @@ export const StudioBot3DCanvas: React.FC<StudioBot3DCanvasProps> = ({
   }>({ active: false, moved: false, lastX: 0, lastY: 0, startX: 0, startY: 0 });
   const prevTriggerRef = useRef<string | number | undefined>(triggerKey);
   const prevActionSeqRef = useRef<number | null>(actionRequest?.seq ?? null);
+  const configRef = useRef(config);
+  configRef.current = config;
   const onReadyRef = useRef(onReady);
   onReadyRef.current = onReady;
 
@@ -176,23 +178,23 @@ export const StudioBot3DCanvas: React.FC<StudioBot3DCanvasProps> = ({
     if (!needsSnapshot) return;
     const cached = getCachedStudio3DSnapshot(snapKey);
     if (cached) {
-      setSnapshotUrl(cached);
+      setSnapshotUrl((prev) => (prev === cached ? prev : cached));
       return;
     }
     if (!webglSupported) return;
 
     const controller = new AbortController();
-    void requestStudio3DSnapshot(config, size, effectiveEmotion, { signal: controller.signal }).then(
-      (url) => {
-        if (!controller.signal.aborted && url) {
-          setSnapshotUrl(url);
-        }
+    void requestStudio3DSnapshot(configRef.current, size, effectiveEmotion, {
+      signal: controller.signal,
+    }).then((url) => {
+      if (!controller.signal.aborted && url) {
+        setSnapshotUrl((prev) => (prev === url ? prev : url));
       }
-    );
+    });
     return () => {
       controller.abort();
     };
-  }, [config, configKey, effectiveEmotion, needsSnapshot, size, snapKey, webglSupported]);
+  }, [configKey, effectiveEmotion, needsSnapshot, size, snapKey, webglSupported]);
 
   // Live mode: mount interactive Three.js renderer strictly while lease is granted, with full disposal on unmount/preemption
   useEffect(() => {
@@ -380,21 +382,39 @@ export const StudioBot3DCanvas: React.FC<StudioBot3DCanvasProps> = ({
     );
   }
 
-  if (!shouldRunLive) {
-    return (
-      <span
-        ref={wrapRef}
-        className={`studio3d-bot__live-wrap studio3d-bot__live-wrap--parked ${className}`.trim()}
-        data-studio3d-render={snapshotUrl ? 'snapshot-parked' : 'fallback'}
-        data-studio3d-material={config.material}
-        data-studio3d-priority={livePriority}
-        onPointerEnter={() => leaseRef.current?.touch()}
-        onClick={() => {
-          leaseRef.current?.touch();
-          onPoke?.();
-        }}
-      >
-        {snapshotUrl ? (
+  return (
+    <span
+      ref={wrapRef}
+      className={`studio3d-bot__live-wrap ${
+        !shouldRunLive
+          ? 'studio3d-bot__live-wrap--parked'
+          : allowOrbit
+            ? 'studio3d-bot__live-wrap--orbit'
+            : ''
+      } ${className}`.trim()}
+      data-studio3d-render={
+        !shouldRunLive
+          ? snapshotUrl
+            ? 'snapshot-parked'
+            : 'fallback'
+          : liveReady
+            ? 'live'
+            : 'loading'
+      }
+      data-studio3d-material={config.material}
+      data-studio3d-priority={livePriority}
+      onPointerEnter={!shouldRunLive ? () => leaseRef.current?.touch() : undefined}
+      onClick={
+        !shouldRunLive
+          ? () => {
+              leaseRef.current?.touch();
+              onPoke?.();
+            }
+          : undefined
+      }
+    >
+      {!shouldRunLive ? (
+        snapshotUrl ? (
           <img
             src={snapshotUrl}
             alt=""
@@ -406,54 +426,46 @@ export const StudioBot3DCanvas: React.FC<StudioBot3DCanvasProps> = ({
           />
         ) : (
           fallback
-        )}
-      </span>
-    );
-  }
-
-  return (
-    <span
-      ref={wrapRef}
-      className={`studio3d-bot__live-wrap ${allowOrbit ? 'studio3d-bot__live-wrap--orbit' : ''} ${className}`.trim()}
-      data-studio3d-render={liveReady ? 'live' : 'loading'}
-      data-studio3d-material={config.material}
-      data-studio3d-priority={livePriority}
-    >
-      {!liveReady && (snapshotUrl || fallback) ? (
-        <span className="studio3d-bot__placeholder" aria-hidden="true">
-          {snapshotUrl ? (
-            <img
-              src={snapshotUrl}
-              alt=""
-              width={size}
-              height={size}
-              draggable={false}
-              className="studio3d-bot__snapshot"
-            />
-          ) : (
-            fallback
-          )}
-        </span>
-      ) : null}
-      <canvas
-        ref={canvasRef}
-        className="studio3d-bot__canvas"
-        width={size}
-        height={size}
-        onPointerDown={allowOrbit ? handlePointerDown : undefined}
-        onPointerMove={allowOrbit ? handlePointerMove : undefined}
-        onPointerUp={allowOrbit ? handlePointerEnd : undefined}
-        onPointerCancel={allowOrbit ? handlePointerEnd : undefined}
-        onClick={
-          allowOrbit
-            ? undefined
-            : () => {
-                leaseRef.current?.touch();
-                controllerRef.current?.poke();
-                onPoke?.();
-              }
-        }
-      />
+        )
+      ) : (
+        <>
+          {!liveReady && (snapshotUrl || fallback) ? (
+            <span className="studio3d-bot__placeholder" aria-hidden="true">
+              {snapshotUrl ? (
+                <img
+                  src={snapshotUrl}
+                  alt=""
+                  width={size}
+                  height={size}
+                  draggable={false}
+                  className="studio3d-bot__snapshot"
+                />
+              ) : (
+                fallback
+              )}
+            </span>
+          ) : null}
+          <canvas
+            ref={canvasRef}
+            className="studio3d-bot__canvas"
+            width={size}
+            height={size}
+            onPointerDown={allowOrbit ? handlePointerDown : undefined}
+            onPointerMove={allowOrbit ? handlePointerMove : undefined}
+            onPointerUp={allowOrbit ? handlePointerEnd : undefined}
+            onPointerCancel={allowOrbit ? handlePointerEnd : undefined}
+            onClick={
+              allowOrbit
+                ? undefined
+                : () => {
+                    leaseRef.current?.touch();
+                    controllerRef.current?.poke();
+                    onPoke?.();
+                  }
+            }
+          />
+        </>
+      )}
     </span>
   );
 };

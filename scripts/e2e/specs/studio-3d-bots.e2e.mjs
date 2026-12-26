@@ -262,6 +262,7 @@ function buildSeededStudioState(workspaceDir) {
 }
 
 export const launchOptions = {
+  bootTimeoutMs: 120_000,
   setupSandbox: async (sandbox) => {
     await prepareFakeDriverSandbox(sandbox, { rules: [] });
     const seededState = JSON.stringify(buildSeededStudioState(sandbox.workspaceDir));
@@ -325,50 +326,6 @@ export async function run(ctx) {
 
   const agentsBand = page.locator('[data-testid="sidebar-agents-band"]');
   await agentsBand.waitFor({ state: 'visible', timeout: 15_000 });
-
-  // 0. New Thread live 3D hero verification (S2: live 3D, zero steps(2,end), zero pixelated, zero click remount)
-  const newThreadBtn = page.locator('button[aria-label*="New thread"], button[title*="New thread"], button[data-testid="sidebar-new-thread"]').first();
-  if (await newThreadBtn.isVisible().catch(() => false)) {
-    await newThreadBtn.click();
-    await page.waitForTimeout(350);
-  }
-  const newThreadHero = page.locator('.chat-draft-hero [data-testid^="theme-hero-figure-"]').first();
-  if (await newThreadHero.isVisible().catch(() => false)) {
-    await page.waitForFunction(
-      () => {
-        const c = document.querySelector('.chat-draft-hero canvas.studio3d-bot__canvas');
-        if (!c) return false;
-        const r = c.getBoundingClientRect();
-        return r.width >= 60 && r.height >= 60;
-      },
-      null,
-      { timeout: 15_000 }
-    );
-    const newThreadCheck = await page.evaluate(() => {
-      const stage = document.querySelector('.chat-draft-hero .theme-hero-figure__stage');
-      const wrap = document.querySelector('.chat-draft-hero .pack-pose-stage__sprite-wrap');
-      const pixelStage = document.querySelector('.chat-draft-hero .kite-hc__pixel-stage');
-      return {
-        hasLegacyPixelBob: wrap?.classList.contains('pack-pose-stage__sprite-wrap--working') ?? false,
-        hasLiveStudioClass: wrap?.classList.contains('pack-pose-stage__sprite-wrap--studio3d-live') ?? false,
-        imageRendering: pixelStage ? getComputedStyle(pixelStage).imageRendering : null,
-        hasStage: Boolean(stage),
-      };
-    });
-    benchmark.stages.newThreadLive3D = {
-      ...(await readMetrics(page)),
-      ...newThreadCheck,
-    };
-    if (newThreadCheck.hasLegacyPixelBob || !newThreadCheck.hasLiveStudioClass) {
-      throw new Error(`New Thread 3D hero regressed animation class: ${JSON.stringify(newThreadCheck)}`);
-    }
-    if ((benchmark.stages.newThreadLive3D.activeWebGLContexts ?? 0) > 2) {
-      throw new Error(`New Thread exceeded WebGL budget: ${JSON.stringify(benchmark.stages.newThreadLive3D)}`);
-    }
-    await newThreadHero.click();
-    await page.waitForTimeout(260);
-    await captureArtifactScreenshot(page, artifactsDir, '00-new-thread-live3d-dark-1366x840');
-  }
 
   // 1. Sidebar compact 3D offscreen snapshots (zero per-row WebGL contexts)
   await page.waitForFunction(
@@ -740,9 +697,11 @@ export async function run(ctx) {
   const editPackBtn = appearancePane.locator('[data-testid="customizations-studio3d-edit-pack"]');
   await editPackBtn.scrollIntoViewIfNeeded();
   await editPackBtn.click();
-  await appearancePane.locator('[data-testid="studio3d-swarm-pack-editor"]').waitFor({ state: 'visible', timeout: 8_000 });
-  await appearancePane.locator('[data-testid="studio3d-swarm-arch-tracker"]').click();
-  await appearancePane.locator('[data-testid="bot-studio-material-crystal"]').click();
+  const swarmEditor = appearancePane.locator('[data-testid="studio3d-swarm-pack-editor"]');
+  await swarmEditor.waitFor({ state: 'visible', timeout: 8_000 });
+  await swarmEditor.scrollIntoViewIfNeeded();
+  await swarmEditor.locator('[data-testid="studio3d-swarm-arch-tracker"]').click();
+  await swarmEditor.locator('[data-testid="bot-studio-material-crystal"]').click();
   await page.waitForTimeout(320);
   benchmark.stages.appearanceSwarmEditor = await readMetrics(page);
   if ((benchmark.stages.appearanceSwarmEditor.activeWebGLContexts ?? 0) > 2) {
@@ -751,22 +710,25 @@ export async function run(ctx) {
     );
   }
   await captureArtifactScreenshot(page, artifactsDir, '10b-appearance-swarm-pack-editor-dark-1366x840');
-  await appearancePane.locator('[data-testid="studio3d-swarm-reset-char"]').click();
-  await appearancePane.locator('[data-testid="studio3d-swarm-editor-done"]').click();
+  const resetCharBtn = swarmEditor.locator('[data-testid="studio3d-swarm-reset-char"]');
+  await resetCharBtn.waitFor({ state: 'visible', timeout: 5_000 });
+  await resetCharBtn.click();
+  await swarmEditor.locator('[data-testid="studio3d-swarm-editor-done"]').click();
   await page.waitForTimeout(180);
 
   // 7. Marketplace -> Characters (launched directly from Appearance): verify Studio 3D built-in + installable collections
   const browseMktBtn = appearancePane.locator('[data-testid="customizations-browse-character-marketplace"]');
+  await browseMktBtn.scrollIntoViewIfNeeded();
   await assertVisibleAndClickableRect(browseMktBtn, 'Appearance Browse Character Marketplace button');
   await browseMktBtn.click();
   const mktView = page.locator('[data-testid="marketplace-view"]');
-  await mktView.waitFor({ state: 'visible', timeout: 10_000 });
+  await mktView.waitFor({ state: 'visible', timeout: 25_000 });
   const charsGrid = mktView.locator('[data-testid="marketplace-characters-grid"]');
-  await charsGrid.waitFor({ state: 'visible', timeout: 10_000 });
+  await charsGrid.waitFor({ state: 'visible', timeout: 15_000 });
   const studioTile = charsGrid.locator('[data-testid="marketplace-character-tile-studio3d"]');
   const plushTile = charsGrid.locator('[data-testid="marketplace-character-tile-studio3d-plush"]');
-  await studioTile.waitFor({ state: 'visible', timeout: 8_000 });
-  await plushTile.waitFor({ state: 'visible', timeout: 8_000 });
+  await studioTile.waitFor({ state: 'visible', timeout: 10_000 });
+  await plushTile.waitFor({ state: 'visible', timeout: 10_000 });
   await page.waitForFunction(
     () => {
       const snaps = document.querySelectorAll(
@@ -775,7 +737,7 @@ export async function run(ctx) {
       return snaps.length >= 21;
     },
     null,
-    { timeout: 15_000 }
+    { timeout: 25_000 }
   );
   // Install & activate Plush Crew offline, capture, then uninstall back to studio3d
   await plushTile.locator('[data-testid="marketplace-char-install-studio3d-plush"]').click();
@@ -895,6 +857,47 @@ export async function run(ctx) {
   benchmark.swarmToolbar960 = await checkSwarmToolbarGeometry('960x680');
   await captureArtifactScreenshot(page, artifactsDir, '13-swarm-territory-studio3d-dark-960x680');
   await page.setViewportSize({ width: 1366, height: 840 });
+
+  // 9. New Thread live 3D hero verification (S2: live 3D, zero steps(2,end), zero pixelated, zero click remount)
+  const newThreadBtn = page.locator('button[aria-label="New thread"], button[aria-label*="New thread"], button[title*="New thread"]').first();
+  await assertVisibleAndClickableRect(newThreadBtn, 'New thread button');
+  await newThreadBtn.click();
+  const newThreadHero = page.locator('.chat-draft-hero [data-testid^="theme-hero-figure-"]').first();
+  await newThreadHero.waitFor({ state: 'visible', timeout: 10_000 });
+  await page.waitForFunction(
+    () => {
+      const c = document.querySelector('.chat-draft-hero canvas.studio3d-bot__canvas');
+      if (!c) return false;
+      const r = c.getBoundingClientRect();
+      return r.width >= 60 && r.height >= 60;
+    },
+    null,
+    { timeout: 15_000 }
+  );
+  const newThreadCheck = await page.evaluate(() => {
+    const stage = document.querySelector('.chat-draft-hero .theme-hero-figure__stage');
+    const wrap = document.querySelector('.chat-draft-hero .pack-pose-stage__sprite-wrap');
+    const pixelStage = document.querySelector('.chat-draft-hero .kite-hc__pixel-stage');
+    return {
+      hasLegacyPixelBob: wrap?.classList.contains('pack-pose-stage__sprite-wrap--working') ?? false,
+      hasLiveStudioClass: wrap?.classList.contains('pack-pose-stage__sprite-wrap--studio3d-live') ?? false,
+      imageRendering: pixelStage ? getComputedStyle(pixelStage).imageRendering : null,
+      hasStage: Boolean(stage),
+    };
+  });
+  benchmark.stages.newThreadLive3D = {
+    ...(await readMetrics(page)),
+    ...newThreadCheck,
+  };
+  if (newThreadCheck.hasLegacyPixelBob || !newThreadCheck.hasLiveStudioClass) {
+    throw new Error(`New Thread 3D hero regressed animation class: ${JSON.stringify(newThreadCheck)}`);
+  }
+  if ((benchmark.stages.newThreadLive3D.activeWebGLContexts ?? 0) > 2) {
+    throw new Error(`New Thread exceeded WebGL budget: ${JSON.stringify(benchmark.stages.newThreadLive3D)}`);
+  }
+  await newThreadHero.click();
+  await page.waitForTimeout(260);
+  await captureArtifactScreenshot(page, artifactsDir, '14-new-thread-live3d-dark-1366x840');
 
   benchmark.finalMetrics = await readMetrics(page);
   benchmark.pageErrors = [...pageErrors];

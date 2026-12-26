@@ -45,6 +45,7 @@ import {
   recordStudio3DPauseChange,
   recordStudio3DSnapshotCacheState,
   resetStudio3DMetricsForTests,
+  subscribeStudio3DMetrics,
 } from './studio3dTelemetry';
 import {
   clearStudio3DSnapshotCacheForTests,
@@ -438,6 +439,19 @@ describe('studio3d schema, defaults, and serialization', () => {
     expect(getStudio3DPrefs()).toEqual({ qualityMode: 'balanced', perfHudVisible: true });
     setStudio3DPerfHudVisible(false);
     expect(getStudio3DPrefs().perfHudVisible).toBe(false);
+
+    // Cache-hit reads must never synchronously trigger React subscribers (prevents setState-in-render loops)
+    let subscriberCalls = 0;
+    const unsub = subscribeStudio3DMetrics(() => {
+      subscriberCalls += 1;
+    });
+    recordStudio3DSnapshotCacheState(
+      getStudio3DMetrics().cachedSnapshots,
+      getStudio3DMetrics().cachedSnapshotBytes,
+      true
+    );
+    expect(subscriberCalls).toBe(0);
+    unsub();
 
     recordStudio3DFrameTiming(0.9, 16.6, { drawCalls: 14, triangles: 6420 });
     const metrics = getStudio3DMetrics();

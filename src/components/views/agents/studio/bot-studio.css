@@ -607,15 +607,8 @@
 
 .bot-studio__preset-row {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: 6px;
-  overflow-x: auto;
-  scrollbar-width: none;
-  padding-bottom: 2px;
-}
-
-.bot-studio__preset-row::-webkit-scrollbar {
-  display: none;
 }
 
 .bot-studio__preset-chip {

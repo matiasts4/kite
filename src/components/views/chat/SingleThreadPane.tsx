@@ -1861,6 +1861,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
               threadId={thread.id}
               threadItems={transcriptItems}
               conversationStarted={!isDraft || queuedRuns.length > 0}
+              hideExecutionHostSelector={isRemoteThread}
               {...composerChangedFilesProps}
               queuedRunsSlot={
                 queuedRuns.length > 0 ? (

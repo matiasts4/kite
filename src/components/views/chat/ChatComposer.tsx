@@ -234,6 +234,8 @@ export interface ChatComposerProps {
   executionHostNodeId?: string | null;
   /** Called when the user switches the execution host selector pill. */
   onExecutionHostChange?: (nodeId: string | null) => void;
+  /** Hides the pre-chat execution host selector (e.g. for already-remote threads). */
+  hideExecutionHostSelector?: boolean;
   /** Called synchronously inside useLayoutEffect whenever composer textarea height changes. */
   onHeightChange?: () => void;
 }
@@ -321,6 +323,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   queuedRunsSlot,
   executionHostNodeId,
   onExecutionHostChange,
+  hideExecutionHostSelector = false,
   onHeightChange,
 }) => {
   const { locale, t } = useMessages(chatComposerToolsMessages);
@@ -339,6 +342,19 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   const reduceMotion = useReduceMotion() || prefersReducedMotion();
   const defaultFollowUp = useDefaultFollowUp();
   const hasStarted = conversationStarted ?? (running || threadItems.length > 0);
+  const showExecutionHostSelector = !hasStarted && !hideExecutionHostSelector;
+
+  useEffect(() => {
+    if (executionHostNodeId === undefined) {
+      setInternalExecutionHostNodeId(null);
+    }
+  }, [executionHostNodeId, threadId]);
+
+  useEffect(() => {
+    if (executionHostNodeId === undefined && !showExecutionHostSelector) {
+      setInternalExecutionHostNodeId(null);
+    }
+  }, [executionHostNodeId, showExecutionHostSelector]);
   const voice = useVoiceSession();
   const isVoiceModeActive =
     (voice.phase === 'active' || voice.phase === 'starting') &&
@@ -1039,7 +1055,12 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
         return;
       }
     }
-    if (resolvedExecutionHostNodeId && !onExecutionHostChange && draftProse.trim()) {
+    if (
+      showExecutionHostSelector &&
+      resolvedExecutionHostNodeId &&
+      !onExecutionHostChange &&
+      draftProse.trim()
+    ) {
       const targetNodeId = resolvedExecutionHostNodeId;
       const expandedPrompt = expandBrowserContext(expandMentions(expandCitations(prompt))).trim();
       if (expandedPrompt) {
@@ -1722,11 +1743,13 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
               onSelectConnection={onSelectConnection}
             />
 
-            <HostSelectorPill
-              selectedNodeId={resolvedExecutionHostNodeId}
-              onSelectNodeId={handleSelectExecutionHost}
-              disabled={running}
-            />
+            {showExecutionHostSelector && (
+              <HostSelectorPill
+                selectedNodeId={resolvedExecutionHostNodeId}
+                onSelectNodeId={handleSelectExecutionHost}
+                disabled={running}
+              />
+            )}
 
             {/* Right Actions */}
             <div className="kite-composer-footer-right">

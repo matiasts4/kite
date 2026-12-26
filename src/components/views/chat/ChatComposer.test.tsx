@@ -8,6 +8,8 @@ import { QueuedRunsControl } from './QueuedRunsControl';
 import { expandCitations, insertCitationAtCaret } from './citationChip';
 import { declarationFromCatalog } from './driverDeclaration';
 import { invokeCommand, listConnections, type ConnectionSummary } from '../../../lib/ipc';
+import * as remoteIpc from '../../../lib/ipc/remote';
+import { resetRemoteNodesCacheForTests } from '../../../hooks/useRemoteNodes';
 import {
   decodeMention,
   encodeMention,
@@ -2173,6 +2175,131 @@ describe('ChatComposer - Behavioral Tests', () => {
       } else {
         delete (HTMLTextAreaElement.prototype as { scrollHeight?: number }).scrollHeight;
       }
+    }
+  });
+
+  it('shows HostSelectorPill only on unstarted local draft threads and hides it once conversation starts or on remote threads', async () => {
+    const user = userEvent.setup();
+    resetRemoteNodesCacheForTests();
+    const listNodesSpy = vi.spyOn(remoteIpc, 'listRemoteNodes').mockResolvedValue([
+      {
+        id: 'node-vps',
+        name: 'VPS Prod',
+        baseUrl: 'wss://vps.example.com',
+        deviceId: 'dev-vps',
+        hostName: 'vps-prod',
+        protocol: 'kite-remote/v1',
+        appVersion: '0.1.159',
+        status: 'connected',
+        latencyMs: 18,
+        lastConnectedAtUnixMs: 1000,
+        lastError: null,
+        hasToken: true,
+        hostProfile: {
+          os: 'linux',
+          arch: 'x86_64',
+          defaultShell: 'bash',
+          guiCapable: false,
+          toolchains: ['cargo'],
+          providers: ['claude'],
+          mcpServers: [],
+          hostName: 'vps-prod',
+          appVersion: '0.1.159',
+          detectedAtUnixMs: 1000,
+        },
+      },
+    ]);
+    const createRemoteThreadSpy = vi.spyOn(remoteIpc, 'remoteNodeCreateThread');
+    const onSend = vi.fn();
+
+    try {
+      // 1. New / draft thread: HostSelectorPill MUST appear
+      const view = render(
+        <ChatComposer
+          {...defaultProps}
+          threadId="draft-thread-1"
+          conversationStarted={false}
+          prompt="Follow-up prompt"
+          onSend={onSend}
+        />,
+      );
+
+      const trigger = await screen.findByTestId('host-selector-trigger');
+      expect(trigger).toHaveTextContent('Local');
+
+      // Select remote node while in draft
+      await user.click(trigger);
+      await user.click(screen.getByTestId('host-option-node-vps'));
+      expect(screen.getByTestId('host-selector-trigger')).toHaveTextContent('VPS Prod');
+
+      // 2. Once conversation starts, HostSelectorPill MUST disappear and follow-up sends stay on current thread
+      view.rerender(
+        <ChatComposer
+          {...defaultProps}
+          threadId="draft-thread-1"
+          conversationStarted={true}
+          prompt="Follow-up prompt"
+          onSend={onSend}
+        />,
+      );
+      expect(screen.queryByTestId('host-selector-trigger')).toBeNull();
+
+      await user.click(screen.getByTitle(/Send prompt/i));
+      expect(onSend).toHaveBeenCalledTimes(1);
+      expect(createRemoteThreadSpy).not.toHaveBeenCalled();
+
+      // 3. Switching to an active thread with existing items (even without explicit conversationStarted) hides selector
+      view.rerender(
+        <ChatComposer
+          {...defaultProps}
+          threadId="active-thread-2"
+          conversationStarted={undefined}
+          threadItems={[
+            {
+              id: 'm1',
+              kind: 'user',
+              title: 'User',
+              detail: '',
+              text: 'Already started',
+              status: 'completed',
+              createdAtUnixMs: 1000,
+            } as any,
+          ]}
+          prompt=""
+          onSend={onSend}
+        />,
+      );
+      expect(screen.queryByTestId('host-selector-trigger')).toBeNull();
+
+      // 4. Remote-backed draft threads with hideExecutionHostSelector hide selector even before first message
+      view.rerender(
+        <ChatComposer
+          {...defaultProps}
+          threadId="remote-draft-3"
+          conversationStarted={false}
+          hideExecutionHostSelector={true}
+          prompt=""
+          onSend={onSend}
+        />,
+      );
+      expect(screen.queryByTestId('host-selector-trigger')).toBeNull();
+
+      // 5. Switching to a brand-new local draft resets selection cleanly back to Local
+      view.rerender(
+        <ChatComposer
+          {...defaultProps}
+          threadId="draft-thread-4"
+          conversationStarted={false}
+          hideExecutionHostSelector={false}
+          prompt=""
+          onSend={onSend}
+        />,
+      );
+      expect(await screen.findByTestId('host-selector-trigger')).toHaveTextContent('Local');
+    } finally {
+      listNodesSpy.mockRestore();
+      createRemoteThreadSpy.mockRestore();
+      resetRemoteNodesCacheForTests();
     }
   });
 });

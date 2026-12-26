@@ -402,7 +402,7 @@ describe('SingleThreadPane component', () => {
     }
   });
 
-  it('keeps real-time tool execution inside one unified ChatWorkGroup across invisible items and splits only on visible text', () => {
+  it('keeps real-time exploration inside one unified ChatWorkGroup across invisible items while surfacing standalone command/edit actions and splitting on visible text', () => {
     const base = {
       title: null,
       detail: null,
@@ -417,7 +417,6 @@ describe('SingleThreadPane component', () => {
       items: [
         { ...base, id: 'u1', kind: 'user', status: null, text: 'Inspect files and run tests' },
         { ...base, id: 't1', kind: 'tool', toolKind: 'read', title: 'Read a.ts', filePath: 'src/a.ts', text: '' },
-        { ...base, id: 't2', kind: 'tool', toolKind: 'read', title: 'Read b.ts', filePath: 'src/b.ts', text: '' },
         { ...base, id: 'n1', kind: 'notice' as ChatItem['kind'], text: 'unrecognized frame ping' },
         {
           ...base,
@@ -426,6 +425,7 @@ describe('SingleThreadPane component', () => {
           text: 'The provider has not sent an update. Stop the turn if this stays quiet.',
         },
         { ...base, id: 'a-empty', kind: 'assistant', text: ' \n ' },
+        { ...base, id: 't2', kind: 'tool', toolKind: 'read', title: 'Read b.ts', filePath: 'src/b.ts', text: '' },
         { ...base, id: 'c1', kind: 'command', command: 'cargo test', title: 'cargo test', text: '', status: 'running', streaming: true },
       ],
     });
@@ -437,28 +437,36 @@ describe('SingleThreadPane component', () => {
     const groups = container.querySelectorAll('.chat-work-group');
     expect(groups).toHaveLength(1);
     const toggle = groups[0]!.querySelector('.chat-work-group__toggle') as HTMLButtonElement;
-    expect(toggle).toHaveTextContent('Running cargo');
-    expect(groups[0]).toHaveClass('chat-work-group--live');
+    expect(toggle).toHaveTextContent('Read 2 files');
 
     fireEvent.click(toggle);
     const groupItems = groups[0]!.querySelector('.chat-work-group__items') as HTMLElement;
     expect(within(groupItems).getByTitle('Read src/a.ts')).toBeInTheDocument();
     expect(within(groupItems).getByTitle('Read src/b.ts')).toBeInTheDocument();
-    expect(within(groupItems).getByTitle('Running cargo')).toBeInTheDocument();
+
+    const standaloneCmd = container.querySelector(
+      '.chat-work-entry[data-standalone="true"][data-action-kind="command"]',
+    ) as HTMLElement | null;
+    expect(standaloneCmd).not.toBeNull();
+    expect(within(standaloneCmd!).getByTitle('Running cargo')).toBeInTheDocument();
 
     const splitThread = createThread({
       status: 'idle',
       items: [
         { ...base, id: 'u1', kind: 'user', status: null, text: 'Inspect and fix' },
         { ...base, id: 't1', kind: 'tool', toolKind: 'read', title: 'Read a.ts', filePath: 'src/a.ts', text: '' },
-        { ...base, id: 'a-mid', kind: 'assistant', text: 'Found the bug, applying fix next.' },
-        { ...base, id: 't2', kind: 'tool', toolKind: 'edit', title: 'Edit a.ts', filePath: 'src/a.ts', text: '' },
+        { ...base, id: 'a-mid', kind: 'assistant', text: 'Found the bug, checking another file next.' },
+        { ...base, id: 't2', kind: 'tool', toolKind: 'read', title: 'Read b.ts', filePath: 'src/b.ts', text: '' },
+        { ...base, id: 't3', kind: 'tool', toolKind: 'edit', title: 'Edit a.ts', filePath: 'src/a.ts', text: '' },
       ],
     });
 
     rerender(createElement(SingleThreadPane, { thread: splitThread, ...defaultProps, running: false }));
     expect(container.querySelectorAll('.chat-work-group')).toHaveLength(2);
-    expect(screen.getByText('Found the bug, applying fix next.')).toBeInTheDocument();
+    expect(
+      container.querySelectorAll('.chat-work-entry[data-standalone="true"][data-action-kind="edit"]'),
+    ).toHaveLength(1);
+    expect(screen.getByText('Found the bug, checking another file next.')).toBeInTheDocument();
   });
 
   it('queues messages while running, preserves them across thread switches, and supports expand, edit with draft restoration, and send now', () => {

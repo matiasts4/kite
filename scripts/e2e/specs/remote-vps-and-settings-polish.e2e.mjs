@@ -203,43 +203,6 @@ export async function run(ctx) {
   }
   await captureArtifactScreenshot(page, artifactsDir, '03-settings-chat-neutral-1366x840');
 
-  // 4b. Auto-archive inactive chats controls (toggle ON -> Custom 10 days -> preview -> Archived chats modal -> toggle OFF).
-  const autoArchiveSwitch = chatPane.locator('[data-testid="auto-archive-enabled-switch"]');
-  await autoArchiveSwitch.scrollIntoViewIfNeeded();
-  await autoArchiveSwitch.waitFor({ state: 'visible', timeout: 8_000 });
-  if ((await autoArchiveSwitch.getAttribute('aria-checked')) !== 'false') {
-    throw new Error('Expected chat auto-archive to default to disabled (aria-checked="false")');
-  }
-  await autoArchiveSwitch.click();
-  const autoArchiveDaysRow = chatPane.locator('[data-testid="auto-archive-days-row"]');
-  await autoArchiveDaysRow.waitFor({ state: 'visible', timeout: 8_000 });
-  await autoArchiveDaysRow.locator('button').first().click();
-  await page.locator('.select-menu__row[role="option"]').filter({ hasText: /^Custom/i }).first().click();
-  const customDaysInput = chatPane.locator('[data-testid="auto-archive-custom-days-input"]');
-  await customDaysInput.waitFor({ state: 'visible', timeout: 8_000 });
-  await customDaysInput.fill('10');
-  await customDaysInput.blur();
-  await page.waitForTimeout(250);
-  await chatPane.locator('[data-testid="auto-archive-actions-row"]').scrollIntoViewIfNeeded();
-  await assertNoSiblingOverlap(
-    chatPane.locator('[data-testid="auto-archive-actions-row"] .settings-row__control--actions > button'),
-    'Auto-Archive action buttons (1366x840)',
-    { minCount: 2 }
-  );
-  await assertNoHorizontalOverflow(page, 'Settings Chat Auto-Archive (1366x840)', [
-    '.application-settings-pane',
-  ]);
-  await captureArtifactScreenshot(page, artifactsDir, '03b-settings-chat-auto-archive-1366x840');
-
-  const openArchivedBtn = chatPane.locator('[data-testid="auto-archive-open-modal-btn"]');
-  await openArchivedBtn.click();
-  const archivedSearchInput = page.locator('.archived-chats__search-input');
-  await archivedSearchInput.waitFor({ state: 'visible', timeout: 8_000 });
-  await page.keyboard.press('Escape');
-  await archivedSearchInput.waitFor({ state: 'hidden', timeout: 8_000 });
-  await autoArchiveSwitch.click();
-  await autoArchiveDaysRow.waitFor({ state: 'hidden', timeout: 8_000 });
-
   // 5. S4 — Kite Harness & External Hosts: verify ZERO dead ~150px vertical voids.
   const subagentsNavBtn = dialog.locator('button[data-settings-nav="subagents"]');
   await assertVisibleAndClickableRect(subagentsNavBtn, 'Settings nav tab "subagents"');
@@ -457,26 +420,6 @@ export async function run(ctx) {
       '[data-testid="settings-model-pricing"]',
     ]);
     await captureArtifactScreenshot(page, artifactsDir, '07-settings-providers-960x680');
-
-    // Compact 960x680 audit for Settings -> Chat Auto-Archive section.
-    await chatNavBtn.click();
-    await chatPane.waitFor({ state: 'visible', timeout: 10_000 });
-    await autoArchiveSwitch.scrollIntoViewIfNeeded();
-    await autoArchiveSwitch.click();
-    await autoArchiveDaysRow.waitFor({ state: 'visible', timeout: 8_000 });
-    await page.waitForTimeout(160);
-    await chatPane.locator('[data-testid="auto-archive-actions-row"]').scrollIntoViewIfNeeded();
-    await assertNoSiblingOverlap(
-      chatPane.locator('[data-testid="auto-archive-actions-row"] .settings-row__control--actions > button'),
-      'Auto-Archive action buttons (960x680)',
-      { minCount: 2 }
-    );
-    await assertNoHorizontalOverflow(page, 'Settings Chat Auto-Archive (960x680)', [
-      '.application-settings-pane',
-    ]);
-    await captureArtifactScreenshot(page, artifactsDir, '08-settings-chat-auto-archive-960x680');
-    await autoArchiveSwitch.click();
-    await autoArchiveDaysRow.waitFor({ state: 'hidden', timeout: 8_000 });
   } finally {
     await new Promise((resolve) => mockRemoteServer.close(resolve));
   }

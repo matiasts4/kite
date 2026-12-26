@@ -36,16 +36,16 @@
   width: 7px;
   height: 7px;
   border-radius: var(--pill-radius);
-  background: var(--status-running, #34d399);
+  background: var(--status-running);
   flex-shrink: 0;
 }
 
 .studio3d-perf-hud__dot--warn {
-  background: var(--warning-text, #f59e0b);
+  background: var(--warning-text);
 }
 
 .studio3d-perf-hud__dot--paused {
-  background: var(--text-faint, #64748b);
+  background: var(--text-faint);
 }
 
 .studio3d-perf-hud__sep {
@@ -62,8 +62,8 @@
 }
 
 .studio3d-perf-hud__btn {
-  height: 20px;
-  padding: 0 6px;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 7px;
   border-radius: var(--vl-radius-xs);
   border: 1px solid var(--vl-stroke, var(--block-stroke));
   background: transparent;

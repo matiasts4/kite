@@ -5,14 +5,21 @@ import {
   STUDIO3D_BUILT_IN_PACK,
   STUDIO3D_PACK_ARCHETYPES,
   clearInstalledStudio3DPacksForTests,
+  clearStudio3DPackOverridesForTests,
   getAllStudio3DCharacterPacks,
   getInstalledStudio3DPackIds,
   getStudio3DCharacterPackById,
+  getStudio3DPackBaseBot,
+  getStudio3DPackCustomizedCount,
   installStudio3DPack,
   isStudio3DCharacterPack,
+  isStudio3DPackArchetypeCustomized,
   isStudio3DPackInstalled,
   mapPackPixelStateToStudioEmotion,
+  resetStudio3DPackArchetypeOverride,
+  resetStudio3DPackOverrides,
   resolveStudio3DPackBot,
+  saveStudio3DPackArchetypeOverride,
   uninstallStudio3DPack,
 } from './studio3dCharacterPacks';
 import {
@@ -32,11 +39,13 @@ describe('studio3dCharacterPacks & global default cutover', () => {
   beforeEach(() => {
     window.localStorage.clear();
     clearInstalledStudio3DPacksForTests();
+    clearStudio3DPackOverridesForTests();
   });
 
   afterEach(() => {
     window.localStorage.clear();
     clearInstalledStudio3DPacksForTests();
+    clearStudio3DPackOverridesForTests();
   });
 
   it('sets Studio 3D CLOVER-POD as the global default preset while preserving Pixel packs', () => {
@@ -112,5 +121,39 @@ describe('studio3dCharacterPacks & global default cutover', () => {
     expect(mapPackPixelStateToStudioEmotion('done')).toBe('happy');
     expect(mapPackPixelStateToStudioEmotion('waiting')).toBe('neutral');
     expect(mapPackPixelStateToStudioEmotion('retired')).toBe('neutral');
+  });
+
+  it('persists per-archetype Swarm 3D pack overrides and supports single-character and full-pack reset', () => {
+    const baseTracker = getStudio3DPackBaseBot('studio3d', 'tracker')!;
+    expect(isStudio3DPackArchetypeCustomized('studio3d', 'tracker')).toBe(false);
+    expect(getStudio3DPackCustomizedCount('studio3d')).toBe(0);
+
+    saveStudio3DPackArchetypeOverride('studio3d', 'tracker', {
+      ...baseTracker,
+      material: 'crystal',
+      color: '#ff6b5c',
+      accessories: { ...baseTracker.accessories, hat: 'crown' },
+    });
+
+    expect(isStudio3DPackArchetypeCustomized('studio3d', 'tracker')).toBe(true);
+    expect(getStudio3DPackCustomizedCount('studio3d')).toBe(1);
+    const resolved = resolveStudio3DPackBot('studio3d', 'tracker')!;
+    expect(resolved.material).toBe('crystal');
+    expect(resolved.color).toBe('#ff6b5c');
+    expect(resolved.accessories.hat).toBe('crown');
+
+    saveStudio3DPackArchetypeOverride('studio3d', 'hunter', {
+      ...getStudio3DPackBaseBot('studio3d', 'hunter')!,
+      material: 'jelly',
+    });
+    expect(getStudio3DPackCustomizedCount('studio3d')).toBe(2);
+
+    resetStudio3DPackArchetypeOverride('studio3d', 'tracker');
+    expect(isStudio3DPackArchetypeCustomized('studio3d', 'tracker')).toBe(false);
+    expect(resolveStudio3DPackBot('studio3d', 'tracker')).toEqual(baseTracker);
+    expect(getStudio3DPackCustomizedCount('studio3d')).toBe(1);
+
+    resetStudio3DPackOverrides('studio3d');
+    expect(getStudio3DPackCustomizedCount('studio3d')).toBe(0);
   });
 });

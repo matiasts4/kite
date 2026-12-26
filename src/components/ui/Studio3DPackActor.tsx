@@ -3,6 +3,7 @@ import type { PackPixelState } from '../../lib/packCharacters';
 import {
   mapPackPixelStateToStudioEmotion,
   resolveStudio3DPackBot,
+  useStudio3DPackOverridesVersion,
   type Studio3DPackArchetype,
 } from '../../lib/pack/studio3dCharacterPacks';
 import {
@@ -91,9 +92,11 @@ export const Studio3DPackActor: React.FC<Studio3DPackActorProps> = ({
   ariaLabel,
   className = '',
 }) => {
+  const overridesVersion = useStudio3DPackOverridesVersion();
   const config = useMemo(
     () => resolveStudio3DPackBot(presetId, archetype),
-    [presetId, archetype]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [presetId, archetype, overridesVersion]
   );
 
   if (!config) return null;

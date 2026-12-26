@@ -598,11 +598,119 @@
   gap: 8px;
 }
 
-/* Quiet single-line mono telemetry caption (no heavy box border) */
-.bot-studio__telemetry {
+/* Quiet single-line mono telemetry caption + live HUD pin */
+.bot-studio__presets {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.bot-studio__preset-row {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-bottom: 2px;
+}
+
+.bot-studio__preset-row::-webkit-scrollbar {
+  display: none;
+}
+
+.bot-studio__preset-chip {
+  height: var(--vl-control-sm, 26px);
+  padding: 0 9px;
+  border-radius: var(--vl-radius-sm, 6px);
+  border: 1px solid var(--vl-stroke, var(--block-stroke));
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: var(--text-badge, 11px);
+  font-weight: var(--weight-medium, 500);
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition:
+    background-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    border-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    color var(--duration-ink, 120ms) var(--ease-ink, ease);
+}
+
+.bot-studio__preset-chip:hover:not(:disabled) {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+.bot-studio__preset-chip--active {
+  background: var(--selected-fill);
+  border-color: var(--vl-stroke-strong, var(--accent));
+  color: var(--text-primary);
+}
+
+.bot-studio__preset-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--pill-radius);
+  background: var(--bs-preset-color, var(--accent));
+  flex-shrink: 0;
+}
+
+.bot-studio__camera-bar,
+.bot-studio__action-pad {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.bot-studio__mini-pill {
+  height: var(--vl-control-sm, 26px);
+  padding: 0 9px;
+  border-radius: var(--vl-radius-sm, 6px);
+  border: 1px solid var(--vl-stroke, var(--block-stroke));
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: var(--text-badge, 11px);
+  font-weight: var(--weight-medium, 500);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition:
+    background-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    border-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    color var(--duration-ink, 120ms) var(--ease-ink, ease);
+}
+
+.bot-studio__mini-pill:hover:not(:disabled) {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+.bot-studio__mini-pill--active {
+  background: var(--selected-fill);
+  border-color: var(--vl-stroke-strong, var(--accent));
+  color: var(--text-primary);
+}
+
+.bot-studio__telemetry-row {
   width: 100%;
-  max-width: 420px;
-  padding: 4px 8px;
+  max-width: 440px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.bot-studio__telemetry {
+  padding: 4px 4px;
   border: 0;
   background: transparent;
   color: var(--text-muted, var(--text-secondary));
@@ -610,7 +718,37 @@
   font-size: var(--text-meta, 10px);
   font-variant-numeric: tabular-nums;
   text-align: center;
-  opacity: 0.78;
+  opacity: 0.84;
+}
+
+.bot-studio__hud-toggle {
+  height: var(--vl-control-sm, 26px);
+  padding: 0 8px;
+  border-radius: var(--vl-radius-sm, 6px);
+  border: 1px solid var(--vl-stroke, var(--block-stroke));
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-meta, 10px);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition:
+    background-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    border-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    color var(--duration-ink, 120ms) var(--ease-ink, ease);
+}
+
+.bot-studio__hud-toggle:hover {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+.bot-studio__hud-toggle--active {
+  background: color-mix(in srgb, var(--status-running) 14%, transparent);
+  border-color: color-mix(in srgb, var(--status-running) 55%, var(--block-stroke));
+  color: var(--text-primary);
 }
 
 .bot-studio__import-box {

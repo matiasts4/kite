@@ -16,8 +16,14 @@ import {
 } from '../../../lib/theme/wallpaperRegistry';
 import {
   clearInstalledStudio3DPacksForTests,
+  clearStudio3DPackOverridesForTests,
   installStudio3DPack,
+  resolveStudio3DPackBot,
 } from '../../../lib/pack/studio3dCharacterPacks';
+import {
+  getStudio3DPrefs,
+  resetStudio3DPrefsForTests,
+} from '../../agent-presence/studio3d/studio3dPrefs';
 
 describe('CustomizationsTab UI overhaul', () => {
   beforeEach(() => {
@@ -629,6 +635,9 @@ describe('CustomizationsTab UI overhaul', () => {
       />
     );
 
+    // Switch to Pixel pack so PixelFX effects budget controls are displayed
+    await user.click(screen.getByTestId('customizations-pixel-preset-pack'));
+
     const balancedBtn = screen.getByTestId('customizations-pixelfx-budget-balanced');
     const ecoBtn = screen.getByTestId('customizations-pixelfx-budget-eco');
     const offBtn = screen.getByTestId('customizations-pixelfx-budget-off');
@@ -645,6 +654,7 @@ describe('CustomizationsTab UI overhaul', () => {
     expect(window.localStorage.getItem('kite:pixelfx-budget')).toBe('off');
 
     window.localStorage.removeItem('kite:pixelfx-budget');
+    window.localStorage.removeItem('kite:pack-pixel-preset');
   });
 
   it('defaults Appearance character picker to Studio 3D, surfaces installed Studio 3D collections, and keeps Pixel packs selectable', async () => {
@@ -689,5 +699,58 @@ describe('CustomizationsTab UI overhaul', () => {
 
     clearInstalledStudio3DPacksForTests();
     window.localStorage.removeItem('kite:pack-pixel-preset');
+  });
+
+  it('surfaces 3D quality & Perf HUD toggles and allows customizing individual Swarm 3D pack archetypes live', async () => {
+    const user = userEvent.setup();
+    window.localStorage.removeItem('kite:pack-pixel-preset');
+    clearInstalledStudio3DPacksForTests();
+    clearStudio3DPackOverridesForTests();
+    resetStudio3DPrefsForTests();
+
+    render(
+      <CustomizationsTab
+        mode="dark"
+        appearanceMode="dark"
+        palette="kite-dark"
+        customizations={DEFAULT_THEME_CUSTOMIZATIONS}
+        onToggleMode={vi.fn()}
+        onSelectTheme={vi.fn()}
+        onUpdateCustomizations={vi.fn()}
+        onResetThemeOverrides={vi.fn()}
+        onResetAllCustomizations={vi.fn()}
+      />
+    );
+
+    // Studio 3D mode shows 3D quality + Live Perf HUD controls instead of inapplicable PixelFX budget
+    expect(screen.queryByTestId('customizations-pixelfx-budget-toggle')).toBeNull();
+    expect(screen.getByTestId('customizations-studio3d-quality-auto')).toHaveAttribute('aria-pressed', 'true');
+    await user.click(screen.getByTestId('customizations-studio3d-quality-balanced'));
+    expect(getStudio3DPrefs().qualityMode).toBe('balanced');
+
+    const hudSwitch = screen.getByTestId('customizations-studio3d-hud-toggle');
+    expect(hudSwitch).toHaveAttribute('aria-checked', 'false');
+    await user.click(hudSwitch);
+    expect(hudSwitch).toHaveAttribute('aria-checked', 'true');
+    expect(getStudio3DPrefs().perfHudVisible).toBe(true);
+
+    // Open Swarm 3D pack editor and customize Tracker archetype
+    await user.click(screen.getByTestId('customizations-studio3d-edit-pack'));
+    expect(screen.getByTestId('studio3d-swarm-pack-editor')).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('studio3d-swarm-arch-tracker'));
+    await user.click(screen.getByTestId('bot-studio-material-crystal'));
+    expect(resolveStudio3DPackBot('studio3d', 'tracker')?.material).toBe('crystal');
+
+    // Gallery tile immediately marks customized archetype and reset restores base default
+    expect(screen.getByTestId('argos-variation-argos-pack-tracker')).toHaveAttribute(
+      'data-studio3d-customized',
+      'true'
+    );
+    await user.click(screen.getByTestId('studio3d-swarm-reset-char'));
+    expect(resolveStudio3DPackBot('studio3d', 'tracker')?.material).toBe('plastic');
+
+    clearStudio3DPackOverridesForTests();
+    resetStudio3DPrefsForTests();
   });
 });

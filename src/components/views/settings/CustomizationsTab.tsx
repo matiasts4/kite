@@ -31,16 +31,13 @@ import {
   type PackPixelArchetype,
 } from '../../../lib/pack/packPixelPack';
 import { getCharacterPackArchetypeMeta, hasCustomArchetypeLabels, useAvailableCharacterPresets } from '../../../lib/pack/characterPackRegistry';
+import { isStudio3DCharacterPack, isStudio3DPackArchetypeCustomized, useStudio3DPackOverridesVersion } from '../../../lib/pack/studio3dCharacterPacks';
+import { Studio3DAppearanceControls } from './Studio3DAppearanceControls';
 import { openMarketplace } from '../../../lib/marketplaceNav';
 import {
   resolveInstalledWallpaperUrl,
   useInstalledWallpapers,
 } from '../../../lib/theme/wallpaperRegistry';
-import {
-  PIXELFX_BUDGET_OPTIONS,
-  usePixelFxBudget,
-  type PixelFxBudget,
-} from '../../../lib/pixelfx/pixelFxPrefs';
 import {
   writeAgentActivityIndicatorColor,
   writeAgentActivityIndicatorStyle,
@@ -208,11 +205,6 @@ const HERO_ID_TO_ARCHETYPE: Record<HeroCharacterId, PackPixelArchetype> = {
   'argos-pack-watcher': 'watcher',
 };
 
-const PIXELFX_BUDGET_LABEL_KEYS: Record<PixelFxBudget, SettingsCustomizationMessageKey> = {
-  balanced: 'pixelFxBudgetBalanced',
-  eco: 'pixelFxBudgetEco',
-  off: 'pixelFxBudgetOff',
-};
 
 const FIGURE_COLOR_KEYS: Record<string, SettingsCustomizationMessageKey> = {
   theme: 'figColorTheme',
@@ -417,7 +409,8 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
   const indicatorStyle = useAgentActivityIndicatorStyle();
   const indicatorColor = useAgentActivityIndicatorColor();
   const [packPixelPreset, setPackPixelPreset] = usePackPixelPreset();
-  const [pixelFxBudget, setPixelFxBudget] = usePixelFxBudget();
+  const [swarmPackEditorOpen, setSwarmPackEditorOpen] = useState(false);
+  useStudio3DPackOverridesVersion();
   const installedWallpapers = useInstalledWallpapers();
   const availableCharacterPresets = useAvailableCharacterPresets({ studio3d: t('pixelPresetStudio3D'), pack: t('pixelPresetPack'), prowl: t('pixelPresetProwl') });
   useEffect(() => {
@@ -1150,6 +1143,8 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
                         character={activeCharacterId}
                         color={figureColor}
                         figure={previewFigure}
+                        live3D
+                        livePriority="dialog"
                         mood={labStatus === 'writing' ? 'curious' : 'idle'}
                         paletteId={activePack.id}
                         status={labStatus}
@@ -1274,31 +1269,12 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
                   </div>
                 </div>
 
-                <div className="ui-card__row settings-row">
-                  <div className="settings-row__copy">
-                    <h3 className="settings-row__title">{t('pixelFxBudgetTitle')}</h3>
-                    <p>{t('pixelFxBudgetDesc')}</p>
-                  </div>
-                  <div
-                    aria-label={t('pixelFxBudgetAria')}
-                    className="customizations-lab__states"
-                    data-testid="customizations-pixelfx-budget-toggle"
-                    role="group"
-                  >
-                    {PIXELFX_BUDGET_OPTIONS.map((budgetId) => (
-                      <button
-                        key={budgetId}
-                        aria-pressed={pixelFxBudget === budgetId}
-                        className="customizations-lab__state-pill"
-                        data-testid={`customizations-pixelfx-budget-${budgetId}`}
-                        onClick={() => setPixelFxBudget(budgetId)}
-                        type="button"
-                      >
-                        {t(PIXELFX_BUDGET_LABEL_KEYS[budgetId])}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                <Studio3DAppearanceControls
+                  packPresetId={packPixelPreset}
+                  selectedArchetype={HERO_ID_TO_ARCHETYPE[activeCharacterId]}
+                  editorOpen={swarmPackEditorOpen}
+                  onToggleEditor={setSwarmPackEditorOpen}
+                />
               </div>
 
               <div className="customizations-figure-grid" data-testid="figure-gallery">
@@ -1323,6 +1299,12 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
                     : charKeys
                       ? t(charKeys.blurbKey)
                       : variantOpt.blurb;
+                  const isArchetypeCustom =
+                    isStudio3DCharacterPack(packPixelPreset) &&
+                    isStudio3DPackArchetypeCustomized(
+                      packPixelPreset,
+                      HERO_ID_TO_ARCHETYPE[variantOpt.id]
+                    );
                   return (
                     <button
                       key={variantOpt.id}
@@ -1330,6 +1312,7 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
                       className="customizations-figure-tile"
                       data-figure-character={variantOpt.id}
                       data-figure-family="argos"
+                      data-studio3d-customized={isArchetypeCustom ? 'true' : undefined}
                       data-testid={`argos-variation-${variantOpt.id}`}
                       onClick={() =>
                         updateFigure({
@@ -1349,9 +1332,9 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
                         />
                       </span>
                       <span className="customizations-figure-tile__label">{label}</span>
-                      {variantOpt.badge && (
+                      {(isArchetypeCustom || variantOpt.badge) && (
                         <span className="customizations-figure-tile__badge">
-                          {variantOpt.badge}
+                          {isArchetypeCustom ? t('studio3dSwarmCustomizedBadge') : variantOpt.badge}
                         </span>
                       )}
                       <span className="customizations-figure-tile__blurb">{blurb}</span>

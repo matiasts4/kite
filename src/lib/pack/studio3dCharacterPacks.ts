@@ -16,6 +16,33 @@ import {
   readStoredPackPixelPreset,
   writeStoredPackPixelPreset,
 } from './packPixelPack';
+import {
+  clearStudio3DPackOverridesForTests,
+  getStudio3DPackArchetypeOverride,
+  getStudio3DPackCustomizedCount,
+  getStudio3DPackOverrides,
+  getStudio3DPackOverridesVersion,
+  isStudio3DPackArchetypeCustomized,
+  resetStudio3DPackArchetypeOverride,
+  resetStudio3DPackOverrides,
+  saveStudio3DPackArchetypeOverride,
+  subscribeStudio3DPackOverrides,
+  useStudio3DPackOverridesVersion,
+} from './studio3dPackOverrides';
+
+export {
+  clearStudio3DPackOverridesForTests,
+  getStudio3DPackArchetypeOverride,
+  getStudio3DPackCustomizedCount,
+  getStudio3DPackOverrides,
+  getStudio3DPackOverridesVersion,
+  isStudio3DPackArchetypeCustomized,
+  resetStudio3DPackArchetypeOverride,
+  resetStudio3DPackOverrides,
+  saveStudio3DPackArchetypeOverride,
+  subscribeStudio3DPackOverrides,
+  useStudio3DPackOverridesVersion,
+};
 
 export const STUDIO3D_PACK_ARCHETYPES = [
   'coordinator',
@@ -790,13 +817,23 @@ export function useInstalledStudio3DPacks(): readonly Studio3DCharacterPackDefin
   );
 }
 
-export function resolveStudio3DPackBot(
+export function getStudio3DPackBaseBot(
   presetId: string,
   archetype: Studio3DPackArchetype
 ): StudioBot3DConfig | null {
   const pack = PACKS_BY_ID.get(presetId);
   if (!pack) return null;
   return pack.bots[archetype] ?? pack.bots.coordinator;
+}
+
+export function resolveStudio3DPackBot(
+  presetId: string,
+  archetype: Studio3DPackArchetype
+): StudioBot3DConfig | null {
+  const pack = PACKS_BY_ID.get(presetId);
+  if (!pack) return null;
+  const override = getStudio3DPackArchetypeOverride(presetId, archetype);
+  return override ?? pack.bots[archetype] ?? pack.bots.coordinator;
 }
 
 export function mapPackPixelStateToStudioEmotion(state: PackPixelState): StudioBotEmotion {

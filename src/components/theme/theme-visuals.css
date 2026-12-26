@@ -327,6 +327,11 @@ html[data-theme='light'] .kite-hc__sculpture-aura {
   opacity: 0;
 }
 
+.theme-hero-figure:has([data-pack-render='studio3d']):not([data-voice-state='listening']):not([data-voice-state='speaking']):not([data-status='needsYou']):not([data-status='error'])
+  .theme-hero-figure__halo {
+  opacity: 0;
+}
+
 .theme-hero-figure--hero .kite-hc[data-pack-render='studio3d'] .kite-hc__sculpture-img {
   pointer-events: auto;
 }

@@ -241,7 +241,8 @@ const PixelPackOptics: React.FC<{
   kind: ArgosFigureSpec['kind'];
   lightColor: string;
   flags: ExpressionFlags;
-}> = ({ uid, kind, lightColor, flags }) => {
+  studio3d?: boolean;
+}> = ({ uid, kind, lightColor, flags, studio3d = false }) => {
   const isScanning = flags.isThinking || flags.isWriting;
   const isIgniting = flags.isGreeting || flags.isExcited;
   const glowGradId = `px-glow-${uid}`;
@@ -256,8 +257,8 @@ const PixelPackOptics: React.FC<{
     >
       <defs>
         <radialGradient id={glowGradId} cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stopColor={lightColor} stopOpacity="0.24" />
-          <stop offset="65%" stopColor={lightColor} stopOpacity="0.08" />
+          <stop offset="0%" stopColor={lightColor} stopOpacity={studio3d ? '0.1' : '0.24'} />
+          <stop offset="65%" stopColor={lightColor} stopOpacity={studio3d ? '0.03' : '0.08'} />
           <stop offset="100%" stopColor={lightColor} stopOpacity="0" />
         </radialGradient>
       </defs>
@@ -283,7 +284,7 @@ const PixelPackOptics: React.FC<{
               cy="48"
               rx="22"
               ry="14"
-              fill={`url(#${glowGradId})`}
+              fill={studio3d && !isScanning ? 'none' : `url(#${glowGradId})`}
             />
           </g>
         )
@@ -296,7 +297,7 @@ const PixelPackOptics: React.FC<{
             cy="54"
             r="46"
             stroke={lightColor}
-            strokeOpacity="0.52"
+            strokeOpacity={studio3d ? '0.32' : '0.52'}
             strokeWidth="1.4"
           />
         </g>
@@ -364,13 +365,7 @@ export const ArgosHeroSvg: React.FC<ArgosHeroSvgProps> = ({
       flags.isWriting ||
       flags.isNeedsYou ||
       flags.isError);
-  const showSvgOptics =
-    variant !== 'miniature' &&
-    (!isStudio3D ||
-      flags.isListening ||
-      flags.isSpeaking ||
-      flags.isThinking ||
-      flags.isWriting);
+  const showSvgOptics = variant !== 'miniature';
 
   const clickActionCycle: readonly StudioBotAction[] = ['hop', 'wave', 'spin', 'celebrate'];
   const actionRequest = React.useMemo<{ action: StudioBotAction; seq: number } | null>(() => {
@@ -442,6 +437,7 @@ export const ArgosHeroSvg: React.FC<ArgosHeroSvgProps> = ({
               flags={flags}
               kind={spec.kind}
               lightColor={lightColor}
+              studio3d={isStudio3D}
               uid={uid}
             />
           )}

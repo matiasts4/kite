@@ -264,6 +264,9 @@ export function recordStudio3DSnapshotCacheState(
   cachedSnapshotBytes: number,
   hit?: boolean
 ): void {
+  const sizeChanged =
+    cachedSnapshots !== state.cachedSnapshots ||
+    cachedSnapshotBytes !== state.cachedSnapshotBytes;
   state = {
     ...state,
     cachedSnapshots,
@@ -271,6 +274,15 @@ export function recordStudio3DSnapshotCacheState(
     snapshotHits: hit === true ? state.snapshotHits + 1 : state.snapshotHits,
     snapshotMisses: hit === false ? state.snapshotMisses + 1 : state.snapshotMisses,
   };
+  // Cache-hit reads may occur inside React render/state initializers (e.g. getCachedStudio3DSnapshot);
+  // never synchronously notify useSyncExternalStore subscribers unless cache size actually mutated.
+  if (!sizeChanged && hit === true) {
+    cachedSnapshot = buildSnapshot();
+    if (typeof window !== 'undefined') {
+      (window as unknown as Record<string, unknown>).__KITE_BOT3D_METRICS__ = cachedSnapshot;
+    }
+    return;
+  }
   publish();
 }
 

@@ -144,6 +144,7 @@ export const Studio3DSwarmPackEditor: React.FC<Studio3DSwarmPackEditorProps> = (
         derivedAvatar={derivedAvatar}
         config={activeConfig}
         canReset={isCurrentCustomized}
+        hidePresets
         onChangeConfig={(next) =>
           saveStudio3DPackArchetypeOverride(packId, selectedArchetype, next)
         }

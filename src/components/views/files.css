@@ -1205,7 +1205,36 @@
   container-name: files-status;
 }
 
+.files-path-trigger {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: inherit;
+  text-align: inherit;
+  cursor: pointer;
+  border-radius: var(--vl-radius-xs, 4px);
+  transition: color var(--duration-ink) var(--ease-ink);
+}
+
+.files-path-trigger:hover,
+.files-path-trigger:focus-visible {
+  color: var(--text-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.files-path-trigger--copied,
+.files-path-trigger--copied:hover,
+.files-path-trigger--copied:focus-visible {
+  color: var(--status-running);
+  text-decoration: none;
+}
+
 .files-status-path {
+  text-align: left;
   text-overflow: ellipsis;
   overflow: hidden;
   white-space: nowrap;

@@ -12,6 +12,7 @@ import {
   WORKBENCH_OPEN_SUBAGENT_EVENT,
   type OpenRightDockSubagentDetail,
 } from '../../lib/subagentNav';
+import { WORKBENCH_QUERY_BROWSER_EVENT } from '../../lib/terminalLinkNav';
 import { parseFileTarget } from '../../lib/fileTarget';
 import { getHtmlOpenTarget, isHtmlFilePath } from '../../lib/htmlPreviewPreference';
 import { requestNewThread } from '../../lib/newThreadRequest';
@@ -270,6 +271,8 @@ export function useAppWorkbenchActivation({
   const [active, setActive] = useState(false);
   const termSeqRef = useRef(1);
   const browserSeqRef = useRef(1);
+  const layoutRef = useRef(state.layout);
+  layoutRef.current = state.layout;
   const tabCount = listAllTabs(state.layout).length;
   const prevTabCountRef = useRef(tabCount);
   const lastReportedRef = useRef<boolean | null>(null);
@@ -382,6 +385,11 @@ export function useAppWorkbenchActivation({
       } else openTerminalTab({ terminalId, title, cwd: d.cwd, shell: d.shell, metadata: explicitSessionId ? { sessionId: explicitSessionId } : undefined });
       setActive(true);
     };
+    const onQueryBrowser = (e: Event) => {
+      if (listAllTabs(layoutRef.current).some((t) => t.kind === 'browser')) {
+        e.preventDefault();
+      }
+    };
     const onOpenBrowser = (e: Event) => {
       const d = (e as CustomEvent<WorkbenchOpenBrowserRequest>).detail ?? {};
       if (d.placement === 'right-dock') return;
@@ -390,21 +398,20 @@ export function useAppWorkbenchActivation({
       const url = d.url?.trim() || '';
       const surfaceId = d.surfaceId?.trim() || '';
       const navSeq = browserSeqRef.current++;
-      const key = url || surfaceId || `new-${navSeq}`;
       const title = d.title?.trim() || deriveBrowserTabTitle(url);
       const metadata = surfaceId
         ? { attachedSurfaceId: surfaceId }
         : url
           ? { url, navSeq }
           : undefined;
-      const tab: WorkbenchTab = {
-        id: `tab-browser-${key}`, kind: 'browser', title, resourceKey: `browser:${key}`,
-        workspaceId: normWs(d.workspaceId) ?? ws, iconKey: 'browser', metadata,
-      };
-      if (d.split) splitTab(tab, d.split);
-      else if (surfaceId) openBrowserTab({ url: '', title, splitBesideThread: true, metadata });
-      else if (url) openBrowserTab({ url, title: d.title, splitBesideThread: true, metadata });
-      else dispatch({ type: 'OPEN_TAB', tab });
+      openBrowserTab({
+        url: surfaceId ? '' : url,
+        title,
+        workspaceId: normWs(d.workspaceId) ?? ws,
+        splitBesideThread: !d.split && Boolean(surfaceId || url),
+        splitDirection: d.split,
+        metadata,
+      });
       setActive(true);
     };
 
@@ -415,6 +422,7 @@ export function useAppWorkbenchActivation({
     window.addEventListener(WORKBENCH_OPEN_DIFF_COLON_EVENT, onColonOpenDiff);
     window.addEventListener(WORKBENCH_OPEN_TERMINAL_EVENT, onOpenTerminal);
     window.addEventListener(WORKBENCH_OPEN_BROWSER_EVENT, onOpenBrowser);
+    window.addEventListener(WORKBENCH_QUERY_BROWSER_EVENT, onQueryBrowser);
     return () => {
       window.removeEventListener(WORKBENCH_OPEN_FILE_EVENT, onHyphenOpenFile);
       window.removeEventListener(WORKBENCH_OPEN_DIFF_EVENT, onHyphenOpenDiff);
@@ -423,6 +431,7 @@ export function useAppWorkbenchActivation({
       window.removeEventListener(WORKBENCH_OPEN_DIFF_COLON_EVENT, onColonOpenDiff);
       window.removeEventListener(WORKBENCH_OPEN_TERMINAL_EVENT, onOpenTerminal);
       window.removeEventListener(WORKBENCH_OPEN_BROWSER_EVENT, onOpenBrowser);
+      window.removeEventListener(WORKBENCH_QUERY_BROWSER_EVENT, onQueryBrowser);
     };
   }, [dispatch, openBrowserTab, openDiffTab, openEditorTab, openTerminalTab, selectedWorkspaceId]);
 

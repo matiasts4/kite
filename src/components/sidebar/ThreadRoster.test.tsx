@@ -2629,4 +2629,40 @@ describe('ThreadRoster unified remote threads', () => {
     expect(branchCard).toHaveTextContent('Hotfix branch');
     expect(screen.queryByTestId('thread-branch-t-branch')).toBeNull();
   });
+
+  it('keeps the sidebar spinner quiet and excludes compacting threads from live counts when status is running with isCompacting', () => {
+    const now = Date.now();
+    render(
+      <ThreadRoster
+        workspaces={[
+          {
+            id: 'ws-kite',
+            displayName: 'Kite',
+            pinned: false,
+            available: true,
+            createdAtUnixMs: now,
+            lastOpenedAtUnixMs: now,
+          },
+        ]}
+        threads={[
+          {
+            id: 't-compact',
+            title: 'Auto compacting thread',
+            workspaceId: 'ws-kite',
+            status: 'running',
+            isCompacting: true,
+            compactionTrigger: 'auto',
+            provider: 'antigravity',
+            updatedAtUnixMs: now - 1000,
+          },
+        ]}
+      />,
+    );
+
+    expect(screen.getByText('Auto compacting thread')).toBeInTheDocument();
+    expect(screen.queryByTestId('agent-status-indicator')).toBeNull();
+    expect(screen.queryByText(/1 live/i)).toBeNull();
+    const rowBtn = screen.getByRole('button', { name: /^Auto compacting thread,/ });
+    expect(rowBtn.getAttribute('aria-label')).not.toMatch(/Working/i);
+  });
 });

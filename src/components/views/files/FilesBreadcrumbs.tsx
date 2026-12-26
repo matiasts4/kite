@@ -3,6 +3,7 @@ import type { FilesEntry } from '../../../types';
 import type { OpenFileTab } from './CodeEditorPane';
 import { useMessages } from '../../../lib/i18n';
 import { filesDiffsMessages } from '../../../lib/i18n/messages/filesDiffs';
+import { useFilePathContextMenu } from './FilePathCopyTrigger';
 
 export interface BreadcrumbSegment {
   name: string;
@@ -26,6 +27,7 @@ export interface FilesBreadcrumbsProps {
   onSelectActiveFile?: (entryId: string) => void;
   onSetActiveFolderPath?: (path: string) => void;
   onToggleFolder?: (folderEntryId: string, folderRelativePath: string) => void;
+  onRevealInExplorer?: (path: string) => void;
 }
 
 export const FilesBreadcrumbs: React.FC<FilesBreadcrumbsProps> = ({
@@ -40,8 +42,10 @@ export const FilesBreadcrumbs: React.FC<FilesBreadcrumbsProps> = ({
   onSelectActiveFile,
   onSetActiveFolderPath,
   onToggleFolder,
+  onRevealInExplorer,
 }) => {
   const { t } = useMessages(filesDiffsMessages);
+  const { openPathMenu, contextMenuNode } = useFilePathContextMenu(onRevealInExplorer);
   const breadcrumbSegments: BreadcrumbSegment[] = useMemo(() => {
     const rootName = workspaceName || (rootEntry ? rootEntry.displayName : t('workspaceFallback'));
     const rootSeg: BreadcrumbSegment = {
@@ -141,45 +145,55 @@ export const FilesBreadcrumbs: React.FC<FilesBreadcrumbsProps> = ({
   };
 
   return (
-    <nav
-      aria-label={t('breadcrumbsAria')}
-      className={inline ? 'files-breadcrumbs files-breadcrumbs--inline' : 'files-breadcrumbs'}
-    >
-      {breadcrumbSegments.map((seg, idx) => {
-        const isLast = idx === breadcrumbSegments.length - 1;
-        return (
-          <React.Fragment key={seg.path || 'root'}>
-            {idx > 0 && (
-              <span className="files-breadcrumb-sep" aria-hidden="true">
-                /
-              </span>
-            )}
-            {seg.isEllipsis ? (
-              <span
-                className="files-breadcrumb-ellipsis"
-                title={seg.fullTitle || seg.name}
-                aria-hidden="true"
-              >
-                {seg.name}
-              </span>
-            ) : (
-              <button
-                type="button"
-                className={`files-breadcrumb-btn${isLast ? ' active' : ''}${
-                  seg.isFile && activeTab?.isPreview ? ' files-breadcrumb-btn--preview' : ''
-                }`}
-                onClick={() => handleBreadcrumbClick(seg)}
-                title={seg.fullTitle || seg.path || seg.name}
-              >
-                {seg.isFile && isModified && (
-                  <span className="files-tab-dot" title={t('modifiedTitle')} />
-                )}
-                <span className="files-breadcrumb-label">{seg.name}</span>
-              </button>
-            )}
-          </React.Fragment>
-        );
-      })}
-    </nav>
+    <>
+      <nav
+        aria-label={t('breadcrumbsAria')}
+        className={inline ? 'files-breadcrumbs files-breadcrumbs--inline' : 'files-breadcrumbs'}
+      >
+        {breadcrumbSegments.map((seg, idx) => {
+          const isLast = idx === breadcrumbSegments.length - 1;
+          const menuPath = seg.isFile && activeTab ? activeTab.relativePath : seg.path;
+          return (
+            <React.Fragment key={seg.path || 'root'}>
+              {idx > 0 && (
+                <span className="files-breadcrumb-sep" aria-hidden="true">
+                  /
+                </span>
+              )}
+              {seg.isEllipsis ? (
+                <span
+                  className="files-breadcrumb-ellipsis"
+                  title={seg.fullTitle || seg.name}
+                  aria-hidden="true"
+                >
+                  {seg.name}
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  className={`files-breadcrumb-btn${isLast ? ' active' : ''}${
+                    seg.isFile && activeTab?.isPreview ? ' files-breadcrumb-btn--preview' : ''
+                  }`}
+                  onClick={() => handleBreadcrumbClick(seg)}
+                  onContextMenu={(e) =>
+                    openPathMenu(e, menuPath, {
+                      title: seg.name,
+                      allowCopy: Boolean(menuPath),
+                    })
+                  }
+                  title={seg.fullTitle || seg.path || seg.name}
+                >
+                  {seg.isFile && isModified && (
+                    <span className="files-tab-dot" title={t('modifiedTitle')} />
+                  )}
+                  <span className="files-breadcrumb-label">{seg.name}</span>
+                </button>
+              )}
+            </React.Fragment>
+          );
+        })}
+      </nav>
+      {contextMenuNode}
+    </>
   );
 };

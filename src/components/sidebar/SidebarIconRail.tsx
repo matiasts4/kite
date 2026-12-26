@@ -14,7 +14,7 @@ import {
   Users,
 } from 'lucide-react';
 import type { AgentProfile, Workspace } from '../../types';
-import type { AgentRailActivity, ChatThreadSummary } from './types';
+import { effectiveSidebarThreadStatus, type AgentRailActivity, type ChatThreadSummary } from './types';
 import { useWindowDragHandlers } from '../chrome/useWindowDragHandlers';
 import { BrandLogo } from '../ui/BrandLogo';
 import {
@@ -49,7 +49,7 @@ export function resolveThreadPipStatus(
   ) {
     return 'needs-you';
   }
-  if (thread.status === 'running' || (thread.liveSubagentCount ?? 0) > 0) {
+  if (effectiveSidebarThreadStatus(thread) === 'running' || (thread.liveSubagentCount ?? 0) > 0) {
     return 'running';
   }
   if (thread.status === 'error') {

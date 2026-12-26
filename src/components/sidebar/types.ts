@@ -29,6 +29,8 @@ export interface ChatThreadSummary {
   isPinned?: boolean;
   pinned?: boolean;
   status?: 'idle' | 'running' | 'waiting' | 'error';
+  isCompacting?: boolean;
+  compactionTrigger?: 'auto' | 'idle' | 'manual' | null;
   unread?: boolean;
   hasContent?: boolean;
   provider?: 'claude' | 'codex' | 'cursor' | 'grok' | 'opencode' | 'antigravity' | 'gemini' | string;
@@ -331,18 +333,25 @@ export function formatRelativeTime(
   return translate(sidebarNavigationMessages, 'timeDays', { count: Math.floor(diffSec / 86400) }, locale);
 }
 
+export function effectiveSidebarThreadStatus(
+  thread: Pick<ChatThreadSummary, 'status' | 'isCompacting'>
+): ChatThreadSummary['status'] {
+  return thread.status === 'running' && thread.isCompacting ? 'idle' : thread.status;
+}
+
 export function formatThreadTrailing(
   thread: ChatThreadSummary,
   now: number = Date.now(),
   locale: AppLocale = getAppLocale()
 ): string {
-  if (thread.status === 'running') {
+  const status = effectiveSidebarThreadStatus(thread);
+  if (status === 'running') {
     return translate(sidebarNavigationMessages, 'statusWorking', undefined, locale);
   }
-  if (thread.status === 'waiting') {
+  if (status === 'waiting') {
     return translate(sidebarNavigationMessages, 'statusNeedsYou', undefined, locale);
   }
-  if (thread.status === 'error') {
+  if (status === 'error') {
     return translate(sidebarNavigationMessages, 'statusFailed', undefined, locale);
   }
   if (thread.hasContent === false) {

@@ -23,6 +23,8 @@ import {
   getFileIcon,
 } from './FileIcons';
 import { FilesBreadcrumbs } from './FilesBreadcrumbs';
+import { FilePathCopyTrigger, getRevealTitle, writePathToClipboard } from './FilePathCopyTrigger';
+export { getRevealTitle };
 import { HtmlPreviewPane } from './HtmlPreviewPane';
 import { MarkdownPreviewPane } from './MarkdownPreviewPane';
 import { getHtmlOpenTarget, isHtmlFilePath } from '../../../lib/htmlPreviewPreference';
@@ -35,21 +37,8 @@ import {
   formatMediaFormatLabel,
 } from './MediaPreviewPane';
 import { VirtualizedCodeViewer } from './VirtualizedCodeViewer';
-import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
+import { useMessages } from '../../../lib/i18n';
 import { filesDiffsMessages } from '../../../lib/i18n/messages/filesDiffs';
-
-export function getRevealTitle(locale?: AppLocale): string {
-  if (typeof navigator !== 'undefined') {
-    const ua = navigator.userAgent || '';
-    if (/Macintosh|Mac OS X/i.test(ua)) {
-      return translate(filesDiffsMessages, 'revealInFinder', undefined, locale);
-    }
-    if (/Linux/i.test(ua)) {
-      return translate(filesDiffsMessages, 'openInFileManager', undefined, locale);
-    }
-  }
-  return translate(filesDiffsMessages, 'revealInFileExplorer', undefined, locale);
-}
 
 export interface OpenFileTab {
   entryId: string;
@@ -255,9 +244,7 @@ const CodeEditorPaneInner: React.FC<CodeEditorPaneProps> = ({
 
   const handleCopyPath = () => {
     if (!activeTab) return;
-    void navigator.clipboard?.writeText(activeTab.relativePath).catch((err) => {
-      console.warn('[CodeEditorPane] Clipboard copy failed:', err);
-    });
+    writePathToClipboard(activeTab.relativePath);
     setCopiedPath(true);
     setTimeout(() => setCopiedPath(false), 1500);
   };
@@ -317,6 +304,7 @@ const CodeEditorPaneInner: React.FC<CodeEditorPaneProps> = ({
                   expandedFolders={expandedFolders}
                   onSetActiveFolderPath={onSetActiveFolderPath}
                   onToggleFolder={onToggleFolder}
+                  onRevealInExplorer={onRevealInExplorer}
                 />
               </div>
             </div>
@@ -492,6 +480,7 @@ const CodeEditorPaneInner: React.FC<CodeEditorPaneProps> = ({
                 onSelectActiveFile={onSelectTab}
                 onSetActiveFolderPath={onSetActiveFolderPath}
                 onToggleFolder={onToggleFolder}
+                onRevealInExplorer={onRevealInExplorer}
               />
 
               <button
@@ -744,6 +733,7 @@ const CodeEditorPaneInner: React.FC<CodeEditorPaneProps> = ({
                 onSelectActiveFile={onSelectTab}
                 onSetActiveFolderPath={onSetActiveFolderPath}
                 onToggleFolder={onToggleFolder}
+                onRevealInExplorer={onRevealInExplorer}
               />
 
               <button
@@ -869,7 +859,11 @@ const CodeEditorPaneInner: React.FC<CodeEditorPaneProps> = ({
               {getFileIcon(activeTab.name, 44)}
             </div>
             <h3 className="files-unsupported-title">{activeTab.name}</h3>
-            <p className="files-unsupported-path">{activeTab.relativePath}</p>
+            <FilePathCopyTrigger
+              path={activeTab.relativePath}
+              className="files-unsupported-path"
+              onRevealInExplorer={onRevealInExplorer}
+            />
             <p className="files-unsupported-desc">
               {t('unsupportedBinaryDesc')}
             </p>
@@ -945,9 +939,11 @@ const CodeEditorPaneInner: React.FC<CodeEditorPaneProps> = ({
       )}
 
       <footer className="files-status-bar">
-        <span className="files-status-path" title={activeTab.relativePath}>
-          {activeTab.relativePath}
-        </span>
+        <FilePathCopyTrigger
+          path={activeTab.relativePath}
+          className="files-status-path"
+          onRevealInExplorer={onRevealInExplorer}
+        />
         <div className="files-status-meta">
           {activeTab.revision && (
             <span

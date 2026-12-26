@@ -10,7 +10,7 @@ import {
   type UnifiedAgentItem, type UnifiedHostNode, type UnifiedProjectNode,
   type UnifiedSessionItem, type UnifiedSessionKind, type UnifiedSessionStatus, type UnifiedWorktreeNode,
 } from './UnifiedSessionHierarchy';
-import { engineDisplayNames, type AgentRailActivity, type ChatThreadSummary, type WorkspaceSessionTab } from './types';
+import { effectiveSidebarThreadStatus, engineDisplayNames, type AgentRailActivity, type ChatThreadSummary, type WorkspaceSessionTab } from './types';
 
 export const UNIFIED_SIDEBAR_STORAGE_KEY = 'kite:sidebar-unified-mode';
 export const TOGGLE_UNIFIED_SIDEBAR_EVENT = 'kite:toggle-unified-sidebar';
@@ -63,9 +63,10 @@ export interface BuildUnifiedSidebarHierarchyResult {
 }
 
 function mapThreadStatus(t: ChatThreadSummary): UnifiedSessionStatus {
-  if (t.pendingApproval || t.pendingUserInput || t.status === 'waiting' || (t.waitingSubagentCount ?? 0) > 0) return 'needs-input';
-  if (t.status === 'running' || (t.liveSubagentCount ?? 0) > 0) return 'running';
-  return t.status === 'error' ? 'error' : t.isSettled ? 'done' : 'idle';
+  const status = effectiveSidebarThreadStatus(t);
+  if (t.pendingApproval || t.pendingUserInput || status === 'waiting' || (t.waitingSubagentCount ?? 0) > 0) return 'needs-input';
+  if (status === 'running' || (t.liveSubagentCount ?? 0) > 0) return 'running';
+  return status === 'error' ? 'error' : t.isSettled ? 'done' : 'idle';
 }
 
 function mapTabStatus(s?: WorkspaceSessionTab['status']): UnifiedSessionStatus {

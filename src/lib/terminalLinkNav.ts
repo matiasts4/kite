@@ -7,6 +7,7 @@ export type TerminalWebLinksTarget = 'internal' | 'external';
 export const TERMINAL_WEB_LINKS_TARGET_STORAGE_KEY = 'kite.terminalWebLinksTarget';
 export const TERMINAL_WEB_LINKS_TARGET_CHANGED_EVENT = 'kite:terminal-web-links-target-changed';
 export const OPEN_RIGHT_DOCK_BROWSER_EVENT = 'kite:open-right-dock-browser';
+export const WORKBENCH_QUERY_BROWSER_EVENT = 'kite:workbench:query-browser';
 
 export interface OpenBrowserInDockRequest {
   url?: string;
@@ -173,6 +174,13 @@ export function consumePendingBrowserRequest(): OpenBrowserInDockRequest | null 
   const req = pendingBrowserRequest;
   pendingBrowserRequest = null;
   return req;
+}
+
+export function hasOpenWorkbenchBrowserTab(): boolean {
+  if (typeof window === 'undefined') return false;
+  const queryEvent = new CustomEvent(WORKBENCH_QUERY_BROWSER_EVENT, { cancelable: true });
+  window.dispatchEvent(queryEvent);
+  return queryEvent.defaultPrevented;
 }
 
 export function openBrowserInWorkbenchIfAvailable(req: OpenBrowserInDockRequest): boolean {

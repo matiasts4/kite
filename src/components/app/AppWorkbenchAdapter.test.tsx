@@ -1136,4 +1136,51 @@ describe('AppWorkbenchAdapter', () => {
     expect(browser.getAttribute('data-requested-url')).toBe('');
     expect(browser.getAttribute('data-nav-nonce')).toBe('');
   });
+
+  it('never splits a second BrowserView when split or blank browser open fires while a browser tab already exists, and reports query state', async () => {
+    const { hasOpenWorkbenchBrowserTab } = await import('../../lib/terminalLinkNav');
+    render(
+      <AppWorkbenchAdapter
+        {...baseProps}
+        alwaysActive
+        storage={createMemoryStorage()}
+        threads={sampleThreads}
+        selectedThreadId="t-1"
+      />,
+    );
+
+    // 1. Before any browser tab exists, query reports false.
+    expect(hasOpenWorkbenchBrowserTab()).toBe(false);
+    expect(screen.queryAllByTestId('mock-browser-view')).toHaveLength(0);
+
+    // 2. Opening the first browser tab creates exactly one BrowserView beside the thread.
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent(WORKBENCH_OPEN_BROWSER_EVENT, {
+          detail: { surfaceId: 'surf-1', url: 'http://127.0.0.1:3000', title: 'App 1', workspaceId: 'ws-1' },
+          cancelable: true,
+        }),
+      );
+    });
+    expect(await screen.findAllByTestId('mock-browser-view')).toHaveLength(1);
+    expect(hasOpenWorkbenchBrowserTab()).toBe(true);
+
+    // 3. Explicit split='horizontal' and blank opens reuse the single BrowserView instead of creating left+right browsers.
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent(WORKBENCH_OPEN_BROWSER_EVENT, {
+          detail: { surfaceId: 'surf-2', url: 'http://127.0.0.1:3000/next', title: 'App 2', workspaceId: 'ws-1', split: 'horizontal' },
+          cancelable: true,
+        }),
+      );
+      window.dispatchEvent(
+        new CustomEvent(WORKBENCH_OPEN_BROWSER_EVENT, {
+          detail: { workspaceId: 'ws-1' },
+          cancelable: true,
+        }),
+      );
+    });
+    expect(screen.getAllByTestId('mock-browser-view')).toHaveLength(1);
+    expect(screen.getAllByTestId('workbench-resizer-horizontal')).toHaveLength(1);
+  });
 });

@@ -318,7 +318,6 @@
           "src-tauri/src/dispatch/hook.rs": 3240,
           "src-tauri/src/dispatch/mcp_http.rs": 3200,
           "src-tauri/src/dispatch/mcp_hub.rs": 3115,
-          "src-tauri/src/dispatch/role.rs": 1145,
           "src-tauri/src/dispatch_wire/protocol.rs": 1064,
           "src-tauri/src/dispatch_wire/server.rs": 5441,
           "src-tauri/src/files.rs": 2250,

@@ -262,10 +262,28 @@
 }
 
 .diffs-toolbar-left {
+  flex: 1 1 auto;
   display: flex;
   align-items: center;
   gap: 4px;
   min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.diffs-toolbar-left::-webkit-scrollbar {
+  display: none;
+}
+
+.diffs-toolbar--narrow .diffs-folder-btn {
+  max-width: 100px;
+}
+
+.diffs-toolbar--narrow .diffs-filter-pill {
+  padding: 0 6px;
+  font-size: 10.5px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .diffs-folder-picker {

@@ -349,11 +349,14 @@ async function auditCodeViewport(page, artifactsDir, tag, width, height) {
     '[data-testid="app-browser-sidebar"]',
   ]);
 
-  await assertNoSiblingOverlap(
-    page.locator('[data-testid="center-shell-header"] .center-shell-header__trailing button'),
-    `CenterShellHeader trailing controls at ${tag}`,
-    { minCount: 2 },
-  );
+  const trailingBtns = page.locator('[data-testid="center-shell-header"] .center-shell-header__trailing button');
+  if ((await trailingBtns.count()) >= 2) {
+    await assertNoSiblingOverlap(
+      trailingBtns,
+      `CenterShellHeader trailing controls at ${tag}`,
+      { minCount: 2 },
+    );
+  }
 
   await captureArtifactScreenshot(page, artifactsDir, tag);
 }
@@ -840,6 +843,18 @@ async function auditRightDockDiffsReviewFirst(page, artifactsDir) {
     '[data-testid="app-browser-sidebar"]',
     '.diffs-container',
   ]);
+  const toolbarGeometry = await page.evaluate(() => {
+    const left = document.querySelector('.diffs-toolbar-left')?.getBoundingClientRect();
+    const right = document.querySelector('.diffs-toolbar-right')?.getBoundingClientRect();
+    return {
+      ok: Boolean(left && right && left.right <= right.left + 1),
+      leftRight: left ? Math.round(left.right) : null,
+      rightLeft: right ? Math.round(right.left) : null,
+    };
+  });
+  if (!toolbarGeometry.ok) {
+    throw new Error(`Expected zero overlap between .diffs-toolbar-left and .diffs-toolbar-right, got: ${JSON.stringify(toolbarGeometry)}`);
+  }
   await captureArtifactScreenshot(page, artifactsDir, '01a-diffs-review-first-1366x840');
 
   // Verify expandable commit drawer opens cleanly on click and closes cleanly

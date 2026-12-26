@@ -118,7 +118,10 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
   }, [moreMenuOpen]);
 
   return (
-    <nav className="diffs-toolbar" aria-label={t('diffsToolbarAria')}>
+    <nav
+      className={isNarrow ? 'diffs-toolbar diffs-toolbar--narrow' : 'diffs-toolbar'}
+      aria-label={t('diffsToolbarAria')}
+    >
       {/* Left: Remote Host Pill (when active thread is remote), Folder Picker & Filter Pills */}
       <div className="diffs-toolbar-left">
         {remoteHostLabel ? (
@@ -226,7 +229,7 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
 
       {/* Right: Controls & Toggles */}
       <div className="diffs-toolbar-right">
-        {totalStats && (
+        {!isNarrow && totalStats && (
           <DiffStatBadge
             additions={totalStats.additions}
             deletions={totalStats.deletions}

@@ -10,6 +10,7 @@ import {
 import { openMarketplace } from '../../lib/marketplaceNav';
 import {
   OPEN_RIGHT_DOCK_BROWSER_EVENT,
+  hasOpenWorkbenchBrowserTab,
   openBrowserInRightDock,
   openBrowserInWorkbenchIfAvailable,
 } from '../../lib/terminalLinkNav';
@@ -1188,18 +1189,23 @@ export function useAppGlobalEvents({
               scopeKey: activeDockScopeKeyRef.current ?? null,
             });
           }
+          const revealPayload = {
+            surfaceId: opts.surfaceId,
+            surface: opts.surface,
+            url: opts.surface?.displayUrl || undefined,
+            workspaceId: opts.workspaceId ?? null,
+            threadId: targetThreadId,
+          };
+          // Single-BrowserView invariant: if Workbench already hosts an open Browser tab in
+          // the active scope, always reuse it in place before consulting RightDock state so
+          // stale RightDock browser tabs can never spawn a second side-by-side BrowserView.
+          const workbenchHasBrowser = hasOpenWorkbenchBrowserTab();
           const hasRightDockBrowser = activeDockScopeKeyRef.current
             ? scopeHasBrowserTab(activeDockScopeKeyRef.current)
             : false;
           const handledByWorkbench =
-            !hasRightDockBrowser &&
-            openBrowserInWorkbenchIfAvailable({
-              surfaceId: opts.surfaceId,
-              surface: opts.surface,
-              url: opts.surface?.displayUrl || undefined,
-              workspaceId: opts.workspaceId ?? null,
-              threadId: targetThreadId,
-            });
+            (workbenchHasBrowser || !hasRightDockBrowser) &&
+            openBrowserInWorkbenchIfAvailable(revealPayload);
           if (!handledByWorkbench) {
             setRightDockVisible(true);
             openBrowserInRightDock({

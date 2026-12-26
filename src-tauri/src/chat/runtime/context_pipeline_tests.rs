@@ -289,3 +289,39 @@ fn codex_compaction_boundary_backfills_from_billing_output_tokens_on_settle() {
     assert_eq!(divider["compaction"]["tokensBefore"], 190_000);
     assert_eq!(divider["compaction"]["tokensAfter"], 3_800);
 }
+
+#[test]
+fn summary_exposes_compacting_metadata_without_hiding_runtime_status() {
+    let tid = format!("t-cmp-sum-{}", Uuid::new_v4().simple());
+    let rid = format!("run-cmp-sum-{}", Uuid::new_v4().simple());
+    let thread_doc = json!({
+        "id": tid,
+        "title": "Long session",
+        "provider": "antigravity",
+        "status": "running",
+        "unread": false,
+        "items": [
+            { "id": "u1", "kind": "user", "text": "Hello", "streaming": false, "createdAtUnixMs": 100 }
+        ],
+        "createdAtUnixMs": 100,
+        "updatedAtUnixMs": 200
+    });
+    assert_eq!(active_compaction_trigger_for_thread(&tid), None);
+    let _divider = begin_compaction_run(&tid, &rid, CompactionTrigger::Auto, &thread_doc);
+    assert_eq!(active_compaction_trigger_for_thread(&tid), Some("auto"));
+
+    let summary = crate::chat::threads::summary_of_with_session(&thread_doc, (true, "warm".into()))
+        .expect("summary built");
+    assert_eq!(summary["status"], json!("running"));
+    assert_eq!(summary["isCompacting"], json!(true));
+    assert_eq!(summary["compactionTrigger"], json!("auto"));
+    assert_eq!(summary["isSettled"], json!(true));
+
+    assert!(on_turn_settled(&tid, &rid, true, None));
+    assert_eq!(active_compaction_trigger_for_thread(&tid), None);
+    let settled_summary =
+        crate::chat::threads::summary_of_with_session(&thread_doc, (true, "warm".into()))
+            .expect("summary built");
+    assert_eq!(settled_summary["isCompacting"], json!(false));
+    assert!(settled_summary["compactionTrigger"].is_null());
+}

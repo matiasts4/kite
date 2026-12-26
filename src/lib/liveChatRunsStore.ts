@@ -4,6 +4,8 @@ import type { LiveChatRun } from '../components/views/chat/types';
 export type SharedLiveChatRun = LiveChatRun & {
   agentId?: string;
   status?: string;
+  isCompacting?: boolean;
+  compactionTrigger?: 'auto' | 'idle' | 'manual' | null;
 };
 
 const POLL_INTERVAL_MS = 4000;
@@ -35,6 +37,8 @@ export function areLiveChatRunsEqual(
       ar.profileId !== br.profileId ||
       ar.agentId !== br.agentId ||
       ar.status !== br.status ||
+      ar.isCompacting !== br.isCompacting ||
+      ar.compactionTrigger !== br.compactionTrigger ||
       ar.needsYou !== br.needsYou
     ) {
       return false;

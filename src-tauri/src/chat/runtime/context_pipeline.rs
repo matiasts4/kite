@@ -45,11 +45,20 @@ fn active_compaction_runs() -> &'static Mutex<HashMap<String, ActiveCompactionRu
     ACTIVE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+pub fn active_compaction_trigger_for_thread(thread_id: &str) -> Option<&'static str> {
+    active_compaction_runs().lock().ok().and_then(|runs| {
+        runs.values()
+            .find(|r| r.thread_id == thread_id)
+            .map(|r| match r.trigger {
+                CompactionTrigger::Manual => "manual",
+                CompactionTrigger::Idle => "idle",
+                CompactionTrigger::Auto => "auto",
+            })
+    })
+}
+
 pub fn is_compaction_active_for_thread(thread_id: &str) -> bool {
-    active_compaction_runs()
-        .lock()
-        .ok()
-        .is_some_and(|runs| runs.values().any(|r| r.thread_id == thread_id))
+    active_compaction_trigger_for_thread(thread_id).is_some()
 }
 
 pub(crate) fn read_thread_active_tokens(thread: &Value) -> Option<u64> {

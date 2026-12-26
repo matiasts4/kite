@@ -1433,4 +1433,74 @@ describe('useAppGlobalEvents Hook', () => {
     );
     expect(attentionCalls).toHaveLength(1);
   });
+
+  it('reuses an already-open Workbench browser on browser:reveal-surface without popping RightDock even when dock scope has a stale browser tab', async () => {
+    localStorage.clear();
+    const { resetDockScopeStoreForTest, ensureDockScopeTab } = await import('../dock/dockScopeStore');
+    resetDockScopeStoreForTest();
+    ensureDockScopeTab('thread:t-reuse', { id: 'browser', kind: 'browser', ephemeral: true }, { activate: true });
+
+    const setRightDockVisible = vi.fn();
+    (window as any).__TAURI_INTERNALS__ = {};
+
+    renderHook(() =>
+      useAppGlobalEvents({
+        setWorkMode: vi.fn(),
+        setSettingsOpen: vi.fn(),
+        setRoutinesOpen: vi.fn(),
+        setSelectedWorkspaceId: vi.fn(),
+        setSelectedAgentId: vi.fn(),
+        setSelectedThreadId: vi.fn(),
+        setRightDockVisible,
+        activeDockScopeKey: 'thread:t-reuse',
+        setIsCommandPaletteOpen: vi.fn(),
+        onAddWorkspace: vi.fn(),
+        loadBootstrap: vi.fn(),
+        loadThreads: vi.fn(),
+        setAgents: vi.fn(),
+        selectedAgentId: null,
+      })
+    );
+
+    await waitFor(() => {
+      expect(tauriMocks.listeners.get('browser:reveal-surface')?.length).toBeGreaterThan(0);
+    });
+
+    const seenDetails: Array<Record<string, unknown>> = [];
+    const onQueryBrowser = (e: Event) => {
+      e.preventDefault();
+    };
+    const onWbBrowser = (e: Event) => {
+      seenDetails.push((e as CustomEvent<Record<string, unknown>>).detail ?? {});
+      e.preventDefault();
+    };
+    window.addEventListener('kite:workbench:query-browser', onQueryBrowser);
+    window.addEventListener('kite:workbench:open-browser', onWbBrowser);
+    try {
+      act(() => {
+        for (const h of tauriMocks.listeners.get('browser:reveal-surface') ?? []) {
+          h({
+            payload: {
+              surfaceId: 'agent-tab-99',
+              workspaceId: 'ws-1',
+              ownerThreadId: 't-reuse',
+              view: {
+                surfaceId: 'agent-tab-99',
+                displayUrl: 'http://localhost:3000/home',
+                title: 'Home',
+                ownerThreadId: 't-reuse',
+              },
+            },
+          });
+        }
+      });
+
+      expect(seenDetails).toHaveLength(1);
+      expect(seenDetails[0].surfaceId).toBe('agent-tab-99');
+      expect(setRightDockVisible).not.toHaveBeenCalledWith(true);
+    } finally {
+      window.removeEventListener('kite:workbench:query-browser', onQueryBrowser);
+      window.removeEventListener('kite:workbench:open-browser', onWbBrowser);
+    }
+  });
 });

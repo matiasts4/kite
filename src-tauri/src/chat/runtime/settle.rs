@@ -510,7 +510,12 @@ pub fn finish_run_with_options(
                 && ok
                 && !settled_is_subagent
                 && has_live_children_snapshot;
-            if !waiting_for_permission
+            if was_compaction_run {
+                settled_unread = thread
+                    .get("unread")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+            } else if !waiting_for_permission
                 && !stopped
                 && ok
                 && !settled_is_subagent
@@ -553,7 +558,9 @@ pub fn finish_run_with_options(
 
             if !waiting_for_permission {
                 let settled_at_ms = now_ms();
-                thread["lastCompletedAtUnixMs"] = json!(settled_at_ms);
+                if !was_compaction_run {
+                    thread["lastCompletedAtUnixMs"] = json!(settled_at_ms);
+                }
                 let live_usage = crate::usage_ledger::take_live_run_usage(run_id);
                 settled_usage_ledger_input = Some(crate::usage_ledger::build_settled_turn_input(
                     run_id,
@@ -975,7 +982,7 @@ pub fn finish_run_with_options(
                     stopped,
                 );
             }
-            if !awaiting_async_children {
+            if !awaiting_async_children && !was_compaction_run {
                 if let Some(app) = crate::get_app_handle() {
                     use tauri::Emitter;
                     let _ = app.emit(
@@ -1025,7 +1032,7 @@ pub fn finish_run_with_options(
         }
     }
 
-    if !waiting_for_permission && !awaiting_async_children {
+    if !waiting_for_permission && !awaiting_async_children && !was_compaction_run {
         if let Some(routine_id) = routine_id.as_deref() {
             if !thread_id.is_empty() {
                 settle_routine(run_id, &thread_id, routine_id, profile_for_routine.as_deref(), ok, stopped);
@@ -1112,11 +1119,15 @@ pub fn finish_run_with_options(
         }
         emit_thread_settled_event(settled_payload);
     }
-    if !thread_id.is_empty() && !waiting_for_permission && !settled_is_subagent && ok && !stopped {
+    if !thread_id.is_empty()
+        && !waiting_for_permission
+        && !settled_is_subagent
+        && ok
+        && !stopped
+        && !was_compaction_run
+    {
         crate::chat::title_gen::schedule_async_semantic_title(&thread_id);
-        if !was_compaction_run {
-            super::context_pipeline::maybe_schedule_post_turn_auto_compaction(&thread_id);
-        }
+        super::context_pipeline::maybe_schedule_post_turn_auto_compaction(&thread_id);
     }
     if resolved_waiting_notifs {
         crate::notifications::emit_notifications_updated();

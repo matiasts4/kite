@@ -7,6 +7,7 @@ pub mod ipc;
 mod kite_space;
 mod native_git;
 mod semantic_bridge;
+pub(crate) mod space_audit;
 pub mod spaces_ipc;
 
 #[cfg(test)]

@@ -5,6 +5,7 @@
 
 #[path = "../dispatch/cli_wire.rs"]
 mod cli_wire;
+pub use kite_cli_core::audit_telemetry;
 pub use kite_cli_core::ctx_cli;
 pub use kite_cli_core::harness_cli;
 pub use kite_exec as hidden_exec;
@@ -555,6 +556,10 @@ fn main() {
     }
     if args.get(1).map(String::as_str) == Some("ctx") {
         let code = ctx_cli::run_ctx_cli_with_roaming_dir(&args[2..], &persist::roaming_app_dir());
+        std::process::exit(code);
+    }
+    if args.get(1).map(String::as_str) == Some("audit") {
+        let code = audit_telemetry::cli::run_audit_cli(&args[2..]);
         std::process::exit(code);
     }
     if args.get(1).map(String::as_str) == Some("harness") {

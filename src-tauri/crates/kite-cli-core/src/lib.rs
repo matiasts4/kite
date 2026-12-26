@@ -1,3 +1,4 @@
+pub mod audit_telemetry;
 pub mod core_wire;
 pub mod ctx_cli;
 pub mod ctx_cli_graph;

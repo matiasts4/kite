@@ -563,7 +563,7 @@ fn resolve_post_tokens_for_thread(
     observed_post_tokens: Option<u64>,
     observed_summary_output_tokens: Option<u64>,
     started_at_ms: i64,
-) -> Option<u64> {
+) -> (Option<u64>, &'static str) {
     let (provider, provider_session_id) = threads()
         .lock()
         .ok()
@@ -585,7 +585,7 @@ fn resolve_post_tokens_for_thread(
                 })
         })
         .unwrap_or_default();
-    super::compaction_post_tokens::resolve_native_post_compaction_tokens(
+    super::compaction_post_tokens::resolve_native_post_compaction_tokens_with_source(
         &provider,
         provider_session_id.as_deref(),
         tokens_before,
@@ -626,7 +626,7 @@ fn finalize_active_native_boundary(
         trigger,
     )) = matched
     {
-        let effective_after = resolve_post_tokens_for_thread(
+        let (effective_after, post_source) = resolve_post_tokens_for_thread(
             thread_id,
             resolved_before,
             wire_after,
@@ -651,6 +651,9 @@ fn finalize_active_native_boundary(
             "compacted",
             None,
         );
+        super::compaction_audit::record_native_compacted(
+            &item_id, thread_id, trigger, resolved_before, effective_after, post_source, started_at_ms,
+        );
         effective_after
     } else {
         set_thread_context_after_compaction(thread_id, Some(run_id), tokens_after, true);
@@ -663,6 +666,10 @@ fn finalize_active_native_boundary(
             CompactionTrigger::Manual,
             "compacted",
             None,
+        );
+        let src = if tokens_after.is_some() { "wire" } else { "unknown" };
+        super::compaction_audit::record_native_compacted(
+            &format!("cmp-boundary-{run_id}"), thread_id, CompactionTrigger::Manual, tokens_before, tokens_after, src, 0,
         );
         tokens_after
     };
@@ -742,6 +749,9 @@ pub fn observe_provider_frame(thread_id: &str, run_id: &str, frame: &Value) {
                 "compacted",
                 None,
             );
+            super::compaction_audit::record_native_compacted(
+                &item_id, thread_id, trigger, tokens_before, Some(post_tokens), "claude_report", 0,
+            );
             idle_compaction_registry().record_compaction_completed(
                 thread_id,
                 Some(post_tokens),
@@ -811,7 +821,7 @@ pub fn on_turn_settled(
             pending.remove(thread_id);
         }
         if succeeded {
-            let post_tokens = resolve_post_tokens_for_thread(
+            let (post_tokens, post_source) = resolve_post_tokens_for_thread(
                 thread_id,
                 active.tokens_before,
                 active.observed_post_tokens,
@@ -835,6 +845,9 @@ pub fn on_turn_settled(
                     active.trigger,
                     "compacted",
                     None,
+                );
+                super::compaction_audit::record_native_compacted(
+                    &active.divider_item_id, thread_id, active.trigger, active.tokens_before, post_tokens, post_source, active.started_at_ms,
                 );
                 idle_compaction_registry()
                     .record_compaction_completed(thread_id, post_tokens, now_ms());
@@ -863,6 +876,9 @@ pub fn on_turn_settled(
                 "failed",
                 error_detail,
             );
+            super::compaction_audit::record_native_failed(
+                &active.divider_item_id, thread_id, active.trigger, active.tokens_before, active.started_at_ms, error_detail,
+            );
             idle_compaction_registry().clear_auto_compaction_in_flight(thread_id);
             if matches!(active.trigger, CompactionTrigger::Auto) {
                 let tid = thread_id.to_string();
@@ -874,10 +890,11 @@ pub fn on_turn_settled(
                         if is_thread_runtime_active(&tid) {
                             return;
                         }
-                        if let Ok(res) = super::thread_compaction_ipc::compact_thread_context_with_trigger(
+                        if let Ok(res) = super::thread_compaction_ipc::compact_thread_context_with_trigger_and_engine(
                             tid.clone(),
                             None,
                             CompactionTrigger::Auto,
+                            "native_fallback_kite_ctx",
                         ) {
                             let post = res
                                 .get("tokensAfter")

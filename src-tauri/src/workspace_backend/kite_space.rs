@@ -1,7 +1,9 @@
+use super::space_audit::{provision_origin, record_space_op, SpaceAuditDetails};
 use super::{
     semantic_bridge, PeerInspectView, PeerInspectViewerScope, PeerRadarView, ProvisionScope,
     ProvisionedWorkspace, WorkspaceBackend, WorkspaceBackendKind, WorkspaceReleaseOutcome,
 };
+use std::time::Instant;
 use crate::chat::subagents::{
     auto_merge_ready_mandate_into_integration, ConflictingMandateInfo, IntegrationMergeResult,
     WorktreeMergeOutcome, INTEGRATION_WORKTREE_BRANCH,
@@ -44,6 +46,7 @@ impl KiteSpaceWorkspaceBackend {
                 WorkspaceReleaseOutcome::Recycled
             });
         };
+        let started = Instant::now();
         let root = repo_root
             .map(Path::to_path_buf)
             .or_else(|| crate::chat::subagents::resolve_canonical_git_repo_root(wt_path))
@@ -68,12 +71,33 @@ impl KiteSpaceWorkspaceBackend {
                         true,
                     );
                 }
+                record_space_op("kite_space", "abort", "subagent", Some(&root), started, SpaceAuditDetails {
+                    tx_id: Some(tx_id.to_string()),
+                    outcome: "ok".to_string(),
+                    slot_recycled: Some(true),
+                    ..Default::default()
+                });
                 return Ok(WorkspaceReleaseOutcome::Recycled);
             }
         }
         match engine.abort(tx_id, discard_dirty) {
-            Ok(_) => Ok(WorkspaceReleaseOutcome::Recycled),
-            Err(err) if err.code == ErrorCode::NotFound => Ok(WorkspaceReleaseOutcome::NoOp),
+            Ok(out) => {
+                record_space_op("kite_space", "abort", "subagent", Some(&root), started, SpaceAuditDetails {
+                    tx_id: Some(tx_id.to_string()),
+                    outcome: "ok".to_string(),
+                    slot_recycled: Some(out.slot_recycled),
+                    ..Default::default()
+                });
+                Ok(WorkspaceReleaseOutcome::Recycled)
+            }
+            Err(err) if err.code == ErrorCode::NotFound => {
+                record_space_op("kite_space", "abort", "subagent", Some(&root), started, SpaceAuditDetails {
+                    tx_id: Some(tx_id.to_string()),
+                    outcome: "noop".to_string(),
+                    ..Default::default()
+                });
+                Ok(WorkspaceReleaseOutcome::NoOp)
+            }
             Err(err) if err.code == ErrorCode::DirtyTarget => {
                 let _ = self.sync_peer(&root, tx_id, &[]);
                 if let Ok(tx) = engine.get_transaction(tx_id) {
@@ -87,9 +111,23 @@ impl KiteSpaceWorkspaceBackend {
                         );
                     }
                 }
+                record_space_op("kite_space", "abort", "subagent", Some(&root), started, SpaceAuditDetails {
+                    tx_id: Some(tx_id.to_string()),
+                    outcome: "dirty_preserved".to_string(),
+                    slot_recycled: Some(false),
+                    ..Default::default()
+                });
                 Ok(WorkspaceReleaseOutcome::DirtyPreserved)
             }
-            Err(err) => Err(err.to_string()),
+            Err(err) => {
+                record_space_op("kite_space", "abort", "subagent", Some(&root), started, SpaceAuditDetails {
+                    tx_id: Some(tx_id.to_string()),
+                    outcome: "error".to_string(),
+                    error_code: Some(err.to_string()),
+                    ..Default::default()
+                });
+                Err(err.to_string())
+            }
         }
     }
 }
@@ -110,6 +148,8 @@ impl WorkspaceBackend for KiteSpaceWorkspaceBackend {
         repo_root: &Path,
         scope: ProvisionScope,
     ) -> Result<ProvisionedWorkspace, String> {
+        let started = Instant::now();
+        let origin = provision_origin(&scope);
         let engine = KiteSpaceEngine::open(repo_root).map_err(|e| e.to_string())?;
         let (agent_id, intent, role, target_ref, scope_dirs, branch_name) = match scope {
             ProvisionScope::Subagent {
@@ -165,18 +205,36 @@ impl WorkspaceBackend for KiteSpaceWorkspaceBackend {
             ),
         };
 
-        let res = engine
-            .begin(BeginRequest {
-                agent_id,
-                intent,
-                role,
-                base_ref: None,
-                target_ref,
-                scope: scope_dirs,
-                strategy: None,
-                deps: DepsPolicy::Auto,
-            })
-            .map_err(|e| e.to_string())?;
+        let res = match engine.begin(BeginRequest {
+            agent_id,
+            intent,
+            role,
+            base_ref: None,
+            target_ref,
+            scope: scope_dirs,
+            strategy: None,
+            deps: DepsPolicy::Auto,
+        }) {
+            Ok(ok) => {
+                record_space_op("kite_space", "begin", origin, Some(repo_root), started, SpaceAuditDetails {
+                    tx_id: Some(ok.tx.tx_id.clone()),
+                    reused_warm_slot: Some(ok.reused_warm_slot),
+                    strategy: Some(ok.tx.strategy.as_str().to_string()),
+                    outcome: "ok".to_string(),
+                    ..Default::default()
+                });
+                ok
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                record_space_op("kite_space", "begin", origin, Some(repo_root), started, SpaceAuditDetails {
+                    outcome: "error".to_string(),
+                    error_code: Some(msg.clone()),
+                    ..Default::default()
+                });
+                return Err(msg);
+            }
+        };
 
         let shared_cargo = res.env.get("CARGO_TARGET_DIR").map(PathBuf::from);
         Ok(ProvisionedWorkspace {
@@ -210,24 +268,46 @@ impl WorkspaceBackend for KiteSpaceWorkspaceBackend {
             );
         };
 
+        let started = Instant::now();
         let engine = KiteSpaceEngine::open(repo_root).map_err(|e| e.to_string())?;
-        let out = engine
-            .land(LandRequest {
-                tx_id: tx_id.to_string(),
-                target_ref: None,
-                mode: LandMode::ApplyWorkingTree,
-                message: Some(format!("merge(swarm): @{member_name} ({workspace_mode})")),
-                require_evidence: false,
-                dry_run: false,
-                keep_slot: !cleanup,
-            })
-            .map_err(|err| {
-                if err.code == ErrorCode::Conflict {
+        let out = match engine.land(LandRequest {
+            tx_id: tx_id.to_string(),
+            target_ref: None,
+            mode: LandMode::ApplyWorkingTree,
+            message: Some(format!("merge(swarm): @{member_name} ({workspace_mode})")),
+            require_evidence: false,
+            dry_run: false,
+            keep_slot: !cleanup,
+        }) {
+            Ok(o) => {
+                record_space_op("kite_space", "land", "swarm", Some(repo_root), started, SpaceAuditDetails {
+                    tx_id: Some(tx_id.to_string()),
+                    strategy: Some("apply-working-tree".to_string()),
+                    outcome: "ok".to_string(),
+                    files_changed: o.files_changed.len() as u64,
+                    slot_recycled: Some(o.slot_recycled),
+                    ..Default::default()
+                });
+                o
+            }
+            Err(err) => {
+                let is_conflict = err.code == ErrorCode::Conflict;
+                let msg = if is_conflict {
                     format!("Merge conflict applying changes from @{member_name}: {}", err.message)
                 } else {
                     err.to_string()
-                }
-            })?;
+                };
+                record_space_op("kite_space", "land", "swarm", Some(repo_root), started, SpaceAuditDetails {
+                    tx_id: Some(tx_id.to_string()),
+                    strategy: Some("apply-working-tree".to_string()),
+                    outcome: if is_conflict { "conflict".to_string() } else { "error".to_string() },
+                    slot_recycled: Some(false),
+                    error_code: Some(msg.clone()),
+                    ..Default::default()
+                });
+                return Err(msg);
+            }
+        };
 
         crate::git_passive_pool::mark_worktree_mutated(repo_root);
         let strategy = if out.files_changed.is_empty() {
@@ -262,6 +342,7 @@ impl WorkspaceBackend for KiteSpaceWorkspaceBackend {
             );
         }
 
+        let started = Instant::now();
         let engine = KiteSpaceEngine::open(repo_root).map_err(|e| e.to_string())?;
         let target_ref = format!("refs/heads/{INTEGRATION_WORKTREE_BRANCH}");
         let res = engine.land(LandRequest {
@@ -275,17 +356,27 @@ impl WorkspaceBackend for KiteSpaceWorkspaceBackend {
         });
 
         match res {
-            Ok(out) => Ok(IntegrationMergeResult {
-                merged: out.landed,
-                mandate_id: id.to_string(),
-                branch_name: trimmed.to_string(),
-                integration_path: repo_root.to_path_buf(),
-                integration_branch: INTEGRATION_WORKTREE_BRANCH.to_string(),
-                merge_commit_sha: out.landed_sha,
-                conflicts: Vec::new(),
-                conflicting_mandates: Vec::new(),
-                message: out.summary,
-            }),
+            Ok(out) => {
+                record_space_op("kite_space", "land", "mandate", Some(repo_root), started, SpaceAuditDetails {
+                    tx_id: Some(trimmed.to_string()),
+                    strategy: Some("ref-commit".to_string()),
+                    outcome: "ok".to_string(),
+                    files_changed: out.files_changed.len() as u64,
+                    slot_recycled: Some(out.slot_recycled),
+                    ..Default::default()
+                });
+                Ok(IntegrationMergeResult {
+                    merged: out.landed,
+                    mandate_id: id.to_string(),
+                    branch_name: trimmed.to_string(),
+                    integration_path: repo_root.to_path_buf(),
+                    integration_branch: INTEGRATION_WORKTREE_BRANCH.to_string(),
+                    merge_commit_sha: out.landed_sha,
+                    conflicts: Vec::new(),
+                    conflicting_mandates: Vec::new(),
+                    message: out.summary,
+                })
+            }
             Err(err) if err.code == ErrorCode::Conflict => {
                 let conflicts: Vec<String> = err
                     .details
@@ -305,6 +396,14 @@ impl WorkspaceBackend for KiteSpaceWorkspaceBackend {
                     files: conflicts.clone(),
                     relationship: "incoming".to_string(),
                 };
+                record_space_op("kite_space", "land", "mandate", Some(repo_root), started, SpaceAuditDetails {
+                    tx_id: Some(trimmed.to_string()),
+                    strategy: Some("ref-commit".to_string()),
+                    outcome: "conflict".to_string(),
+                    slot_recycled: Some(false),
+                    error_code: Some(err.message.clone()),
+                    ..Default::default()
+                });
                 Ok(IntegrationMergeResult {
                     merged: false,
                     mandate_id: id.to_string(),
@@ -317,7 +416,16 @@ impl WorkspaceBackend for KiteSpaceWorkspaceBackend {
                     message: err.message,
                 })
             }
-            Err(err) => Err(err.to_string()),
+            Err(err) => {
+                record_space_op("kite_space", "land", "mandate", Some(repo_root), started, SpaceAuditDetails {
+                    tx_id: Some(trimmed.to_string()),
+                    strategy: Some("ref-commit".to_string()),
+                    outcome: "error".to_string(),
+                    error_code: Some(err.to_string()),
+                    ..Default::default()
+                });
+                Err(err.to_string())
+            }
         }
     }
 
@@ -359,6 +467,7 @@ impl WorkspaceBackend for KiteSpaceWorkspaceBackend {
         tx_id: &str,
         deltas: &[String],
     ) -> Result<Value, String> {
+        let started = Instant::now();
         let engine = KiteSpaceEngine::open(repo_root).map_err(|e| e.to_string())?;
         let auto_deltas = semantic_bridge::compute_public_deltas(&engine, tx_id);
         let merged_deltas = semantic_bridge::merge_deltas_dedup(deltas, &auto_deltas);
@@ -366,6 +475,7 @@ impl WorkspaceBackend for KiteSpaceWorkspaceBackend {
         let symbol_conflicts =
             semantic_bridge::detect_semantic_symbol_conflicts(&engine, tx_id, &[]);
         let mut val = serde_json::to_value(res).map_err(|e| e.to_string())?;
+        let mut total_deltas = merged_deltas.len() as u64;
         if let Some(obj) = val.as_object_mut() {
             let existing: Vec<String> = obj
                 .get("publicDeltas")
@@ -378,12 +488,20 @@ impl WorkspaceBackend for KiteSpaceWorkspaceBackend {
                 })
                 .unwrap_or_default();
             let combined_deltas = semantic_bridge::merge_deltas_dedup(&existing, &auto_deltas);
+            total_deltas = combined_deltas.len() as u64;
             obj.insert("publicDeltas".to_string(), serde_json::json!(combined_deltas));
             obj.insert(
                 "symbolConflicts".to_string(),
                 serde_json::json!(symbol_conflicts),
             );
         }
+        record_space_op("kite_space", "sync_peer", "swarm", Some(repo_root), started, SpaceAuditDetails {
+            tx_id: Some(tx_id.to_string()),
+            outcome: if symbol_conflicts.is_empty() { "ok".to_string() } else { "conflict".to_string() },
+            symbol_conflicts: symbol_conflicts.len() as u64,
+            public_deltas: total_deltas,
+            ..Default::default()
+        });
         Ok(val)
     }
 
@@ -425,6 +543,7 @@ impl WorkspaceBackend for KiteSpaceWorkspaceBackend {
         compress: bool,
         viewer_scope: Option<&PeerInspectViewerScope>,
     ) -> Result<PeerInspectView, String> {
+        let started = Instant::now();
         let engine = KiteSpaceEngine::open(repo_root).map_err(|e| e.to_string())?;
         let inspect_mode = match mode.trim().to_ascii_lowercase().as_str() {
             "diff" => InspectMode::Diff,
@@ -477,6 +596,12 @@ impl WorkspaceBackend for KiteSpaceWorkspaceBackend {
                 compressed = true;
             }
         }
+        record_space_op("kite_space", "inspect_peer", "swarm", Some(repo_root), started, SpaceAuditDetails {
+            tx_id: Some(tx_id.to_string()),
+            strategy: Some(if compressed { "epistemic_or_ctx".to_string() } else { "raw".to_string() }),
+            outcome: "ok".to_string(),
+            ..Default::default()
+        });
         Ok(PeerInspectView {
             backend: WorkspaceBackendKind::KiteSpace,
             tx_id: res.tx_id,
@@ -495,13 +620,17 @@ impl WorkspaceBackend for KiteSpaceWorkspaceBackend {
         paths: &[String],
         pre_land: bool,
     ) -> Result<Value, String> {
+        let started = Instant::now();
         let engine = KiteSpaceEngine::open(repo_root).map_err(|e| e.to_string())?;
         let rep = engine
             .check_overlap(tx_id, paths, pre_land)
             .map_err(|e| e.to_string())?;
+        let path_ov = rep.path_overlaps.len() as u64;
+        let contract_ov = rep.contract_overlaps.len() as u64;
         let symbol_conflicts =
             semantic_bridge::detect_semantic_symbol_conflicts(&engine, tx_id, paths);
         let mut val = serde_json::to_value(rep).map_err(|e| e.to_string())?;
+        let mut merged_sym_count = symbol_conflicts.len() as u64;
         if let Some(obj) = val.as_object_mut() {
             let existing: Vec<String> = obj
                 .get("symbolConflicts")
@@ -514,19 +643,35 @@ impl WorkspaceBackend for KiteSpaceWorkspaceBackend {
                 })
                 .unwrap_or_default();
             let merged = semantic_bridge::merge_deltas_dedup(&existing, &symbol_conflicts);
+            merged_sym_count = merged.len() as u64;
             if !merged.is_empty() {
                 obj.insert("severity".to_string(), serde_json::json!("conflict_likely"));
             }
             obj.insert("symbolConflicts".to_string(), serde_json::json!(merged));
         }
+        let has_conflict = path_ov > 0 || contract_ov > 0 || merged_sym_count > 0;
+        record_space_op("kite_space", "check_overlap", "swarm", Some(repo_root), started, SpaceAuditDetails {
+            tx_id: Some(tx_id.to_string()),
+            outcome: if has_conflict { "conflict".to_string() } else { "ok".to_string() },
+            path_overlaps: path_ov,
+            contract_overlaps: contract_ov,
+            symbol_conflicts: merged_sym_count,
+            ..Default::default()
+        });
         Ok(val)
     }
 
     fn pool_warm(&self, repo_root: &Path, count: usize) -> Result<Value, String> {
+        let started = Instant::now();
         let clamped = count.clamp(1, 4);
         let engine = KiteSpaceEngine::open(repo_root).map_err(|e| e.to_string())?;
         let slots = engine.pool_warm(clamped).map_err(|e| e.to_string())?;
         let pool_status = engine.pool_status().map_err(|e| e.to_string())?;
+        record_space_op("kite_space", "pool_warm", "pool", Some(repo_root), started, SpaceAuditDetails {
+            outcome: "ok".to_string(),
+            files_changed: slots.len() as u64,
+            ..Default::default()
+        });
         Ok(serde_json::json!({
             "warmedCount": slots.len(),
             "slots": slots,

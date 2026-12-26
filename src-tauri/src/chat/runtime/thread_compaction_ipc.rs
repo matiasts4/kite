@@ -252,6 +252,16 @@ pub(crate) fn compact_thread_context_with_trigger(
     instructions: Option<String>,
     trigger: CompactionTrigger,
 ) -> Result<Value, String> {
+    compact_thread_context_with_trigger_and_engine(thread_id, instructions, trigger, "kite_ctx")
+}
+
+pub(crate) fn compact_thread_context_with_trigger_and_engine(
+    thread_id: String,
+    instructions: Option<String>,
+    trigger: CompactionTrigger,
+    audit_engine: &str,
+) -> Result<Value, String> {
+    let started = std::time::Instant::now();
     let clean_id = thread_id.trim().to_string();
     if clean_id.is_empty() {
         return Err("thread_id is required".to_string());
@@ -296,6 +306,20 @@ pub(crate) fn compact_thread_context_with_trigger(
     }
 
     if !res.made_meaningful_reduction() {
+        super::compaction_audit::record_thread_compaction_audit(
+            &format!("cmp-skip-{}", Uuid::new_v4().simple()),
+            &clean_id,
+            trigger,
+            audit_engine,
+            "skipped",
+            Some(res.tokens_before),
+            Some(res.tokens_after),
+            "deterministic",
+            started.elapsed().as_millis() as u64,
+            res.masked_tool_outputs as u64,
+            res.dropped_reasoning_blocks as u64,
+            Some("nothing_to_compact"),
+        );
         return Ok(json!({
             "ok": true,
             "skipped": true,
@@ -318,8 +342,9 @@ pub(crate) fn compact_thread_context_with_trigger(
         CompactionTrigger::Auto => "Auto-compacted",
         CompactionTrigger::Manual => "Context compacted",
     };
+    let item_id = format!("cmp-{}", Uuid::new_v4().simple());
     let item = json!({
-        "id": format!("cmp-{}", Uuid::new_v4().simple()),
+        "id": item_id,
         "kind": "compaction",
         "text": label_text,
         "streaming": false,
@@ -380,6 +405,20 @@ pub(crate) fn compact_thread_context_with_trigger(
 
     crate::chat::runtime::prompt_cache_clock::idle_compaction_registry()
         .record_compaction_completed(&clean_id, (res.tokens_after > 0).then_some(res.tokens_after), now);
+    super::compaction_audit::record_thread_compaction_audit(
+        &item_id,
+        &clean_id,
+        trigger,
+        audit_engine,
+        "compacted",
+        Some(res.tokens_before),
+        Some(res.tokens_after),
+        "deterministic",
+        started.elapsed().as_millis() as u64,
+        res.masked_tool_outputs as u64,
+        res.dropped_reasoning_blocks as u64,
+        None,
+    );
     invalidate_session_lockfree(super::state::session_manager(), &clean_id);
     invalidate_thread_projection_cache(&clean_id);
     persist();

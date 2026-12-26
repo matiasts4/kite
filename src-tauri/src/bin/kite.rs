@@ -41,10 +41,9 @@ mod host_events {
 }
 
 #[allow(dead_code)]
+#[path = "../quick_notes"]
 mod quick_notes {
-    #[path = "../../quick_notes/store.rs"]
     pub mod store;
-    #[path = "../../quick_notes/mcp.rs"]
     pub mod mcp;
 }
 

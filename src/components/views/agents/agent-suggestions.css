@@ -102,16 +102,17 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 19px;
-  height: 19px;
-  padding: 0 6px;
-  border-radius: var(--pill-radius);
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
-  color: var(--accent);
+  min-width: 18px;
+  padding: 1px 6px;
+  border-radius: var(--vl-radius-xs);
+  background: var(--block-fill, color-mix(in srgb, var(--text-primary) 6%, transparent));
+  border: 1px solid var(--glass-inner-border, var(--separator));
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
   font-size: var(--text-meta);
   font-weight: var(--weight-semibold);
   font-variant-numeric: tabular-nums;
+  line-height: 1.3;
 }
 
 .agent-suggestions__subtitle {
@@ -171,15 +172,15 @@
 }
 
 .agent-suggestions__btn--primary {
-  border-color: color-mix(in srgb, var(--accent) 48%, var(--separator));
-  background: color-mix(in srgb, var(--accent) 16%, var(--glass-elevated-bg, var(--composer)));
-  color: var(--text-primary);
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--on-accent);
   font-weight: var(--weight-semibold);
 }
 
 .agent-suggestions__btn--primary:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--accent) 68%, var(--separator));
-  background: color-mix(in srgb, var(--accent) 24%, var(--glass-elevated-bg, var(--composer)));
+  border-color: transparent;
+  background: color-mix(in srgb, var(--accent) 88%, var(--text-primary));
 }
 
 .agent-suggestions__error {
@@ -250,6 +251,7 @@
 }
 
 .agent-suggestions__card {
+  position: relative;
   display: flex;
   flex-direction: column;
   border-radius: var(--card-radius);
@@ -259,6 +261,18 @@
   transition:
     border-color var(--duration-ink) var(--ease-ink),
     background-color var(--duration-ink) var(--ease-ink);
+}
+
+.agent-suggestions__card::before {
+  content: '';
+  position: absolute;
+  top: 10px;
+  bottom: 10px;
+  left: 0;
+  width: 2px;
+  border-radius: var(--pill-radius);
+  background: var(--accent);
+  pointer-events: none;
 }
 
 .agent-suggestions__card--clickable {

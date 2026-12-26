@@ -29,6 +29,7 @@ import { openFileInRightDock } from '../../../lib/filePreviewNav';
 import { useMessages, type MessageParams } from '../../../lib/i18n';
 import { agentControlPanelMessages } from '../../../lib/i18n/messages/agentControlPanel';
 import { MarkdownMessage } from '../chat/MarkdownMessage';
+import './agent-proposal-detail.css';
 
 export type InspectedAgentEntry =
   | { kind: 'suggestion'; suggestion: AgentSuggestion }

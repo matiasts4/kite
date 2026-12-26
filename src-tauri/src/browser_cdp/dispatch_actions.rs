@@ -397,7 +397,7 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                         clear_auto_background_viewport_emulation(&placement.surface_id, &webview)
                             .await;
                     }
-                    let navigated_ready = wait_for_navigation_ready_from(
+                    let readiness = wait_for_navigation_ready_detailed(
                         &webview,
                         &placement.surface_id,
                         url,
@@ -406,6 +406,7 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                         prior_nav_state,
                     )
                     .await;
+                    let navigated_ready = readiness.ready;
                     if quiet_overlay {
                         let _ = call_cdp(
                             &webview,
@@ -493,6 +494,19 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                         "snapshot": snapshot,
                         "hostFacts": build_tab_host_facts(&placement.surface_id, &effective_url)
                     });
+                    if !navigated_ready {
+                        if let Some(obj) = open_resp.as_object_mut() {
+                            obj.insert(
+                                "readinessDiagnostics".to_string(),
+                                json!({
+                                    "readyState": readiness.ready_state,
+                                    "inFlightCount": readiness.in_flight_count,
+                                    "elapsedMs": readiness.elapsed_ms,
+                                    "extendedForLocalhost": readiness.extended_for_localhost,
+                                }),
+                            );
+                        }
+                    }
                     if let Some(nav_err) = browser::surface_navigation_error(&placement.surface_id) {
                         let is_local = nav_err.is_localhost;
                         if let Some(obj) = open_resp.as_object_mut() {

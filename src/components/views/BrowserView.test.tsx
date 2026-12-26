@@ -483,8 +483,8 @@ describe('BrowserView (Multi-Tab, Agent Takeover/Resume, Dev-Server Picker & Scr
       expect(ipcMocks.captureBrowserSurfaceScreenshot).toHaveBeenCalledWith(
         'tab-bg-1',
         'jpeg',
-        68,
-        { recordCost: false, maxEdge: 1024 }
+        92,
+        { recordCost: false, maxEdge: 1920 }
       );
       expect(screen.getByTestId('browser-freeze-backdrop')).toBeInTheDocument();
     });
@@ -1323,7 +1323,7 @@ describe('BrowserView (Multi-Tab, Agent Takeover/Resume, Dev-Server Picker & Scr
         dataBase64: 'ZmFrZQ==',
       });
 
-      render(<BrowserView workspaceId="ws-live-agent-shot" />);
+      const { rerender } = render(<BrowserView workspaceId="ws-live-agent-shot" />);
 
       await act(async () => {
         await Promise.resolve();
@@ -1348,7 +1348,16 @@ describe('BrowserView (Multi-Tab, Agent Takeover/Resume, Dev-Server Picker & Scr
       // Zero background screenshots while unoccluded agent is active!
       expect(ipcMocks.captureBrowserSurfaceScreenshot).not.toHaveBeenCalled();
 
-      // Full modal occlusion still triggers a single on-demand capture.
+      // Local thread/tab-switch occlusion while agent is active MUST NOT fire competing CDP captures.
+      rerender(<BrowserView workspaceId="ws-live-agent-shot" isOccluded={true} />);
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(ipcMocks.captureBrowserSurfaceScreenshot).not.toHaveBeenCalled();
+
+      // Return unoccluded, then full foreground modal occlusion still triggers a single on-demand capture.
+      rerender(<BrowserView workspaceId="ws-live-agent-shot" isOccluded={false} />);
       let release: () => void = () => {};
       act(() => {
         release = acquireBrowserOcclusion('modal-check');

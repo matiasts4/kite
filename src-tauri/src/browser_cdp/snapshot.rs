@@ -44,18 +44,74 @@ use crate::browser_policy::{
 #[allow(unused_imports)]
 use super::*;
 
+/// Synthesizes a minimal CDP `Accessibility.getFullAXTree`-compatible payload from
+/// live DOM interactive geometry rects when Chromium's AX tree times out on heavy SPAs.
+pub(crate) fn build_ax_tree_fallback_from_dom_rects(rects: &[DomInteractiveRect]) -> Value {
+    let mut nodes: Vec<Value> = Vec::with_capacity(rects.len() + 1);
+    let mut child_ids: Vec<Value> = Vec::with_capacity(rects.len());
+    for (idx, rect) in rects.iter().enumerate() {
+        if rect.occluded || rect.width <= 0.0 || rect.height <= 0.0 {
+            continue;
+        }
+        let nid = format!("dom-fallback-{}", idx + 1);
+        child_ids.push(json!(nid.clone()));
+        let role = if rect.role.trim().is_empty() {
+            "button"
+        } else {
+            rect.role.as_str()
+        };
+        nodes.push(json!({
+            "nodeId": nid,
+            "ignored": false,
+            "role": { "value": role },
+            "name": { "value": rect.name },
+            "childIds": []
+        }));
+    }
+    let mut all_nodes = Vec::with_capacity(nodes.len() + 1);
+    all_nodes.push(json!({
+        "nodeId": "dom-fallback-root",
+        "ignored": false,
+        "role": { "value": "RootWebArea" },
+        "name": { "value": "" },
+        "childIds": child_ids
+    }));
+    all_nodes.extend(nodes);
+    json!({ "nodes": all_nodes })
+}
+
 pub(super) async fn fetch_merged_ax_tree(
     webview: &tauri::Webview,
     top_origin: &str,
     allow_cross_origin_iframes: bool,
 ) -> Result<Value, String> {
-    let mut raw_ax = call_cdp(
+    let mut raw_ax = match call_cdp(
         webview,
         "Accessibility.getFullAXTree",
         json!({ "depth": 18 }),
         DEFAULT_CDP_TIMEOUT_MS,
     )
-    .await?;
+    .await
+    {
+        Ok(ax) => ax,
+        Err(primary_err) => match call_cdp(
+            webview,
+            "Accessibility.getFullAXTree",
+            json!({ "depth": 10 }),
+            7000,
+        )
+        .await
+        {
+            Ok(shallow_ax) => shallow_ax,
+            Err(_) => {
+                let dom_rects = scan_dom_interactive_geometry(webview).await;
+                if !dom_rects.is_empty() {
+                    return Ok(build_ax_tree_fallback_from_dom_rects(&dom_rects));
+                }
+                return Err(primary_err);
+            }
+        },
+    };
 
     let Ok(frame_tree) = call_cdp(webview, "Page.getFrameTree", json!({}), 3000).await else {
         return Ok(raw_ax);

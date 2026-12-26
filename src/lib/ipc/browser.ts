@@ -242,6 +242,8 @@ export interface BrowserScreenshotCaptureResult {
   sha256?: string;
   deduplicated?: boolean;
   dataBase64?: string;
+  viewportWidth?: number;
+  viewportHeight?: number;
   error?: string;
 }
 

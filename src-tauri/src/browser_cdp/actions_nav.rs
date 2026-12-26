@@ -149,6 +149,44 @@ pub async fn wait_for_navigation_ready(
     wait_for_navigation_ready_from(webview, surface_id, target_url, wait_until, timeout_ms, None).await
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NavigationReadinessReport {
+    pub ready: bool,
+    pub ready_state: String,
+    pub in_flight_count: usize,
+    pub elapsed_ms: u64,
+    pub extended_for_localhost: bool,
+}
+
+fn is_loopback_target_url(target_url: &str) -> bool {
+    tauri::Url::parse(target_url.trim())
+        .ok()
+        .and_then(|u| u.host_str().map(browser_policy::is_loopback_host))
+        .unwrap_or(false)
+}
+
+/// Extends the navigation readiness ceiling for active localhost dev-server compiles
+/// (Next.js / Vite / Turbopack first hit) so slow compilations settle instead of
+/// bailing prematurely at 10s while requests are still actively in flight.
+pub(crate) fn compute_adaptive_nav_deadline_ms(
+    base_timeout_ms: u64,
+    target_url: &str,
+    loading_flag: bool,
+    ready_state: &str,
+    in_flight_count: usize,
+) -> (u64, bool) {
+    let base = base_timeout_ms.clamp(200, 30_000);
+    let actively_progressing =
+        loading_flag || in_flight_count > 0 || ready_state.eq_ignore_ascii_case("loading");
+    if is_loopback_target_url(target_url) && base <= 15_000 && actively_progressing {
+        let extended = (base.saturating_add(10_000)).min(22_000);
+        if extended > base {
+            return (extended, true);
+        }
+    }
+    (base, false)
+}
+
 pub(crate) async fn wait_for_navigation_ready_from(
     webview: &tauri::Webview,
     surface_id: &str,
@@ -157,22 +195,62 @@ pub(crate) async fn wait_for_navigation_ready_from(
     timeout_ms: u64,
     prior_state: Option<(u64, String)>,
 ) -> bool {
+    wait_for_navigation_ready_detailed(
+        webview,
+        surface_id,
+        target_url,
+        wait_until,
+        timeout_ms,
+        prior_state,
+    )
+    .await
+    .ready
+}
+
+pub(crate) async fn wait_for_navigation_ready_detailed(
+    webview: &tauri::Webview,
+    surface_id: &str,
+    target_url: &str,
+    wait_until: &str,
+    timeout_ms: u64,
+    prior_state: Option<(u64, String)>,
+) -> NavigationReadinessReport {
     let mode = wait_until.trim().to_ascii_lowercase();
     if mode == "none" {
-        return true;
+        return NavigationReadinessReport {
+            ready: true,
+            ready_state: "none".to_string(),
+            in_flight_count: 0,
+            elapsed_ms: 0,
+            extended_for_localhost: false,
+        };
     }
     let started = Instant::now();
-    let deadline = started + Duration::from_millis(timeout_ms.clamp(200, 30_000));
+    let base_timeout = timeout_ms.clamp(200, 30_000);
+    let mut current_deadline_ms = base_timeout;
+    let mut extended_for_localhost = false;
+    let mut last_ready_state = String::new();
+    let mut last_in_flight = 0usize;
     let target_is_blank = target_url.trim().eq_ignore_ascii_case("about:blank");
     let nav_state = nav_wait_state(surface_id);
     let mut idle_since: Option<Instant> = None;
     let mut nav_transition_observed = prior_state.is_none();
 
-    while Instant::now() < deadline {
+    loop {
+        let deadline = started + Duration::from_millis(current_deadline_ms);
+        if Instant::now() >= deadline {
+            break;
+        }
         if browser::is_agent_takeover_requested(surface_id)
             || browser::surface_navigation_error(surface_id).is_some()
         {
-            return false;
+            return NavigationReadinessReport {
+                ready: false,
+                ready_state: last_ready_state,
+                in_flight_count: last_in_flight,
+                elapsed_ms: started.elapsed().as_millis() as u64,
+                extended_for_localhost,
+            };
         }
         // Arm the Notify future BEFORE checking document.readyState so no CDP event is missed.
         let notified = nav_state.notify.notified();
@@ -189,8 +267,24 @@ pub(crate) async fn wait_for_navigation_ready_from(
         )
         .await;
         if browser::surface_navigation_error(surface_id).is_some() {
-            return false;
+            return NavigationReadinessReport {
+                ready: false,
+                ready_state: last_ready_state,
+                in_flight_count: last_in_flight,
+                elapsed_ms: started.elapsed().as_millis() as u64,
+                extended_for_localhost,
+            };
         }
+        let (loading_flag, cur_load_seq) = browser::surface_loading_state(surface_id)
+            .map(|(loading, seq, _)| (loading, seq))
+            .unwrap_or((false, 0));
+        let in_flight_now = telemetry_map()
+            .lock()
+            .ok()
+            .and_then(|m| m.get(surface_id).map(|st| st.in_flight.len()))
+            .unwrap_or(0);
+        last_in_flight = in_flight_now;
+
         let mut waiting_network_idle = false;
         let mut waiting_nav_start = false;
         if let Ok(val) = eval {
@@ -208,9 +302,9 @@ pub(crate) async fn wait_for_navigation_ready_from(
                         .get("href")
                         .and_then(Value::as_str)
                         .unwrap_or("");
-                    let (loading_flag, cur_load_seq) = browser::surface_loading_state(surface_id)
-                        .map(|(loading, seq, _)| (loading, seq))
-                        .unwrap_or((false, 0));
+                    if !ready.is_empty() {
+                        last_ready_state = ready.to_string();
+                    }
                     if let Some((prev_seq, ref prev_url)) = prior_state {
                         let target_differs = prev_url.trim_end_matches('/') != target_url.trim_end_matches('/');
                         let href_changed = !href.is_empty()
@@ -232,22 +326,35 @@ pub(crate) async fn wait_for_navigation_ready_from(
                         if mode == "domcontentloaded"
                             && (ready == "interactive" || ready == "complete")
                         {
-                            return true;
+                            return NavigationReadinessReport {
+                                ready: true,
+                                ready_state: last_ready_state,
+                                in_flight_count: in_flight_now,
+                                elapsed_ms: started.elapsed().as_millis() as u64,
+                                extended_for_localhost,
+                            };
                         }
                         let doc_loaded = ready == "complete" && !loading_flag;
                         if doc_loaded && mode != "networkidle" {
-                            return true;
+                            return NavigationReadinessReport {
+                                ready: true,
+                                ready_state: last_ready_state,
+                                in_flight_count: in_flight_now,
+                                elapsed_ms: started.elapsed().as_millis() as u64,
+                                extended_for_localhost,
+                            };
                         }
                         if doc_loaded && mode == "networkidle" {
-                            let inflight_empty = telemetry_map()
-                                .lock()
-                                .ok()
-                                .and_then(|m| m.get(surface_id).map(|st| st.in_flight.is_empty()))
-                                .unwrap_or(true);
-                            if inflight_empty {
+                            if in_flight_now == 0 {
                                 let start = idle_since.get_or_insert_with(Instant::now);
                                 if start.elapsed() >= Duration::from_millis(350) {
-                                    return true;
+                                    return NavigationReadinessReport {
+                                        ready: true,
+                                        ready_state: last_ready_state,
+                                        in_flight_count: 0,
+                                        elapsed_ms: started.elapsed().as_millis() as u64,
+                                        extended_for_localhost,
+                                    };
                                 }
                                 waiting_network_idle = true;
                             } else {
@@ -259,7 +366,22 @@ pub(crate) async fn wait_for_navigation_ready_from(
             }
         }
 
-        let remaining = deadline.saturating_duration_since(Instant::now());
+        if !extended_for_localhost {
+            let (adaptive_ms, did_extend) = compute_adaptive_nav_deadline_ms(
+                timeout_ms,
+                target_url,
+                loading_flag,
+                &last_ready_state,
+                in_flight_now,
+            );
+            if did_extend && adaptive_ms > current_deadline_ms {
+                current_deadline_ms = adaptive_ms;
+                extended_for_localhost = true;
+            }
+        }
+
+        let effective_deadline = started + Duration::from_millis(current_deadline_ms);
+        let remaining = effective_deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             break;
         }
@@ -274,7 +396,17 @@ pub(crate) async fn wait_for_navigation_ready_from(
             let _ = tokio::time::timeout(step, notified).await;
         }
     }
-    false
+    NavigationReadinessReport {
+        ready: false,
+        ready_state: if last_ready_state.is_empty() {
+            "unknown".to_string()
+        } else {
+            last_ready_state
+        },
+        in_flight_count: last_in_flight,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        extended_for_localhost,
+    }
 }
 
 pub(super) async fn read_page_meta(webview: &tauri::Webview) -> (String, String) {
@@ -367,49 +499,66 @@ pub(super) async fn resolve_target_box_with_options(
         .or(ref_css_fallback)
         .or_else(|| locator.as_ref().and_then(|l| l.css_fallback.clone()));
 
+    let mut deferred_eval_error: Option<String> = None;
     if let Some(ref sel) = selector {
         let expr = build_fused_actionability_and_box_script(sel, require_enabled, true);
-        let res = call_cdp(
+        match call_cdp(
             webview,
             "Runtime.evaluate",
             json!({ "expression": expr, "returnByValue": true }),
-            4000,
+            5000,
         )
-        .await?;
-        let val = res.get("result").and_then(|r| r.get("value")).unwrap_or(&Value::Null);
-        let actionability = parse_actionability_result(val);
-        if actionability.ok {
-            let rbox = if actionability.width > 0.0 && actionability.height > 0.0 {
-                Some((
-                    actionability.x - actionability.width / 2.0,
-                    actionability.y - actionability.height / 2.0,
-                    actionability.width,
-                    actionability.height,
-                ))
-            } else {
-                ref_rect
-            };
-            return Ok((actionability.x, actionability.y, rbox));
-        }
-        match actionability.reason.as_deref() {
-            Some("obscured_by") => {
-                return Err(format!(
-                    "obscured_by: target at ({:.0}, {:.0}) is obscured by {}",
-                    actionability.x,
-                    actionability.y,
-                    actionability.obscured_by.as_deref().unwrap_or("unknown")
-                ));
-            }
-            Some("element_disabled") => {
-                return Err("element_disabled: target element is disabled".to_string());
-            }
-            Some("not_visible") => {
-                return Err("not_visible: target element is not visible".to_string());
-            }
-            _ => {
-                if backend_node_id.is_none() {
-                    return Err(format!("Element not found for selector `{sel}`"));
+        .await
+        {
+            Ok(res) => {
+                let val = res.get("result").and_then(|r| r.get("value")).unwrap_or(&Value::Null);
+                let actionability = parse_actionability_result(val);
+                if actionability.ok {
+                    let rbox = if actionability.width > 0.0 && actionability.height > 0.0 {
+                        Some((
+                            actionability.x - actionability.width / 2.0,
+                            actionability.y - actionability.height / 2.0,
+                            actionability.width,
+                            actionability.height,
+                        ))
+                    } else {
+                        ref_rect
+                    };
+                    return Ok((actionability.x, actionability.y, rbox));
                 }
+                match actionability.reason.as_deref() {
+                    Some("obscured_by") => {
+                        return Err(format!(
+                            "obscured_by: target at ({:.0}, {:.0}) is obscured by {}",
+                            actionability.x,
+                            actionability.y,
+                            actionability.obscured_by.as_deref().unwrap_or("unknown")
+                        ));
+                    }
+                    Some("element_disabled") => {
+                        return Err("element_disabled: target element is disabled".to_string());
+                    }
+                    Some("not_visible") => {
+                        return Err("not_visible: target element is not visible".to_string());
+                    }
+                    _ => {
+                        if !should_fallback_after_eval_error(
+                            backend_node_id.is_some(),
+                            ref_rect.is_some(),
+                        ) {
+                            return Err(format!("Element not found for selector `{sel}`"));
+                        }
+                    }
+                }
+            }
+            Err(eval_err) => {
+                if !should_fallback_after_eval_error(
+                    backend_node_id.is_some(),
+                    ref_rect.is_some(),
+                ) {
+                    return Err(eval_err);
+                }
+                deferred_eval_error = Some(eval_err);
             }
         }
     }
@@ -421,7 +570,7 @@ pub(super) async fn resolve_target_box_with_options(
                 ("DOM.scrollIntoViewIfNeeded", json!({ "backendNodeId": backend_id })),
                 ("DOM.getBoxModel", json!({ "backendNodeId": backend_id })),
             ],
-            3000,
+            4500,
         )
         .await
         {
@@ -451,7 +600,18 @@ pub(super) async fn resolve_target_box_with_options(
         }
     }
 
+    if let Some(eval_err) = deferred_eval_error {
+        return Err(eval_err);
+    }
+
     Err("Target element not resolved: provide `ref`, `selector`, `locator`, or `(x, y)` coordinates.".to_string())
+}
+
+pub(crate) fn should_fallback_after_eval_error(
+    has_backend_node: bool,
+    has_ref_rect: bool,
+) -> bool {
+    has_backend_node || has_ref_rect
 }
 
 pub(super) async fn resolve_center_point(
@@ -486,7 +646,7 @@ pub(super) async fn dispatch_mouse_click_button(
                 json!({ "type": "mouseReleased", "x": x, "y": y, "button": button, "clickCount": click_count }),
             ),
         ],
-        3000,
+        6000,
     )
     .await?;
     for res in results {
@@ -511,7 +671,7 @@ pub(super) async fn dispatch_key_press(webview: &tauri::Webview, key: &str) -> R
             "windowsVirtualKeyCode": combo.windows_virtual_key_code,
             "modifiers": combo.modifiers
         }),
-        3000,
+        5000,
     )
     .await?;
     call_cdp(
@@ -524,7 +684,7 @@ pub(super) async fn dispatch_key_press(webview: &tauri::Webview, key: &str) -> R
             "windowsVirtualKeyCode": combo.windows_virtual_key_code,
             "modifiers": combo.modifiers
         }),
-        3000,
+        5000,
     )
     .await?;
     Ok(())

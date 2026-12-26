@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type Dispatch } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type Dispatch } from 'react';
 import {
   clearWorkbenchState, createThreadTerminalHandoffTab, findTabByResourceKey, findTabLocation, listAllGroups, listAllTabs, loadWorkbenchState, saveWorkbenchState,
   selectActiveGroup, selectAllMountedResourceKeys, workbenchReducer,
@@ -207,7 +207,7 @@ export function useWorkbenchController(options: UseWorkbenchControllerOptions = 
   floatingTabsRef.current = floatingTabs;
   activeFloatingIdRef.current = activeFloatingTabId;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (loadedWorkspaceRef.current === workspaceId) return;
     if (
       stateRef.current.revision > 0 &&

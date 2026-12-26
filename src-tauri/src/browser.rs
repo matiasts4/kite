@@ -11,6 +11,8 @@ use uuid::Uuid;
 #[path = "browser_viewport.rs"]
 mod viewport_helpers;
 pub use viewport_helpers::*;
+#[path = "browser_dpi.rs"]
+mod dpi_helpers;
 
 /// Error codes returned to the UI. A rejected command is shown as an honest
 /// error state; no surface or page data is ever fabricated for a missing id.
@@ -23,8 +25,8 @@ const MAX_BOUNDS_VALUE: f64 = 32768.0;
 const MIN_ZOOM_FACTOR: f64 = 0.5;
 const MAX_ZOOM_FACTOR: f64 = 2.5;
 const ZOOM_STEP: f64 = 0.1;
-const AGENT_SUSPEND_DELAY_MS: u64 = 2_000;
-const USER_SUSPEND_DELAY_MS: u64 = 8_000;
+const AGENT_SUSPEND_DELAY_MS: u64 = 60_000;
+const USER_SUSPEND_DELAY_MS: u64 = 30_000;
 const DEFAULT_MAX_LIVE_AGENT_SURFACES: usize = 4;
 /// Parked position for a hidden child webview (matches the UI's hide contract).
 const OFFSCREEN: (f64, f64, f64, f64) = (-10000.0, -10000.0, 1.0, 1.0);
@@ -182,6 +184,7 @@ struct PendingWin32Bounds {
     width: f64,
     height: f64,
     notify_parent_pos: bool,
+    needs_resume: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -868,7 +871,14 @@ pub fn present_surface(request: &Value) -> Result<SurfacePlacement, String> {
     record.last_active_ms = now_epoch_ms();
     record.bounds_seq = record.bounds_seq.saturating_add(1);
     record.revision = record.revision.saturating_add(1);
-    Ok(placement_of(record))
+    let ws_for_bounds = record.workspace_id.clone();
+    let placement = placement_of(record);
+    drop(map);
+    if visible && width >= 200.0 && height >= 200.0 {
+        record_host_pane_bounds(ws_for_bounds.as_deref(), x, y, width, height);
+        notify_surface_presented(&surface_id);
+    }
+    Ok(placement)
 }
 
 /// Fast-path geometry update for live splitter/container resize.
@@ -889,7 +899,8 @@ pub fn update_surface_bounds_fast(
     record.last_active_ms = now_epoch_ms();
     record.bounds_seq = record.bounds_seq.saturating_add(1);
     let can_show = record.visible && record.navigation_error.is_none();
-    Ok((
+    let ws_for_bounds = record.workspace_id.clone();
+    let out = (
         record.surface_id.clone(),
         record.label.clone(),
         x,
@@ -898,7 +909,12 @@ pub fn update_surface_bounds_fast(
         height,
         can_show,
         record.bounds_seq,
-    ))
+    );
+    drop(map);
+    if can_show && width >= 200.0 && height >= 200.0 {
+        record_host_pane_bounds(ws_for_bounds.as_deref(), x, y, width, height);
+    }
+    Ok(out)
 }
 
 pub fn control_surface(request: &Value) -> Result<(SurfacePlacement, String, bool), String> {
@@ -1220,7 +1236,7 @@ fn plan_surface_suspend_transition(surface_id: &str, hide: bool) -> SuspendTrans
             SuspendTransitionAction::NoOp
         };
     }
-    if record.cdp_inflight_count > 0 || record.suspended {
+    if record.cdp_inflight_count > 0 || record.agent_active || record.suspended {
         return SuspendTransitionAction::NoOp;
     }
     record.suspend_gen = record.suspend_gen.saturating_add(1);
@@ -1242,6 +1258,7 @@ fn ready_to_try_suspend(surface_id: &str, expected_gen: u64) -> Option<String> {
     let still_hidden = !record.visible || is_browser_globally_occluded();
     if record.suspend_gen == expected_gen
         && !record.suspended
+        && !record.agent_active
         && record.cdp_inflight_count == 0
         && still_hidden
     {
@@ -1257,6 +1274,7 @@ fn commit_scheduled_suspend(surface_id: &str, expected_gen: u64) -> Option<Strin
     let still_hidden = !record.visible || is_browser_globally_occluded();
     if record.suspend_gen == expected_gen
         && !record.suspended
+        && !record.agent_active
         && record.cdp_inflight_count == 0
         && still_hidden
     {
@@ -1853,9 +1871,33 @@ fn apply_webview_bounds(
     width: f64,
     height: f64,
 ) {
+    apply_webview_bounds_with_resume(app, surface_id, webview, x, y, width, height, false);
+}
+
+fn apply_webview_bounds_with_resume(
+    app: Option<&tauri::AppHandle>,
+    surface_id: &str,
+    webview: &tauri::Webview,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    needs_resume: bool,
+) {
     #[cfg(windows)]
     let _ = refresh_main_window_scale_factor(app);
-    apply_webview_bounds_coalesced(app, surface_id, webview, x, y, width, height, None, true);
+    apply_webview_bounds_coalesced_inner(
+        app,
+        surface_id,
+        webview,
+        x,
+        y,
+        width,
+        height,
+        None,
+        true,
+        needs_resume,
+    );
 }
 
 fn apply_webview_bounds_coalesced(
@@ -1866,8 +1908,35 @@ fn apply_webview_bounds_coalesced(
     y: f64,
     width: f64,
     height: f64,
+    expected_seq: Option<u64>,
+    notify_parent_pos: bool,
+) {
+    apply_webview_bounds_coalesced_inner(
+        app,
+        surface_id,
+        webview,
+        x,
+        y,
+        width,
+        height,
+        expected_seq,
+        notify_parent_pos,
+        false,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_webview_bounds_coalesced_inner(
+    app: Option<&tauri::AppHandle>,
+    surface_id: &str,
+    webview: &tauri::Webview,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
     _expected_seq: Option<u64>,
     notify_parent_pos: bool,
+    needs_resume: bool,
 ) {
     #[cfg(windows)]
     {
@@ -1881,12 +1950,17 @@ fn apply_webview_bounds_coalesced(
                         || record
                             .pending_bounds
                             .is_some_and(|pending| pending.notify_parent_pos);
+                    let merged_resume = needs_resume
+                        || record
+                            .pending_bounds
+                            .is_some_and(|pending| pending.needs_resume);
                     record.pending_bounds = Some(PendingWin32Bounds {
                         x,
                         y,
                         width,
                         height,
                         notify_parent_pos: merged_notify,
+                        needs_resume: merged_resume,
                     });
                     if record.bounds_dispatch_pending {
                         false
@@ -1910,6 +1984,7 @@ fn apply_webview_bounds_coalesced(
             width,
             height,
             notify_parent_pos,
+            needs_resume,
         };
         let dispatched = webview.with_webview(move |platform_wv| {
             let (target, prev_pos, prev_size, prev_scale, prev_cutouts, cdp_inflight, target_zoom, prev_zoom) = {
@@ -2005,6 +2080,7 @@ fn apply_webview_bounds_coalesced(
                 && !visibility_changed
                 && !zoom_changed
                 && !target.notify_parent_pos
+                && !target.needs_resume
             {
                 return;
             }
@@ -2019,6 +2095,9 @@ fn apply_webview_bounds_coalesced(
                 bottom: geom.controller_bottom,
             };
             let controller = platform_wv.controller();
+            if onscreen && target.needs_resume {
+                dpi_helpers::resume_controller_inline(&controller);
+            }
             let mut child_hwnd = HWND::default();
             let has_child_hwnd = unsafe { controller.ParentWindow(&mut child_hwnd) }.is_ok()
                 && !child_hwnd.0.is_null()
@@ -2090,6 +2169,13 @@ fn apply_webview_bounds_coalesced(
                 }
 
                 if onscreen {
+                    if visibility_changed || scale_changed || target.notify_parent_pos {
+                        dpi_helpers::sync_child_controller_dpi(
+                            &controller,
+                            scale,
+                            visibility_changed || scale_changed,
+                        );
+                    }
                     if visibility_changed || target.notify_parent_pos {
                         unsafe {
                             if !win32_passthrough::is_window_visible(child_hwnd) {
@@ -2125,6 +2211,13 @@ fn apply_webview_bounds_coalesced(
                     let _ = unsafe { controller.SetZoomFactor(target_zoom) };
                 }
                 if onscreen {
+                    if visibility_changed || scale_changed || target.notify_parent_pos {
+                        dpi_helpers::sync_child_controller_dpi(
+                            &controller,
+                            scale,
+                            visibility_changed || scale_changed,
+                        );
+                    }
                     if visibility_changed || target.notify_parent_pos {
                         let _ = unsafe { controller.SetIsVisible(true) };
                     }
@@ -2531,8 +2624,10 @@ fn configure_child_webview_native(
     let app_for_title = app.clone();
     let sid_for_title = surface_id.to_string();
 
+    let initial_scale = refresh_main_window_scale_factor(Some(app));
     let _ = webview.with_webview(move |platform_wv| {
         let controller = platform_wv.controller();
+        dpi_helpers::configure_child_controller_dpi(&controller, initial_scale);
         if let Ok(controller2) = controller.cast::<ICoreWebView2Controller2>() {
             let bg = if dark_background {
                 COREWEBVIEW2_COLOR {
@@ -2883,7 +2978,27 @@ fn configure_child_webview_native(
     let _ = webview.set_background_color(Some(bg));
 }
 
+fn surface_expects_blank(label: &str) -> bool {
+    surfaces()
+        .lock()
+        .ok()
+        .and_then(|map| {
+            map.values()
+                .find(|r| r.label == label)
+                .map(|r| r.url.trim().eq_ignore_ascii_case("about:blank"))
+        })
+        .unwrap_or(false)
+}
+
 pub async fn mount_browser(app: &tauri::AppHandle, placement: &SurfacePlacement) -> Result<(), String> {
+    mount_browser_with_url(app, placement, None).await
+}
+
+async fn mount_browser_with_url(
+    app: &tauri::AppHandle,
+    placement: &SurfacePlacement,
+    initial_url_override: Option<&str>,
+) -> Result<(), String> {
     remember_app_handle(app);
     if placement.visible {
         hide_other_visible_surfaces_except(app, Some(&placement.surface_id));
@@ -2902,8 +3017,8 @@ pub async fn mount_browser(app: &tauri::AppHandle, placement: &SurfacePlacement)
             log_trace("browser mount skipped: main window missing");
             ERR_UNAVAILABLE.to_string()
         })?;
-    let url: tauri::Url = placement
-        .url
+    let url: tauri::Url = initial_url_override
+        .unwrap_or(placement.url.as_str())
         .parse()
         .map_err(|_| ERR_INVALID.to_string())?;
     let has_nav_error = surface_navigation_error(&placement.surface_id).is_some();
@@ -2962,8 +3077,11 @@ pub async fn mount_browser(app: &tauri::AppHandle, placement: &SurfacePlacement)
     .on_page_load(|webview, payload| match payload.event() {
         tauri::webview::PageLoadEvent::Started => record_child_loading(webview.label(), true),
         tauri::webview::PageLoadEvent::Finished => {
-            record_child_loading(webview.label(), false);
-            let _ = record_child_navigation(webview.label(), payload.url().as_str());
+            let loaded_url = payload.url().as_str();
+            if loaded_url != "about:blank" || surface_expects_blank(webview.label()) {
+                record_child_loading(webview.label(), false);
+                let _ = record_child_navigation(webview.label(), loaded_url);
+            }
         }
     });
     if placement.isolated {
@@ -3068,10 +3186,21 @@ pub async fn update_browser_surface_presentation(
             } else {
                 offscreen_bounds_for(placement.width, placement.height)
             };
-            if is_actively_visible {
-                sync_webview_suspension_lifecycle(&app, &placement.surface_id, &webview, false);
-            }
-            apply_webview_bounds(Some(&app), &placement.surface_id, &webview, x, y, width, height);
+            let needs_resume = is_actively_visible
+                && matches!(
+                    plan_surface_suspend_transition(&placement.surface_id, false),
+                    SuspendTransitionAction::ResumeNow
+                );
+            apply_webview_bounds_with_resume(
+                Some(&app),
+                &placement.surface_id,
+                &webview,
+                x,
+                y,
+                width,
+                height,
+                needs_resume,
+            );
             if !is_actively_visible {
                 sync_webview_suspension_lifecycle(&app, &placement.surface_id, &webview, true);
             }
@@ -3623,210 +3752,6 @@ fn evict_excess_agent_surfaces_before_open(
     evicted
 }
 
-/// Opens a new agent-owned tab or navigates an existing tab safely offscreen.
-///
-/// Agent-opened tabs ALWAYS mount hidden (`visible: false`) and never steal whole-window
-/// coordinates. When `requested_surface_id` is `None` and `!new_tab`, this automatically reuses
-/// an eligible surface belonging to the same thread instead of cloning duplicate tabs. When
-/// `reveal` is `true` (`background: false`), this emits `browser:reveal-surface` ONLY if doing
-/// so does not hijack RightDock away from a user-owned visible tab or another active subagent's
-/// visible tab. Returns `(placement, webview, actually_revealed, reused_existing)`.
-pub async fn open_or_navigate_agent_surface_for_creator(
-    app: &tauri::AppHandle,
-    requested_surface_id: Option<&str>,
-    url: &str,
-    workspace_id: Option<&str>,
-    dock_owner_thread_id: Option<&str>,
-    creator_thread_id: Option<&str>,
-    reveal: bool,
-    isolated: bool,
-    new_tab: bool,
-) -> Result<(SurfacePlacement, tauri::Webview, bool, bool), String> {
-    let (stored_url, _) = browser_urls(url).ok_or_else(|| ERR_INVALID.to_string())?;
-    let norm_creator = creator_thread_id
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    let existing_match = {
-        let mut map = surfaces().lock().unwrap();
-        let target_sid = requested_surface_id.map(str::to_string).or_else(|| {
-            if new_tab {
-                None
-            } else {
-                find_reusable_thread_surface_id(
-                    &map,
-                    workspace_id,
-                    dock_owner_thread_id,
-                    norm_creator,
-                    reveal,
-                    isolated,
-                )
-            }
-        });
-        let updated = target_sid.as_deref().and_then(|sid| {
-            map.get_mut(sid).map(|record| {
-                if record.url != stored_url {
-                    record.history.truncate(record.history_index + 1);
-                    record.history.push(stored_url.clone());
-                    record.history_index = record.history.len() - 1;
-                }
-                record.url = stored_url.clone();
-                record.navigation_error = None;
-                record.loading = true;
-                record.load_seq = record.load_seq.saturating_add(1);
-                record.owner_kind = "agent".to_string();
-                if let Some(cid) = norm_creator {
-                    record.creator_thread_id = Some(cid.to_string());
-                }
-                record.agent_active = true;
-                record.takeover_requested = false;
-                record.paused_for_auth = false;
-                record.pause_reason = None;
-                record.status_pill = Some("Navigating…".to_string());
-                record.last_active_ms = now_epoch_ms();
-                record.revision = record.revision.saturating_add(1);
-                placement_of(record)
-            })
-        });
-        updated.map(|placement| {
-            let actually_revealed = should_reveal_agent_surface(
-                &map,
-                &placement.surface_id,
-                workspace_id,
-                dock_owner_thread_id,
-                norm_creator,
-                reveal,
-            );
-            (placement, actually_revealed)
-        })
-    };
-    if let Some((placement, actually_revealed)) = existing_match {
-        if let Some(wv) = app.get_webview(&placement.label) {
-            wake_surface_if_suspended(&placement.surface_id, &wv);
-            let parsed: tauri::Url = placement.url.parse().map_err(|_| ERR_INVALID.to_string())?;
-            wv.navigate(parsed).map_err(|_| ERR_UNAVAILABLE.to_string())?;
-            let _ = app.emit("browser:surface-updated", placement.view.clone());
-            if actually_revealed {
-                let _ = app.emit(
-                    "browser:reveal-surface",
-                    json!({
-                        "surfaceId": placement.surface_id,
-                        "workspaceId": placement.workspace_id,
-                        "ownerThreadId": placement.owner_thread_id,
-                        "view": placement.view,
-                    }),
-                );
-            }
-            return Ok((placement, wv, actually_revealed, true));
-        }
-        mount_browser(app, &placement).await?;
-        let wv = app
-            .get_webview(&placement.label)
-            .ok_or_else(|| ERR_UNAVAILABLE.to_string())?;
-        let _ = app.emit("browser:surface-updated", placement.view.clone());
-        if actually_revealed {
-            let _ = app.emit(
-                "browser:reveal-surface",
-                json!({
-                    "surfaceId": placement.surface_id,
-                    "workspaceId": placement.workspace_id,
-                    "ownerThreadId": placement.owner_thread_id,
-                    "view": placement.view,
-                }),
-            );
-        }
-        return Ok((placement, wv, actually_revealed, true));
-    }
-
-    let surface_id = requested_surface_id
-        .map(str::to_string)
-        .unwrap_or_else(|| format!("agent-tab-{}", Uuid::new_v4()));
-    let _ = evict_excess_agent_surfaces_before_open(app, Some(&surface_id));
-
-    let (actually_revealed, seed_width, seed_height) = {
-        let map = surfaces().lock().unwrap();
-        let will_reveal = should_reveal_agent_surface(
-            &map,
-            &surface_id,
-            workspace_id,
-            dock_owner_thread_id,
-            norm_creator,
-            reveal,
-        );
-        let (sw, sh) = if will_reveal {
-            map.values()
-                .filter(|r| r.visible && r.width > 100.0 && r.height > 100.0)
-                .find(|r| workspace_id.is_none() || r.workspace_id.as_deref() == workspace_id)
-                .or_else(|| {
-                    map.values()
-                        .find(|r| r.visible && r.width > 100.0 && r.height > 100.0)
-                })
-                .map(|r| (r.width, r.height))
-                .unwrap_or((1280.0, 800.0))
-        } else {
-            (1280.0, 800.0)
-        };
-        (will_reveal, sw, sh)
-    };
-    let open_req = json!({
-        "surfaceId": surface_id,
-        "descriptorId": format!("agent-desc-{}", dock_owner_thread_id.unwrap_or("default")),
-        "workspaceId": workspace_id,
-        "url": stored_url,
-        "visible": false,
-        "ownerKind": "agent",
-        "ownerThreadId": dock_owner_thread_id,
-        "creatorThreadId": norm_creator,
-        "isolated": isolated,
-        "bounds": { "x": 0.0, "y": 40.0, "width": seed_width, "height": seed_height }
-    });
-    let placement = open_surface(&open_req)?;
-    if let Err(err) = mount_browser(app, &placement).await {
-        surfaces().lock().unwrap().remove(&placement.surface_id);
-        return Err(err);
-    }
-    let wv = app
-        .get_webview(&placement.label)
-        .ok_or_else(|| ERR_UNAVAILABLE.to_string())?;
-    let _ = app.emit("browser:surface-updated", placement.view.clone());
-    if actually_revealed {
-        let _ = app.emit(
-            "browser:reveal-surface",
-            json!({
-                "surfaceId": placement.surface_id,
-                "workspaceId": placement.workspace_id,
-                "ownerThreadId": placement.owner_thread_id,
-                "view": placement.view,
-            }),
-        );
-    }
-    Ok((placement, wv, actually_revealed, false))
-}
-
-pub async fn open_or_navigate_agent_surface(
-    app: &tauri::AppHandle,
-    requested_surface_id: Option<&str>,
-    url: &str,
-    workspace_id: Option<&str>,
-    thread_id: Option<&str>,
-    reveal: bool,
-    isolated: bool,
-) -> Result<(SurfacePlacement, tauri::Webview), String> {
-    let (placement, wv, _revealed, _reused) = open_or_navigate_agent_surface_for_creator(
-        app,
-        requested_surface_id,
-        url,
-        workspace_id,
-        thread_id,
-        None,
-        reveal,
-        isolated,
-        false,
-    )
-    .await?;
-    Ok((placement, wv))
-}
-
 #[tauri::command]
 pub fn list_browser_surfaces(request: Option<Value>) -> Result<Value, String> {
     let req = body(&request);
@@ -4197,6 +4122,8 @@ pub async fn inspect_native_webview_geometry(
         let _ = unsafe { controller.IsVisible(&mut is_ctrl_visible) };
         let mut ctrl_zoom = 1.0f64;
         let _ = unsafe { controller.ZoomFactor(&mut ctrl_zoom) };
+        let rasterization_scale =
+            dpi_helpers::read_child_controller_rasterization_scale(&controller);
 
         let mut hwnd_x = 0.0f64;
         let mut hwnd_y = 0.0f64;
@@ -4266,6 +4193,7 @@ pub async fn inspect_native_webview_geometry(
             "regionType": region_type,
             "cutoutCount": active_cutout_count,
             "scaleFactor": scale,
+            "rasterizationScale": rasterization_scale,
             "zoomFactor": ctrl_zoom,
         });
         if let Ok(mut guard) = tx_cell.lock() {
@@ -5858,7 +5786,18 @@ mod tests {
         }))
         .unwrap();
 
-        // Agent gets 2000ms grace, user gets 8000ms grace.
+        // While an agent step is actively running (`agent_active == true`), never suspend.
+        assert_eq!(
+            plan_surface_suspend_transition(sid_agent, true),
+            SuspendTransitionAction::NoOp
+        );
+        {
+            let mut map = surfaces().lock().unwrap();
+            map.get_mut(sid_agent).unwrap().agent_active = false;
+        }
+
+        // Between LLM turns, agent tabs stay warm for 60s and user tabs for 30s.
+        assert!(AGENT_SUSPEND_DELAY_MS >= 45_000);
         let agent_gen = match plan_surface_suspend_transition(sid_agent, true) {
             SuspendTransitionAction::ScheduleSuspend { gen, delay_ms, .. } => {
                 assert_eq!(delay_ms, AGENT_SUSPEND_DELAY_MS);

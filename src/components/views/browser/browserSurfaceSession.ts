@@ -18,6 +18,13 @@ import {
   type BrowserBounds,
   type BrowserViewport,
 } from './browserGeometry';
+import {
+  sameSurfaceListEntry,
+  sameView,
+  upsertSurfaceList,
+} from './browserSurfaceViewUtils';
+
+export { sameSurfaceListEntry, upsertSurfaceList };
 
 export type BrowserPhase = 'blank' | 'creating' | 'ready' | 'error';
 
@@ -98,90 +105,6 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function sameEmulatedViewport(
-  left: BrowserSurfaceView['emulatedViewport'],
-  right: BrowserSurfaceView['emulatedViewport']
-): boolean {
-  if (!left && !right) return true;
-  if (!left || !right) return false;
-  return left.width === right.width && left.height === right.height && left.mobile === right.mobile;
-}
-
-function sameNavigationError(
-  left: BrowserSurfaceView['navigationError'],
-  right: BrowserSurfaceView['navigationError']
-): boolean {
-  if (!left && !right) return true;
-  if (!left || !right) return false;
-  return (
-    left.code === right.code &&
-    left.url === right.url &&
-    left.occurredAtMs === right.occurredAtMs
-  );
-}
-
-export function sameSurfaceListEntry(a: BrowserSurfaceView, b: BrowserSurfaceView): boolean {
-  return (
-    a.surfaceId === b.surfaceId &&
-    a.descriptorId === b.descriptorId &&
-    a.displayUrl === b.displayUrl &&
-    a.title === b.title &&
-    a.loading === b.loading &&
-    a.visible === b.visible &&
-    a.ownerKind === b.ownerKind &&
-    a.agentActive === b.agentActive &&
-    a.statusPill === b.statusPill &&
-    a.pausedForAuth === b.pausedForAuth &&
-    a.takeoverRequested === b.takeoverRequested &&
-    (a.faviconUrl ?? null) === (b.faviconUrl ?? null) &&
-    (a.zoomFactor ?? 1) === (b.zoomFactor ?? 1) &&
-    a.designMode === b.designMode &&
-    a.canGoBack === b.canGoBack &&
-    a.canGoForward === b.canGoForward &&
-    sameNavigationError(a.navigationError, b.navigationError)
-  );
-}
-
-export function upsertSurfaceList(
-  prev: BrowserSurfaceView[],
-  incoming: BrowserSurfaceView
-): BrowserSurfaceView[] {
-  const idx = prev.findIndex((item) => item.surfaceId === incoming.surfaceId);
-  if (idx === -1) return [...prev, incoming];
-  if (sameSurfaceListEntry(prev[idx], incoming)) return prev;
-  const next = prev.slice();
-  next[idx] = incoming;
-  return next;
-}
-
-function sameView(left: BrowserSurfaceView, right: BrowserSurfaceView): boolean {
-  return (
-    left.schemaVersion === right.schemaVersion &&
-    left.surfaceId === right.surfaceId &&
-    left.descriptorId === right.descriptorId &&
-    left.displayUrl === right.displayUrl &&
-    left.transportSecurity === right.transportSecurity &&
-    left.title === right.title &&
-    left.loading === right.loading &&
-    left.canGoBack === right.canGoBack &&
-    left.canGoForward === right.canGoForward &&
-    left.visible === right.visible &&
-    left.designMode === right.designMode &&
-    left.ownerKind === right.ownerKind &&
-    left.ownerThreadId === right.ownerThreadId &&
-    left.agentActive === right.agentActive &&
-    left.statusPill === right.statusPill &&
-    left.pausedForAuth === right.pausedForAuth &&
-    left.pauseReason === right.pauseReason &&
-    left.takeoverRequested === right.takeoverRequested &&
-    left.isolated === right.isolated &&
-    (left.zoomFactor ?? 1) === (right.zoomFactor ?? 1) &&
-    (left.faviconUrl ?? null) === (right.faviconUrl ?? null) &&
-    sameNavigationError(left.navigationError, right.navigationError) &&
-    sameEmulatedViewport(left.emulatedViewport, right.emulatedViewport)
-  );
-}
-
 function samePresentation(left: PresentationRequest | null, right: PresentationRequest): boolean {
   return (
     left !== null &&
@@ -246,6 +169,8 @@ export class BrowserSurfaceSession {
   private expandQueue: DeferredOutwardExpand[] = [];
   private expandRafId: number | null = null;
   private expandPipelineTick = 0;
+  private zeroRectRafId: number | null = null;
+  private zeroRectRetryCount = 0;
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private pollInFlight = false;
   private occluded = false;
@@ -276,9 +201,17 @@ export class BrowserSurfaceSession {
   /** Registers the element that hosts the surface, and whether it is currently visible. */
   setAnchor = (element: Element | null, visible: boolean): void => {
     if (this.disposed) return;
+    this.clearZeroRectRetry();
     this.anchor = element === null ? null : { element, visible };
     this.refreshPresentation();
     this.updatePolling();
+  };
+
+  /** Clears the anchor only if it still matches the unmounting host element. */
+  releaseAnchor = (element: Element | null): void => {
+    if (this.disposed) return;
+    if (element !== null && this.anchor?.element !== element) return;
+    this.setAnchor(null, false);
   };
 
   /** Toggles fire-and-forget live drag bounds pushes that bypass sequential IPC queue stalls. */
@@ -295,7 +228,23 @@ export class BrowserSurfaceSession {
     if (this.disposed || this.closing !== null || view === null) return;
     const anchor = this.anchor;
     const measured = anchor === null ? null : this.measure(anchor.element, this.state.viewport);
-    if (measured !== null) this.lastBounds = measured;
+    if (measured !== null) {
+      this.clearZeroRectRetry();
+      this.lastBounds = measured;
+    } else if (
+      anchor !== null &&
+      anchor.visible &&
+      !this.occluded &&
+      typeof requestAnimationFrame === 'function' &&
+      this.zeroRectRafId === null &&
+      this.zeroRectRetryCount < 2
+    ) {
+      this.zeroRectRetryCount += 1;
+      this.zeroRectRafId = requestAnimationFrame(() => {
+        this.zeroRectRafId = null;
+        this.refreshPresentation(true);
+      });
+    }
     if (this.lastBounds === null) return;
 
     const request: PresentationRequest = {
@@ -533,6 +482,10 @@ export class BrowserSurfaceSession {
     const prev = this.state.view;
     if (prev && prev.surfaceId === nextView.surfaceId) {
       this.syncView(nextView);
+      const applied = this.lastAppliedPresentation;
+      if (!applied || !applied.visible || applied.target.surfaceId !== nextView.surfaceId) {
+        this.refreshPresentation(true);
+      }
       return;
     }
     this.generation += 1;
@@ -1023,7 +976,16 @@ export class BrowserSurfaceSession {
     }
   }
 
+  private clearZeroRectRetry(): void {
+    if (this.zeroRectRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.zeroRectRafId);
+    }
+    this.zeroRectRafId = null;
+    this.zeroRectRetryCount = 0;
+  }
+
   private clearPoll(): void {
+    this.clearZeroRectRetry();
     if (this.pollTimer !== null) {
       clearTimeout(this.pollTimer);
       this.pollTimer = null;

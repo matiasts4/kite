@@ -287,3 +287,113 @@ fn auto_reuse_prefers_thread_visible_tab_across_turns_and_never_hijacks_protecte
         map.remove(sid);
     }
 }
+
+#[test]
+fn seed_bounds_remember_last_host_pane_rect_for_revealed_opens_and_preserve_headless_1280x800() {
+    clear_host_pane_bounds_for_test();
+    let sid = "seed-bounds-host-pane";
+    let _ = open_surface(&json!({
+        "surfaceId": sid,
+        "descriptorId": "desc-seed",
+        "workspaceId": "ws-seed",
+        "url": "http://localhost:3000/",
+        "visible": false,
+        "bounds": { "x": 0.0, "y": 40.0, "width": 1280.0, "height": 800.0 }
+    }))
+    .unwrap();
+    let _ = present_surface(&json!({
+        "target": { "surfaceId": sid, "descriptorId": "desc-seed" },
+        "visible": true,
+        "bounds": { "x": 640.0, "y": 76.0, "width": 620.0, "height": 740.0 }
+    }))
+    .unwrap();
+    surfaces().lock().unwrap().remove(sid);
+
+    let empty = HashMap::new();
+    // Revealed open reuses the real last-presented workspace host pane bounds instead of blind 1280x800.
+    assert_eq!(
+        resolve_seed_bounds_for_open(None, &empty, Some("ws-seed"), true),
+        (640.0, 76.0, 620.0, 740.0)
+    );
+    // Different workspace falls back to global last host pane rect.
+    assert_eq!(
+        resolve_seed_bounds_for_open(None, &empty, Some("ws-other"), true),
+        (640.0, 76.0, 620.0, 740.0)
+    );
+    // Headless background open keeps desktop 1280x800.
+    assert_eq!(
+        resolve_seed_bounds_for_open(None, &empty, Some("ws-seed"), false),
+        (0.0, 40.0, 1280.0, 800.0)
+    );
+    clear_host_pane_bounds_for_test();
+}
+
+#[test]
+fn presentation_handshake_wakes_immediately_when_present_surface_lands() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        clear_host_pane_bounds_for_test();
+        let sid = "handshake-surface-1";
+        let _ = open_surface(&json!({
+            "surfaceId": sid,
+            "descriptorId": "desc-hs",
+            "workspaceId": "ws-hs",
+            "url": "http://localhost:3000/",
+            "visible": false,
+            "bounds": { "x": 0.0, "y": 40.0, "width": 1280.0, "height": 800.0 }
+        }))
+        .unwrap();
+
+        let waiter = prepare_presentation_waiter(sid);
+        let handle = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            let _ = present_surface(&json!({
+                "target": { "surfaceId": sid, "descriptorId": "desc-hs" },
+                "visible": true,
+                "bounds": { "x": 600.0, "y": 72.0, "width": 620.0, "height": 740.0 }
+            }));
+        });
+
+        let arrived = wait_for_presentation_handshake(
+            sid,
+            waiter,
+            std::time::Duration::from_millis(300),
+        )
+        .await;
+        handle.await.unwrap();
+        assert!(arrived, "handshake should wake immediately on present_surface");
+
+        // Timeout case returns false cleanly without blocking indefinitely.
+        let waiter2 = prepare_presentation_waiter("handshake-never-presented");
+        let timed_out = wait_for_presentation_handshake(
+            "handshake-never-presented",
+            waiter2,
+            std::time::Duration::from_millis(25),
+        )
+        .await;
+        assert!(!timed_out);
+
+        surfaces().lock().unwrap().remove(sid);
+        clear_host_pane_bounds_for_test();
+    });
+}
+
+#[test]
+fn dpi_rasterization_sync_reconciles_offscreen_1x_on_high_dpi_and_skips_matching_scales() {
+    // Offscreen WebView2 initialized at 1.0x moving onto a 1.25x or 1.5x monitor must sync.
+    assert_eq!(dpi_helpers::should_sync_rasterization_scale(1.0, 1.25, true), Some(1.25));
+    assert_eq!(dpi_helpers::should_sync_rasterization_scale(1.0, 1.5, false), Some(1.5));
+    // Moving from a 1.5x monitor back to a 1.0x monitor must reset back to 1.0.
+    assert_eq!(dpi_helpers::should_sync_rasterization_scale(1.5, 1.0, true), Some(1.0));
+    // Already matching rasterization scale triggers zero redundant COM calls.
+    assert_eq!(dpi_helpers::should_sync_rasterization_scale(1.25, 1.25, true), None);
+    assert_eq!(dpi_helpers::should_sync_rasterization_scale(1.0, 1.0, true), None);
+    // Non-finite or out-of-range window scales are rejected safely.
+    assert_eq!(dpi_helpers::should_sync_rasterization_scale(1.0, f64::NAN, true), None);
+    assert_eq!(dpi_helpers::should_sync_rasterization_scale(1.0, 0.0, true), None);
+    // Uninitialized/failed read (0.0) syncs to valid window scale.
+    assert_eq!(dpi_helpers::should_sync_rasterization_scale(0.0, 1.25, false), Some(1.25));
+}

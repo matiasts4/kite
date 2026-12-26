@@ -81,13 +81,78 @@ export interface BrowserFreezeFrameEntry {
   src: string;
   width: number | null;
   height: number | null;
+  capturedWidth?: number | null;
+  capturedHeight?: number | null;
   ts: number;
 }
 
+/**
+ * Checks whether a cached freeze-frame's natural aspect ratio matches the current
+ * pane box within `tolerance` (default 8%), preventing 16:10 captures from being
+ * squished or stretched inside portrait/split panes.
+ */
+export function isFreezeFrameAspectCompatible(
+  frame: Pick<BrowserFreezeFrameEntry, 'width' | 'height' | 'capturedWidth' | 'capturedHeight'> | null | undefined,
+  containerWidth: number | null | undefined,
+  containerHeight: number | null | undefined,
+  tolerance = 0.08
+): boolean {
+  if (!frame || !containerWidth || !containerHeight || containerWidth <= 1 || containerHeight <= 1) {
+    return true;
+  }
+  const srcW =
+    frame.capturedWidth && frame.capturedWidth > 1 ? frame.capturedWidth : frame.width;
+  const srcH =
+    frame.capturedHeight && frame.capturedHeight > 1 ? frame.capturedHeight : frame.height;
+  if (!srcW || !srcH || srcW <= 1 || srcH <= 1) {
+    return true;
+  }
+  const srcRatio = srcW / srcH;
+  const boxRatio = containerWidth / containerHeight;
+  const maxRatio = Math.max(srcRatio, boxRatio);
+  if (maxRatio <= 0) return true;
+  return Math.abs(srcRatio - boxRatio) / maxRatio <= tolerance;
+}
+
+export type BrowserSurfaceHostKind = 'right-dock' | 'workbench';
+
 const sessions = new Map<string, BrowserSurfaceSession>();
+const sessionHosts = new WeakMap<
+  BrowserSurfaceSession,
+  { hostKind: BrowserSurfaceHostKind; element: Element | null }
+>();
 const scopeSurfacesCache = new Map<string, BrowserSurfaceView[]>();
 const freezeFrameCache = new Map<string, BrowserFreezeFrameEntry>();
 const MAX_FROZEN_BACKDROPS = 24;
+
+export function registerBrowserSessionHost(
+  session: BrowserSurfaceSession,
+  hostKind: BrowserSurfaceHostKind,
+  element: Element | null = null
+): void {
+  sessionHosts.set(session, { hostKind, element });
+}
+
+export function unregisterBrowserSessionHost(
+  session: BrowserSurfaceSession,
+  element: Element | null = null
+): void {
+  const existing = sessionHosts.get(session);
+  if (!existing) return;
+  if (element !== null && existing.element !== null && existing.element !== element) {
+    return;
+  }
+  sessionHosts.delete(session);
+}
+
+function matchesHostFilter(
+  session: BrowserSurfaceSession,
+  hostFilter?: BrowserSurfaceHostKind
+): boolean {
+  if (!hostFilter) return true;
+  const registered = sessionHosts.get(session)?.hostKind ?? 'right-dock';
+  return registered === hostFilter;
+}
 
 export function getCachedScopeSurfaces(
   workspaceId: string | null,
@@ -129,18 +194,21 @@ export function setCachedBrowserFreezeFrame(
   surfaceId: string,
   src: string,
   ts = Date.now(),
-  dimensions?: { width?: number | null; height?: number | null }
+  dimensions?: {
+    width?: number | null;
+    height?: number | null;
+    capturedWidth?: number | null;
+    capturedHeight?: number | null;
+  }
 ): void {
   freezeFrameCache.delete(surfaceId);
-  const width =
-    typeof dimensions?.width === 'number' && Number.isFinite(dimensions.width) && dimensions.width > 0
-      ? Math.round(dimensions.width)
-      : null;
-  const height =
-    typeof dimensions?.height === 'number' && Number.isFinite(dimensions.height) && dimensions.height > 0
-      ? Math.round(dimensions.height)
-      : null;
-  freezeFrameCache.set(surfaceId, { src, width, height, ts });
+  const normDim = (val?: number | null): number | null =>
+    typeof val === 'number' && Number.isFinite(val) && val > 0 ? Math.round(val) : null;
+  const width = normDim(dimensions?.width);
+  const height = normDim(dimensions?.height);
+  const capturedWidth = normDim(dimensions?.capturedWidth);
+  const capturedHeight = normDim(dimensions?.capturedHeight);
+  freezeFrameCache.set(surfaceId, { src, width, height, capturedWidth, capturedHeight, ts });
   if (freezeFrameCache.size > MAX_FROZEN_BACKDROPS) {
     const oldest = freezeFrameCache.keys().next().value;
     if (oldest !== undefined) freezeFrameCache.delete(oldest);
@@ -200,18 +268,21 @@ export async function closeBrowserSurfaceSession(
  */
 export function hideInactiveBrowserSurfaces(
   activeWorkspaceId: string | null,
-  activeScopeKey?: DockScopeKey | null
+  activeScopeKey?: DockScopeKey | null,
+  hostFilter?: BrowserSurfaceHostKind
 ): void {
   const activeKey = resolveBrowserSessionKey(activeWorkspaceId, activeScopeKey);
   for (const [key, session] of sessions.entries()) {
     if (key === activeKey) continue;
+    if (!matchesHostFilter(session, hostFilter)) continue;
     session.setAnchor(null, false);
   }
 }
 
 /** Hides every live browser session offscreen without closing any WebView2 process. */
-export function hideAllBrowserSurfaces(): void {
+export function hideAllBrowserSurfaces(hostFilter?: BrowserSurfaceHostKind): void {
   for (const session of sessions.values()) {
+    if (!matchesHostFilter(session, hostFilter)) continue;
     session.setAnchor(null, false);
   }
 }

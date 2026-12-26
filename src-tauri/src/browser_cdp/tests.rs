@@ -1360,3 +1360,76 @@ fn normalizes_agent_open_urls_and_rejects_unsafe_schemes() {
     assert!(normalize_agent_open_url("user:pass@localhost:3000").is_err());
     assert!(normalize_agent_open_url("   ").is_err());
 }
+
+#[test]
+fn adaptive_nav_deadline_extends_active_localhost_compiles_and_bounds_idle_or_remote_urls() {
+    // Active Next.js localhost compile extends 10s default to 20s.
+    assert_eq!(
+        compute_adaptive_nav_deadline_ms(10_000, "http://localhost:3000/lab", true, "loading", 2),
+        (20_000, true)
+    );
+    // Caps extension at 22s for 15s base timeout.
+    assert_eq!(
+        compute_adaptive_nav_deadline_ms(15_000, "http://127.0.0.1:5173/", false, "interactive", 1),
+        (22_000, true)
+    );
+    // Remote URLs do not extend beyond caller budget.
+    assert_eq!(
+        compute_adaptive_nav_deadline_ms(10_000, "https://example.com/", true, "loading", 2),
+        (10_000, false)
+    );
+    // Already complete with zero in-flight requests does not extend.
+    assert_eq!(
+        compute_adaptive_nav_deadline_ms(10_000, "http://localhost:3000/", false, "complete", 0),
+        (10_000, false)
+    );
+}
+
+#[test]
+fn target_resolution_eval_error_falls_back_when_ax_backend_or_rect_exists() {
+    assert!(should_fallback_after_eval_error(true, false));
+    assert!(should_fallback_after_eval_error(false, true));
+    assert!(should_fallback_after_eval_error(true, true));
+    assert!(!should_fallback_after_eval_error(false, false));
+}
+
+#[test]
+fn dom_geometry_fallback_synthesizes_parseable_interactive_ax_tree() {
+    let rects = vec![
+        DomInteractiveRect {
+            role: "button".to_string(),
+            name: "Save Changes".to_string(),
+            tag: "button".to_string(),
+            css_selector: "button.save".to_string(),
+            x: 120.0,
+            y: 240.0,
+            width: 96.0,
+            height: 32.0,
+            in_viewport: true,
+            occluded: false,
+            clickable_non_aria: false,
+            landmark: None,
+        },
+        DomInteractiveRect {
+            role: "button".to_string(),
+            name: "Hidden Behind Modal".to_string(),
+            tag: "button".to_string(),
+            css_selector: "button.hidden".to_string(),
+            x: 10.0,
+            y: 10.0,
+            width: 50.0,
+            height: 20.0,
+            in_viewport: true,
+            occluded: true,
+            clickable_non_aria: false,
+            landmark: None,
+        },
+    ];
+    let fallback_ax = build_ax_tree_fallback_from_dom_rects(&rects);
+    let (nodes, index) = parse_cdp_ax_tree(&fallback_ax);
+    assert_eq!(index.refs.len(), 1);
+    assert!(nodes
+        .iter()
+        .any(|n| n.role == "button" && n.name == "Save Changes" && n.ref_id.is_some()));
+    assert!(!nodes.iter().any(|n| n.name == "Hidden Behind Modal"));
+}

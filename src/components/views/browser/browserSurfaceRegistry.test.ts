@@ -600,4 +600,119 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
     );
     session.setLiveDragging(false);
   });
+
+  it('re-presents on attachSurface(sameSurfaceId) after a transient 0x0 anchor drop or hide, and protects newer anchors on releaseAnchor', async () => {
+    const { BrowserSurfaceSession } = await import('./browserSurfaceSession');
+    const view = makeSurface({ surfaceId: 'surf-reattach', descriptorId: 'desc-reattach', revision: 1 });
+    let measured: { x: number; y: number; width: number; height: number } | null = null;
+    const present = vi.fn(async () => ({ ...view, revision: 2 }));
+
+    const session = new BrowserSurfaceSession(
+      { workspaceId: 'ws-1', paneId: 'pane-1', descriptorId: 'desc-reattach', ownerThreadId: 't-1' },
+      {
+        create: vi.fn(async () => view),
+        navigate: vi.fn(async () => view),
+        control: vi.fn(async () => view),
+        read: vi.fn(async () => view),
+        present,
+        resizeBounds: vi.fn(async () => ({ ok: true })),
+        close: vi.fn(async () => ({ closed: true })),
+      },
+      () => measured,
+      () => true
+    );
+
+    const oldAnchor = { id: 'old' } as unknown as Element;
+    const newAnchor = { id: 'new' } as unknown as Element;
+
+    // Initial mount sees transient 0x0 measurement (null) -> present is skipped.
+    session.setAnchor(oldAnchor, true);
+    await session.attachSurface(view);
+    await Promise.resolve();
+    expect(present).not.toHaveBeenCalled();
+
+    // Once the pane settles to 620x740, re-attaching the same surfaceId must force presentation.
+    measured = { x: 640, y: 80, width: 620, height: 740 };
+    await session.attachSurface(view);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(present).toHaveBeenCalledTimes(1);
+    expect(present).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        visible: true,
+        bounds: expect.objectContaining({ width: 620, height: 740 }),
+      })
+    );
+
+    // Moving anchor to newAnchor then cleaning up oldAnchor must NOT wipe newAnchor.
+    present.mockClear();
+    session.setAnchor(newAnchor, true);
+    session.releaseAnchor(oldAnchor);
+    await Promise.resolve();
+    expect(present).not.toHaveBeenCalledWith(expect.objectContaining({ visible: false }));
+  });
+});
+
+describe('Host-scoped browser surface hiding (Workbench vs RightDock)', () => {
+  beforeEach(() => {
+    resetBrowserSurfaceRegistryForTest();
+  });
+
+  it('hides only right-dock sessions when rightDock closes and never wipes workbench anchors', async () => {
+    const {
+      hideAllBrowserSurfaces,
+      registerBrowserSessionHost,
+    } = await import('./browserSurfaceRegistry');
+    const wbSession = getBrowserSurfaceSession('ws-1', 'thread:t-wb');
+    const rdSession = getBrowserSurfaceSession('ws-1', 'thread:t-rd');
+    const wbAnchor = { id: 'wb-anchor' } as unknown as Element;
+    const rdAnchor = { id: 'rd-anchor' } as unknown as Element;
+
+    registerBrowserSessionHost(wbSession, 'workbench', wbAnchor);
+    registerBrowserSessionHost(rdSession, 'right-dock', rdAnchor);
+
+    const wbSpy = vi.spyOn(wbSession, 'setAnchor');
+    const rdSpy = vi.spyOn(rdSession, 'setAnchor');
+
+    hideAllBrowserSurfaces('right-dock');
+    expect(rdSpy).toHaveBeenCalledWith(null, false);
+    expect(wbSpy).not.toHaveBeenCalled();
+
+    rdSpy.mockClear();
+    wbSpy.mockClear();
+    hideInactiveBrowserSurfaces('ws-1', 'thread:t-other', 'right-dock');
+    expect(rdSpy).toHaveBeenCalledWith(null, false);
+    expect(wbSpy).not.toHaveBeenCalled();
+  });
+
+  it('rejects distorted freeze-frames whose captured aspect ratio diverges from the live pane box', async () => {
+    const { isFreezeFrameAspectCompatible } = await import('./browserSurfaceRegistry');
+
+    // Offscreen 1280x800 (1.60) capture inside a portrait 620x740 (0.84) split pane must be rejected.
+    expect(
+      isFreezeFrameAspectCompatible(
+        { width: 620, height: 740, capturedWidth: 1280, capturedHeight: 800 },
+        620,
+        740,
+      ),
+    ).toBe(false);
+
+    // Matching split-pane capture (620x740 -> 628x742) stays valid within 8% tolerance.
+    expect(
+      isFreezeFrameAspectCompatible(
+        { width: 620, height: 740, capturedWidth: 620, capturedHeight: 740 },
+        628,
+        742,
+      ),
+    ).toBe(true);
+
+    // Wide resize from portrait (620x740) to landscape (1200x740) rejects stale aspect ratio.
+    expect(
+      isFreezeFrameAspectCompatible(
+        { width: 620, height: 740, capturedWidth: 620, capturedHeight: 740 },
+        1200,
+        740,
+      ),
+    ).toBe(false);
+  });
 });

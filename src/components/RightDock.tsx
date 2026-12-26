@@ -217,7 +217,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
 
   useEffect(() => {
     if (!visible && !workspaceId && effectiveScopeKey === 'code') return;
-    hideInactiveBrowserSurfaces(effectiveWorkspaceId, effectiveScopeKey);
+    hideInactiveBrowserSurfaces(effectiveWorkspaceId, effectiveScopeKey, 'right-dock');
     if (effectiveScopeKey === 'code') {
       void closeInactiveBrowserSurfaces(effectiveWorkspaceId);
     }

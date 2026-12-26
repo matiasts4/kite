@@ -80,7 +80,7 @@ pub async fn capture_screenshot(
             full_page,
             dedup,
             annotate: false,
-            max_edge: 1024.0,
+            max_edge: 1600.0,
             full_resolution: false,
             record_cost: true,
             hide_agent_overlay: true,
@@ -178,6 +178,7 @@ pub async fn capture_screenshot_with_options(
 
     let mut applied_scale = 1.0;
     let mut used_clip = false;
+    let mut viewport_dims: Option<(f64, f64)> = None;
     if !opts.full_resolution && !opts.full_page {
         if let Ok(metrics) = call_cdp(webview, "Page.getLayoutMetrics", json!({}), 2500).await {
             let vp = metrics
@@ -186,6 +187,9 @@ pub async fn capture_screenshot_with_options(
             if let Some(vp_obj) = vp {
                 let vw = vp_obj.get("clientWidth").and_then(Value::as_f64).unwrap_or(0.0);
                 let vh = vp_obj.get("clientHeight").and_then(Value::as_f64).unwrap_or(0.0);
+                if vw > 0.0 && vh > 0.0 {
+                    viewport_dims = Some((vw, vh));
+                }
                 let scale = compute_downscale_factor(vw, vh, opts.max_edge);
                 if scale < 0.999 && vw > 0.0 && vh > 0.0 {
                     applied_scale = scale;
@@ -355,7 +359,7 @@ pub async fn capture_screenshot_with_options(
         }
     }
 
-    Ok(json!({
+    let mut out = json!({
         "ok": true,
         "surfaceId": surface_id,
         "unchanged": false,
@@ -368,6 +372,11 @@ pub async fn capture_screenshot_with_options(
         "byteLength": data.len(),
         "dataBase64": data,
         "hostFacts": build_tab_host_facts(surface_id, &current_url)
-    }))
+    });
+    if let (Some((vw, vh)), Some(obj)) = (viewport_dims, out.as_object_mut()) {
+        obj.insert("viewportWidth".to_string(), json!(vw.round() as u32));
+        obj.insert("viewportHeight".to_string(), json!(vh.round() as u32));
+    }
+    Ok(out)
 }
 

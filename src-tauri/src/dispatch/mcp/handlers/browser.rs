@@ -142,6 +142,21 @@ pub(crate) fn format_compact_browser_mcp_output(action: &str, parsed: &Value) ->
             if revealed == Some(false) {
                 out.push_str(" revealed=false");
             }
+            if !ready {
+                if let Some(diag) = parsed.get("readinessDiagnostics").and_then(Value::as_object) {
+                    let rs = diag
+                        .get("readyState")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty());
+                    let inflight = diag.get("inFlightCount").and_then(Value::as_u64);
+                    if let Some(state) = rs {
+                        out.push_str(&format!(" readyState={state}"));
+                    }
+                    if let Some(cnt) = inflight {
+                        out.push_str(&format!(" inFlight={cnt}"));
+                    }
+                }
+            }
             if let Some(nav_err) = parsed.get("navigationError").and_then(Value::as_object) {
                 let code = nav_err.get("code").and_then(Value::as_str).unwrap_or("ERR_NAVIGATION_FAILED");
                 let msg = nav_err.get("message").and_then(Value::as_str).unwrap_or("");

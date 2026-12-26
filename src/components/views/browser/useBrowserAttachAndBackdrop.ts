@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type RefObject } from 'react';
 import type { BrowserSurfaceView } from '../../../types';
 import { captureBrowserSurfaceScreenshot, isTauriEnvironment } from '../../../lib/ipc';
 import { BROWSER_DRAG_STATE_EVENT } from './browserGeometry';
@@ -9,6 +9,7 @@ import {
   getCachedBrowserFreezeFrameEntry,
   getCachedBrowserFreezeFrameTs,
   invalidateBrowserFreezeFrame,
+  isFreezeFrameAspectCompatible,
   setCachedBrowserFreezeFrame,
   surfaceMatchesBrowserScope,
   type AttachBrowserSurfaceRequest,
@@ -25,6 +26,7 @@ export interface UseBrowserAttachAndBackdropOptions {
   workspaceId: string | null;
   scopeKey?: DockScopeKey | null;
   effectiveOccluded: boolean;
+  globalOccluded?: boolean;
   suppressAutoAttach?: boolean;
   anchorRef?: RefObject<HTMLDivElement | null>;
 }
@@ -65,6 +67,7 @@ export function useBrowserAttachAndBackdrop({
   workspaceId,
   scopeKey = null,
   effectiveOccluded,
+  globalOccluded = false,
   suppressAutoAttach = false,
   anchorRef,
 }: UseBrowserAttachAndBackdropOptions): UseBrowserAttachAndBackdropResult {
@@ -156,8 +159,9 @@ export function useBrowserAttachAndBackdrop({
     return () => window.removeEventListener(ATTACH_BROWSER_SURFACE_EVENT, handleAttachEvent);
   }, [attachByRequest]);
 
-  // Auto-attach pending reveal targets or active/paused agent tabs when the pane is blank.
-  useEffect(() => {
+  // Auto-attach pending reveal targets or active/paused agent tabs pre-paint when the pane is blank
+  // so entering a thread with an active agent browser never flashes the blank StartScreen.
+  useLayoutEffect(() => {
     const pendingId = pendingAttachIdRef.current;
     if (pendingId) {
       const target = surfaces.find((s) => s.surfaceId === pendingId);
@@ -178,27 +182,63 @@ export function useBrowserAttachAndBackdrop({
     }
   }, [phase, surfaces, session, suppressAutoAttach]);
 
+  const viewSurfaceId = view?.surfaceId ?? null;
+  const viewDisplayUrl = view?.displayUrl ?? null;
+  const viewLoading = view?.loading ?? false;
+  const viewAgentActive = view?.agentActive ?? false;
+  const viewAgentActiveRef = useRef<boolean>(viewAgentActive);
+  viewAgentActiveRef.current = viewAgentActive;
+  const globalOccludedRef = useRef<boolean>(globalOccluded);
+  globalOccludedRef.current = globalOccluded;
+
   const captureFreezeFrame = useCallback(async (surfaceId: string) => {
     if (!isTauriEnvironment()) return;
     if (isDraggingResizeRef.current) return;
+    if (viewAgentActiveRef.current && !globalOccludedRef.current) return;
     if (typeof captureBrowserSurfaceScreenshot !== 'function') return;
     if (inFlightCaptureRef.current.has(surfaceId)) return;
     inFlightCaptureRef.current.add(surfaceId);
     try {
-      const res = await captureBrowserSurfaceScreenshot(surfaceId, 'jpeg', 68, {
+      const res = await captureBrowserSurfaceScreenshot(surfaceId, 'jpeg', 92, {
         recordCost: false,
-        maxEdge: 1024,
+        maxEdge: 1920,
       });
       if (res?.ok && res.dataBase64) {
         const mime = res.mimeType || 'image/jpeg';
         const rect = anchorRef?.current?.getBoundingClientRect();
+        const rectW = rect && rect.width > 1 ? rect.width : null;
+        const rectH = rect && rect.height > 1 ? rect.height : null;
+        const capW =
+          typeof res.viewportWidth === 'number' && res.viewportWidth > 1
+            ? res.viewportWidth
+            : rectW;
+        const capH =
+          typeof res.viewportHeight === 'number' && res.viewportHeight > 1
+            ? res.viewportHeight
+            : rectH;
+        // Never cache a backdrop captured at mismatched viewport proportions (e.g., offscreen 16:10 vs portrait pane).
+        if (
+          rectW &&
+          rectH &&
+          capW &&
+          capH &&
+          !isFreezeFrameAspectCompatible(
+            { width: rectW, height: rectH, capturedWidth: capW, capturedHeight: capH },
+            rectW,
+            rectH
+          )
+        ) {
+          return;
+        }
         setCachedBrowserFreezeFrame(
           surfaceId,
           `data:${mime};base64,${res.dataBase64}`,
           Date.now(),
-          rect && rect.width > 1 && rect.height > 1
-            ? { width: rect.width, height: rect.height }
-            : undefined
+          rectW && rectH
+            ? { width: rectW, height: rectH, capturedWidth: capW, capturedHeight: capH }
+            : capW && capH
+              ? { width: capW, height: capH, capturedWidth: capW, capturedHeight: capH }
+              : undefined
         );
         setCacheVersion((prev) => prev + 1);
       }
@@ -212,10 +252,6 @@ export function useBrowserAttachAndBackdrop({
   const captureFreezeFrameRef = useRef(captureFreezeFrame);
   captureFreezeFrameRef.current = captureFreezeFrame;
 
-  const viewSurfaceId = view?.surfaceId ?? null;
-  const viewDisplayUrl = view?.displayUrl ?? null;
-  const viewLoading = view?.loading ?? false;
-  const viewAgentActive = view?.agentActive ?? false;
   const viewAgentControlled = Boolean(
     view && view.ownerKind === 'agent' && !view.takeoverRequested && !view.pausedForAuth
   );
@@ -269,16 +305,24 @@ export function useBrowserAttachAndBackdrop({
     viewAgentActive,
   ]);
 
-  // Refresh backdrop on occlusion if missing or stale (> 2500ms) without clearing the cached image.
+  // Refresh backdrop on occlusion if missing or stale (> 2500ms).
+  // When an agent is actively driving the tab, skip thread/tab-switch (local occlusion) captures
+  // so we never compete with live CDP traffic, while still allowing foreground modal occlusion.
   useEffect(() => {
-    if (!isTauriEnvironment() || !effectiveOccluded || phase !== 'ready' || !viewSurfaceId) {
+    if (
+      !isTauriEnvironment() ||
+      !effectiveOccluded ||
+      phase !== 'ready' ||
+      !viewSurfaceId ||
+      (viewAgentActive && !globalOccluded)
+    ) {
       return;
     }
     const lastTs = getCachedBrowserFreezeFrameTs(viewSurfaceId);
     if (!getCachedBrowserFreezeFrame(viewSurfaceId) || Date.now() - lastTs > 2500) {
       void captureFreezeFrame(viewSurfaceId);
     }
-  }, [captureFreezeFrame, effectiveOccluded, phase, viewSurfaceId]);
+  }, [captureFreezeFrame, effectiveOccluded, globalOccluded, phase, viewSurfaceId, viewAgentActive]);
 
   const onMouseLeavePane = useCallback(
     (event?: ReactMouseEvent<HTMLElement>) => {

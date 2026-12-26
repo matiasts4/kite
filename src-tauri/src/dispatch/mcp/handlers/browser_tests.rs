@@ -11,6 +11,11 @@ fn compact_open_output_surfaces_display_url_reused_revealed_false_nav_error_and_
         "isolated": false,
         "revealed": false,
         "navigatedReady": false,
+        "readinessDiagnostics": {
+            "readyState": "loading",
+            "inFlightCount": 3,
+            "elapsedMs": 12400
+        },
         "surface": { "displayUrl": "http://localhost:3000/login" },
         "navigationError": {
             "code": "ERR_CONNECTION_REFUSED",
@@ -30,6 +35,8 @@ fn compact_open_output_surfaces_display_url_reused_revealed_false_nav_error_and_
     );
     assert!(compact.contains("reused=true"), "got: {compact}");
     assert!(compact.contains("revealed=false"), "got: {compact}");
+    assert!(compact.contains("readyState=loading"), "got: {compact}");
+    assert!(compact.contains("inFlight=3"), "got: {compact}");
     assert!(compact.contains("ERR_CONNECTION_REFUSED"), "got: {compact}");
     assert!(compact.contains("Nothing is responding"), "got: {compact}");
     assert!(

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import type { BrowserSurfaceView } from '../../types';
 import * as ipc from '../../lib/ipc';
@@ -21,7 +21,9 @@ import {
 import { useBrowserResizeSync } from './browser/useBrowserResizeSync';
 import {
   getBrowserSurfaceSession, getCachedScopeSurfaces,
+  isFreezeFrameAspectCompatible, registerBrowserSessionHost,
   setCachedScopeSurfaces, surfaceMatchesBrowserScope,
+  unregisterBrowserSessionHost, type BrowserSurfaceHostKind,
 } from './browser/browserSurfaceRegistry';
 import { threadIdFromDockScopeKey, type DockScopeKey } from '../dock/dockScopeStore';
 import { upsertSurfaceList } from './browser/browserSurfaceSession';
@@ -67,6 +69,7 @@ export interface BrowserViewProps {
   workspaceId: string | null;
   scopeKey?: DockScopeKey | null;
   isOccluded?: boolean;
+  hostKind?: BrowserSurfaceHostKind;
   requestedUrl?: string | null;
   navigationNonce?: number;
 }
@@ -139,6 +142,7 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
   workspaceId,
   scopeKey = null,
   isOccluded = false,
+  hostKind = 'right-dock',
   requestedUrl = null,
   navigationNonce,
 }) => {
@@ -200,7 +204,7 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
   const effectiveOccluded = localOccluded || globalOccluded;
   const { freezeFrameSrc, freezeFrame, isDraggingResize, onMouseLeavePane, invalidateFreezeFrame } =
     useBrowserAttachAndBackdrop({
-      session, view, phase, surfaces, workspaceId, scopeKey, effectiveOccluded,
+      session, view, phase, surfaces, workspaceId, scopeKey, effectiveOccluded, globalOccluded,
       suppressAutoAttach: Boolean(requestedUrl?.trim()), anchorRef,
     });
 
@@ -365,15 +369,27 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
   // Apply local occlusion BEFORE mounting the anchor so animated RightDock entry
   // stays hidden during glide, then reveals immediately once localOccluded clears.
   useEffect(() => {
+    const element = anchorRef.current;
+    if (!localOccluded && element) {
+      registerBrowserSessionHost(session, hostKind, element);
+      session.setAnchor(element, true);
+    }
     void session.setOccluded(localOccluded);
-  }, [session, localOccluded]);
+  }, [session, localOccluded, hostKind]);
 
   // Anchor visibility reflects DOM mount presence only; transient occlusion is owned by setOccluded.
-  useEffect(() => {
+  // Register pre-paint so returning to a thread with a live browser dispatches presentation without a 1-frame lag.
+  useLayoutEffect(() => {
     const element = anchorRef.current;
-    session.setAnchor(element, element !== null);
-    return () => session.setAnchor(null, false);
-  }, [session]);
+    if (element) {
+      registerBrowserSessionHost(session, hostKind, element);
+      session.setAnchor(element, true);
+    }
+    return () => {
+      unregisterBrowserSessionHost(session, element);
+      session.releaseAnchor(element);
+    };
+  }, [session, hostKind]);
 
   useBrowserRequestedUrl({
     session,
@@ -634,6 +650,20 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
 
   const zoomFactor = view?.zoomFactor ?? 1;
   const showZoomPill = Boolean(view && Math.abs(zoomFactor - 1) > 0.01);
+  const currentAnchorRect = anchorRef.current?.getBoundingClientRect();
+  const freezeFrameAspectOk =
+    showDevicePreview ||
+    isFreezeFrameAspectCompatible(
+      freezeFrame,
+      currentAnchorRect?.width ?? null,
+      currentAnchorRect?.height ?? null,
+    );
+  const canRenderFreezeBackdrop =
+    phase === 'ready' &&
+    !hasNavError &&
+    Boolean(freezeFrameSrc) &&
+    freezeFrameAspectOk &&
+    (effectiveOccluded || !isDraggingResize);
 
   return (
     <div
@@ -807,7 +837,7 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
       >
         <div className="browser-runtime">
           {/* Decoded underlay behind native WebView2 HWND to prevent flicker on popover occlusion */}
-          {phase === 'ready' && !hasNavError && freezeFrameSrc && (effectiveOccluded || !isDraggingResize) && (
+          {canRenderFreezeBackdrop && freezeFrameSrc && (
             <div
               className={`browser-freeze-backdrop${effectiveOccluded ? ' browser-freeze-backdrop--occluded' : ''}`}
               data-testid={effectiveOccluded ? 'browser-freeze-backdrop' : 'browser-freeze-underlay'}

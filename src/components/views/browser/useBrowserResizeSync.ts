@@ -162,6 +162,18 @@ export function useBrowserResizeSync({
       syncNow(force);
     };
 
+    const onRetainedSurfaceAttached = (event: Event) => {
+      if (!element.isConnected) return;
+      const detail = (event as CustomEvent<{ resourceKey?: string }> | undefined)?.detail;
+      const retainedHost = element.closest('.workbench-retained-surface');
+      const hostResourceKey = retainedHost?.getAttribute('data-resource-key');
+      if (detail?.resourceKey && hostResourceKey && detail.resourceKey !== hostResourceKey) {
+        return;
+      }
+      invalidateBrowserChromeRectCache();
+      syncNow(true);
+    };
+
     syncAnchorBox();
 
     const observer = new ResizeObserver(onObservedResize);
@@ -169,6 +181,7 @@ export function useBrowserResizeSync({
     window.addEventListener('resize', onWindowResize);
     window.addEventListener(BROWSER_DRAG_STATE_EVENT, onDragState);
     window.addEventListener(BROWSER_DRAG_BOUNDS_EVENT, onDragBounds);
+    window.addEventListener('kite:retained-surface-attached', onRetainedSurfaceAttached);
 
     let unlistenWindowState: (() => void) | null = null;
     if (isTauriEnvironment()) {
@@ -228,6 +241,7 @@ export function useBrowserResizeSync({
       window.removeEventListener('resize', onWindowResize);
       window.removeEventListener(BROWSER_DRAG_STATE_EVENT, onDragState);
       window.removeEventListener(BROWSER_DRAG_BOUNDS_EVENT, onDragBounds);
+      window.removeEventListener('kite:retained-surface-attached', onRetainedSurfaceAttached);
     };
   }, [anchorRef, session]);
 }

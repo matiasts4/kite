@@ -42,6 +42,7 @@ import { resolveWorkspaceFile, type ResolvedWorkbenchFile } from './resolveWorkb
 import type { MediaSourceInfo } from '../views/files/MediaPreviewPane';
 import type { ChatThreadSummary } from '../sidebar/types';
 import type { AgentProfile, Workspace } from '../../types';
+import { BrowserView } from '../views/BrowserView';
 
 export const WORKBENCH_OPEN_FILE_COLON_EVENT = 'kite:workbench:open-file';
 export const WORKBENCH_OPEN_DIFF_COLON_EVENT = 'kite:workbench:open-diff';
@@ -67,7 +68,6 @@ const CsvTableViewer = lazy(() => import('../editor-pro/CsvTableViewer').then((m
 const MediaPreviewPane = lazy(() => import('../views/files/MediaPreviewPane').then((m) => ({ default: m.MediaPreviewPane })));
 const DiffsView = lazy(() => import('../views/diffs/DiffsView').then((m) => ({ default: m.DiffsView })));
 const FilesView = lazy(() => import('../views/FilesView').then((m) => ({ default: m.FilesView })));
-const BrowserView = lazy(() => import('../views/BrowserView').then((m) => ({ default: m.BrowserView })));
 const ChatView = lazy(() => import('../views/ChatView').then((m) => ({ default: m.ChatView })));
 const SubagentWorkbenchSurface = lazy(() =>
   import('../views/chat/subagents/SubagentWorkbenchSurface').then((m) => ({ default: m.SubagentWorkbenchSurface })),
@@ -843,15 +843,14 @@ export const AppWorkbenchAdapter: React.FC<AppWorkbenchAdapterProps> = ({
     const navigationNonce = typeof tab.metadata?.navSeq === 'number' ? tab.metadata.navSeq : undefined;
     return (
       <ErrorBoundary name="WorkbenchBrowser">
-        <Suspense fallback={<WorkbenchSurfaceFallback />}>
-          <BrowserView
-            workspaceId={tab.workspaceId ?? selectedWorkspaceId}
-            scopeKey={alwaysActive ? (workbenchViewScopeId as DockScopeKey) : null}
-            isOccluded={!isActive || !isVisible}
-            requestedUrl={requestedUrl}
-            navigationNonce={navigationNonce}
-          />
-        </Suspense>
+        <BrowserView
+          workspaceId={tab.workspaceId ?? selectedWorkspaceId}
+          scopeKey={alwaysActive ? (workbenchViewScopeId as DockScopeKey) : null}
+          isOccluded={!isActive || !isVisible}
+          hostKind="workbench"
+          requestedUrl={requestedUrl}
+          navigationNonce={navigationNonce}
+        />
       </ErrorBoundary>
     );
   }, [alwaysActive, isVisible, selectedWorkspaceId, workbenchViewScopeId]);

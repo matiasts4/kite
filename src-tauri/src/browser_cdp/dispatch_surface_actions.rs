@@ -317,7 +317,7 @@ pub(super) async fn execute_surface_browser_action(
                 .get("format")
                 .and_then(Value::as_str)
                 .unwrap_or("jpeg");
-            let quality = request.get("quality").and_then(Value::as_u64).unwrap_or(78) as u8;
+            let quality = request.get("quality").and_then(Value::as_u64).unwrap_or(84) as u8;
             let full_page = request
                 .get("fullPage")
                 .or_else(|| request.get("full_page"))
@@ -329,7 +329,7 @@ pub(super) async fn execute_surface_browser_action(
                 .get("maxEdge")
                 .or_else(|| request.get("max_edge"))
                 .and_then(Value::as_f64)
-                .unwrap_or(1024.0);
+                .unwrap_or(1600.0);
             let full_resolution = request
                 .get("fullResolution")
                 .or_else(|| request.get("full_resolution"))

@@ -62,7 +62,7 @@
   padding: 6px 12px 6px 14px;
   min-height: var(--vl-control-md);
   border-bottom: 1px solid var(--shell-seam, var(--separator));
-  background: var(--glass-elevated-bg, var(--composer));
+  background: var(--browser-surface-bg, var(--composer));
   font-size: var(--text-caption, 11px);
   color: var(--text-primary);
 }
@@ -273,7 +273,8 @@
 }
 
 .browser-freeze-backdrop__img--sized {
-  object-fit: fill;
+  object-fit: cover;
+  object-position: top left;
   max-width: none;
   max-height: none;
 }

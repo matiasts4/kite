@@ -76,12 +76,26 @@ export async function verifyViewportFidelityAndDeviceZoom({
     return JSON.parse(res.value);
   };
 
-  // 1. Desktop 1:1 responsive resolution (no orphaned 1280x800 squishing after agent open + resize).
+  // 1. Desktop 1:1 responsive resolution (no orphaned 1280x800 squishing after agent open + resize)
+  //    and native WebView2 rasterizationScale synced with monitor DPI scaleFactor.
   const anchorDesktop = await page.locator('.browser-runtime__anchor').boundingBox();
-  const vpDesktop = await readPageViewport();
+  const [vpDesktop, geomDesktop] = await Promise.all([
+    readPageViewport(),
+    readNativeGeometry(page, surfaceId),
+  ]);
   if (!anchorDesktop || Math.abs(vpDesktop.iw - anchorDesktop.width) > 12) {
     throw new Error(
       `Expected Desktop window.innerWidth (~${Math.round(anchorDesktop?.width ?? 0)}) without orphaned 1280x800 override, got ${JSON.stringify({ vpDesktop, anchorDesktop })}`,
+    );
+  }
+  if (
+    geomDesktop &&
+    typeof geomDesktop.scaleFactor === 'number' &&
+    typeof geomDesktop.rasterizationScale === 'number' &&
+    Math.abs(geomDesktop.rasterizationScale - geomDesktop.scaleFactor) > 0.05
+  ) {
+    throw new Error(
+      `Expected WebView2 rasterizationScale (${geomDesktop.rasterizationScale}) to match host DPI scaleFactor (${geomDesktop.scaleFactor})`,
     );
   }
 
@@ -252,6 +266,28 @@ export async function verifyCenterWorkbenchBrowserSplitResize({
     );
   }
   await assertNativeHwndMatchesAnchor(page, wbSurfaceId, 'Center Workbench split browser after shrink', 2);
+
+  // Opening and closing RightDock while Center Workbench owns a BrowserView must NEVER wipe or hide the Workbench browser.
+  const openDockToggle = page.locator('[data-testid="side-panel-toggle"]:visible').first();
+  if (await openDockToggle.isVisible().catch(() => false)) {
+    await openDockToggle.click();
+    await page.locator('[data-testid="app-browser-sidebar"]').waitFor({ state: 'visible', timeout: 5_000 }).catch(() => {});
+    const closeAgainBtn = page
+      .locator('[data-testid="app-browser-sidebar"] [data-testid="side-panel-toggle"], [data-testid="side-dock-close-toggle"]')
+      .first();
+    if (await closeAgainBtn.isVisible().catch(() => false)) {
+      await closeAgainBtn.click();
+      await page.locator('[data-testid="app-browser-sidebar"]').waitFor({ state: 'hidden', timeout: 5_000 }).catch(() => {});
+    }
+    await page.waitForTimeout(160);
+    await assertNativeHwndMatchesAnchor(
+      page,
+      wbSurfaceId,
+      'Center Workbench split browser survives RightDock open/close',
+      3,
+    );
+  }
+
   await assertNoHorizontalOverflow(page, 'Center Workbench split browser 1366x840');
   await captureArtifactScreenshot(page, artifactsDir, '11-workbench-browser-split-1366x840');
 }

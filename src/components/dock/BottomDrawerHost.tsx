@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import type { Workspace } from '../../types';
+import type { DockHostTarget } from '../../lib/remote/dockHostTarget';
 import { builtInPanelRegistry, type BuiltInPanelId } from '../../lib/panels/builtInPanels';
 import {
   dispatchPanelCommand, openPanelInRegion, subscribePanelCommands, type ResolvedPanelCommand,
@@ -54,6 +55,7 @@ export interface BottomDrawerHostProps {
   scopeKey: DockScopeKey;
   workspaceId: string | null;
   selectedThreadId?: string | null;
+  hostTarget?: DockHostTarget;
   workspaces?: Workspace[];
   onSelectWorkspace?: (id: string) => void;
   onStartAgent?: () => void;
@@ -185,7 +187,7 @@ function applyBottomDrawerPanelCommand(
 }
 
 const BottomDrawerHostInner: React.FC<BottomDrawerHostProps> = ({
-  scopeKey, workspaceId, selectedThreadId = null, workspaces = [],
+  scopeKey, workspaceId, selectedThreadId = null, hostTarget, workspaces = [],
   onSelectWorkspace, onStartAgent, activeLayoutId, seededHeightPx,
   layoutResizeHeightPx, isOccluded = false, modRuntimeData, onModAction,
 }) => {
@@ -379,12 +381,17 @@ const BottomDrawerHostInner: React.FC<BottomDrawerHostProps> = ({
         const sessionId = tab.terminalSessionId?.trim();
         if (!sessionId) return null;
         const activeWs = workspaces.find((w) => w.id === effectiveWorkspaceId);
+        const termKey =
+          hostTarget?.kind === 'remote'
+            ? `${sessionId}:remote:${hostTarget.nodeId}:${hostTarget.remoteWorkspaceId ?? ''}`
+            : sessionId;
         return (
           <DockTerminalView
-            key={sessionId} tabId={tab.id} sessionId={sessionId}
+            key={termKey} tabId={tab.id} sessionId={sessionId}
             title={terminalTitleOverrides[tab.id] || tab.title?.trim() || 'Terminal'}
             engine={tab.terminalEngine?.trim() || 'powershell'}
             workspaceId={effectiveWorkspaceId} workspaceName={activeWs?.displayName ?? null}
+            hostTarget={hostTarget}
             isFocused={!isOccluded && !dragging} isResizingOrGliding={dragging}
             onRenameTab={(nextTitle) => setTerminalTitleOverrides((prev) => ({ ...prev, [tab.id]: nextTitle }))}
             onChangeEngine={(nextEngine) => {
@@ -399,8 +406,13 @@ const BottomDrawerHostInner: React.FC<BottomDrawerHostProps> = ({
           />
         );
       }
-      case 'diffs':
-        return <DiffsView key={`bottom-diffs:${scopeKey}`} scopeKey={scopeKey} workspaceId={effectiveWorkspaceId} workspaces={workspaces} onSelectWorkspace={onSelectWorkspace} onOpenFileInEditor={openFile} />;
+      case 'diffs': {
+        const diffsKey =
+          hostTarget?.kind === 'remote'
+            ? `bottom-diffs:${scopeKey}:remote:${hostTarget.nodeId}:${hostTarget.remoteWorkspaceId ?? ''}`
+            : `bottom-diffs:${scopeKey}`;
+        return <DiffsView key={diffsKey} scopeKey={scopeKey} workspaceId={effectiveWorkspaceId} hostTarget={hostTarget} workspaces={workspaces} onSelectWorkspace={onSelectWorkspace} onOpenFileInEditor={openFile} />;
+      }
       case 'files':
         return <FilesView key={`bottom-files:${scopeKey}`} scopeKey={scopeKey} workspaceId={effectiveWorkspaceId} workspaces={workspaces} onSelectWorkspace={onSelectWorkspace} />;
       case 'tasks':

@@ -2386,7 +2386,12 @@ describe('ThreadRoster unified remote threads', () => {
     const kiteRegion = screen.getByRole('region', { name: 'Kite threads' });
     expect(within(kiteRegion).getByText('Local UI Work')).toBeInTheDocument();
     expect(within(kiteRegion).getByText('VPS Build Fix')).toBeInTheDocument();
-    expect(within(kiteRegion).getByText('Ubuntu VPS · linux')).toBeInTheDocument();
+    const hostPill = within(kiteRegion).getByText('Ubuntu VPS');
+    expect(hostPill).toBeInTheDocument();
+    expect(hostPill.closest('.chat-thread-row__host-pill')).toHaveAttribute(
+      'title',
+      'Ubuntu VPS · linux',
+    );
 
     const remoteBtn = within(kiteRegion).getByRole('button', { name: /VPS Build Fix/i });
     fireEvent.pointerEnter(remoteBtn);
@@ -2763,5 +2768,99 @@ describe('ThreadRoster unified remote threads', () => {
     expect(screen.queryByText(/1 live/i)).toBeNull();
     const rowBtn = screen.getByRole('button', { name: /^Auto compacting thread,/ });
     expect(rowBtn.getAttribute('aria-label')).not.toMatch(/Working/i);
+  });
+
+  it('unifies remote VPS threads inside TriageInboxView across Needs You and Running with compact host pill and hover prefetch', () => {
+    const onSelectRemoteThread = vi.fn();
+    mockUseRemoteNodes.mockReturnValue({
+      nodes: [remoteNode],
+      connectedNodes: [remoteNode],
+    });
+    mockUseAllRemoteThreads.mockReturnValue([
+      {
+        node: remoteNode,
+        entry: {
+          nodeId: 'node-vps-1',
+          bootstrap: null,
+          workspaces: [
+            { id: 'rws-kite', name: 'kite', displayName: 'Kite', path: '/srv/kite' },
+            { id: 'rws-ops', name: 'ops', displayName: 'Infra Ops', path: '/srv/ops' },
+          ],
+          agents: [],
+          threads: [
+            {
+              id: 'rthr-approve',
+              title: 'Approve VPS Deploy',
+              workspaceId: 'rws-kite',
+              status: 'waiting',
+              pendingApproval: true,
+              updatedAtUnixMs: 9_000,
+            },
+            {
+              id: 'rthr-run',
+              title: 'Remote Cargo Build',
+              workspaceId: 'rws-ops',
+              status: 'running',
+              updatedAtUnixMs: 8_000,
+            },
+          ],
+          liveRuns: [{ threadId: 'rthr-run', status: 'running' }],
+          pendingApprovals: [{ threadId: 'rthr-approve' }],
+          hostProfile: remoteNode.hostProfile,
+          pendingOutboxCount: 0,
+          lastEventSeq: 2,
+          syncState: 'idle',
+          bootstrappedAtMs: 1700000000000,
+          error: null,
+          threadDetails: {},
+        },
+      },
+    ]);
+
+    render(
+      <ThreadRoster
+        sidebarMode="triage-inbox"
+        threads={[
+          thread({
+            id: 'local-run',
+            title: 'Local Running Task',
+            workspaceId: 'ws',
+            status: 'running',
+            updatedAtUnixMs: 7_000,
+          }),
+        ]}
+        workspaces={[workspace]}
+        selectedRemoteThreadKey="node-vps-1::rthr-approve"
+        onSelectRemoteThread={onSelectRemoteThread}
+      />,
+    );
+
+    const needsSection = screen.getByTestId('triage-section-needsYou');
+    expect(within(needsSection).getByText('Approve VPS Deploy')).toBeInTheDocument();
+    expect(within(needsSection).getByText('Kite')).toBeInTheDocument();
+    expect(within(needsSection).getByText('Ubuntu VPS')).toBeInTheDocument();
+
+    const runningSection = screen.getByTestId('triage-section-running');
+    expect(within(runningSection).getByText('Local Running Task')).toBeInTheDocument();
+    expect(within(runningSection).getByText('Remote Cargo Build')).toBeInTheDocument();
+    expect(within(runningSection).getByText('Infra Ops')).toBeInTheDocument();
+    // Local rows do not render a host pill; only remote rows do
+    expect(runningSection.querySelectorAll('.chat-thread-row__host-pill')).toHaveLength(1);
+
+    // Live count includes both local and remote running threads
+    expect(screen.getByText('2 live')).toBeInTheDocument();
+
+    const remoteRunBtn = within(runningSection).getByRole('button', {
+      name: /^Remote Cargo Build,/i,
+    });
+    fireEvent.pointerEnter(remoteRunBtn);
+    expect(mockPrefetchThread).toHaveBeenCalledWith('node-vps-1', 'rthr-run');
+
+    fireEvent.click(remoteRunBtn);
+    expect(onSelectRemoteThread).toHaveBeenCalledWith({
+      nodeId: 'node-vps-1',
+      workspaceId: 'rws-ops',
+      threadId: 'rthr-run',
+    });
   });
 });

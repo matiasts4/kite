@@ -17,10 +17,11 @@ import {
   CLOSE_REMOTE_WORKSPACE_EVENT,
   OPEN_REMOTE_WORKSPACE_EVENT,
   openRemoteThread,
-  resolveRemoteWorkspaceMode,
   type OpenRemoteWorkspaceDetail,
 } from './lib/remoteNodeNav';
 import { buildRemoteThreadKey } from './lib/remote/workspaceMatcher';
+import { resolveDockHostTarget } from './lib/remote/dockHostTarget';
+import { useRemoteNodes } from './hooks/useRemoteNodes';
 import { OPEN_WORKSPACE_STAGE_EVENT } from './lib/stages/stageRegistry';
 import {
   OPEN_RIGHT_DOCK_SIDECAR_EVENT,
@@ -426,11 +427,15 @@ export const App: React.FC = () => {
     const handleOpenRemoteWorkspace = (event: Event) => {
       const detail = (event as CustomEvent<OpenRemoteWorkspaceDetail | undefined>).detail;
       if (!detail?.nodeId) return;
-      const resolvedMode = resolveRemoteWorkspaceMode(detail);
       setRemoteWorkspaceTarget(detail);
-      if (resolvedMode === 'inline-thread') {
-        setWorkMode('chat');
-        setThreadSurface('thread');
+      setWorkMode('chat');
+      setThreadSurface('thread');
+      if (detail.tab === 'changes') {
+        setRightDockVisible(true);
+        openDiffsInRightDock({ workspaceId: detail.workspaceId ?? null });
+      } else if (detail.tab === 'terminal') {
+        setRightDockVisible(true);
+        dispatchPanelCommand({ type: 'panel.open', panelId: 'terminal', region: 'right-dock', source: 'remote-nav' });
       }
       setSettingsOpen(false);
       setRoutinesOpen(false);
@@ -1522,15 +1527,10 @@ export const App: React.FC = () => {
     setRemoteWorkspaceTarget(null);
   }, []);
 
-  const remoteWorkspaceMode = remoteWorkspaceTarget
-    ? resolveRemoteWorkspaceMode(remoteWorkspaceTarget)
-    : null;
-  const selectedRemoteThreadKey =
-    remoteWorkspaceTarget?.nodeId &&
-    remoteWorkspaceTarget.threadId &&
-    remoteWorkspaceMode === 'inline-thread'
-      ? buildRemoteThreadKey(remoteWorkspaceTarget.nodeId, remoteWorkspaceTarget.threadId)
-      : null;
+  const { nodes: remoteNodes } = useRemoteNodes();
+  const activeDockHostTarget = useMemo(() => resolveDockHostTarget(remoteWorkspaceTarget, remoteNodes), [remoteWorkspaceTarget, remoteNodes]);
+  const selectedRemoteThreadKey = remoteWorkspaceTarget?.nodeId && remoteWorkspaceTarget.threadId
+    ? buildRemoteThreadKey(remoteWorkspaceTarget.nodeId, remoteWorkspaceTarget.threadId) : null;
 
   const handleSelectRemoteThread = useCallback(
     (detail: { nodeId: string; workspaceId?: string; threadId: string }) => {
@@ -2047,11 +2047,11 @@ export const App: React.FC = () => {
     window.addEventListener('kite:toggle-right-dock', onToggleDock);
     return () => window.removeEventListener('kite:toggle-right-dock', onToggleDock);
   }, [handleToggleSidePanel]);
-  const isThreadHeaderManagingDockToggle =
-    workMode === 'chat' && threadSurface === 'thread' && !routinesOpen && !campaignsOpen &&
-    !marketplaceOpen && !remoteWorkspaceTarget && activeWorkspaceStage === 'default' && visibleThreadPaneCount > 0;
+  const isInlineRemoteThreadActive = Boolean(remoteWorkspaceTarget?.nodeId);
+  const isThreadHeaderManagingDockToggle = workMode === 'chat' && threadSurface === 'thread' && !routinesOpen && !campaignsOpen &&
+    !marketplaceOpen && activeWorkspaceStage === 'default' && (isInlineRemoteThreadActive || (!remoteWorkspaceTarget && visibleThreadPaneCount > 0));
   const layoutComp = layoutStructure.shellComposition;
-  const isLayoutSuppressed = routinesOpen || campaignsOpen || marketplaceOpen || remoteWorkspaceMode === 'node-ops';
+  const isLayoutSuppressed = routinesOpen || campaignsOpen || marketplaceOpen;
   const isLayoutComposed = !isLayoutSuppressed && effectiveLayoutManifest.id !== 'default' && Boolean(
     layoutStructure.surfaceTree || (layoutComp?.topBand && layoutComp.topBand !== 'none') ||
     (layoutComp?.bottomBand && layoutComp.bottomBand !== 'none') ||
@@ -2409,6 +2409,7 @@ export const App: React.FC = () => {
               scopeKey={dockScopeKey}
               workspaceId={effectiveDockWorkspaceId}
               selectedThreadId={deferredDockThreadId}
+              hostTarget={activeDockHostTarget}
               workspaces={workspaces}
               onSelectWorkspace={setSelectedWorkspaceId}
               onStartAgent={handleStartAgentFromDock}
@@ -2433,6 +2434,7 @@ export const App: React.FC = () => {
                   onClose={handleCloseRightDock}
                   workspaceId={effectiveDockWorkspaceId}
                   selectedThreadId={deferredDockThreadId}
+                  hostTarget={activeDockHostTarget}
                   scopeKey={dockScopeKey}
                   isOccluded={shellOccluded}
                   workspaces={workspaces}

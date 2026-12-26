@@ -1,4 +1,5 @@
 import React from 'react';
+import { Server } from 'lucide-react';
 import type { DiffLineStat } from '../../../lib/diffs/diffRendering';
 import { DiffStatBadge } from '../../diffs/DiffStatBadge';
 import {
@@ -29,6 +30,7 @@ export interface DiffsToolbarProps {
   workspaces?: Array<{ id: string; name?: string; displayName?: string }>;
   currentWsId: string | null;
   activeWorkspaceName: string | null;
+  remoteHostLabel?: string | null;
   onSelectWorkspaceId: (id: string) => void;
   filter: 'all' | 'staged' | 'unstaged';
   setFilter: (f: 'all' | 'staged' | 'unstaged') => void;
@@ -60,6 +62,7 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
   workspaces,
   currentWsId,
   activeWorkspaceName,
+  remoteHostLabel = null,
   onSelectWorkspaceId,
   filter,
   setFilter,
@@ -116,8 +119,20 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
 
   return (
     <nav className="diffs-toolbar" aria-label={t('diffsToolbarAria')}>
-      {/* Left: Folder Picker & Filter Pills */}
+      {/* Left: Remote Host Pill (when active thread is remote), Folder Picker & Filter Pills */}
       <div className="diffs-toolbar-left">
+        {remoteHostLabel ? (
+          <span
+            className="diffs-toolbar__remote-badge"
+            data-testid="diffs-toolbar-remote-host-badge"
+            title={`Remote diffs · ${remoteHostLabel}`}
+          >
+            <Server size={11} aria-hidden="true" />
+            <span className="diffs-toolbar__remote-badge-label">
+              {remoteHostLabel}
+            </span>
+          </span>
+        ) : null}
         {workspaces && workspaces.length > 0 && (
           <div style={{ position: 'relative' }}>
             <button

@@ -10,6 +10,7 @@ import { BrandLogo } from '../../ui/BrandLogo';
 import { AgentStatusIndicator } from '../../ui/AgentStatusIndicator';
 import { ChevronRightIcon, PlusIcon } from '../sidebarIcons';
 import {
+  formatRemoteHostTooltip,
   getStatusDotClass,
   getTrailingModifier,
   type RemoteOnlyProjectBucket,
@@ -110,7 +111,8 @@ export const RemoteThreadRosterRow: React.FC<RemoteThreadRosterRowProps> = ({
   const isSelected = selectedRemoteThreadKey === remoteKey;
   const threadTitle = summary.title?.trim() || t('remoteSidebarUntitledThread');
   const osLabel = entry.hostProfile?.os || node.hostProfile?.os || null;
-  const hostPillLabel = osLabel ? `${node.name} · ${osLabel}` : node.name;
+  const hostTooltipLabel = formatRemoteHostTooltip(node.name, osLabel);
+  const hostChipLabel = node.name.trim();
   const effectiveStatus = isRunning
     ? 'running'
     : hasPendingApproval
@@ -148,7 +150,7 @@ export const RemoteThreadRosterRow: React.FC<RemoteThreadRosterRowProps> = ({
         <button
           type="button"
           aria-current={isSelected ? 'page' : undefined}
-          aria-label={`${threadTitle}, ${hostPillLabel}`}
+          aria-label={`${threadTitle}, ${hostTooltipLabel}`}
           className="chat-thread-row__select"
           onPointerEnter={() => {
             void remoteNodeStore.prefetchThread(node.id, summary.id);
@@ -171,8 +173,8 @@ export const RemoteThreadRosterRow: React.FC<RemoteThreadRosterRowProps> = ({
           onContextMenu={(e) => onContextMenu(item, e)}
           title={
             folderName
-              ? `${threadTitle} · ${folderName} · ${hostPillLabel}`
-              : `${threadTitle} · ${hostPillLabel}`
+              ? `${threadTitle} · ${folderName} · ${hostTooltipLabel}`
+              : `${threadTitle} · ${hostTooltipLabel}`
           }
         >
           <span className="chat-thread-row__lead" aria-hidden="true">
@@ -194,9 +196,9 @@ export const RemoteThreadRosterRow: React.FC<RemoteThreadRosterRowProps> = ({
                 className="chat-thread-row__logo"
               />
               <span className="chat-thread-row__title">{threadTitle}</span>
-              <span className="chat-thread-row__host-pill" title={hostPillLabel}>
+              <span className="chat-thread-row__host-pill" title={hostTooltipLabel}>
                 <Server size={10} aria-hidden="true" />
-                <span className="chat-thread-row__host-pill-label">{hostPillLabel}</span>
+                <span className="chat-thread-row__host-pill-label">{hostChipLabel}</span>
               </span>
               {hasPendingApproval ? (
                 <ShieldAlert

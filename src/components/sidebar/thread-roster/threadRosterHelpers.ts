@@ -24,7 +24,10 @@ import {
   type ThreadOrderBucketMap,
 } from '../threadOrderPrefs';
 import type { RemoteNodeCacheEntry } from '../../../lib/remote/remoteNodeStore';
-import { matchRemoteWorkspaceToLocal } from '../../../lib/remote/workspaceMatcher';
+import {
+  buildRemoteThreadKey,
+  matchRemoteWorkspaceToLocal,
+} from '../../../lib/remote/workspaceMatcher';
 import type {
   RemoteNodeInfo,
   RemoteThreadSummary,
@@ -45,12 +48,23 @@ export const THREAD_STATUS_FILTERS: ReadonlyArray<{
 
 export const MAX_COLLAPSED_WORKSPACE_THREADS = 6;
 
+export interface RemoteThreadRosterMeta {
+  nodeId: string;
+  nodeName: string;
+  hostOs: string | null;
+  remoteWorkspaceId?: string;
+  remoteWorkspaceName?: string;
+  threadId: string;
+  entry: RemoteRosterEntry;
+}
+
 export type RosterThread = ChatThreadSummary & {
   sideChat?: boolean;
   snoozedUntil?: number | null;
   model?: string | null;
   diffstat?: { added?: number; removed?: number; files?: number } | null;
   branch?: string | null;
+  remoteHost?: RemoteThreadRosterMeta;
 };
 
 export interface RemoteRosterEntry {
@@ -329,6 +343,59 @@ export function groupRemoteThreadsForRoster(params: {
   return {
     remoteThreadsByLocalWorkspace: byLocal,
     remoteOnlyProjects: onlyProjects,
+  };
+}
+
+export function formatRemoteHostTooltip(nodeName: string, hostOs?: string | null): string {
+  const cleanName = nodeName.trim();
+  const cleanOs = hostOs?.trim() || null;
+  return cleanOs ? `${cleanName} · ${cleanOs}` : cleanName;
+}
+
+export function remoteRosterEntryToTriageThread(
+  item: RemoteRosterEntry,
+  localWorkspaceId: string | null,
+  untitledLabel: string,
+): RosterThread {
+  const { node, entry, summary, remoteWorkspace, isRunning, hasPendingApproval } = item;
+  const hostOs = entry.hostProfile?.os || node.hostProfile?.os || null;
+  const effectiveStatus: RosterThread['status'] = isRunning
+    ? 'running'
+    : hasPendingApproval
+      ? 'waiting'
+      : summary.status === 'running' ||
+          summary.status === 'waiting' ||
+          summary.status === 'error'
+        ? summary.status
+        : 'idle';
+  const isSettled =
+    !isRunning &&
+    !hasPendingApproval &&
+    effectiveStatus !== 'waiting' &&
+    effectiveStatus !== 'error' &&
+    !summary.unread;
+  const remoteWorkspaceName =
+    (remoteWorkspace?.displayName || remoteWorkspace?.name || '').trim() || undefined;
+
+  return {
+    id: buildRemoteThreadKey(node.id, summary.id),
+    title: summary.title?.trim() || untitledLabel,
+    workspaceId: localWorkspaceId ?? null,
+    provider: summary.provider || 'antigravity',
+    status: effectiveStatus,
+    unread: Boolean(summary.unread),
+    isSettled,
+    updatedAtUnixMs: summary.updatedAtUnixMs ?? 0,
+    pendingApproval: hasPendingApproval ? { kind: 'remote' } : null,
+    remoteHost: {
+      nodeId: node.id,
+      nodeName: node.name,
+      hostOs,
+      remoteWorkspaceId: summary.workspaceId,
+      remoteWorkspaceName,
+      threadId: summary.id,
+      entry: item,
+    },
   };
 }
 

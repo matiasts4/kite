@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { createWorkspaceGitService, getWorkspaceChangesSignature, splitPath } from '../files/gitTypes';
+import { getWorkspaceChangesSignature, splitPath } from '../files/gitTypes';
+import type { DockHostTarget } from '../../../lib/remote/dockHostTarget';
+import { useDiffsHostContext } from './useDiffsHostContext';
 import { useWorkspaceGit } from '../files/useWorkspaceGit';
 import { DiffFileCard } from './DiffFileCard';
 import { DiffFileTree } from './DiffFileTree';
@@ -44,6 +46,7 @@ import './diffs.css';
 
 export interface DiffsViewProps {
   workspaceId: string | null;
+  hostTarget?: DockHostTarget | null;
   scopeKey?: DockScopeKey;
   workspaces?: Array<{ id: string; name?: string; displayName?: string }>;
   onSelectWorkspace?: (id: string) => void;
@@ -52,61 +55,63 @@ export interface DiffsViewProps {
 
 export const DiffsView: React.FC<DiffsViewProps> = ({
   workspaceId,
+  hostTarget = null,
   scopeKey,
   workspaces = [],
   onSelectWorkspace,
   onOpenFileInEditor,
 }) => {
   const { t } = useMessages(filesDiffsMessages);
+  const {
+    isRemoteHost,
+    remoteHostLabel,
+    remoteWorkspaceId,
+    effectiveWorkspaces,
+    gitService,
+  } = useDiffsHostContext(hostTarget, workspaces);
+
   const initialPersistedDiffs = useMemo(
-    () => (scopeKey ? getDockScopeState(scopeKey).diffs ?? null : null),
+    () => (!isRemoteHost && scopeKey ? getDockScopeState(scopeKey).diffs ?? null : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [scopeKey]
+    [scopeKey, isRemoteHost]
   );
 
-  const [currentWsId, setCurrentWsId] = useState<string | null>(() => {
-    return (
-      initialPersistedDiffs?.workspaceId ||
-      workspaceId ||
-      (typeof window !== 'undefined' ? localStorage.getItem('kite.selectedWorkspaceId') : null)
-    );
-  });
+  const [currentWsId, setCurrentWsId] = useState<string | null>(() =>
+    isRemoteHost
+      ? remoteWorkspaceId
+      : initialPersistedDiffs?.workspaceId ||
+        workspaceId ||
+        (typeof window !== 'undefined' ? localStorage.getItem('kite.selectedWorkspaceId') : null)
+  );
 
   useEffect(() => {
-    if (!workspaceId) return;
-    if (scopeKey && scopeKey !== 'code') {
-      setCurrentWsId((prev) => prev ?? workspaceId);
+    if (isRemoteHost) {
+      setCurrentWsId(remoteWorkspaceId);
       return;
     }
-    setCurrentWsId(workspaceId);
-  }, [workspaceId, scopeKey]);
+    if (!workspaceId) return;
+    setCurrentWsId((prev) => (scopeKey && scopeKey !== 'code' ? (prev ?? workspaceId) : workspaceId));
+  }, [isRemoteHost, remoteWorkspaceId, workspaceId, scopeKey]);
 
-  // Auto-select workspace if none is selected
   useEffect(() => {
-    if (!currentWsId && workspaces && workspaces.length > 0) {
-      const saved = typeof window !== 'undefined' ? localStorage.getItem('kite.selectedWorkspaceId') : null;
-      const target = (saved && workspaces.some((w) => w.id === saved)) ? saved : workspaces[0].id;
-      setCurrentWsId(target);
-      onSelectWorkspace?.(target);
-    }
-  }, [currentWsId, workspaces, onSelectWorkspace]);
+    if (isRemoteHost || currentWsId || !workspaces || workspaces.length === 0) return;
+    const saved = typeof window !== 'undefined' ? localStorage.getItem('kite.selectedWorkspaceId') : null;
+    const target = (saved && workspaces.some((w) => w.id === saved)) ? saved : workspaces[0].id;
+    setCurrentWsId(target);
+    onSelectWorkspace?.(target);
+  }, [isRemoteHost, currentWsId, workspaces, onSelectWorkspace]);
 
-  // Persist global selected workspace only in Code/unscoped mode
   useEffect(() => {
-    if (currentWsId && (!scopeKey || scopeKey === 'code')) {
-      try {
-        localStorage.setItem('kite.selectedWorkspaceId', currentWsId);
-      } catch {}
+    if (!isRemoteHost && currentWsId && (!scopeKey || scopeKey === 'code')) {
+      try { localStorage.setItem('kite.selectedWorkspaceId', currentWsId); } catch {}
     }
-  }, [currentWsId, scopeKey]);
+  }, [isRemoteHost, currentWsId, scopeKey]);
 
   const activeWorkspaceName = useMemo(() => {
     if (!currentWsId) return null;
-    const found = workspaces?.find((w) => w.id === currentWsId);
+    const found = effectiveWorkspaces?.find((w) => w.id === currentWsId);
     return found?.displayName || found?.name || t('workspaceFallback');
-  }, [currentWsId, workspaces, t]);
-
-  const gitService = useMemo(() => createWorkspaceGitService(), []);
+  }, [currentWsId, effectiveWorkspaces, t]);
   const {
     gitChanges,
     gitLoading,
@@ -738,37 +743,42 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
     <DiffWorkerPoolProvider>
       <DiffInlineCommentsProvider workspaceId={currentWsId}>
       <div className="diffs-container" ref={containerRef}>
-      {/* Top Zone 1: Commit Bar */}
-      <DiffsCommitBar
-        commitDraft={commitDraft}
-        setCommitDraft={setCommitDraft}
-        gitBusy={gitBusy}
-        canCommit={canCommit}
-        hasNoStaged={hasNoStaged}
-        onCommitSubmit={handleCommitSubmit}
-        onCommitKeyDown={handleCommitKeyDown}
-        unstagedCount={unstagedFiles.length}
-        stagedCount={stagedFiles.length}
-        totalFilesCount={allFiles.length}
-        onStageAll={handleStageAll}
-        onUnstageAll={handleUnstageAll}
-        gitWriteError={gitWriteError}
-        onDismissWriteError={() => setGitWriteError(null)}
-      />
+      {/* Top Zone 1: Commit Bar (local workspaces only; remote commits run via thread or Pull Back) */}
+      {!isRemoteHost && (
+        <DiffsCommitBar
+          commitDraft={commitDraft}
+          setCommitDraft={setCommitDraft}
+          gitBusy={gitBusy}
+          canCommit={canCommit}
+          hasNoStaged={hasNoStaged}
+          onCommitSubmit={handleCommitSubmit}
+          onCommitKeyDown={handleCommitKeyDown}
+          unstagedCount={unstagedFiles.length}
+          stagedCount={stagedFiles.length}
+          totalFilesCount={allFiles.length}
+          onStageAll={handleStageAll}
+          onUnstageAll={handleUnstageAll}
+          gitWriteError={gitWriteError}
+          onDismissWriteError={() => setGitWriteError(null)}
+        />
+      )}
 
       {/* Top Zone 2: Toolbar */}
       <DiffsToolbar
-        workspaces={workspaces}
+        workspaces={effectiveWorkspaces}
         currentWsId={currentWsId}
         activeWorkspaceName={activeWorkspaceName}
+        remoteHostLabel={remoteHostLabel}
         onSelectWorkspaceId={(id) => {
           pendingFocusRequestRef.current = null;
           setTurnFocusPaths(null);
           setCurrentWsId(id);
-          onSelectWorkspace?.(id);
-          try {
-            localStorage.setItem('kite.selectedWorkspaceId', id);
-          } catch {}
+          if (!isRemoteHost) {
+            onSelectWorkspace?.(id);
+            try {
+              localStorage.setItem('kite.selectedWorkspaceId', id);
+            } catch {}
+          }
         }}
         filter={filter}
         setFilter={(nextFilter) => {

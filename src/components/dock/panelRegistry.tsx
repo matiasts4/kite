@@ -1,5 +1,6 @@
 import React from 'react';
 import type { Workspace } from '../../types';
+import type { DockHostTarget } from '../../lib/remote/dockHostTarget';
 import {
   builtInPanelRegistry,
   type BuiltInPanelId,
@@ -82,6 +83,7 @@ export interface RightDockPanelRenderContext {
   scopeKey?: DockScopeKey;
   effectiveWorkspaceId: string | null;
   selectedThreadId: string | null;
+  hostTarget?: DockHostTarget;
   isOccluded: boolean;
   dragging: boolean;
   isResizingOrGliding: boolean;
@@ -142,32 +144,44 @@ export const PANEL_VIEW_RENDERERS: Record<
       />
     </React.Suspense>
   ),
-  diffs: (ctx) => (
-    <React.Suspense fallback={<DockPanelLoadingFallback />}>
-      <DiffsView
-        key={ctx.effectiveScopeKey}
-        scopeKey={ctx.effectiveScopeKey}
-        workspaceId={ctx.effectiveWorkspaceId}
-        workspaces={ctx.workspaces}
-        onSelectWorkspace={ctx.onSelectWorkspace}
-        onOpenFileInEditor={ctx.onOpenFileInEditor}
-      />
-    </React.Suspense>
-  ),
+  diffs: (ctx) => {
+    const diffsKey =
+      ctx.hostTarget?.kind === 'remote'
+        ? `${ctx.effectiveScopeKey}:remote:${ctx.hostTarget.nodeId}:${ctx.hostTarget.remoteWorkspaceId ?? ''}`
+        : ctx.effectiveScopeKey;
+    return (
+      <React.Suspense fallback={<DockPanelLoadingFallback />}>
+        <DiffsView
+          key={diffsKey}
+          scopeKey={ctx.effectiveScopeKey}
+          workspaceId={ctx.effectiveWorkspaceId}
+          hostTarget={ctx.hostTarget}
+          workspaces={ctx.workspaces}
+          onSelectWorkspace={ctx.onSelectWorkspace}
+          onOpenFileInEditor={ctx.onOpenFileInEditor}
+        />
+      </React.Suspense>
+    );
+  },
   terminal: (ctx) => {
     const sessionId = ctx.tab.terminalSessionId?.trim();
     if (!sessionId) return null;
     const activeWorkspace = ctx.workspaces.find((w) => w.id === ctx.effectiveWorkspaceId);
+    const termKey =
+      ctx.hostTarget?.kind === 'remote'
+        ? `${sessionId}:remote:${ctx.hostTarget.nodeId}:${ctx.hostTarget.remoteWorkspaceId ?? ''}`
+        : sessionId;
     return (
       <React.Suspense fallback={<DockPanelLoadingFallback />}>
         <DockTerminalView
-          key={sessionId}
+          key={termKey}
           tabId={ctx.tab.id}
           sessionId={sessionId}
           title={ctx.tab.title?.trim() || 'Terminal'}
           engine={ctx.tab.terminalEngine?.trim() || 'powershell'}
           workspaceId={ctx.effectiveWorkspaceId}
           workspaceName={activeWorkspace?.displayName ?? null}
+          hostTarget={ctx.hostTarget}
           isFocused={
             ctx.isFocusedOverride !== undefined
               ? ctx.isFocusedOverride && !ctx.isOccluded && !ctx.dragging

@@ -1,6 +1,8 @@
 import React from 'react';
-import { Check, Clock, RotateCcw } from 'lucide-react';
+import { Check, Clock, RotateCcw, Server } from 'lucide-react';
 import { getThreadPrefetchHandlers } from '../../views/chat/session/threadPrefetch';
+import { remoteNodeStore } from '../../../lib/remote/remoteNodeStore';
+import { openRemoteThread } from '../../../lib/remoteNodeNav';
 import type { AppLocale } from '../../../lib/i18n/core';
 import { BrandLogo } from '../../ui/BrandLogo';
 import { AgentStatusIndicator } from '../../ui/AgentStatusIndicator';
@@ -18,8 +20,10 @@ import {
   type TriageSectionId,
 } from '../triageInboxModel';
 import {
+  formatRemoteHostTooltip,
   getStatusDotClass,
   getTrailingModifier,
+  type RemoteRosterEntry,
   type RosterThread,
   type SidebarMessageKey,
 } from './threadRosterHelpers';
@@ -38,6 +42,7 @@ export interface TriageInboxViewProps {
   snoozePickerThreadId: string | null;
   triageUndo: { label: string; previousState: TriageInboxPersistedState } | null;
   selectedThreadId?: string | null;
+  selectedRemoteThreadKey?: string | null;
   workspaceNameById: Map<string, string>;
   workspaceGitSummaries?: Record<string, { branch: string | null; changedCount: number }>;
   query: string;
@@ -47,7 +52,9 @@ export interface TriageInboxViewProps {
   bottomDockActions: React.ReactNode;
   agentsBand: React.ReactNode;
   onSelectThread?: (id: string) => void;
+  onSelectRemoteThread?: (detail: { nodeId: string; workspaceId?: string; threadId: string }) => void;
   onOpenThreadMenu: (thread: ChatThreadSummary, e: React.MouseEvent) => void;
+  onOpenRemoteThreadMenu?: (entry: RemoteRosterEntry, e: React.MouseEvent) => void;
   onSetSnoozePickerThreadId: React.Dispatch<React.SetStateAction<string | null>>;
   onUpdateTriageState: (
     updater: (prev: TriageInboxPersistedState) => TriageInboxPersistedState,
@@ -65,6 +72,7 @@ export const TriageInboxView: React.FC<TriageInboxViewProps> = ({
   snoozePickerThreadId,
   triageUndo,
   selectedThreadId,
+  selectedRemoteThreadKey,
   workspaceNameById,
   workspaceGitSummaries,
   query,
@@ -74,12 +82,40 @@ export const TriageInboxView: React.FC<TriageInboxViewProps> = ({
   bottomDockActions,
   agentsBand,
   onSelectThread,
+  onSelectRemoteThread,
   onOpenThreadMenu,
+  onOpenRemoteThreadMenu,
   onSetSnoozePickerThreadId,
   onUpdateTriageState,
   onUndoTriage,
 }) => {
   const triageRowButtonRefs = React.useRef<Map<string, HTMLButtonElement | null>>(new Map());
+  const allTriageThreadsById = React.useMemo(() => {
+    const map = new Map<string, RosterThread>();
+    for (const item of [
+      ...triageSections.needsYou,
+      ...triageSections.running,
+      ...triageSections.snoozed,
+      ...triageSections.settled,
+    ]) {
+      map.set(item.id, item);
+    }
+    return map;
+  }, [triageSections]);
+
+  const selectTriageThread = (thread: RosterThread) => {
+    if (thread.remoteHost) {
+      const detail = {
+        nodeId: thread.remoteHost.nodeId,
+        workspaceId: thread.remoteHost.remoteWorkspaceId,
+        threadId: thread.remoteHost.threadId,
+      };
+      if (onSelectRemoteThread) onSelectRemoteThread(detail);
+      else openRemoteThread(detail);
+      return;
+    }
+    onSelectThread?.(thread.id);
+  };
 
   const handleTriageKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
     const target = event.target as HTMLElement | null;
@@ -100,11 +136,13 @@ export const TriageInboxView: React.FC<TriageInboxViewProps> = ({
     if (!dir) return;
 
     const focusedRowId = target?.closest<HTMLElement>('[data-thread-id]')?.dataset.threadId ?? null;
-    const currentId = focusedRowId ?? selectedThreadId;
+    const currentId = focusedRowId ?? selectedRemoteThreadKey ?? selectedThreadId;
     const nextId = resolveNextTriageThreadId(visibleTriageThreadIds, currentId, dir);
     if (!nextId) return;
     event.preventDefault();
-    onSelectThread?.(nextId);
+    const nextThread = allTriageThreadsById.get(nextId);
+    if (nextThread) selectTriageThread(nextThread);
+    else onSelectThread?.(nextId);
     triageRowButtonRefs.current.get(nextId)?.focus();
   };
 
@@ -115,11 +153,18 @@ export const TriageInboxView: React.FC<TriageInboxViewProps> = ({
   ];
 
   const renderTriageRow = (thread: RosterThread, sectionId: TriageSectionId) => {
-    const isSelected = thread.id === selectedThreadId;
-    const wsName = thread.workspaceId ? workspaceNameById.get(thread.workspaceId) : undefined;
-    const gitSummary = thread.workspaceId
-      ? workspaceGitSummaries?.[thread.workspaceId]
-      : undefined;
+    const remoteHost = thread.remoteHost;
+    const isSelected = remoteHost
+      ? thread.id === selectedRemoteThreadKey
+      : thread.id === selectedThreadId;
+    const wsName =
+      (thread.workspaceId ? workspaceNameById.get(thread.workspaceId) : undefined) ??
+      remoteHost?.remoteWorkspaceName;
+    const gitSummary =
+      !remoteHost && thread.workspaceId ? workspaceGitSummaries?.[thread.workspaceId] : undefined;
+    const hostTooltip = remoteHost
+      ? formatRemoteHostTooltip(remoteHost.nodeName, remoteHost.hostOs)
+      : null;
     const diffstatLabel =
       thread.diffstat && (thread.diffstat.added || thread.diffstat.removed)
         ? `+${thread.diffstat.added ?? 0} -${thread.diffstat.removed ?? 0}`
@@ -133,6 +178,13 @@ export const TriageInboxView: React.FC<TriageInboxViewProps> = ({
         ? formatSnoozeWakeLabel(snoozeUntil, undefined, locale)
         : formatThreadTrailing(thread, undefined, locale);
     const isSnoozePickerOpen = snoozePickerThreadId === thread.id;
+    const prefetchHandlers = remoteHost
+      ? {
+          onPointerEnter: () => {
+            void remoteNodeStore.prefetchThread(remoteHost.nodeId, remoteHost.threadId);
+          },
+        }
+      : getThreadPrefetchHandlers(thread.id);
 
     return (
       <div
@@ -141,6 +193,7 @@ export const TriageInboxView: React.FC<TriageInboxViewProps> = ({
           isSelected ? ' triage-inbox__row--selected triage-inbox__row--active' : ''
         }`}
         data-thread-id={thread.id}
+        data-remote-thread-key={remoteHost ? thread.id : undefined}
         data-active={isSelected ? 'true' : undefined}
         data-triage-section={sectionId}
       >
@@ -152,12 +205,24 @@ export const TriageInboxView: React.FC<TriageInboxViewProps> = ({
             }}
             type="button"
             aria-current={isSelected ? 'page' : undefined}
-            aria-label={`${thread.title}, ${trailingLabel}`}
+            aria-label={
+              hostTooltip
+                ? `${thread.title}, ${hostTooltip}, ${trailingLabel}`
+                : `${thread.title}, ${trailingLabel}`
+            }
             className="triage-inbox__row-select"
-            {...getThreadPrefetchHandlers(thread.id)}
-            onClick={() => onSelectThread?.(thread.id)}
-            onContextMenu={(e) => onOpenThreadMenu(thread, e)}
-            title={wsName ? `${thread.title} · ${wsName}` : thread.title}
+            {...prefetchHandlers}
+            onClick={() => selectTriageThread(thread)}
+            onContextMenu={(e) => {
+              if (remoteHost && onOpenRemoteThreadMenu) {
+                onOpenRemoteThreadMenu(remoteHost.entry, e);
+              } else {
+                onOpenThreadMenu(thread, e);
+              }
+            }}
+            title={
+              [thread.title, wsName, hostTooltip].filter(Boolean).join(' · ')
+            }
           >
             {effectiveSidebarThreadStatus(thread) === 'running' ? (
               <AgentStatusIndicator status="running" size={12} />
@@ -188,6 +253,17 @@ export const TriageInboxView: React.FC<TriageInboxViewProps> = ({
         <div className="triage-inbox__row-meta">
           <div className="triage-inbox__chips">
             {wsName ? <span className="triage-inbox__ws-pill">{wsName}</span> : null}
+            {remoteHost ? (
+              <span
+                className="chat-thread-row__host-pill"
+                title={hostTooltip ?? remoteHost.nodeName}
+              >
+                <Server size={10} aria-hidden="true" />
+                <span className="chat-thread-row__host-pill-label">
+                  {remoteHost.nodeName.trim()}
+                </span>
+              </span>
+            ) : null}
             {diffstatLabel ? <span className="triage-inbox__diff-chip">{diffstatLabel}</span> : null}
             <RosterRowDecoratorBadges
               slot="thread-row.badge"

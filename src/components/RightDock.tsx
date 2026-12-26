@@ -32,6 +32,7 @@ import {
   updateDockScopeTabs,
   useDockScopeState,
 } from './dock/dockScopeStore';
+import type { DockHostTarget } from '../lib/remote/dockHostTarget';
 import type { RightDockPanelRenderContext } from './dock/panelRegistry';
 import { useDockSidecars } from './dock/useDockSidecars';
 import { useDockCommands } from './dock/useDockCommands';
@@ -47,6 +48,7 @@ export interface RightDockProps {
   onClose: () => void;
   workspaceId: string | null;
   selectedThreadId?: string | null;
+  hostTarget?: DockHostTarget;
   scopeKey?: DockScopeKey;
   activeSubagentsCount?: number;
   isOccluded?: boolean;
@@ -66,6 +68,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
   onClose,
   workspaceId,
   selectedThreadId = null,
+  hostTarget,
   scopeKey,
   activeSubagentsCount,
   isOccluded = false,
@@ -405,6 +408,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
     scopeKey,
     effectiveWorkspaceId,
     selectedThreadId,
+    hostTarget,
     isOccluded: isOccluded || isEntering || isClosing,
     dragging: dragging || draggingSplit,
     isResizingOrGliding: dragging || draggingSplit || dockMotionActive,

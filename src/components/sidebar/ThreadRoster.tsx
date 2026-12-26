@@ -50,6 +50,7 @@ import {
   groupRemoteThreadsForRoster,
   isThreadSettled,
   MAX_COLLAPSED_WORKSPACE_THREADS,
+  remoteRosterEntryToTriageThread,
   type RemoteRosterEntry,
   type RosterThread,
 } from './thread-roster/threadRosterHelpers';
@@ -224,7 +225,6 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
 
   const { nodes: remoteNodes } = useRemoteNodes();
   const remoteNodeEntries = useAllRemoteThreads(remoteNodes);
-  const effectiveHostFilter = 'all' as 'all' | 'local' | 'remote';
   const [collapsedRemoteProjects, setCollapsedRemoteProjects] = useState<Set<string>>(
     () => new Set(),
   );
@@ -247,8 +247,20 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
           : displayStatus;
       if (status === 'running') count += 1;
     }
+    for (const { entry } of remoteNodeEntries) {
+      const liveRunIds = new Set(
+        entry.liveRuns
+          .filter((run) => run?.threadId && (run.status === undefined || run.status === 'running'))
+          .map((run) => run.threadId!),
+      );
+      for (const summary of entry.threads) {
+        if (liveRunIds.has(summary.id) || summary.status === 'running') {
+          count += 1;
+        }
+      }
+    }
     return count;
-  }, [threads, activeChildrenByParent]);
+  }, [threads, activeChildrenByParent, remoteNodeEntries]);
 
   const searchShortcut =
     typeof navigator !== 'undefined' && /Mac OS X|Macintosh/i.test(navigator.userAgent)
@@ -393,9 +405,27 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
   const effectiveSidebarMode: SidebarMode = sidebarMode ?? layoutStructure.sidebarMode;
   const isTriageInboxMode = effectiveSidebarMode === 'triage-inbox';
 
+  const remoteTriageThreads = React.useMemo<RosterThread[]>(() => {
+    if (!isTriageInboxMode) return [];
+    const untitled = t('remoteSidebarUntitledThread');
+    const out: RosterThread[] = [];
+    for (const [localWsId, items] of remoteThreadsByLocalWorkspace.entries()) {
+      for (const item of items) {
+        out.push(remoteRosterEntryToTriageThread(item, localWsId, untitled));
+      }
+    }
+    for (const project of remoteOnlyProjects) {
+      for (const item of project.threads) {
+        out.push(remoteRosterEntryToTriageThread(item, null, untitled));
+      }
+    }
+    return out;
+  }, [isTriageInboxMode, remoteThreadsByLocalWorkspace, remoteOnlyProjects, t]);
+
   const triage = useTriageInboxController({
     isTriageInboxMode,
     listedThreads,
+    remoteTriageThreads,
     query,
     trimmedSearchQuery,
     contentMatchesByThreadId,
@@ -644,6 +674,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
         snoozePickerThreadId={triage.snoozePickerThreadId}
         triageUndo={triage.triageUndo}
         selectedThreadId={selectedThreadId}
+        selectedRemoteThreadKey={selectedRemoteThreadKey}
         workspaceNameById={workspaceNameById}
         workspaceGitSummaries={workspaceGitSummaries}
         query={query}
@@ -653,7 +684,17 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
         bottomDockActions={bottomDockNode}
         agentsBand={renderAgentsBand?.({ searchQuery: query, statusFilter: effectiveStatusFilter })}
         onSelectThread={onSelectThread}
+        onSelectRemoteThread={onSelectRemoteThread}
         onOpenThreadMenu={handleOpenThreadMenu}
+        onOpenRemoteThreadMenu={(entryItem, e) =>
+          openRemoteThreadContextMenu({
+            item: entryItem,
+            event: e,
+            openMenu,
+            onSelectRemoteThread,
+            t,
+          })
+        }
         onSetSnoozePickerThreadId={triage.setSnoozePickerThreadId}
         onUpdateTriageState={triage.updateTriageState}
         onUndoTriage={triage.handleUndoTriage}
@@ -673,7 +714,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
       <div className="chat-rail__body">
         {renderAgentsBand?.({ searchQuery: query, statusFilter: effectiveStatusFilter })}
 
-        {effectiveHostFilter !== 'remote' && pinnedThreads.length > 0 && (
+        {pinnedThreads.length > 0 && (
           <section className="chat-rail__band chat-rail__band--pinned">
             <h3 className="chat-rail__band-title">{t('pinnedThreads')}</h3>
             <section aria-label={t('pinnedThreads')} className="chat-thread-list">
@@ -693,20 +734,14 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
         )}
 
         {orderedWorkspaces.map((ws) => {
-          const localWsThreads =
-            effectiveHostFilter === 'remote' ? [] : (workspaceThreadsById.get(ws.id) ?? []);
-          const remoteWsThreads =
-            effectiveHostFilter === 'local'
-              ? []
-              : (remoteThreadsByLocalWorkspace.get(ws.id) ?? []);
+          const localWsThreads = workspaceThreadsById.get(ws.id) ?? [];
+          const remoteWsThreads = remoteThreadsByLocalWorkspace.get(ws.id) ?? [];
           const mergedWsItems: WorkspaceMergedItem[] = mergeWorkspaceRosterItems({
             localWsThreads,
             remoteWsThreads,
             activeChildrenByParent,
             getWorkingAnchor: (id) => workingAnchorRef.current.get(id),
           });
-
-          if (effectiveHostFilter === 'remote' && mergedWsItems.length === 0) return null;
 
           return (
             <WorkspaceSpaceBranch
@@ -765,8 +800,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
           );
         })}
 
-        {effectiveHostFilter !== 'local' &&
-          remoteOnlyProjects.map((project) => (
+        {remoteOnlyProjects.map((project) => (
             <RemoteOnlyProjectGroup
               key={project.key}
               project={project}
@@ -796,7 +830,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
             />
           ))}
 
-        {effectiveHostFilter !== 'remote' && activeOtherThreads.length > 0 && (
+        {activeOtherThreads.length > 0 && (
           <section className="chat-rail__band">
             <h3 className="chat-rail__band-title">{t('otherThreads')}</h3>
             <section aria-label={t('otherThreads')} className="chat-thread-list">
@@ -818,7 +852,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
       </div>
 
       <div className="chat-rail__bottom" data-testid="thread-rail-bottom">
-        {effectiveHostFilter !== 'remote' && snoozedThreads.length > 0 && (
+        {snoozedThreads.length > 0 && (
           <section className="chat-rail__band" aria-label={t('snoozed')}>
             <h3 className="chat-rail__band-title">{t('snoozed')}</h3>
             <section aria-label={t('snoozedThreadsAria')} className="chat-thread-list">
@@ -827,7 +861,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
           </section>
         )}
 
-        {effectiveHostFilter !== 'remote' && settledOtherThreads.length > 0 && (
+        {settledOtherThreads.length > 0 && (
           <section className="chat-rail__band chat-rail__band--settled">
             <button
               type="button"

@@ -2076,7 +2076,7 @@ html[data-window-state='minimized'] .remote-sidebar-thread-row__dot--running {
 
 .chat-thread-row__host-pill {
   flex: 0 1 auto;
-  max-width: 112px;
+  max-width: 78px;
   display: inline-flex;
   align-items: center;
   gap: 3px;

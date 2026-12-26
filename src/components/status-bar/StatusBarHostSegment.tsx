@@ -1,5 +1,6 @@
 import React, { useCallback, useId, useRef, useState } from 'react';
 import { Laptop, Server } from 'lucide-react';
+import { CURRENT_APP_VERSION } from '../../hooks/useAppUpdater';
 import { useRemoteNodes } from '../../hooks/useRemoteNodes';
 import { StatusBarHostsPopover } from './StatusBarHostsPopover';
 import './status-bar-hosts.css';
@@ -15,7 +16,17 @@ export const StatusBarHostSegment: React.FC<StatusBarHostSegmentProps> = ({
   onOpenRemoteNodes,
   className = '',
 }) => {
-  const { nodes, connectedNodes, loading, error, busyNodeId, refresh, connect } = useRemoteNodes();
+  const {
+    nodes,
+    connectedNodes,
+    loading,
+    error,
+    busyNodeId,
+    busyAction,
+    refresh,
+    connect,
+    syncConfig,
+  } = useRemoteNodes();
   const [open, setOpen] = useState(false);
   const [anchorRect, setAnchorRect] = useState<DOMRect | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -72,6 +83,16 @@ export const StatusBarHostSegment: React.FC<StatusBarHostSegmentProps> = ({
     [connect]
   );
 
+  const handleSyncNodeConfig = useCallback(
+    async (nodeId: string) => {
+      if (typeof syncConfig === 'function') {
+        return await syncConfig(nodeId, 'merge');
+      }
+      return null;
+    },
+    [syncConfig]
+  );
+
   const activeClass = open ? ' kite-statusbar-btn--active' : '';
 
   return (
@@ -109,11 +130,14 @@ export const StatusBarHostSegment: React.FC<StatusBarHostSegmentProps> = ({
           anchorRect={anchorRect}
           triggerRef={triggerRef}
           nodes={nodes}
+          desktopAppVersion={CURRENT_APP_VERSION}
           loading={loading}
           error={error}
           busyNodeId={busyNodeId}
+          busyAction={busyAction}
           onRefresh={handleRefresh}
           onConnectNode={handleConnectNode}
+          onSyncNodeConfig={handleSyncNodeConfig}
           onClose={handleClose}
           onOpenHosts={onOpenHosts}
           onOpenRemoteNodes={onOpenRemoteNodes}

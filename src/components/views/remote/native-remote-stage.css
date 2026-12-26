@@ -1,0 +1,72 @@
+/* Minimal token-backed chrome for NativeRemoteThreadStage (offline reconnect & pullback notice) */
+
+.native-remote-stage {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+}
+
+.native-remote-stage__offline {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  flex: 1 1 0;
+  gap: 10px;
+  padding: 24px;
+  text-align: center;
+  color: var(--text-primary);
+}
+
+.native-remote-stage__offline-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--card-radius, 12px);
+  border: 1px solid var(--shell-seam, var(--block-stroke));
+  background: var(--chip-fill);
+  color: var(--text-secondary);
+}
+
+.native-remote-stage__offline-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.native-remote-stage__offline-desc {
+  margin: 0;
+  max-width: 360px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.native-remote-stage__banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--shell-seam, var(--block-stroke));
+  background: color-mix(in srgb, var(--success) 10%, transparent);
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.native-remote-stage__banner--error {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+
+.native-remote-stage__spin {
+  animation: native-remote-spin 0.9s linear infinite;
+}
+
+@keyframes native-remote-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}

@@ -279,6 +279,115 @@
   background: color-mix(in srgb, var(--danger) 16%, transparent);
 }
 
+.kite-hosts-popover__pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 3px;
+}
+
+.kite-hosts-popover__drift-pill,
+.kite-hosts-popover__approval-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: var(--vl-radius-sm, 6px);
+  font-size: var(--text-badge, 10px);
+  font-weight: 500;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.kite-hosts-popover__drift-pill {
+  border: 1px solid color-mix(in srgb, var(--warning) 35%, var(--shell-seam));
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
+  color: var(--text-primary);
+}
+
+.kite-hosts-popover__approval-pill {
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--shell-seam));
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--text-primary);
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.kite-hosts-popover__approval-pill:hover {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.kite-hosts-popover__ops {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 8px 6px 22px;
+  padding: 7px 8px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--shell-seam);
+  background: color-mix(in srgb, var(--text-primary) 3%, transparent);
+}
+
+.kite-hosts-popover__ops-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-badge, 10px);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.kite-hosts-popover__ops-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.kite-hosts-popover__ops-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 8px;
+  border: 1px solid var(--shell-seam);
+  border-radius: var(--vl-radius-sm, 6px);
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 110ms ease, border-color 110ms ease;
+}
+
+.kite-hosts-popover__ops-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+  border-color: var(--vl-stroke-strong, var(--shell-seam));
+}
+
+.kite-hosts-popover__ops-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.kite-hosts-popover__ops-feedback {
+  font-size: var(--text-badge, 10px);
+  line-height: 1.3;
+  color: var(--text-secondary);
+}
+
+.kite-hosts-popover__ops-feedback--ok {
+  color: var(--success);
+}
+
+.kite-hosts-popover__ops-feedback--error {
+  color: var(--danger);
+}
+
 .kite-hosts-popover__empty,
 .kite-hosts-popover__overflow {
   padding: 8px;

@@ -17,6 +17,7 @@ import {
 export function useTriageInboxController(params: {
   isTriageInboxMode: boolean;
   listedThreads: RosterThread[];
+  remoteTriageThreads?: RosterThread[];
   query: string;
   trimmedSearchQuery: string;
   contentMatchesByThreadId: Record<string, ThreadContentSearchMatch>;
@@ -26,6 +27,7 @@ export function useTriageInboxController(params: {
   const {
     isTriageInboxMode,
     listedThreads,
+    remoteTriageThreads = [],
     query,
     trimmedSearchQuery,
     contentMatchesByThreadId,
@@ -111,10 +113,11 @@ export function useTriageInboxController(params: {
         );
       })
       .map((thread) => withActiveChildrenStatus(thread, activeChildrenByParent));
-    return buildTriageInboxSections(filtered, triageState);
+    return buildTriageInboxSections([...filtered, ...remoteTriageThreads], triageState);
   }, [
     isTriageInboxMode,
     listedThreads,
+    remoteTriageThreads,
     query,
     trimmedSearchQuery,
     contentMatchesByThreadId,

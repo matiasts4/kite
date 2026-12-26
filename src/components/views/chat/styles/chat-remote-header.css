@@ -1,0 +1,61 @@
+/* Native remote host & sync pill inside SingleThreadHeader (token-backed) */
+
+.chat-thread-header__remote-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: var(--vl-control-sm, 26px);
+  max-width: 220px;
+  padding: 0 9px 0 7px;
+  border-radius: var(--pill-radius, 9999px);
+  border: 1px solid var(--vl-primary-border, var(--vl-stroke));
+  background: var(--vl-primary-bg, var(--chip-fill));
+  color: var(--text-primary);
+  font-size: var(--text-caption, 12px);
+  font-weight: var(--weight-medium, 500);
+  white-space: nowrap;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.chat-thread-header__remote-pill[data-clickable='true'] {
+  cursor: pointer;
+}
+
+.chat-thread-header__remote-pill[data-clickable='true']:hover {
+  border-color: var(--accent);
+}
+
+.chat-thread-header__remote-pill-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-thread-header__remote-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--pill-radius, 9999px);
+  flex-shrink: 0;
+  background: var(--success);
+}
+
+.chat-thread-header__remote-dot[data-state='syncing'] {
+  background: var(--warning);
+}
+
+.chat-thread-header__remote-dot[data-state='offline'] {
+  background: var(--danger);
+}
+
+.chat-thread-header__pullback-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 9px;
+  font-size: var(--text-caption, 12px);
+  font-weight: var(--weight-medium, 500);
+  white-space: nowrap;
+}

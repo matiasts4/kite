@@ -214,7 +214,9 @@ export interface SingleThreadPaneProps {
   onEnsureFullHydrated?: () => void | Promise<void>;
   embedded?: boolean;
   showRightDockToggle?: boolean;
+  rightDockVisible?: boolean; dockPosition?: 'right' | 'bottom'; onToggleRightDock?: () => void;
   isTopLeftPane?: boolean;
+  onPullBackRemoteThread?: () => Promise<void> | void; pullingBackRemoteThread?: boolean; onReconnectRemoteHost?: () => Promise<void> | void;
 }
 
 interface SingleThreadTranscriptProps {
@@ -552,28 +554,25 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
   onChildApprovalDecision,
   onRewindThread,
   onLoadEarlierItems,
-  onEnsureFullHydrated,
-  isRefreshingModels,
-  onRefreshModels,
+  onEnsureFullHydrated, isRefreshingModels, onRefreshModels,
+  rightDockVisible, dockPosition, onToggleRightDock,
+  onPullBackRemoteThread, pullingBackRemoteThread = false, onReconnectRemoteHost,
 }) => {
   const { t } = useMessages(chatComposerToolsMessages);
+  const isRemoteThread = Boolean(thread.remoteHost);
   const activeWsId = thread.workspaceId || (embedded ? workspaceId : null);
-  const workspaceEntries = useWorkspaceEntries(activeWsId);
+  const localFsWsId = isRemoteThread ? null : activeWsId;
+  const workspaceEntries = useWorkspaceEntries(localFsWsId);
   const wasRunningForEntriesRef = useRef(running);
   useEffect(() => {
-    if (wasRunningForEntriesRef.current && !running && activeWsId) {
-      void ensureWorkspaceEntries(activeWsId, { force: true });
-    }
+    if (wasRunningForEntriesRef.current && !running && localFsWsId) void ensureWorkspaceEntries(localFsWsId, { force: true });
     wasRunningForEntriesRef.current = running;
-  }, [running, activeWsId]);
+  }, [running, localFsWsId]);
   const currentWorkspace = activeWsId ? workspaces?.find((w) => w.id === activeWsId) : undefined;
-  const effectiveWorkspaceName = activeWsId
-    ? currentWorkspace?.displayName ||
-      currentWorkspace?.name ||
-      (embedded ? workspaceName : null) ||
-      t('workspaceFallback')
-    : null;
-  const unregisteredWorkingDir = activeWsId ? null : unregisteredWorkingDirectoryOf(thread);
+  const effectiveWorkspaceName = isRemoteThread
+    ? thread.remoteHost?.remoteWorkspaceName || workspaceName || currentWorkspace?.displayName || currentWorkspace?.name || null
+    : activeWsId ? currentWorkspace?.displayName || currentWorkspace?.name || (embedded ? workspaceName : null) || t('workspaceFallback') : null;
+  const unregisteredWorkingDir = isRemoteThread || activeWsId ? null : unregisteredWorkingDirectoryOf(thread);
 
   const effectiveModel = thread.model || getSavedSelectedModel(thread.provider);
   const effectiveAgent = (thread as any).agent || (thread as any).workMode || getSavedSelectedAgent(thread.provider) || null;
@@ -591,7 +590,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
     [driverDeclaration, thread.provider, effectiveModel, dynamicModels, dynamicAgents, orchestratorConfig]
   );
 
-  const branchState = useThreadBranches({ workspaceId: activeWsId });
+  const branchState = useThreadBranches({ workspaceId: localFsWsId });
 
   const paneRef = useRef<HTMLElement>(null);
   const transcriptRef = useRef<HTMLDivElement>(null);
@@ -1462,18 +1461,14 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
           providerMeta={providerMeta}
           currentModelName={currentModelName}
           usageCard={usageCardNode}
-          running={running}
-          onNewThread={onNewThread}
-          showRightDockToggle={showRightDockToggle}
-          isTopLeftPane={isTopLeftPane}
-          isMulti={isMulti}
-          canSplit={canSplit}
-          isMaximized={isMaximized}
-          onSplit={onSplit}
-          onSwapPane={onSwapPane}
-          onEqualizePanes={onEqualizePanes}
-          onToggleMaximize={onToggleMaximize}
-          onClosePane={onClosePane}
+          running={running} onNewThread={onNewThread}
+          rightDockVisible={rightDockVisible} dockPosition={dockPosition} onToggleRightDock={onToggleRightDock}
+          showRightDockToggle={showRightDockToggle} isTopLeftPane={isTopLeftPane}
+          isMulti={isMulti} canSplit={canSplit} isMaximized={isMaximized}
+          onSplit={onSplit} onSwapPane={onSwapPane} onEqualizePanes={onEqualizePanes}
+          onToggleMaximize={onToggleMaximize} onClosePane={onClosePane}
+          onPullBackRemoteThread={onPullBackRemoteThread} pullingBackRemoteThread={pullingBackRemoteThread}
+          onReconnectRemoteHost={onReconnectRemoteHost}
         />
       )}
 

@@ -198,8 +198,22 @@ export interface OrchestratorCatalogConfig {
   defaults: OrchestratorSelection;
 }
 
+export interface RemoteThreadHostMeta {
+  nodeId: string;
+  nodeName: string;
+  hostOs?: string | null;
+  remoteWorkspaceId?: string | null;
+  remoteWorkspaceName?: string | null;
+  branch?: string | null;
+  syncState: 'synced' | 'syncing' | 'offline';
+  pendingOutboxCount?: number;
+  estopActive?: boolean;
+  estopReason?: string | null;
+}
+
 export interface ExtendedChatThread extends Omit<ChatThread, 'provider'> {
   provider: ChatProvider;
+  remoteHost?: RemoteThreadHostMeta | null;
   titleOrigin?: string | null;
   hasContent?: boolean;
   pendingApproval?: ApprovalRequest | null;

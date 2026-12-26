@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { Server } from 'lucide-react';
 import { TerminalView } from './TerminalView';
+import { RemoteXtermSurface } from './terminal/RemoteXtermSurface';
+import type { DockHostTarget } from '../../lib/remote/dockHostTarget';
 import { BrandLogo } from './agents/engineMetadata';
 import {
   MoreHorizontalIcon,
@@ -47,6 +50,7 @@ export interface DockTerminalViewProps {
   engine: string;
   workspaceId: string | null;
   workspaceName?: string | null;
+  hostTarget?: DockHostTarget | null;
   isFocused?: boolean;
   isResizingOrGliding?: boolean;
   onRenameTab: (nextTitle: string) => void;
@@ -61,6 +65,7 @@ export const DockTerminalView: React.FC<DockTerminalViewProps> = ({
   engine,
   workspaceId,
   workspaceName,
+  hostTarget = null,
   isFocused = true,
   isResizingOrGliding = false,
   onRenameTab,
@@ -167,13 +172,23 @@ export const DockTerminalView: React.FC<DockTerminalViewProps> = ({
       }
     : { top: '44px', right: '8px' };
 
+  const isRemoteHost = hostTarget?.kind === 'remote';
+  const resolvedMetaLabel = isRemoteHost
+    ? hostTarget.remoteWorkspaceName
+      ? `${hostTarget.nodeName} · ${hostTarget.remoteWorkspaceName}`
+      : hostTarget.nodeName
+    : workspaceName
+      ? `${engineLabel} · ${workspaceName}`
+      : engineLabel;
+
   return (
     <section
       className="dock-terminal"
       aria-label={t('dockTerminalAria', { title })}
       data-testid="dock-terminal-view"
       data-session-id={sessionId}
-      data-engine={normalizedEngine}
+      data-engine={isRemoteHost ? 'remote-pty' : normalizedEngine}
+      data-remote-node-id={isRemoteHost ? hostTarget.nodeId : undefined}
     >
       <header className="dock-terminal__header">
         {isRenaming ? (
@@ -210,7 +225,9 @@ export const DockTerminalView: React.FC<DockTerminalViewProps> = ({
               title={t('dockTerminalStatusTitle', { status: statusLabel })}
               aria-hidden="true"
             />
-            {isAgentCliEngine(normalizedEngine) ? (
+            {isRemoteHost ? (
+              <Server size={13} aria-hidden="true" />
+            ) : isAgentCliEngine(normalizedEngine) ? (
               <BrandLogo engine={normalizedEngine} size={13} />
             ) : (
               <SquareTerminalIcon size={13} />
@@ -225,8 +242,12 @@ export const DockTerminalView: React.FC<DockTerminalViewProps> = ({
             >
               {title}
             </span>
-            <span className="dock-terminal__meta" title={workspaceName || engineLabel}>
-              {workspaceName ? `${engineLabel} · ${workspaceName}` : engineLabel}
+            <span
+              className="dock-terminal__meta"
+              data-testid={isRemoteHost ? 'dock-terminal-remote-host' : undefined}
+              title={resolvedMetaLabel}
+            >
+              {resolvedMetaLabel}
             </span>
           </div>
         )}
@@ -257,17 +278,28 @@ export const DockTerminalView: React.FC<DockTerminalViewProps> = ({
       </header>
 
       <div className="dock-terminal__body">
-        <TerminalView
-          key={sessionId}
-          chrome="pane"
-          workspaceId={workspaceId}
-          paneId={tabId}
-          sessionId={sessionId}
-          initialEngine={normalizedEngine}
-          title={title}
-          isFocused={isFocused && !isRenaming && !menuOpen}
-          onStatusChange={setStatus}
-        />
+        {isRemoteHost ? (
+          <RemoteXtermSurface
+            key={`remote:${hostTarget.nodeId}:${hostTarget.remoteWorkspaceId ?? ''}:${sessionId}`}
+            sessionId={sessionId}
+            nodeId={hostTarget.nodeId}
+            workspaceId={hostTarget.remoteWorkspaceId}
+            isFocused={isFocused && !isRenaming && !menuOpen}
+            onStatusChange={setStatus}
+          />
+        ) : (
+          <TerminalView
+            key={sessionId}
+            chrome="pane"
+            workspaceId={workspaceId}
+            paneId={tabId}
+            sessionId={sessionId}
+            initialEngine={normalizedEngine}
+            title={title}
+            isFocused={isFocused && !isRenaming && !menuOpen}
+            onStatusChange={setStatus}
+          />
+        )}
       </div>
 
       {menuOpen &&

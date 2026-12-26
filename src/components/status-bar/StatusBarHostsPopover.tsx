@@ -1,8 +1,27 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Loader2, Plus, RefreshCw, Search, Server, X } from 'lucide-react';
-import type { RemoteNodeInfo, RemoteNodeStatus } from '../../lib/ipc/remote';
-import { openRemoteWorkspace } from '../../lib/remoteNodeNav';
+import {
+  ArrowLeftRight,
+  ArrowUpCircle,
+  ChevronDown,
+  ChevronRight,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Search,
+  Server,
+  ShieldAlert,
+  X,
+} from 'lucide-react';
+import {
+  remoteNodeUpdate,
+  type RemoteNodeConfigSyncResult,
+  type RemoteNodeInfo,
+  type RemoteNodeStatus,
+} from '../../lib/ipc/remote';
+import { useAllRemoteThreads } from '../../lib/remote/remoteNodeStore';
+import { openRemoteThread } from '../../lib/remoteNodeNav';
+import { computeVersionDrift } from '../views/remote/remoteWorkspaceUtils';
 
 export const SSH_RECENT_WORKSPACES_KEY = 'kite.ssh_recent_workspaces';
 const POPOVER_WIDTH = 320;
@@ -29,11 +48,14 @@ export interface StatusBarHostsPopoverProps {
   anchorRect: DOMRect | null;
   triggerRef: React.RefObject<HTMLButtonElement | null>;
   nodes: RemoteNodeInfo[];
+  desktopAppVersion?: string | null;
   loading?: boolean;
   error?: string | null;
   busyNodeId?: string | null;
+  busyAction?: string | null;
   onRefresh?: () => Promise<void> | void;
   onConnectNode?: (nodeId: string) => Promise<unknown> | void;
+  onSyncNodeConfig?: (nodeId: string) => Promise<RemoteNodeConfigSyncResult | null | void> | void;
   onClose: (restoreFocus?: boolean) => void;
   onOpenHosts?: () => void;
   onOpenRemoteNodes?: () => void;
@@ -59,7 +81,7 @@ function extractHostname(baseUrl: string): string {
 }
 
 function getStatusMeta(status: RemoteNodeStatus): { tone: HostDotTone; subtitle: string; action: string } {
-  if (status === 'connected') return { tone: 'online', subtitle: 'Remote Node · Connected', action: 'Open' };
+  if (status === 'connected') return { tone: 'online', subtitle: 'Remote Node · Connected', action: 'Ops' };
   if (status === 'connecting') return { tone: 'warning', subtitle: 'Remote Node · Connecting…', action: 'Connecting' };
   if (status === 'reconnecting') return { tone: 'warning', subtitle: 'Remote Node · Reconnecting…', action: 'Reconnecting' };
   if (status === 'error') return { tone: 'error', subtitle: 'Remote Node · Needs attention', action: 'Reconnect' };
@@ -97,14 +119,43 @@ function computePopoverStyle(anchorRect: DOMRect | null): React.CSSProperties {
 }
 
 export const StatusBarHostsPopover: React.FC<StatusBarHostsPopoverProps> = ({
-  id, anchorRect, triggerRef, nodes, loading = false, error = null,
-  busyNodeId = null, onRefresh, onConnectNode, onClose, onOpenHosts, onOpenRemoteNodes,
+  id,
+  anchorRect,
+  triggerRef,
+  nodes,
+  desktopAppVersion = null,
+  loading = false,
+  error = null,
+  busyNodeId = null,
+  busyAction = null,
+  onRefresh,
+  onConnectNode,
+  onSyncNodeConfig,
+  onClose,
+  onOpenHosts,
+  onOpenRemoteNodes,
 }) => {
   const popoverRef = useRef<HTMLDivElement>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [savedSsh, setSavedSsh] = useState<SavedSshHostEntry[]>(() => readSavedSshHosts());
+  const [expandedNodeId, setExpandedNodeId] = useState<string | null>(null);
+  const [opsFeedbackByNode, setOpsFeedbackByNode] = useState<
+    Record<string, { tone: 'ok' | 'error'; text: string }>
+  >({});
+  const [updateBusyNodeId, setUpdateBusyNodeId] = useState<string | null>(null);
+  const [syncBusyNodeId, setSyncBusyNodeId] = useState<string | null>(null);
   const [, setResizeTick] = useState(0);
+
+  const connectedNodes = useMemo(
+    () => nodes.filter((node) => node.status === 'connected'),
+    [nodes]
+  );
+  const remoteEntries = useAllRemoteThreads(connectedNodes);
+  const remoteEntryByNodeId = useMemo(
+    () => new Map(remoteEntries.map((item) => [item.node.id, item.entry])),
+    [remoteEntries]
+  );
 
   useEffect(() => { popoverRef.current?.focus({ preventScroll: true }); }, []);
 
@@ -180,11 +231,99 @@ export const StatusBarHostsPopover: React.FC<StatusBarHostsPopoverProps> = ({
   const handleItemAction = (item: HostListItem) => {
     if (item.kind === 'ssh') { onClose(false); onOpenHosts?.(); return; }
     if (item.node.status === 'connected') {
-      onClose(false);
-      openRemoteWorkspace({ nodeId: item.node.id, tab: 'overview' });
+      setExpandedNodeId((prev) => (prev === item.node.id ? null : item.node.id));
       return;
     }
     void onConnectNode?.(item.node.id);
+  };
+
+  const handleOpenPendingApproval = (
+    nodeId: string,
+    threadId: string | undefined,
+    workspaceId: string | undefined
+  ) => {
+    if (!threadId) return;
+    onClose(false);
+    openRemoteThread({
+      nodeId,
+      threadId,
+      ...(workspaceId ? { workspaceId } : {}),
+    });
+  };
+
+  const handleSyncConfig = async (nodeId: string) => {
+    if (!onSyncNodeConfig || syncBusyNodeId === nodeId) return;
+    setSyncBusyNodeId(nodeId);
+    try {
+      const result = await onSyncNodeConfig(nodeId);
+      if (result && Array.isArray(result.warnings) && result.warnings.length > 0) {
+        setOpsFeedbackByNode((prev) => ({
+          ...prev,
+          [nodeId]: { tone: 'ok', text: `Config synced (${result.warnings[0]}).` },
+        }));
+      } else {
+        setOpsFeedbackByNode((prev) => ({
+          ...prev,
+          [nodeId]: { tone: 'ok', text: 'Config synced.' },
+        }));
+      }
+    } catch (err) {
+      setOpsFeedbackByNode((prev) => ({
+        ...prev,
+        [nodeId]: {
+          tone: 'error',
+          text: err instanceof Error ? err.message : 'Config sync failed.',
+        },
+      }));
+    } finally {
+      setSyncBusyNodeId((curr) => (curr === nodeId ? null : curr));
+    }
+  };
+
+  const handleCheckOrUpdateNode = async (
+    nodeId: string,
+    hasDrift: boolean,
+    workspaceId?: string
+  ) => {
+    if (updateBusyNodeId === nodeId) return;
+    setUpdateBusyNodeId(nodeId);
+    try {
+      const res = await remoteNodeUpdate(
+        nodeId,
+        hasDrift ? 'pull_and_check' : 'status',
+        workspaceId
+      );
+      const summary =
+        res.fetchError?.trim() ||
+        (res.pullStatus === 'pulled_ff_only'
+          ? res.rebuildRequired
+            ? 'Pulled latest (rebuild required)'
+            : 'Pulled latest'
+          : res.pullStatus === 'dirty_working_tree'
+            ? 'Remote repo has local edits'
+            : res.behind > 0
+              ? `${res.behind} commit(s) behind`
+              : res.appVersion
+                ? `Up to date (v${res.appVersion})`
+                : 'Node checked');
+      setOpsFeedbackByNode((prev) => ({
+        ...prev,
+        [nodeId]: { tone: res.ok && !res.fetchError ? 'ok' : 'error', text: summary },
+      }));
+      if (res.ok) {
+        await onRefresh?.();
+      }
+    } catch (err) {
+      setOpsFeedbackByNode((prev) => ({
+        ...prev,
+        [nodeId]: {
+          tone: 'error',
+          text: err instanceof Error ? err.message : 'Update check failed.',
+        },
+      }));
+    } finally {
+      setUpdateBusyNodeId((curr) => (curr === nodeId ? null : curr));
+    }
   };
 
   if (typeof document === 'undefined') return null;
@@ -267,11 +406,65 @@ export const StatusBarHostsPopover: React.FC<StatusBarHostsPopoverProps> = ({
 
         {visibleRemote.map((item) => {
           const isRemote = item.kind === 'remote';
-          const isBusy = isRemote && (busyNodeId === item.node.id || item.node.status === 'connecting' || item.node.status === 'reconnecting');
-          const actionLabel = isRemote ? getStatusMeta(item.node.status).action : 'Manage';
+          const isConnected = isRemote && item.node.status === 'connected';
+          const isBusy =
+            isRemote &&
+            ((busyNodeId === item.node.id && busyAction !== 'sync') ||
+              item.node.status === 'connecting' ||
+              item.node.status === 'reconnecting');
+          const remoteEntry = isRemote ? remoteEntryByNodeId.get(item.node.id) : undefined;
+          const nodeVersion =
+            isRemote
+              ? remoteEntry?.bootstrap?.appVersion || item.node.appVersion || null
+              : null;
+          const versionDrift = isConnected
+            ? computeVersionDrift(nodeVersion, desktopAppVersion)
+            : null;
+          const liveRunCount = isConnected
+            ? Math.max(
+                item.node.liveRunCount ?? 0,
+                (remoteEntry?.liveRuns ?? []).filter(
+                  (run) => run?.threadId && (run.status === undefined || run.status === 'running')
+                ).length
+              )
+            : 0;
+          const pendingApprovals = isConnected ? (remoteEntry?.pendingApprovals ?? []) : [];
+          const pendingApprovalCount = isConnected
+            ? Math.max(item.node.pendingApprovalCount ?? 0, pendingApprovals.length)
+            : 0;
+          const firstPendingApproval = pendingApprovals.find((p) => Boolean(p?.threadId));
+          const isExpanded = isConnected && expandedNodeId === item.node.id;
+          const actionLabel = isConnected
+            ? isExpanded
+              ? 'Hide'
+              : 'Ops'
+            : isRemote
+              ? getStatusMeta(item.node.status).action
+              : 'Manage';
+          const subtitleParts = [item.subtitle];
+          if (isConnected && typeof item.node.latencyMs === 'number') {
+            subtitleParts.push(`${item.node.latencyMs}ms`);
+          }
+          if (isConnected && liveRunCount > 0) {
+            subtitleParts.push(`${liveRunCount} running`);
+          }
+          const resolvedSubtitle = subtitleParts.join(' · ');
           const errorMessage = isRemote && (item.node.status === 'error' || item.node.lastError)
             ? formatNodeError(item.node.lastError, item.node.status)
             : '';
+          const hostOs = isRemote
+            ? remoteEntry?.hostProfile?.os || item.node.hostProfile?.os || null
+            : null;
+          const primaryWorkspaceId = remoteEntry?.workspaces?.[0]?.id;
+          const workspaceCount = isRemote
+            ? (remoteEntry?.workspaces?.length ?? item.node.workspaceCount ?? 0)
+            : 0;
+          const opsFeedback = isRemote ? opsFeedbackByNode[item.node.id] : undefined;
+          const isSyncingNode =
+            isRemote &&
+            (syncBusyNodeId === item.node.id ||
+              (busyNodeId === item.node.id && busyAction === 'sync'));
+          const isUpdatingNode = isRemote && updateBusyNodeId === item.node.id;
 
           return (
             <div key={item.id} className="kite-hosts-popover__item" role="listitem" data-testid={`statusbar-host-row-${item.id}`}>
@@ -280,20 +473,123 @@ export const StatusBarHostsPopover: React.FC<StatusBarHostsPopoverProps> = ({
                   <span className={`kite-hosts-popover__dot kite-hosts-popover__dot--${item.tone}`} aria-hidden="true" />
                   <div className="kite-hosts-popover__meta">
                     <span className="kite-hosts-popover__label">{item.label}</span>
-                    <span className="kite-hosts-popover__subtitle">{item.subtitle}</span>
+                    <span className="kite-hosts-popover__subtitle">{resolvedSubtitle}</span>
+                    {(versionDrift || pendingApprovalCount > 0) && isConnected && (
+                      <div className="kite-hosts-popover__pills">
+                        {versionDrift && (
+                          <span
+                            className="kite-hosts-popover__drift-pill"
+                            data-testid={`statusbar-host-drift-${item.node.id}`}
+                            title={`Node v${versionDrift.nodeVersion} vs Desktop v${versionDrift.desktopVersion}`}
+                          >
+                            {versionDrift.label}
+                          </span>
+                        )}
+                        {pendingApprovalCount > 0 && (
+                          <button
+                            type="button"
+                            className="kite-hosts-popover__approval-pill"
+                            data-testid={`statusbar-host-approvals-${item.node.id}`}
+                            onClick={() =>
+                              handleOpenPendingApproval(
+                                item.node.id,
+                                firstPendingApproval?.threadId,
+                                primaryWorkspaceId
+                              )
+                            }
+                          >
+                            <ShieldAlert size={10} aria-hidden="true" />
+                            <span>
+                              {pendingApprovalCount}{' '}
+                              {pendingApprovalCount === 1 ? 'approval' : 'approvals'}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
                 <button
                   type="button"
-                  className={`kite-hosts-popover__action${isBusy ? ' kite-hosts-popover__action--visible' : ''}`}
+                  className={`kite-hosts-popover__action${isBusy || isExpanded || Boolean(versionDrift) ? ' kite-hosts-popover__action--visible' : ''}`}
                   data-testid={`statusbar-host-action-${item.id}`}
+                  aria-expanded={isConnected ? isExpanded : undefined}
                   disabled={isBusy}
                   onClick={() => handleItemAction(item)}
                 >
-                  {isBusy ? <Loader2 size={11} className="kite-hosts-popover__spin" aria-hidden="true" /> : null}
+                  {isBusy ? (
+                    <Loader2 size={11} className="kite-hosts-popover__spin" aria-hidden="true" />
+                  ) : isConnected ? (
+                    isExpanded ? (
+                      <ChevronDown size={11} aria-hidden="true" />
+                    ) : (
+                      <ChevronRight size={11} aria-hidden="true" />
+                    )
+                  ) : null}
                   <span>{actionLabel}</span>
                 </button>
               </div>
+              {isExpanded && isRemote && (
+                <div
+                  className="kite-hosts-popover__ops"
+                  data-testid={`statusbar-host-ops-${item.node.id}`}
+                >
+                  <div className="kite-hosts-popover__ops-meta">
+                    {hostOs ? <span>{hostOs}</span> : null}
+                    {nodeVersion ? <span>v{nodeVersion.replace(/^v/i, '')}</span> : null}
+                    <span>
+                      {workspaceCount} {workspaceCount === 1 ? 'repo' : 'repos'}
+                    </span>
+                  </div>
+                  <div className="kite-hosts-popover__ops-actions">
+                    {onSyncNodeConfig && (
+                      <button
+                        type="button"
+                        className="kite-hosts-popover__ops-btn"
+                        data-testid={`statusbar-host-sync-${item.node.id}`}
+                        disabled={isSyncingNode}
+                        onClick={() => void handleSyncConfig(item.node.id)}
+                      >
+                        {isSyncingNode ? (
+                          <Loader2 size={11} className="kite-hosts-popover__spin" aria-hidden="true" />
+                        ) : (
+                          <ArrowLeftRight size={11} aria-hidden="true" />
+                        )}
+                        <span>Sync config</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="kite-hosts-popover__ops-btn"
+                      data-testid={`statusbar-host-update-${item.node.id}`}
+                      disabled={isUpdatingNode}
+                      onClick={() =>
+                        void handleCheckOrUpdateNode(
+                          item.node.id,
+                          Boolean(versionDrift),
+                          primaryWorkspaceId
+                        )
+                      }
+                    >
+                      {isUpdatingNode ? (
+                        <Loader2 size={11} className="kite-hosts-popover__spin" aria-hidden="true" />
+                      ) : (
+                        <ArrowUpCircle size={11} aria-hidden="true" />
+                      )}
+                      <span>{versionDrift ? 'Update node' : 'Check update'}</span>
+                    </button>
+                  </div>
+                  {opsFeedback && (
+                    <div
+                      className={`kite-hosts-popover__ops-feedback kite-hosts-popover__ops-feedback--${opsFeedback.tone}`}
+                      role="status"
+                      data-testid={`statusbar-host-ops-feedback-${item.node.id}`}
+                    >
+                      {opsFeedback.text}
+                    </div>
+                  )}
+                </div>
+              )}
               {errorMessage && isRemote && (
                 <div className="kite-hosts-popover__error-strip" role="alert" data-testid={`statusbar-host-error-${item.node.id}`}>
                   <span className="kite-hosts-popover__error-text">{errorMessage}</span>

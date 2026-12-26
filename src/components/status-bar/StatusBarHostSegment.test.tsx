@@ -6,14 +6,20 @@ import { SSH_RECENT_WORKSPACES_KEY } from './StatusBarHostsPopover';
 
 const mockState = vi.hoisted(() => ({
   nodes: [] as RemoteNodeInfo[],
+  remoteEntries: [] as Array<{ node: RemoteNodeInfo; entry: Record<string, unknown> }>,
   loading: false,
   error: null as string | null,
   busyNodeId: null as string | null,
   refresh: vi.fn(async () => {}),
   connect: vi.fn(async () => null),
+  syncConfig: vi.fn(async () => ({ ok: true })),
 }));
 
+const openRemoteThreadMock = vi.hoisted(() => vi.fn());
 const openRemoteWorkspaceMock = vi.hoisted(() => vi.fn());
+const remoteNodeUpdateMock = vi.hoisted(() =>
+  vi.fn(async () => ({ ok: true, message: 'Up to date', appVersion: '0.1.158' }))
+);
 
 vi.mock('../../hooks/useRemoteNodes', () => ({
   useRemoteNodes: () => ({
@@ -30,12 +36,29 @@ vi.mock('../../hooks/useRemoteNodes', () => ({
     remove: vi.fn(async () => {}),
     setAutoConnect: vi.fn(async () => null),
     setPolicy: vi.fn(async () => null),
-    syncConfig: vi.fn(async () => null),
+    syncConfig: mockState.syncConfig,
   }),
 }));
 
+vi.mock('../../lib/remote/remoteNodeStore', () => ({
+  useAllRemoteThreads: () => mockState.remoteEntries,
+}));
+
+vi.mock('../../lib/ipc/remote', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../lib/ipc/remote')>();
+  return {
+    ...actual,
+    remoteNodeUpdate: remoteNodeUpdateMock,
+  };
+});
+
 vi.mock('../../lib/remoteNodeNav', () => ({
+  openRemoteThread: openRemoteThreadMock,
   openRemoteWorkspace: openRemoteWorkspaceMock,
+}));
+
+vi.mock('../../hooks/useAppUpdater', () => ({
+  CURRENT_APP_VERSION: '0.1.158',
 }));
 
 import { StatusBarHostSegment } from './StatusBarHostSegment';
@@ -60,12 +83,16 @@ describe('StatusBarHostSegment & StatusBarHostsPopover', () => {
   beforeEach(() => {
     window.localStorage.clear();
     mockState.nodes = [];
+    mockState.remoteEntries = [];
     mockState.loading = false;
     mockState.error = null;
     mockState.busyNodeId = null;
     mockState.refresh.mockClear();
     mockState.connect.mockClear();
+    mockState.syncConfig.mockClear();
+    openRemoteThreadMock.mockClear();
     openRemoteWorkspaceMock.mockClear();
+    remoteNodeUpdateMock.mockClear();
   });
 
   afterEach(() => {
@@ -148,8 +175,74 @@ describe('StatusBarHostSegment & StatusBarHostsPopover', () => {
     fireEvent.click(screen.getByTestId('statusbar-host-retry-n-err'));
     expect(mockState.connect).toHaveBeenCalledWith('n-err');
 
+    // Connected node expands inline Node Ops instead of jumping to RemoteNodeWorkspaceView
     fireEvent.click(screen.getByTestId('statusbar-host-action-n-online'));
-    expect(openRemoteWorkspaceMock).toHaveBeenCalledWith({ nodeId: 'n-online', tab: 'overview' });
+    expect(openRemoteWorkspaceMock).not.toHaveBeenCalled();
+    expect(screen.getByTestId('statusbar-host-ops-n-online')).toBeTruthy();
+  });
+
+  it('shows version drift, inline Sync Config & Update actions, and jumps to pending remote approval thread natively', async () => {
+    const vpsNode = makeNode({
+      id: 'n-vps',
+      name: 'Ubuntu VPS',
+      status: 'connected',
+      appVersion: '0.1.154',
+      latencyMs: 24,
+      hostProfile: {
+        os: 'linux',
+        arch: 'x86_64',
+        defaultShell: 'bash',
+        guiCapable: false,
+        toolchains: ['cargo'],
+        providers: ['antigravity'],
+        mcpServers: [],
+        hostName: 'ubuntu-vps',
+        appVersion: '0.1.154',
+        detectedAtUnixMs: 1,
+      },
+    });
+    mockState.nodes = [vpsNode];
+    mockState.remoteEntries = [
+      {
+        node: vpsNode,
+        entry: {
+          bootstrap: { appVersion: '0.1.154' },
+          hostProfile: vpsNode.hostProfile,
+          workspaces: [{ id: 'ws-remote-kite', name: 'kite', displayName: 'Kite' }],
+          liveRuns: [{ threadId: 'rthr-1', status: 'running' }],
+          pendingApprovals: [{ threadId: 'rthr-approve', workspaceId: 'ws-remote-kite' }],
+        },
+      },
+    ];
+
+    render(<StatusBarHostSegment />);
+    fireEvent.click(screen.getByTestId('statusbar-host-segment'));
+
+    expect(screen.getByTestId('statusbar-host-drift-n-vps').textContent).toContain('v0.1.154 → v0.1.158');
+    expect(screen.getByTestId('statusbar-host-row-n-vps').textContent).toContain('24ms');
+    expect(screen.getByTestId('statusbar-host-row-n-vps').textContent).toContain('1 running');
+
+    fireEvent.click(screen.getByTestId('statusbar-host-action-n-vps'));
+    expect(screen.getByTestId('statusbar-host-ops-n-vps')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('statusbar-host-sync-n-vps'));
+    await waitFor(() => {
+      expect(mockState.syncConfig).toHaveBeenCalledWith('n-vps', 'merge');
+      expect(screen.getByTestId('statusbar-host-ops-feedback-n-vps').textContent).toContain('Config synced');
+    });
+
+    fireEvent.click(screen.getByTestId('statusbar-host-update-n-vps'));
+    await waitFor(() => {
+      expect(remoteNodeUpdateMock).toHaveBeenCalledWith('n-vps', 'pull_and_check', 'ws-remote-kite');
+    });
+
+    fireEvent.click(screen.getByTestId('statusbar-host-approvals-n-vps'));
+    expect(openRemoteThreadMock).toHaveBeenCalledWith({
+      nodeId: 'n-vps',
+      threadId: 'rthr-approve',
+      workspaceId: 'ws-remote-kite',
+    });
+    expect(screen.queryByTestId('statusbar-hosts-popover')).toBeNull();
   });
 
   it('shows search filter when total hosts exceed 6 and caps idle entries at 25', () => {

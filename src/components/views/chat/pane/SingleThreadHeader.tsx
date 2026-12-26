@@ -1,5 +1,6 @@
 import React, { useRef, useState, useEffect } from 'react';
 import {
+  ArrowDownToLine,
   ArrowLeftRight,
   ChevronDown,
   Columns2,
@@ -9,6 +10,7 @@ import {
   PanelBottom,
   PanelRight,
   Rows2,
+  Server,
 } from 'lucide-react';
 import {
   FolderIcon,
@@ -36,6 +38,7 @@ import { chatViewCoreMessages } from '../../../../lib/i18n/messages/chatViewCore
 import { useRemoteNodes } from '../../../../hooks/useRemoteNodes';
 import { useWindowDragHandlers } from '../../../chrome/useWindowDragHandlers';
 import { PortThreadPopover } from './PortThreadPopover';
+import '../styles/chat-remote-header.css';
 
 function useIsWorkbenchTopChrome(headerRef: React.RefObject<HTMLElement | null>): boolean {
   const [active, setActive] = useState<boolean>(() => {
@@ -96,6 +99,9 @@ export interface SingleThreadHeaderProps {
   onEqualizePanes?: () => void;
   onToggleMaximize?: () => void;
   onClosePane: () => void;
+  onPullBackRemoteThread?: () => Promise<void> | void;
+  pullingBackRemoteThread?: boolean;
+  onReconnectRemoteHost?: () => Promise<void> | void;
 }
 
 export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(({
@@ -134,6 +140,9 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
   onEqualizePanes,
   onToggleMaximize,
   onClosePane,
+  onPullBackRemoteThread,
+  pullingBackRemoteThread = false,
+  onReconnectRemoteHost,
 }) => {
   const { t } = useMessages(chatViewCoreMessages);
   const dragHandlers = useWindowDragHandlers();
@@ -592,8 +601,71 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
           {running ? <AgentStatusIndicator status="running" size={12} /> : <i />}
         </span>
 
-        {/* Port Thread to Remote Node */}
-        {remoteNodes.length > 0 && thread.id.trim().length > 0 && (
+        {/* Remote Host & Sync Pill + Pull Back (for threads running on a paired Remote Node) */}
+        {thread.remoteHost ? (
+          <>
+            <button
+              type="button"
+              className="chat-thread-header__remote-pill"
+              data-testid="thread-header-remote-host-pill"
+              data-sync-state={thread.remoteHost.syncState}
+              data-clickable={
+                thread.remoteHost.syncState === 'offline' && onReconnectRemoteHost
+                  ? 'true'
+                  : undefined
+              }
+              title={
+                [
+                  thread.remoteHost.nodeName,
+                  thread.remoteHost.hostOs,
+                  thread.remoteHost.branch,
+                  thread.remoteHost.syncState === 'offline'
+                    ? thread.remoteHost.pendingOutboxCount
+                      ? `Offline (${thread.remoteHost.pendingOutboxCount} queued)`
+                      : 'Offline — click to reconnect'
+                    : thread.remoteHost.syncState === 'syncing'
+                      ? 'Syncing'
+                      : 'Synced',
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+              }
+              onClick={() => {
+                if (thread.remoteHost?.syncState === 'offline' && onReconnectRemoteHost) {
+                  void onReconnectRemoteHost();
+                }
+              }}
+            >
+              <span
+                className="chat-thread-header__remote-dot"
+                data-state={thread.remoteHost.syncState}
+                aria-hidden="true"
+              />
+              <Server size={11} aria-hidden="true" />
+              <span className="chat-thread-header__remote-pill-label">
+                {thread.remoteHost.branch
+                  ? `${thread.remoteHost.nodeName} · ${thread.remoteHost.branch}`
+                  : thread.remoteHost.nodeName}
+              </span>
+            </button>
+            {onPullBackRemoteThread ? (
+              <button
+                type="button"
+                className="chrome-button chat-thread-header__pullback-btn"
+                data-testid="thread-header-pull-back-btn"
+                disabled={pullingBackRemoteThread}
+                title="Pull thread and changes back to Local"
+                onClick={() => void onPullBackRemoteThread()}
+              >
+                <ArrowDownToLine size={12} aria-hidden="true" />
+                <span>{pullingBackRemoteThread ? 'Pulling…' : 'Pull Back'}</span>
+              </button>
+            ) : null}
+          </>
+        ) : null}
+
+        {/* Port Thread to Remote Node (local threads only) */}
+        {!thread.remoteHost && remoteNodes.length > 0 && thread.id.trim().length > 0 && (
           <PortThreadPopover
             threadId={thread.id}
             nodes={remoteNodes}

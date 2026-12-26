@@ -1018,3 +1018,32 @@
 
 
 
+
+.diffs-toolbar__remote-badge {
+  height: var(--vl-control-sm, 26px);
+  padding: 0 8px;
+  font-size: var(--text-badge, 10px);
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: var(--vl-radius-sm, 6px);
+  background: var(--chip-fill);
+  border: 1px solid var(--shell-seam, var(--block-stroke));
+  color: var(--text-primary);
+  max-width: 120px;
+  white-space: nowrap;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.diffs-toolbar__remote-badge svg {
+  flex-shrink: 0;
+}
+
+.diffs-toolbar__remote-badge-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

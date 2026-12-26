@@ -1405,23 +1405,8 @@ fn try_suspend_webview(
 
 #[cfg(windows)]
 fn resume_webview_native(webview: &tauri::Webview) {
-    use webview2_com::Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2_19, ICoreWebView2_3, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
-    };
-    use windows::core::Interface;
-
     let _ = webview.with_webview(move |platform_wv| {
-        let controller = platform_wv.controller();
-        if let Ok(core) = unsafe { controller.CoreWebView2() } {
-            if let Ok(core3) = core.cast::<ICoreWebView2_3>() {
-                let _ = unsafe { core3.Resume() };
-            }
-            if let Ok(core19) = core.cast::<ICoreWebView2_19>() {
-                let _ = unsafe {
-                    core19.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL)
-                };
-            }
-        }
+        dpi_helpers::resume_controller_inline(&platform_wv.controller());
     });
 }
 

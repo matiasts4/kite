@@ -1426,8 +1426,10 @@ fn dom_geometry_fallback_synthesizes_parseable_interactive_ax_tree() {
         },
     ];
     let fallback_ax = build_ax_tree_fallback_from_dom_rects(&rects);
-    let (nodes, index) = parse_cdp_ax_tree(&fallback_ax);
+    let (nodes, index, text) =
+        parse_cdp_ax_tree(&fallback_ax, "http://localhost:3000/lab", "Lab", false);
     assert_eq!(index.refs.len(), 1);
+    assert!(text.contains("Save Changes"));
     assert!(nodes
         .iter()
         .any(|n| n.role == "button" && n.name == "Save Changes" && n.ref_id.is_some()));

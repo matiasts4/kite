@@ -422,7 +422,7 @@ export function AutoArchiveSection({ onOpenArchivedChats }: AutoArchiveSectionPr
             {onOpenArchivedChats && (
               <button
                 type="button"
-                className="chrome-button settings-action-btn"
+                className="secondary-button settings-action-btn"
                 data-testid="auto-archive-open-modal-btn"
                 onClick={onOpenArchivedChats}
               >

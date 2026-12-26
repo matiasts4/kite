@@ -214,12 +214,18 @@ export async function run(ctx) {
   const autoArchiveDaysRow = chatPane.locator('[data-testid="auto-archive-days-row"]');
   await autoArchiveDaysRow.waitFor({ state: 'visible', timeout: 8_000 });
   await autoArchiveDaysRow.locator('button').first().click();
-  await page.locator('[role="menuitem"], [role="option"], button').filter({ hasText: /Custom/i }).first().click();
+  await page.locator('.select-menu__row[role="option"]').filter({ hasText: /^Custom/i }).first().click();
   const customDaysInput = chatPane.locator('[data-testid="auto-archive-custom-days-input"]');
   await customDaysInput.waitFor({ state: 'visible', timeout: 8_000 });
   await customDaysInput.fill('10');
   await customDaysInput.blur();
   await page.waitForTimeout(250);
+  await chatPane.locator('[data-testid="auto-archive-actions-row"]').scrollIntoViewIfNeeded();
+  await assertNoSiblingOverlap(
+    chatPane.locator('[data-testid="auto-archive-actions-row"] .settings-row__control--actions > button'),
+    'Auto-Archive action buttons (1366x840)',
+    { minCount: 2 }
+  );
   await assertNoHorizontalOverflow(page, 'Settings Chat Auto-Archive (1366x840)', [
     '.application-settings-pane',
   ]);
@@ -459,6 +465,12 @@ export async function run(ctx) {
     await autoArchiveSwitch.click();
     await autoArchiveDaysRow.waitFor({ state: 'visible', timeout: 8_000 });
     await page.waitForTimeout(160);
+    await chatPane.locator('[data-testid="auto-archive-actions-row"]').scrollIntoViewIfNeeded();
+    await assertNoSiblingOverlap(
+      chatPane.locator('[data-testid="auto-archive-actions-row"] .settings-row__control--actions > button'),
+      'Auto-Archive action buttons (960x680)',
+      { minCount: 2 }
+    );
     await assertNoHorizontalOverflow(page, 'Settings Chat Auto-Archive (960x680)', [
       '.application-settings-pane',
     ]);

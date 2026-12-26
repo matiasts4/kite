@@ -350,48 +350,52 @@ describe('AppMainStage lazy mode mounting', () => {
   });
 
   it('keeps unvisited mode layers unmounted even when idle chunk prefetch runs', async () => {
+    const baseProps = {
+      setWorkMode: vi.fn(),
+      loading: false,
+      error: null,
+      workspaces: [],
+      agents: [],
+      setAgents: vi.fn(),
+      selectedWorkspaceId: null,
+      setSelectedWorkspaceId: vi.fn(),
+      selectedAgentId: null,
+      setSelectedAgentId: vi.fn(),
+      selectedAgentThreadId: null,
+      setSelectedAgentThreadId: vi.fn(),
+      selectedThreadId: null,
+      setSelectedThreadId: vi.fn(),
+      agentEditorOpen: false,
+      setAgentEditorOpen: vi.fn(),
+      agentViewMode: 'chats' as const,
+      setAgentViewMode: vi.fn(),
+      routinesOpen: false,
+      setRoutinesOpen: vi.fn(),
+      setSettingsOpen: vi.fn(),
+      loadBootstrap: vi.fn(),
+      loadThreads: vi.fn(),
+      handleAddWorkspace: vi.fn(),
+      handleCodeSessions: vi.fn(),
+      requestedCodeTabId: null,
+      setRequestedCodeTabId: vi.fn(),
+      newSessionRequest: 0,
+    };
+
     vi.useFakeTimers();
+    let rerender!: ReturnType<typeof render>['rerender'];
     try {
-      render(
-        <AppMainStage
-          workMode="code"
-          setWorkMode={vi.fn()}
-          loading={false}
-          error={null}
-          workspaces={[]}
-          agents={[]}
-          setAgents={vi.fn()}
-          selectedWorkspaceId={null}
-          setSelectedWorkspaceId={vi.fn()}
-          selectedAgentId={null}
-          setSelectedAgentId={vi.fn()}
-          selectedAgentThreadId={null}
-          setSelectedAgentThreadId={vi.fn()}
-          selectedThreadId={null}
-          setSelectedThreadId={vi.fn()}
-          agentEditorOpen={false}
-          setAgentEditorOpen={vi.fn()}
-          agentViewMode="chats"
-          setAgentViewMode={vi.fn()}
-          routinesOpen={false}
-          setRoutinesOpen={vi.fn()}
-          setSettingsOpen={vi.fn()}
-          hasOpenedChat={false}
-          loadBootstrap={vi.fn()}
-          loadThreads={vi.fn()}
-          handleAddWorkspace={vi.fn()}
-          handleCodeSessions={vi.fn()}
-          requestedCodeTabId={null}
-          setRequestedCodeTabId={vi.fn()}
-          newSessionRequest={0}
-        />
-      );
+      ({ rerender } = render(
+        <AppMainStage {...baseProps} workMode="code" hasOpenedChat={false} />
+      ));
       await vi.advanceTimersByTimeAsync(250);
       expect(screen.queryByTestId('stage-agents-view')).not.toBeInTheDocument();
       expect(screen.queryByTestId('stage-chat-view')).not.toBeInTheDocument();
     } finally {
       vi.useRealTimers();
     }
+
+    rerender(<AppMainStage {...baseProps} workMode="chat" hasOpenedChat={true} />);
+    expect(await screen.findByTestId('stage-chat-view')).toBeInTheDocument();
   });
 
   it('mounts lazy custom workspace stages on demand and hides standard layers without unmounting them', async () => {

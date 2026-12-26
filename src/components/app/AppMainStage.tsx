@@ -324,22 +324,25 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
     [setSelectedThreadId, setWorkMode, onMarkThreadRead],
   );
 
+  const shouldMountPrimaryChat = hasOpenedChat || workbenchOverlayActive;
+
   const renderPrimaryChat = useCallback(
-    () => (
-      <ErrorBoundary name="ChatView">
-        <Suspense fallback={<StageLoadingFallback />}>
-          <ChatView
-            ownsNewThreadRequests
-            workspaceId={selectedWorkspaceId}
-            threadId={selectedThreadId}
-            agents={agents}
-            workspaces={workspaces}
-            onThreadsChanged={loadThreads}
-          />
-        </Suspense>
-      </ErrorBoundary>
-    ),
-    [selectedWorkspaceId, selectedThreadId, agents, workspaces, loadThreads],
+    () =>
+      shouldMountPrimaryChat ? (
+        <ErrorBoundary name="ChatView">
+          <Suspense fallback={<StageLoadingFallback />}>
+            <ChatView
+              ownsNewThreadRequests
+              workspaceId={selectedWorkspaceId}
+              threadId={selectedThreadId}
+              agents={agents}
+              workspaces={workspaces}
+              onThreadsChanged={loadThreads}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      ) : null,
+    [shouldMountPrimaryChat, selectedWorkspaceId, selectedThreadId, agents, workspaces, loadThreads],
   );
 
   const handleOpenRoutines = useCallback(() => {
@@ -881,7 +884,7 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
             onToggleRightDock={onToggleRightDock}
             isObscured={isObscuredByStageOverlay || (!isChatSurfaceSelected && !workbenchOverlayActive)}
             onActiveChange={setWorkbenchOverlayActive}
-            renderPrimaryChat={hasOpenedChat ? renderPrimaryChat : undefined}
+            renderPrimaryChat={renderPrimaryChat}
           />
         </>
       ) : (

@@ -1,4 +1,4 @@
-import React, { useSyncExternalStore } from 'react';
+import React, { useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import { translate, useMessages } from '../../lib/i18n';
 import { modsSecondaryAndArgosUiMessages } from '../../lib/i18n/messages/modsSecondaryAndArgosUi';
 import {
@@ -14,7 +14,90 @@ import {
   type AgentActivityIndicatorColorPreset,
   type AgentActivityIndicatorStyle,
 } from '../../lib/kitePrefs';
+import { subscribeWindowVisibility } from '../../lib/lifecycle/windowVisibilityStore';
 import './agent-indicators.css';
+
+const activeAnimatedIndicators = new Set<HTMLElement>();
+let sharedWindowObserver: MutationObserver | null = null;
+let sharedUnsubscribeVisibility: (() => void) | null = null;
+let sharedVisibilityListener: (() => void) | null = null;
+let pendingResumeRaf: number | null = null;
+let lastObservedMinimized = false;
+
+function isDocumentMinimizedOrHidden(): boolean {
+  if (typeof document === 'undefined') return false;
+  return (
+    Boolean(document.hidden) ||
+    document.documentElement?.getAttribute('data-window-state') === 'minimized'
+  );
+}
+
+function syncLoopingAnimations(el: HTMLElement): void {
+  if (isDocumentMinimizedOrHidden()) {
+    lastObservedMinimized = true;
+    return;
+  }
+  if (typeof el.getAnimations !== 'function') return;
+  const animations = el.getAnimations({ subtree: true });
+  for (const anim of animations) {
+    if (!anim.timeline || anim.playState === 'paused') continue;
+    if (typeof CSSAnimation !== 'undefined' && !(anim instanceof CSSAnimation)) continue;
+    const timing = anim.effect?.getTiming?.();
+    if (!timing || timing.iterations !== Infinity) continue;
+    if (anim.startTime !== 0) {
+      anim.startTime = 0;
+    }
+  }
+}
+
+function handleSharedResumeCheck(): void {
+  const minimized = isDocumentMinimizedOrHidden();
+  const resumed = lastObservedMinimized && !minimized;
+  lastObservedMinimized = minimized;
+  if (!resumed || pendingResumeRaf !== null || typeof window === 'undefined') return;
+  pendingResumeRaf = window.requestAnimationFrame(() => {
+    pendingResumeRaf = null;
+    if (isDocumentMinimizedOrHidden()) return;
+    for (const el of activeAnimatedIndicators) {
+      syncLoopingAnimations(el);
+    }
+  });
+}
+
+function registerAnimatedIndicator(el: HTMLElement): () => void {
+  const wasEmpty = activeAnimatedIndicators.size === 0;
+  activeAnimatedIndicators.add(el);
+  if (wasEmpty && typeof document !== 'undefined') {
+    lastObservedMinimized = isDocumentMinimizedOrHidden();
+    sharedVisibilityListener = handleSharedResumeCheck;
+    document.addEventListener('visibilitychange', sharedVisibilityListener);
+    sharedUnsubscribeVisibility = subscribeWindowVisibility(handleSharedResumeCheck);
+    if (typeof MutationObserver !== 'undefined' && document.documentElement) {
+      sharedWindowObserver = new MutationObserver(handleSharedResumeCheck);
+      sharedWindowObserver.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['data-window-state'],
+      });
+    }
+  }
+  return () => {
+    activeAnimatedIndicators.delete(el);
+    if (activeAnimatedIndicators.size === 0) {
+      if (pendingResumeRaf !== null && typeof window !== 'undefined') {
+        window.cancelAnimationFrame(pendingResumeRaf);
+        pendingResumeRaf = null;
+      }
+      if (sharedVisibilityListener && typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', sharedVisibilityListener);
+      }
+      sharedVisibilityListener = null;
+      sharedUnsubscribeVisibility?.();
+      sharedUnsubscribeVisibility = null;
+      sharedWindowObserver?.disconnect();
+      sharedWindowObserver = null;
+    }
+  };
+}
 
 export interface AgentActivityIndicatorOption {
   id: AgentActivityIndicatorStyle;
@@ -570,6 +653,19 @@ export const AgentStatusIndicator: React.FC<AgentStatusIndicatorProps> = ({
   const activeColor = color ?? preferredColor;
   const resolvedRunningColor = resolveAgentActivityIndicatorColorValue(activeColor);
   const visualState = resolveActivityVisualState(status);
+  const indicatorRef = useRef<HTMLSpanElement | null>(null);
+  const isAnimatedState =
+    visualState === 'running' ||
+    visualState === 'backgroundWorking' ||
+    (visualState === 'waiting' && showPing);
+
+  useLayoutEffect(() => {
+    const el = indicatorRef.current;
+    if (!isAnimatedState || !el) return undefined;
+    syncLoopingAnimations(el);
+    return registerAnimatedIndicator(el);
+  }, [isAnimatedState, visualState, activeVariant, showPing]);
+
   const defaultStatusLabel = t(STATUS_LABEL_KEYS[visualState]);
   const explicitAriaLabel = ariaLabel ?? label;
   const a11yProps = explicitAriaLabel
@@ -587,6 +683,7 @@ export const AgentStatusIndicator: React.FC<AgentStatusIndicatorProps> = ({
   if (visualState === 'running') {
     return (
       <span
+        ref={indicatorRef}
         {...a11yProps}
         data-testid="agent-status-indicator"
         data-status="running"
@@ -603,6 +700,7 @@ export const AgentStatusIndicator: React.FC<AgentStatusIndicatorProps> = ({
   if (visualState === 'backgroundWorking') {
     return (
       <span
+        ref={indicatorRef}
         {...a11yProps}
         data-testid="agent-status-indicator"
         data-status="backgroundWorking"
@@ -618,6 +716,7 @@ export const AgentStatusIndicator: React.FC<AgentStatusIndicatorProps> = ({
   if (visualState === 'waiting' && attentionKind) {
     return (
       <span
+        ref={indicatorRef}
         {...a11yProps}
         data-testid="agent-status-indicator"
         data-status="waiting"

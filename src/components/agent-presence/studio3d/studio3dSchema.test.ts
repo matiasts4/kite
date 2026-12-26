@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { deriveAvatarChoice } from '../types';
 import {
+  STUDIO3D_ACTIONS,
   STUDIO3D_APPENDAGES,
   STUDIO3D_AUDIO,
+  STUDIO3D_CAMERA_PRESETS,
   STUDIO3D_CHEEKS,
   STUDIO3D_EYE_SHAPES,
   STUDIO3D_GLASSES,
@@ -22,6 +24,19 @@ import {
   sanitizeStudioBot3DConfig,
   serializeStudioBot3DConfig,
 } from './types';
+import {
+  getStudio3DPrefs,
+  getStudio3DQualityProfile,
+  resetStudio3DPrefsForTests,
+  setStudio3DPerfHudVisible,
+  setStudio3DQualityMode,
+  toggleStudio3DPerfHud,
+} from './studio3dPrefs';
+import {
+  MAX_CONCURRENT_LIVE_STUDIO3D,
+  registerLiveStudio3DLease,
+  resetLiveStudio3DBudgetForTests,
+} from './studio3dLiveBudget';
 import {
   getStudio3DMetrics,
   recordStudio3DContextCreated,
@@ -346,5 +361,87 @@ describe('studio3d schema, defaults, and serialization', () => {
     // Tuned warm snapshot pool capacity & idle retention
     expect(STUDIO3D_SNAPSHOT_MAX_ENTRIES).toBeGreaterThanOrEqual(160);
     expect(STUDIO3D_POOL_IDLE_DISPOSE_MS).toBeGreaterThanOrEqual(45_000);
+  });
+
+  it('enforces priority-based live WebGL slot budget (<= 1 live slot so live + pool <= 2) with seamless preemption and recovery', () => {
+    resetLiveStudio3DBudgetForTests();
+    expect(MAX_CONCURRENT_LIVE_STUDIO3D).toBe(1);
+
+    const grants: Record<string, boolean> = { hero: false, dialog: false, studio: false, hidden: false };
+    const heroLease = registerLiveStudio3DLease('hero', (g) => {
+      grants.hero = g;
+    });
+    const hiddenLease = registerLiveStudio3DLease('studio', (g) => {
+      grants.hidden = g;
+    });
+
+    // Hidden studio canvas must NEVER acquire a WebGL slot
+    heroLease.setVisible(true);
+    expect(grants.hero).toBe(true);
+    expect(grants.hidden).toBe(false);
+
+    // Visible higher-priority Appearance dialog preempts background New Thread hero cleanly
+    const dialogLease = registerLiveStudio3DLease('dialog', (g) => {
+      grants.dialog = g;
+    });
+    dialogLease.setVisible(true);
+    expect(grants.dialog).toBe(true);
+    expect(grants.hero).toBe(false);
+    expect(getStudio3DMetrics().preemptedCanvases).toBe(1);
+
+    // Visible Bot Studio preempts dialog
+    const studioLease = registerLiveStudio3DLease('studio', (g) => {
+      grants.studio = g;
+    });
+    studioLease.setVisible(true);
+    expect(grants.studio).toBe(true);
+    expect(grants.dialog).toBe(false);
+    expect(grants.hero).toBe(false);
+    expect(getStudio3DMetrics().preemptedCanvases).toBe(2);
+
+    // Disposing Studio + Dialog restores New Thread hero smoothly
+    studioLease.dispose();
+    expect(grants.dialog).toBe(true);
+    dialogLease.dispose();
+    expect(grants.hero).toBe(true);
+    expect(getStudio3DMetrics().preemptedCanvases).toBe(0);
+
+    heroLease.dispose();
+    hiddenLease.dispose();
+  });
+
+  it('keeps snapshot buckets strictly monotonic, persists 3D quality & Perf HUD prefs, and tracks GPU drawCalls/triangles + action/camera enums', () => {
+    resetStudio3DPrefsForTests();
+    const bSmall = resolveSnapshotBucket(34);
+    const bMed = resolveSnapshotBucket(64);
+    const bStage = resolveSnapshotBucket(92);
+    const bHero = resolveSnapshotBucket(132);
+    expect(bSmall).toBeLessThanOrEqual(bMed);
+    expect(bMed).toBeLessThanOrEqual(bStage);
+    expect(bStage).toBeLessThanOrEqual(bHero);
+
+    expect(STUDIO3D_ACTIONS).toEqual(
+      expect.arrayContaining(['hop', 'wave', 'spin', 'celebrate', 'pulse', 'nudge'])
+    );
+    expect(STUDIO3D_CAMERA_PRESETS).toEqual(
+      expect.arrayContaining(['front', 'threeQuarter', 'profile'])
+    );
+
+    expect(getStudio3DPrefs()).toEqual({ qualityMode: 'auto', perfHudVisible: false });
+    expect(getStudio3DQualityProfile('auto').targetFps).toBe(60);
+    expect(getStudio3DQualityProfile('balanced').targetFps).toBe(45);
+    expect(getStudio3DQualityProfile('eco').targetFps).toBe(30);
+    expect(getStudio3DQualityProfile('eco').allowLiveHero).toBe(false);
+
+    setStudio3DQualityMode('balanced');
+    toggleStudio3DPerfHud();
+    expect(getStudio3DPrefs()).toEqual({ qualityMode: 'balanced', perfHudVisible: true });
+    setStudio3DPerfHudVisible(false);
+    expect(getStudio3DPrefs().perfHudVisible).toBe(false);
+
+    recordStudio3DFrameTiming(0.9, 16.6, { drawCalls: 14, triangles: 6420 });
+    const metrics = getStudio3DMetrics();
+    expect(metrics.drawCalls).toBe(14);
+    expect(metrics.triangles).toBe(6420);
   });
 });

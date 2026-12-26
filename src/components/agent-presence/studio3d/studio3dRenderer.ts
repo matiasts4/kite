@@ -11,10 +11,16 @@ import {
   type ThreeModule,
 } from './studio3dSceneBuilder';
 import {
+  getStudio3DPrefs,
+  getStudio3DQualityProfile,
+  subscribeStudio3DPrefs,
+} from './studio3dPrefs';
+import {
   recordStudio3DContextCreated,
   recordStudio3DContextDisposed,
   recordStudio3DFrameTiming,
   recordStudio3DPauseChange,
+  recordStudio3DQualityMode,
   resetStudio3DFrameCadence,
   setStudio3DWebGLAvailable,
 } from './studio3dTelemetry';
@@ -22,6 +28,9 @@ import {
   resolveFeatureInkColor,
   serializeStudioBot3DConfig,
   type StudioBot3DConfig,
+  type StudioBotAction,
+  type StudioBotActivityState,
+  type StudioBotCameraPreset,
   type StudioBotEmotion,
 } from './types';
 
@@ -29,8 +38,22 @@ let cachedWebGLSupport: boolean | null = null;
 
 /** Intentional 60 FPS ceiling to keep GPU wattage & thermals low on 120Hz/144Hz/240Hz monitors. */
 export const STUDIO3D_TARGET_FPS = 60;
-const STUDIO3D_FRAME_BUDGET_MS = 1000 / STUDIO3D_TARGET_FPS;
 const STUDIO3D_PACER_JITTER_MS = 2.6;
+
+const CLICK_ACTION_CYCLE: readonly StudioBotAction[] = [
+  'hop',
+  'wave',
+  'spin',
+  'celebrate',
+];
+
+const CAMERA_PRESET_ANGLES: Readonly<
+  Record<StudioBotCameraPreset, { yaw: number; pitch: number }>
+> = {
+  front: { yaw: 0.0, pitch: 0.03 },
+  threeQuarter: { yaw: 0.34, pitch: 0.05 },
+  profile: { yaw: 1.04, pitch: 0.03 },
+};
 
 export function isWebGLSupported(): boolean {
   if (cachedWebGLSupport !== null) return cachedWebGLSupport;
@@ -128,6 +151,9 @@ export interface LiveStudio3DOptions {
   state: AvatarState;
   mood: AvatarMood;
   emotion?: StudioBotEmotion;
+  activityState?: StudioBotActivityState;
+  voiceLevel?: number;
+  cameraPreset?: StudioBotCameraPreset;
   allowOrbit: boolean;
   onReady?: () => void;
   onUnavailable?: () => void;
@@ -140,9 +166,13 @@ export interface LiveStudio3DController {
     state: AvatarState;
     mood: AvatarMood;
     emotion?: StudioBotEmotion;
+    activityState?: StudioBotActivityState;
+    voiceLevel?: number;
+    cameraPreset?: StudioBotCameraPreset;
     allowOrbit: boolean;
   }) => void;
   poke: () => void;
+  triggerAction: (action?: StudioBotAction) => void;
   setPointerOrbit: (deltaX: number, deltaY: number) => void;
   endPointerOrbit: () => void;
   setCursorGaze: (nx: number, ny: number) => void;
@@ -163,6 +193,9 @@ export function mountLiveStudio3D(options: LiveStudio3DOptions): LiveStudio3DCon
   let currentState = options.state;
   let currentMood = options.mood;
   let currentEmotion = options.emotion;
+  let currentActivityState: StudioBotActivityState = options.activityState ?? 'idle';
+  let currentVoiceLevel = clamp(options.voiceLevel ?? 0, 0, 1);
+  let currentCameraPreset: StudioBotCameraPreset = options.cameraPreset ?? 'threeQuarter';
   let currentConfigKey = '';
   let currentStructureKey = '';
   let currentResolvedInk = resolveFeatureInkColor(options.config.color, options.config.featureInk);
@@ -178,17 +211,28 @@ export function mountLiveStudio3D(options: LiveStudio3DOptions): LiveStudio3DCon
   let isDragging = false;
   let orbitHoldTimer = 0;
 
+  let activeQualityProfile = getStudio3DQualityProfile(getStudio3DPrefs().qualityMode);
+  recordStudio3DQualityMode(activeQualityProfile.mode);
+
   // Damped spring states for silky turntable orbit, poke bounce, accessory lag, fur/jelly inertia & gaze
-  const yawSpring: SpringState = { value: 0.22, velocity: 0 };
-  const pitchSpring: SpringState = { value: 0.04, velocity: 0 };
-  let dragTargetYaw = 0.22;
-  let dragTargetPitch = 0.04;
+  const initialAngle = CAMERA_PRESET_ANGLES[currentCameraPreset];
+  const yawSpring: SpringState = { value: initialAngle.yaw, velocity: 0 };
+  const pitchSpring: SpringState = { value: initialAngle.pitch, velocity: 0 };
+  let dragTargetYaw = initialAngle.yaw;
+  let dragTargetPitch = initialAngle.pitch;
 
   const hopSpring: SpringState = { value: 0, velocity: 0 };
   const squishSpring: SpringState = { value: 0, velocity: 0 };
+  const actionRollSpring: SpringState = { value: 0, velocity: 0 };
   const accLagY: SpringState = { value: 0, velocity: 0 };
   const accLagZ: SpringState = { value: 0, velocity: 0 };
   const jellySpring: SpringState = { value: 0, velocity: 0 };
+
+  let clickActionIdx = 0;
+  let waveBurstTimer = 0;
+  let celebrateBurstTimer = 0;
+  let pulseBurstTimer = 0;
+  let nudgeBurstTimer = 0;
 
   const gazeXSpring: SpringState = { value: 0, velocity: 0 };
   const gazeYSpring: SpringState = { value: 0, velocity: 0 };
@@ -210,11 +254,14 @@ export function mountLiveStudio3D(options: LiveStudio3DOptions): LiveStudio3DCon
   let intersectionObserver: IntersectionObserver | null = null;
   let attrObserver: MutationObserver | null = null;
   let mediaQuery: MediaQueryList | null = null;
+  let unsubPrefs: (() => void) | null = null;
 
   const syncRendererSize = () => {
     if (!renderer || !camera) return;
-    // Balanced supersample floor (1.5x..2.0x) keeps silhouettes crisp with MSAA while avoiding excess fill-rate cost
-    const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1.5), 2.0);
+    const dpr = Math.min(
+      Math.max(window.devicePixelRatio || 1, activeQualityProfile.minDpr),
+      activeQualityProfile.maxDpr
+    );
     renderer.setPixelRatio(dpr);
     renderer.setSize(currentSize, currentSize, false);
     options.canvas.style.imageRendering = '';
@@ -298,10 +345,19 @@ export function mountLiveStudio3D(options: LiveStudio3DOptions): LiveStudio3DCon
       }
     }
 
-    const desiredGazeX = cursorGazeActive ? cursorTargetX : saccadeX;
-    const desiredGazeY = cursorGazeActive ? cursorTargetY : saccadeY;
+    const thinkingGazeX = currentActivityState === 'thinking' ? 0.38 : 0;
+    const thinkingGazeY = currentActivityState === 'thinking' ? 0.28 : 0;
+    const desiredGazeX = cursorGazeActive ? cursorTargetX : saccadeX + thinkingGazeX;
+    const desiredGazeY = cursorGazeActive ? cursorTargetY : saccadeY + thinkingGazeY;
     const gx = stepSpring(gazeXSpring, desiredGazeX, 58, 12, dtSec);
     const gy = stepSpring(gazeYSpring, desiredGazeY, 58, 12, dtSec);
+
+    if (waveBurstTimer > 0) waveBurstTimer = Math.max(0, waveBurstTimer - dtSec);
+    if (celebrateBurstTimer > 0) celebrateBurstTimer = Math.max(0, celebrateBurstTimer - dtSec);
+    if (pulseBurstTimer > 0) pulseBurstTimer = Math.max(0, pulseBurstTimer - dtSec);
+    if (nudgeBurstTimer > 0) nudgeBurstTimer = Math.max(0, nudgeBurstTimer - dtSec);
+
+    const presetAngle = CAMERA_PRESET_ANGLES[currentCameraPreset];
 
     // Orbit rotation spring: smooth inertia when spun, holds briefly, then eases home
     if (isDragging) {
@@ -318,32 +374,96 @@ export function mountLiveStudio3D(options: LiveStudio3DOptions): LiveStudio3DCon
       dragTargetYaw = yawSpring.value;
       dragTargetPitch = pitchSpring.value;
     } else {
-      const restYawBase =
-        currentResolvedEmotion === 'curious'
-          ? 0.28
-          : Math.sin(elapsed * 0.62 * cadenceSpeed) * 0.11;
-      const restPitchBase = currentResolvedEmotion === 'working' ? 0.07 : 0.03;
+      const activityYawOffset =
+        currentActivityState === 'listening'
+          ? Math.sin(elapsed * 1.45) * 0.19
+          : currentActivityState === 'thinking'
+            ? 0.22 + Math.sin(elapsed * 0.8) * 0.08
+            : currentActivityState === 'speaking'
+              ? Math.sin(elapsed * 3.2) * (0.08 + currentVoiceLevel * 0.1)
+              : currentResolvedEmotion === 'curious'
+                ? 0.2
+                : Math.sin(elapsed * 0.62 * cadenceSpeed) * 0.1;
+      const activityPitchOffset =
+        currentActivityState === 'listening'
+          ? -0.06
+          : currentActivityState === 'thinking'
+            ? -0.09
+            : currentActivityState === 'writing' || currentResolvedEmotion === 'working'
+              ? 0.075
+              : currentActivityState === 'speaking'
+                ? -0.03 + Math.sin(elapsed * 7.5) * (0.035 + currentVoiceLevel * 0.055)
+                : currentActivityState === 'error'
+                  ? 0.1
+                  : 0;
+      const nudgePitch = nudgeBurstTimer > 0 ? -0.14 * Math.sin((nudgeBurstTimer / 0.72) * Math.PI) : 0;
       const headGazeYaw = gx * 0.24;
       const headGazePitch = -gy * 0.13;
       // Keep yaw wrap nearest to rest angle so 360-degree spins settle cleanly without unwinding 5 turns
       const twoPi = Math.PI * 2;
       const wrappedYaw = ((yawSpring.value + Math.PI) % twoPi + twoPi) % twoPi - Math.PI;
       yawSpring.value = wrappedYaw;
-      stepSpring(yawSpring, restYawBase + headGazeYaw, 22, 8.2, dtSec);
-      stepSpring(pitchSpring, restPitchBase + headGazePitch, 26, 9.0, dtSec);
+      stepSpring(yawSpring, presetAngle.yaw + activityYawOffset + headGazeYaw, 22, 8.2, dtSec);
+      stepSpring(
+        pitchSpring,
+        presetAngle.pitch + activityPitchOffset + nudgePitch + headGazePitch,
+        26,
+        9.0,
+        dtSec
+      );
     }
 
-    // Physical hop + squash-and-stretch springs
+    // Physical hop + squash-and-stretch + action roll springs
     const hopVal = stepSpring(hopSpring, 0, 125, 11.5, dtSec);
     const squishVal = stepSpring(squishSpring, 0, 180, 11.2, dtSec);
+    const waveTargetRoll =
+      waveBurstTimer > 0 ? Math.sin((1 - waveBurstTimer / 0.85) * Math.PI * 3.5) * 0.22 : 0;
+    const actionRollVal = stepSpring(actionRollSpring, waveTargetRoll, 165, 13, dtSec);
 
-    // Breathing + emotion choreography
-    const breatheFreq = currentResolvedEmotion === 'working' ? 3.1 : 1.75 * cadenceSpeed;
-    const breatheAmp = currentResolvedEmotion === 'working' ? 0.042 : 0.028;
-    let bobY = Math.sin(elapsed * breatheFreq) * breatheAmp + Math.max(-0.04, hopVal);
-    let rollZ = Math.sin(elapsed * 0.9 * cadenceSpeed) * 0.022 - gx * 0.045;
+    // Breathing + emotion & activity choreography
+    const isWorkingCadence =
+      currentResolvedEmotion === 'working' || currentActivityState === 'writing';
+    const breatheFreq =
+      currentActivityState === 'speaking'
+        ? 4.4
+        : isWorkingCadence
+          ? 3.1
+          : currentActivityState === 'listening'
+            ? 2.2
+            : 1.75 * cadenceSpeed;
+    const breatheAmp =
+      currentActivityState === 'speaking'
+        ? 0.038 + currentVoiceLevel * 0.035
+        : isWorkingCadence
+          ? 0.042
+          : 0.028;
+    const celebrateHop =
+      celebrateBurstTimer > 0
+        ? Math.abs(Math.sin((1 - celebrateBurstTimer / 1.15) * Math.PI * 2)) * 0.15
+        : 0;
+    let bobY =
+      Math.sin(elapsed * breatheFreq) * breatheAmp +
+      Math.max(-0.04, hopVal) +
+      celebrateHop;
+    let rollZ =
+      Math.sin(elapsed * 0.9 * cadenceSpeed) * 0.022 -
+      gx * 0.045 +
+      actionRollVal;
 
-    let scaleY = 1 + clamp(squishVal * 0.08, -0.18, 0.22);
+    const pulseScaleBoost =
+      pulseBurstTimer > 0
+        ? Math.sin((1 - pulseBurstTimer / 0.65) * Math.PI) * 0.13
+        : 0;
+    const speakScaleBoost =
+      currentActivityState === 'speaking'
+        ? Math.sin(elapsed * 9.0) * (0.02 + currentVoiceLevel * 0.045)
+        : 0;
+
+    let scaleY =
+      1 +
+      clamp(squishVal * 0.08, -0.18, 0.22) +
+      pulseScaleBoost +
+      speakScaleBoost;
     let jellyWobble = 0;
     if (currentConfig.material === 'jelly') {
       const jellyImpulse =
@@ -353,11 +473,15 @@ export function mountLiveStudio3D(options: LiveStudio3DOptions): LiveStudio3DCon
       scaleY -= jellyWobble * 0.45;
     }
 
-    if (currentResolvedEmotion === 'alert') {
+    if (currentResolvedEmotion === 'alert' || currentActivityState === 'needsYou') {
       rollZ += Math.sin(elapsed * 5.0) * 0.075;
       bobY += Math.abs(Math.sin(elapsed * 5.0)) * 0.038;
-    } else if (currentResolvedEmotion === 'error') {
+    } else if (currentResolvedEmotion === 'error' || currentActivityState === 'error') {
       rollZ += Math.sin(elapsed * 14.0) * 0.042;
+    } else if (currentActivityState === 'thinking') {
+      rollZ -= 0.11;
+    } else if (currentActivityState === 'listening') {
+      rollZ += Math.sin(elapsed * 1.9) * 0.06;
     } else if (currentResolvedEmotion === 'curious') {
       rollZ -= 0.095;
     } else if (currentResolvedEmotion === 'happy') {
@@ -434,7 +558,11 @@ export function mountLiveStudio3D(options: LiveStudio3DOptions): LiveStudio3DCon
     shadowMat.opacity = clamp(0.74 - bobY * 0.55, 0.34, 0.8);
 
     renderer.render(scene, camera);
-    recordStudio3DFrameTiming(performance.now() - startMs, rafDeltaMs);
+    recordStudio3DFrameTiming(performance.now() - startMs, rafDeltaMs, {
+      drawCalls: renderer.info?.render?.calls ?? 0,
+      triangles: renderer.info?.render?.triangles ?? 0,
+      targetFps: activeQualityProfile.targetFps,
+    });
   };
 
   const setPausedTelemetry = (paused: boolean) => {
@@ -473,7 +601,8 @@ export function mountLiveStudio3D(options: LiveStudio3DOptions): LiveStudio3DCon
       resetStudio3DFrameCadence();
       const tick = (now: number) => {
         if (disposed) return;
-        // Phase-accumulating 60 FPS pacer: locks to ~60 FPS on 60Hz, 120Hz, 144Hz, and 240Hz displays
+        const frameBudgetMs = 1000 / Math.max(15, activeQualityProfile.targetFps);
+        // Phase-accumulating quality-aware FPS pacer (60 / 45 / 30 FPS ceiling)
         if (!skipNextRafDelta && now + STUDIO3D_PACER_JITTER_MS < nextFrameDueMs) {
           rafId = window.requestAnimationFrame(tick);
           return;
@@ -481,9 +610,9 @@ export function mountLiveStudio3D(options: LiveStudio3DOptions): LiveStudio3DCon
         const rawDeltaMs = now - lastTickMs;
         lastTickMs = now;
         nextFrameDueMs =
-          now - nextFrameDueMs > STUDIO3D_FRAME_BUDGET_MS * 2
-            ? now + STUDIO3D_FRAME_BUDGET_MS
-            : nextFrameDueMs + STUDIO3D_FRAME_BUDGET_MS;
+          now - nextFrameDueMs > frameBudgetMs * 2
+            ? now + frameBudgetMs
+            : nextFrameDueMs + frameBudgetMs;
         const dt = Math.min(0.045, Math.max(0.001, rawDeltaMs / 1000));
         const measuredRafDelta = skipNextRafDelta ? undefined : rawDeltaMs;
         skipNextRafDelta = false;
@@ -496,11 +625,57 @@ export function mountLiveStudio3D(options: LiveStudio3DOptions): LiveStudio3DCon
 
   const onVisibilityOrMotionChange = () => evaluatePlayback(true);
 
+  const applyAction = (explicit?: StudioBotAction) => {
+    const action = explicit ?? CLICK_ACTION_CYCLE[clickActionIdx++ % CLICK_ACTION_CYCLE.length];
+    switch (action) {
+      case 'hop':
+        hopSpring.velocity = Math.max(hopSpring.velocity, 2.55);
+        squishSpring.velocity += 4.6;
+        blinkPhase = 1;
+        break;
+      case 'wave':
+        waveBurstTimer = 0.85;
+        hopSpring.velocity = Math.max(hopSpring.velocity, 1.35);
+        squishSpring.velocity += 2.6;
+        blinkPhase = 1;
+        break;
+      case 'spin':
+        orbitHoldTimer = Math.max(orbitHoldTimer, 0.92);
+        yawSpring.velocity += 13.8;
+        hopSpring.velocity = Math.max(hopSpring.velocity, 1.65);
+        squishSpring.velocity += 3.1;
+        break;
+      case 'celebrate':
+        celebrateBurstTimer = 1.15;
+        orbitHoldTimer = Math.max(orbitHoldTimer, 0.72);
+        yawSpring.velocity += 7.5;
+        squishSpring.velocity += 4.8;
+        break;
+      case 'pulse':
+        pulseBurstTimer = 0.65;
+        squishSpring.velocity -= 3.8;
+        hopSpring.velocity = Math.max(hopSpring.velocity, 1.2);
+        break;
+      case 'nudge':
+        nudgeBurstTimer = 0.72;
+        actionRollSpring.velocity += 3.6;
+        squishSpring.velocity += 2.8;
+        break;
+    }
+    if (currentConfig.material === 'jelly') {
+      jellySpring.velocity += 3.2;
+    }
+    if (reportedPaused) {
+      renderSingleFrame(0.016);
+    }
+  };
+
   if (!isWebGLSupported()) {
     options.onUnavailable?.();
     return {
       update: () => {},
       poke: () => {},
+      triggerAction: () => {},
       setPointerOrbit: () => {},
       endPointerOrbit: () => {},
       setCursorGaze: () => {},
@@ -561,6 +736,16 @@ export function mountLiveStudio3D(options: LiveStudio3DOptions): LiveStudio3DCon
         mediaQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
         mediaQuery.addEventListener?.('change', onVisibilityOrMotionChange);
       }
+      unsubPrefs = subscribeStudio3DPrefs(() => {
+        const nextProfile = getStudio3DQualityProfile(getStudio3DPrefs().qualityMode);
+        if (nextProfile.mode !== activeQualityProfile.mode) {
+          activeQualityProfile = nextProfile;
+          recordStudio3DQualityMode(nextProfile.mode);
+          syncRendererSize();
+          resetStudio3DFrameCadence();
+          skipNextRafDelta = true;
+        }
+      });
 
       renderSingleFrame(0);
       options.onReady?.();
@@ -576,11 +761,20 @@ export function mountLiveStudio3D(options: LiveStudio3DOptions): LiveStudio3DCon
     update: (next) => {
       if (disposed) return;
       const sizeChanged = next.size !== currentSize;
+      const nextPreset = next.cameraPreset ?? currentCameraPreset;
+      const presetChanged = nextPreset !== currentCameraPreset;
       currentConfig = next.config;
       currentSize = next.size;
       currentState = next.state;
       currentMood = next.mood;
       currentEmotion = next.emotion;
+      currentActivityState = next.activityState ?? 'idle';
+      currentVoiceLevel = clamp(next.voiceLevel ?? 0, 0, 1);
+      currentCameraPreset = nextPreset;
+      if (presetChanged) {
+        orbitHoldTimer = 0;
+        isDragging = false;
+      }
       rebuildRigIfNeeded();
       if (sizeChanged) {
         syncRendererSize();
@@ -589,16 +783,8 @@ export function mountLiveStudio3D(options: LiveStudio3DOptions): LiveStudio3DCon
         renderSingleFrame(0);
       }
     },
-    poke: () => {
-      hopSpring.velocity = Math.max(hopSpring.velocity, 2.35);
-      squishSpring.velocity += 4.2;
-      if (currentConfig.material === 'jelly') {
-        jellySpring.velocity += 3.2;
-      }
-      if (reportedPaused) {
-        renderSingleFrame(0.016);
-      }
-    },
+    poke: () => applyAction(),
+    triggerAction: (action) => applyAction(action),
     setPointerOrbit: (deltaX: number, deltaY: number) => {
       isDragging = true;
       orbitHoldTimer = 2.0;
@@ -637,6 +823,8 @@ export function mountLiveStudio3D(options: LiveStudio3DOptions): LiveStudio3DCon
       attrObserver?.disconnect();
       document.removeEventListener('visibilitychange', onVisibilityOrMotionChange);
       mediaQuery?.removeEventListener?.('change', onVisibilityOrMotionChange);
+      unsubPrefs?.();
+      unsubPrefs = null;
 
       if (rig && scene) {
         scene.remove(rig.root);

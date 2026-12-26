@@ -14,6 +14,7 @@ import {
   type KiteThemeCustomizations,
 } from '../../lib/themeCustomizations';
 import { ArgosHeroSvg } from './argosHeroFigures';
+import type { Studio3DLivePriority } from '../agent-presence/studio3d/studio3dLiveBudget';
 import { applyElementGaze, useViewportGaze } from '../../lib/useViewportGaze';
 import { useMessages } from '../../lib/i18n';
 import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
@@ -45,6 +46,7 @@ export interface ThemeHeroFigureProps {
   triggerKey?: string | number;
   interactive?: boolean;
   live3D?: boolean;
+  livePriority?: Studio3DLivePriority;
   className?: string;
 }
 
@@ -64,12 +66,14 @@ export const ThemeHeroFigure: React.FC<ThemeHeroFigureProps> = ({
   mood = 'idle',
   triggerKey,
   interactive,
-  live3D = false,
+  live3D,
+  livePriority = 'hero',
   className = '',
 }) => {
   const { t } = useMessages(rightDockChromeMessages);
   const uid = useId().replace(/:/g, '');
   const isHero = variant === 'hero';
+  const effectiveLive3D = live3D ?? isHero;
   const isInteractive = interactive ?? isHero;
 
   const [liveState, setLiveState] = useState<KiteThemeCustomizations>(() =>
@@ -221,18 +225,22 @@ export const ThemeHeroFigure: React.FC<ThemeHeroFigureProps> = ({
     >
       <div className="theme-hero-figure__halo" />
       <div
-        key={`${resolvedCharacter}-${resolvedFigure}-${burstCount}-${String(triggerKey ?? '')}`}
+        key={`${resolvedCharacter}-${resolvedFigure}`}
         className="theme-hero-figure__stage"
       >
         <ArgosHeroSvg
+          burstCount={burstCount}
           character={resolvedCharacter}
           customColor={resolvedColor}
-          live3D={live3D}
+          live3D={effectiveLive3D}
+          livePriority={livePriority}
           mood={effectiveMood}
           reaction={reaction}
           status={status}
+          triggerKey={triggerKey}
           uid={uid}
           variant={variant}
+          voiceLevel={clampedLevel}
           voiceState={voiceState}
         />
       </div>

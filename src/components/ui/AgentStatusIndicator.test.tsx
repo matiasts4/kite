@@ -1,5 +1,5 @@
 import { act, render, screen } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n';
 import {
   AGENT_ACTIVITY_INDICATOR_COLOR_OPTIONS,
@@ -146,5 +146,109 @@ describe('AgentStatusIndicator', () => {
       setAppLocale('en');
     });
     expect(AGENT_ACTIVITY_INDICATOR_OPTIONS[0].label).toBe('Neural Matrix');
+  });
+
+  it('synchronizes looping animations across staggered mounts to startTime = 0 and re-syncs after minimize/restore', async () => {
+    const fakeAnimations = new WeakMap<Element, Array<Record<string, unknown>>>();
+    const originalGetAnimations = Element.prototype.getAnimations;
+    const originalRaf = window.requestAnimationFrame;
+
+    const createMockAnimation = (startTime: number, iterations: number | typeof Infinity, playState = 'running') => ({
+      startTime,
+      playState,
+      timeline: {},
+      effect: {
+        getTiming: () => ({ iterations }),
+      },
+    });
+
+    const animA = createMockAnimation(1000, Infinity);
+    const oneShotA = createMockAnimation(1000, 1);
+    const pausedA = createMockAnimation(1000, Infinity, 'paused');
+    const animB = createMockAnimation(2450, Infinity);
+    const animC = createMockAnimation(4100, Infinity);
+    let mountCount = 0;
+
+    Object.defineProperty(Element.prototype, 'getAnimations', {
+      configurable: true,
+      writable: true,
+      value: function (this: Element) {
+        if (!fakeAnimations.has(this)) {
+          mountCount += 1;
+          if (mountCount === 1) {
+            fakeAnimations.set(this, [animA, oneShotA, pausedA]);
+          } else if (mountCount === 2) {
+            fakeAnimations.set(this, [animB]);
+          } else {
+            fakeAnimations.set(this, [animC]);
+          }
+        }
+        return fakeAnimations.get(this) ?? [];
+      },
+    });
+
+    window.requestAnimationFrame = vi.fn((cb: FrameRequestCallback) => {
+      cb(0);
+      return 1;
+    });
+
+    try {
+      const view = render(
+        <div>
+          <AgentStatusIndicator status="running" variant="radar-sweep" size={12} />
+        </div>,
+      );
+
+      expect(animA.startTime).toBe(0);
+      expect(oneShotA.startTime).toBe(1000);
+      expect(pausedA.startTime).toBe(1000);
+
+      // Mount a second indicator later: it must align to the exact same startTime = 0
+      view.rerender(
+        <div>
+          <AgentStatusIndicator status="running" variant="radar-sweep" size={12} />
+          <AgentStatusIndicator status="running" variant="radar-sweep" size={12} />
+        </div>,
+      );
+      expect(animB.startTime).toBe(0);
+
+      // While minimized, a newly mounted indicator must NOT force-unpause its animation
+      await act(async () => {
+        document.documentElement.setAttribute('data-window-state', 'minimized');
+        await Promise.resolve();
+      });
+      view.rerender(
+        <div>
+          <AgentStatusIndicator status="running" variant="radar-sweep" size={12} />
+          <AgentStatusIndicator status="running" variant="radar-sweep" size={12} />
+          <AgentStatusIndicator status="running" variant="radar-sweep" size={12} />
+        </div>,
+      );
+      expect(animC.startTime).toBe(4100);
+
+      // Simulate browser resuming paused animations with drifted start times on restore
+      animA.startTime = 300;
+      animB.startTime = 900;
+      await act(async () => {
+        document.documentElement.setAttribute('data-window-state', 'normal');
+        await Promise.resolve();
+      });
+
+      expect(animA.startTime).toBe(0);
+      expect(animB.startTime).toBe(0);
+      expect(animC.startTime).toBe(0);
+    } finally {
+      document.documentElement.removeAttribute('data-window-state');
+      window.requestAnimationFrame = originalRaf;
+      if (originalGetAnimations) {
+        Object.defineProperty(Element.prototype, 'getAnimations', {
+          configurable: true,
+          writable: true,
+          value: originalGetAnimations,
+        });
+      } else {
+        delete (Element.prototype as { getAnimations?: unknown }).getAnimations;
+      }
+    }
   });
 });

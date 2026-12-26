@@ -1,0 +1,90 @@
+/* Toggleable Floating 3D Performance Monitor HUD (Semantic Tokens Only) */
+
+.studio3d-perf-hud {
+  position: fixed;
+  left: 12px;
+  bottom: 34px;
+  z-index: 48;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: calc(100vw - 24px);
+  padding: 5px 10px;
+  border-radius: var(--control-radius);
+  border: 1px solid var(--vl-stroke, var(--block-stroke));
+  background: color-mix(in srgb, var(--pane) 88%, var(--background));
+  box-shadow: var(--shadow-md, 0 8px 24px rgba(0, 0, 0, 0.24));
+  backdrop-filter: blur(10px);
+  color: var(--text-secondary);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-meta, 10.5px);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  user-select: none;
+}
+
+.studio3d-perf-hud__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.studio3d-perf-hud__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--pill-radius);
+  background: var(--status-running, #34d399);
+  flex-shrink: 0;
+}
+
+.studio3d-perf-hud__dot--warn {
+  background: var(--warning-text, #f59e0b);
+}
+
+.studio3d-perf-hud__dot--paused {
+  background: var(--text-faint, #64748b);
+}
+
+.studio3d-perf-hud__sep {
+  opacity: 0.35;
+}
+
+.studio3d-perf-hud__metric {
+  white-space: nowrap;
+}
+
+.studio3d-perf-hud__metric strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.studio3d-perf-hud__btn {
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--vl-radius-xs);
+  border: 1px solid var(--vl-stroke, var(--block-stroke));
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 10px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  transition:
+    background-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    color var(--duration-ink, 120ms) var(--ease-ink, ease);
+}
+
+.studio3d-perf-hud__btn:hover {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+.studio3d-perf-hud__btn:focus-visible {
+  outline: 2px solid var(--vl-focus, var(--accent));
+  outline-offset: 2px;
+}

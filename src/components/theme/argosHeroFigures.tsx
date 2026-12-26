@@ -6,6 +6,12 @@ import { PackCharacterAvatar, PackPoseFigure, usePackPixelPreset } from '../ui/P
 import { isBakedPixelCharacterPreset } from '../pixelfx/PixelFxCharacterStage';
 import { useCharacterPackRegistryVersion } from '../../lib/pack/characterPackRegistry';
 import { isStudio3DCharacterPack } from '../../lib/pack/studio3dCharacterPacks';
+import type { Studio3DLivePriority } from '../agent-presence/studio3d/studio3dLiveBudget';
+import type {
+  StudioBotAction,
+  StudioBotActivityState,
+  StudioBotEmotion,
+} from '../agent-presence/studio3d/types';
 import { usePixelFxBudget } from '../../lib/pixelfx/pixelFxPrefs';
 import { useMessages } from '../../lib/i18n';
 import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
@@ -58,9 +64,13 @@ export interface ArgosHeroSvgProps {
   customColor?: string | null;
   status?: HeroFigureStatus;
   voiceState?: FigureVoiceState;
+  voiceLevel?: number;
   reaction?: FigureReaction;
   mood?: FigureMood;
+  burstCount?: number;
+  triggerKey?: string | number;
   live3D?: boolean;
+  livePriority?: Studio3DLivePriority;
   variant?: 'hero' | 'miniature' | 'watermark' | 'card' | 'assistant';
 }
 
@@ -135,7 +145,28 @@ function resolveHeroPixelState(
 ): PackPixelState {
   if (flags.isError) return voiceState === 'muted' ? 'retired' : 'issue';
   if (flags.isNeedsYou) return 'needs_you';
-  return 'working';
+  if (flags.isExcited || flags.isGreeting) return 'done';
+  if (flags.isThinking || flags.isWriting || flags.isListening || flags.isSpeaking) {
+    return 'working';
+  }
+  return 'waiting';
+}
+
+function resolveStudio3DHeroBehavior(
+  flags: ExpressionFlags,
+  status: HeroFigureStatus,
+  voiceState: FigureVoiceState,
+): { emotion: StudioBotEmotion; activityState: StudioBotActivityState } {
+  if (flags.isError) return { emotion: 'error', activityState: 'error' };
+  if (flags.isNeedsYou) return { emotion: 'alert', activityState: 'needsYou' };
+  if (voiceState === 'speaking') return { emotion: 'happy', activityState: 'speaking' };
+  if (voiceState === 'listening') return { emotion: 'curious', activityState: 'listening' };
+  if (status === 'thinking' || voiceState === 'thinking' || voiceState === 'transcribing') {
+    return { emotion: 'curious', activityState: 'thinking' };
+  }
+  if (flags.isWriting) return { emotion: 'working', activityState: 'writing' };
+  if (flags.isExcited || flags.isGreeting) return { emotion: 'happy', activityState: 'idle' };
+  return { emotion: 'neutral', activityState: 'idle' };
 }
 
 const OpticalVoiceBars: React.FC<{
@@ -285,9 +316,13 @@ export const ArgosHeroSvg: React.FC<ArgosHeroSvgProps> = ({
   customColor = null,
   status = 'idle',
   voiceState = 'idle',
+  voiceLevel = 0,
   reaction = 'idle',
   mood = 'idle',
+  burstCount = 0,
+  triggerKey,
   live3D = false,
+  livePriority = 'hero',
   variant = 'hero',
 }) => {
   const { t } = useMessages(rightDockChromeMessages);
@@ -302,6 +337,7 @@ export const ArgosHeroSvg: React.FC<ArgosHeroSvgProps> = ({
       ? 'var(--warning-text, #f59e0b)'
       : customColor ?? getToneColor(flags, null);
   const pixelState = resolveHeroPixelState(flags, voiceState);
+  const studioBehavior = resolveStudio3DHeroBehavior(flags, status, voiceState);
   const poseSize =
     variant === 'assistant'
       ? 'sm'
@@ -312,8 +348,8 @@ export const ArgosHeroSvg: React.FC<ArgosHeroSvgProps> = ({
     variant === 'assistant'
       ? 56
       : variant === 'card'
-        ? 72
-        : 132;
+        ? 76
+        : 136;
   const isStudio3D = isStudio3DCharacterPack(pixelPreset);
   const renderAttr = isStudio3D ? 'studio3d' : 'pixel';
   const hasPackV2PixelFx =
@@ -328,7 +364,24 @@ export const ArgosHeroSvg: React.FC<ArgosHeroSvgProps> = ({
       flags.isWriting ||
       flags.isNeedsYou ||
       flags.isError);
-  const showSvgOptics = variant !== 'miniature';
+  const showSvgOptics =
+    variant !== 'miniature' &&
+    (!isStudio3D || flags.isListening || flags.isSpeaking);
+
+  const clickActionCycle: readonly StudioBotAction[] = ['hop', 'wave', 'spin', 'celebrate'];
+  const actionRequest = React.useMemo<{ action: StudioBotAction; seq: number } | null>(() => {
+    if (burstCount > 0) {
+      return {
+        action: clickActionCycle[(burstCount - 1) % clickActionCycle.length],
+        seq: burstCount * 2,
+      };
+    }
+    if (reaction === 'greeting' && triggerKey !== undefined) {
+      return { action: 'wave', seq: 1 };
+    }
+    return null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [burstCount, reaction, triggerKey]);
 
   return (
     <div
@@ -361,21 +414,27 @@ export const ArgosHeroSvg: React.FC<ArgosHeroSvgProps> = ({
               />
             ) : (
               <PackPoseFigure
+                actionRequest={actionRequest}
+                activityState={studioBehavior.activityState}
                 animated={shouldAnimate}
                 ariaLabel={t(spec.altKey)}
                 isCoordinator={spec.pixelArchetype === 'coordinator'}
+                livePriority={livePriority}
                 name={spec.pixelArchetype}
                 pixelArchetype={spec.pixelArchetype}
                 pixelState={pixelState}
                 preferLiveStudio3D={live3D && variant === 'hero'}
                 rigSize={poseRigSize}
                 size={poseSize}
+                studioEmotion={studioBehavior.emotion}
                 variant="floating"
+                voiceLevel={voiceLevel}
               />
             )}
           </div>
           {showSvgOptics && (
             <PixelPackOptics
+              key={burstCount}
               flags={flags}
               kind={spec.kind}
               lightColor={lightColor}

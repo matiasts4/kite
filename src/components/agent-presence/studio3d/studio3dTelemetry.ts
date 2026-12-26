@@ -1,6 +1,9 @@
+import type { Studio3DQualityMode } from './studio3dPrefs';
+
 export interface Studio3DMetricsSnapshot {
   activeWebGLContexts: number;
   liveCanvases: number;
+  preemptedCanvases: number;
   poolActive: boolean;
   peakWebGLContexts: number;
   totalCreatedContexts: number;
@@ -12,10 +15,13 @@ export interface Studio3DMetricsSnapshot {
   lastFrameMs: number;
   avgRafMs: number;
   avgFps: number;
+  drawCalls: number;
+  triangles: number;
   pausedCanvases: number;
   isPaused: boolean;
   jsHeapMb: number | null;
   webglAvailable: boolean | null;
+  qualityMode: Studio3DQualityMode;
 }
 
 type MetricsListener = () => void;
@@ -25,6 +31,7 @@ const listeners = new Set<MetricsListener>();
 let state: Omit<Studio3DMetricsSnapshot, 'jsHeapMb'> = {
   activeWebGLContexts: 0,
   liveCanvases: 0,
+  preemptedCanvases: 0,
   poolActive: false,
   peakWebGLContexts: 0,
   totalCreatedContexts: 0,
@@ -36,9 +43,12 @@ let state: Omit<Studio3DMetricsSnapshot, 'jsHeapMb'> = {
   lastFrameMs: 0,
   avgRafMs: 0,
   avgFps: 0,
+  drawCalls: 0,
+  triangles: 0,
   pausedCanvases: 0,
   isPaused: false,
   webglAvailable: null,
+  qualityMode: 'auto',
 };
 
 let cachedSnapshot: Studio3DMetricsSnapshot = buildSnapshot();
@@ -136,7 +146,30 @@ export function resetStudio3DFrameCadence(): void {
   frameTickCounter = 0;
 }
 
-export function recordStudio3DFrameTiming(frameMs: number, rafDeltaMs?: number): void {
+export function recordStudio3DPreemptedCount(preemptedCanvases: number): void {
+  const safe = Math.max(0, Math.round(preemptedCanvases));
+  if (state.preemptedCanvases === safe) return;
+  state = { ...state, preemptedCanvases: safe };
+  publish();
+}
+
+export function recordStudio3DQualityMode(qualityMode: Studio3DQualityMode): void {
+  if (state.qualityMode === qualityMode) return;
+  state = { ...state, qualityMode };
+  publish();
+}
+
+export interface Studio3DRenderFrameStats {
+  drawCalls?: number;
+  triangles?: number;
+  targetFps?: number;
+}
+
+export function recordStudio3DFrameTiming(
+  frameMs: number,
+  rafDeltaMs?: number,
+  renderStats?: Studio3DRenderFrameStats
+): void {
   if (!Number.isFinite(frameMs) || frameMs < 0) return;
   frameSamples.push(frameMs);
   if (frameSamples.length > 12) {
@@ -155,27 +188,44 @@ export function recordStudio3DFrameTiming(frameMs: number, rafDeltaMs?: number):
   }
 
   frameTickCounter += 1;
+  const ceilingFps =
+    typeof renderStats?.targetFps === 'number' && renderStats.targetFps > 0
+      ? Math.min(60, Math.round(renderStats.targetFps))
+      : 60;
+  const minBudgetMs = 1000 / Math.max(15, ceilingFps);
   const avgCpuMs =
     frameSamples.reduce((acc, sample) => acc + sample, 0) / frameSamples.length;
   const hasRealRaf = rafDeltaSamples.length > 0;
   // Rolling median over recent RAF frames resists one-off shader-compile or capture spikes
   // while still truthfully reporting sustained GPU stalls (e.g., 10 FPS plush / 30 FPS slow GPU).
-  let avgRafMs = Math.max(16.6, avgCpuMs);
+  let avgRafMs = Math.max(minBudgetMs, avgCpuMs);
   if (hasRealRaf) {
     const sorted = [...rafDeltaSamples].sort((a, b) => a - b);
     avgRafMs = sorted[Math.floor(sorted.length / 2)];
   }
 
   const avgFps = hasRealRaf
-    ? Math.min(60, Math.max(1, Math.round(1000 / Math.max(16.6, avgRafMs))))
+    ? Math.min(ceilingFps, Math.max(1, Math.round(1000 / Math.max(minBudgetMs, avgRafMs))))
     : avgCpuMs > 0.1
-      ? Math.min(60, Math.round(1000 / Math.max(16.6, avgCpuMs)))
-      : 60;
+      ? Math.min(ceilingFps, Math.round(1000 / Math.max(minBudgetMs, avgCpuMs)))
+      : ceilingFps;
   const roundedMs = Math.round(frameMs * 100) / 100;
   const roundedRafMs = Math.round(avgRafMs * 10) / 10;
+  const nextDrawCalls =
+    typeof renderStats?.drawCalls === 'number' && Number.isFinite(renderStats.drawCalls)
+      ? Math.max(0, Math.round(renderStats.drawCalls))
+      : state.drawCalls;
+  const nextTriangles =
+    typeof renderStats?.triangles === 'number' && Number.isFinite(renderStats.triangles)
+      ? Math.max(0, Math.round(renderStats.triangles))
+      : state.triangles;
 
-  // Publish immediately when FPS shifts meaningfully, otherwise cadence-throttle to avoid React churn
+  const statsChanged =
+    nextDrawCalls !== state.drawCalls || nextTriangles !== state.triangles;
+
+  // Publish immediately when FPS or draw complexity shifts meaningfully, otherwise cadence-throttle to avoid React churn
   if (
+    !statsChanged &&
     Math.abs(avgFps - state.avgFps) < 2 &&
     Math.abs(roundedMs - state.lastFrameMs) < 0.25 &&
     frameTickCounter % 15 !== 0
@@ -187,6 +237,8 @@ export function recordStudio3DFrameTiming(frameMs: number, rafDeltaMs?: number):
     lastFrameMs: roundedMs,
     avgRafMs: roundedRafMs,
     avgFps,
+    drawCalls: nextDrawCalls,
+    triangles: nextTriangles,
   };
   publish();
 }
@@ -229,6 +281,7 @@ export function resetStudio3DMetricsForTests(): void {
   state = {
     activeWebGLContexts: 0,
     liveCanvases: 0,
+    preemptedCanvases: 0,
     poolActive: false,
     peakWebGLContexts: 0,
     totalCreatedContexts: 0,
@@ -240,9 +293,12 @@ export function resetStudio3DMetricsForTests(): void {
     lastFrameMs: 0,
     avgRafMs: 0,
     avgFps: 0,
+    drawCalls: 0,
+    triangles: 0,
     pausedCanvases: 0,
     isPaused: false,
     webglAvailable: null,
+    qualityMode: 'auto',
   };
   publish();
 }

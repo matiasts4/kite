@@ -1,5 +1,5 @@
 import type { ChatItem, SwarmMeta, WorkItemAnswerMeta } from '../../../types';
-import { liveThoughtLine } from './activityPresentation';
+import { activityIconKind, liveThoughtLine } from './activityPresentation';
 import {
   dedupeSubagentItems,
   extractStartedChildThreadId,
@@ -700,6 +700,20 @@ function mergeSwarmItems(acc: ChatItem, next: ChatItem): ChatItem {
   };
 }
 
+/**
+ * Returns true when a tool/command item should surface directly in the thread
+ * timeline as its own per-action row (file edits and terminal executions) rather
+ * than folding into a read/search `ChatWorkGroup`.
+ */
+export function isTimelineActionItem(item: ChatItem): boolean {
+  if (item.kind !== 'tool' && item.kind !== 'command') return false;
+  if (isSubagentItem(item) || isSwarmItem(item)) return false;
+  if (isShowCanvasToolItem(item) || isStrictShowCanvasInvocation(item)) return false;
+  if (item.kind === 'command') return true;
+  const iconKind = activityIconKind(item);
+  return iconKind === 'edit' || iconKind === 'shell';
+}
+
 export function groupTranscriptRows(items: ChatItem[]): TranscriptRow[] {
   const supersededNoiseIds = findSupersededTurnNoiseIds(items);
   const resolvedSwarmIds = new Set<string>();
@@ -823,7 +837,8 @@ export function groupTranscriptRows(items: ChatItem[]): TranscriptRow[] {
     if (item.kind === 'tool' || item.kind === 'command') {
       if (
         isShowCanvasToolItem(item) ||
-        (isStrictShowCanvasInvocation(item) && Boolean(item.streaming))
+        (isStrictShowCanvasInvocation(item) && Boolean(item.streaming)) ||
+        isTimelineActionItem(item)
       ) {
         flushWork();
         result.push({ kind: 'item', item });
@@ -851,7 +866,10 @@ export function liveActivityRowIndex(rows: TranscriptRow[]): number {
   if (last.kind === 'work' || last.kind === 'subagentGroup') return rows.length - 1;
   if (
     last.kind === 'item' &&
-    (last.item.kind === 'reasoning' || isUngroupedSubagentOrSwarm(last.item))
+    (last.item.kind === 'reasoning' ||
+      last.item.kind === 'tool' ||
+      last.item.kind === 'command' ||
+      isUngroupedSubagentOrSwarm(last.item))
   ) {
     return rows.length - 1;
   }

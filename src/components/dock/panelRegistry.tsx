@@ -132,6 +132,7 @@ export const PANEL_VIEW_RENDERERS: Record<
       workspaceId={ctx.effectiveWorkspaceId}
       scopeKey={ctx.scopeKey ?? null}
       isOccluded={ctx.isOccluded}
+      hostKind="right-dock"
     />
   ),
   files: (ctx) => (
@@ -154,6 +155,8 @@ export const PANEL_VIEW_RENDERERS: Record<
         <DiffsView
           key={diffsKey}
           scopeKey={ctx.effectiveScopeKey}
+          surfaceRole="right-dock"
+          isOccluded={ctx.isOccluded}
           workspaceId={ctx.effectiveWorkspaceId}
           hostTarget={ctx.hostTarget}
           workspaces={ctx.workspaces}

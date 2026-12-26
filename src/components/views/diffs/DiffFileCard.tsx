@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import type { FileDiffContentsLoader } from '@pierre/diffs';
 import {
   getDiffDataLineStat,
@@ -43,10 +43,33 @@ export interface DiffFileCardProps {
   refreshKey?: number;
   busy: boolean;
   onStatsComputed?: (filePath: string, stat: DiffLineStat) => void;
-  onToggleCollapse: () => void;
+  onToggleCollapse: (filePath: string) => void;
   onToggleStage: (file: GitFileChange, isStaged: boolean) => void;
   onDiscard: (file: GitFileChange) => void;
   onOpenFile: (filePath: string) => void;
+}
+
+function isSameDiffData(a: DiffData | null, b: DiffData | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.truncated !== b.truncated) return false;
+  if (a.rawPatch !== undefined || b.rawPatch !== undefined) {
+    return a.rawPatch === b.rawPatch;
+  }
+  if (a.lines.length !== b.lines.length) return false;
+  for (let i = 0; i < a.lines.length; i += 1) {
+    const la = a.lines[i];
+    const lb = b.lines[i];
+    if (
+      la.kind !== lb.kind ||
+      la.text !== lb.text ||
+      la.oldNumber !== lb.oldNumber ||
+      la.newNumber !== lb.newNumber
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export const DiffFileCard = React.memo<DiffFileCardProps>(({
@@ -68,15 +91,28 @@ export const DiffFileCard = React.memo<DiffFileCardProps>(({
 }) => {
   const { t } = useMessages(filesDiffsMessages);
   const [diff, setDiff] = useState<DiffData | null>(null);
+  const [diffVersion, setDiffVersion] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [showDiscardConfirm, setShowDiscardConfirm] = useState<boolean>(false);
+  const identityKey = `${workspaceId}\0${file.path}`;
+  const loadedIdentityRef = useRef<string>(identityKey);
+  const diffRef = useRef<DiffData | null>(null);
+  diffRef.current = diff;
 
   const { name, directory } = useMemo(() => splitPath(file.path), [file.path]);
   const letter = STATUS_LETTERS[file.status] || 'M';
 
-  // Fetch file diff when expanded (lazy loading prevents IPC flooding)
+  // Fetch file diff when expanded (stale-while-revalidate avoids tearing down Shadow DOM on refresh)
   useEffect(() => {
+    const identityChanged = loadedIdentityRef.current !== identityKey;
+    if (identityChanged) {
+      loadedIdentityRef.current = identityKey;
+      diffRef.current = null;
+      setDiff(null);
+      setDiffVersion((v) => v + 1);
+      setError(null);
+    }
     if (collapsed) return;
     let cancelled = false;
     setLoading(true);
@@ -85,7 +121,11 @@ export const DiffFileCard = React.memo<DiffFileCardProps>(({
     gitService
       .readWorkspaceFileDiff(workspaceId, file.path, file.status === 'untracked')
       .then((data) => {
-        if (!cancelled) setDiff(data);
+        if (!cancelled && !isSameDiffData(diffRef.current, data)) {
+          diffRef.current = data;
+          setDiff(data);
+          setDiffVersion((v) => v + 1);
+        }
       })
       .catch((err: unknown) => {
         if (!cancelled) {
@@ -100,7 +140,7 @@ export const DiffFileCard = React.memo<DiffFileCardProps>(({
     return () => {
       cancelled = true;
     };
-  }, [workspaceId, file.path, file.status, gitService, collapsed, refreshKey]);
+  }, [identityKey, workspaceId, file.path, file.status, gitService, collapsed, refreshKey]);
 
   const stats = useMemo(
     () =>
@@ -125,16 +165,17 @@ export const DiffFileCard = React.memo<DiffFileCardProps>(({
       className="diff-file-card"
       data-path={file.path}
       data-status={file.status}
+      data-collapsed={collapsed ? 'true' : 'false'}
     >
       {/* Sticky Header (32px) */}
       <header className="diff-file-card-header">
         <div
           className="diff-file-card-title-group"
-          onClick={onToggleCollapse}
+          onClick={() => onToggleCollapse(file.path)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' || e.key === ' ') {
               e.preventDefault();
-              onToggleCollapse();
+              onToggleCollapse(file.path);
             }
           }}
           role="button"
@@ -220,23 +261,12 @@ export const DiffFileCard = React.memo<DiffFileCardProps>(({
 
       {/* Discard Confirmation Inline Alert */}
       {showDiscardConfirm && (
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            padding: '8px 12px',
-            background: 'var(--danger-fill, rgba(244, 63, 94, 0.12))',
-            borderBottom: '1px solid color-mix(in srgb, var(--status-failed) 28%, transparent)',
-            fontSize: '11.5px',
-            color: 'var(--danger-ink, var(--status-failed))',
-          }}
-        >
+        <div className="diff-discard-banner">
           <span>
             {t('discardChangesPrefix')} <strong>{name}</strong>
             {t('discardEditsLostSuffix')}
           </span>
-          <div style={{ display: 'flex', gap: '8px' }}>
+          <div className="diff-discard-actions">
             <button
               type="button"
               className="diffs-text-btn"
@@ -246,8 +276,7 @@ export const DiffFileCard = React.memo<DiffFileCardProps>(({
             </button>
             <button
               type="button"
-              className="diffs-text-btn"
-              style={{ color: 'var(--status-failed)', fontWeight: 600 }}
+              className="diffs-text-btn diff-discard-confirm"
               onClick={() => {
                 setShowDiscardConfirm(false);
                 onDiscard(file);
@@ -262,25 +291,13 @@ export const DiffFileCard = React.memo<DiffFileCardProps>(({
       {/* Body / Code Content (rendered only when expanded) */}
       {!collapsed && (
         <div className="diff-file-card-content">
-          {loading ? (
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '8px',
-                padding: '16px',
-                color: 'var(--text-secondary, #64748b)',
-                fontSize: '11px',
-              }}
-            >
+          {loading && diff === null ? (
+            <div className="diff-card-loading">
               <SpinnerIcon size={13} />
               <span>{t('loadingDiffEllipsis')}</span>
             </div>
-          ) : error ? (
-            <div style={{ padding: '12px', color: 'var(--status-failed, #f43f5e)', fontSize: '11px' }}>
-              {error}
-            </div>
+          ) : error && diff === null ? (
+            <div className="diff-card-error">{error}</div>
           ) : (
             <DiffCodeViewer
               diff={diff}
@@ -290,7 +307,7 @@ export const DiffFileCard = React.memo<DiffFileCardProps>(({
               filePath={file.path}
               oldPath={file.oldPath}
               status={file.status}
-              cacheKey={`${workspaceId}:${file.path}:${file.status}:${file.staged ? 's' : 'u'}:${refreshKey}`}
+              cacheKey={`${workspaceId}:${file.path}:${file.status}:${file.staged ? 's' : 'u'}:v${diffVersion}`}
               loadDiffFiles={loadDiffFiles}
             />
           )}

@@ -252,6 +252,7 @@ export const filesDiffsMessages = defineMessages({
 
     // DiffsCommitBar
     gitCommitAria: 'Git commit',
+    toggleCommitDrawerAria: 'Toggle commit panel',
     commitAllStagedTitle: 'Stage all changes and commit (Ctrl+Enter)',
     changedFilesOne: '1 changed file',
     changedFilesMany: '{count} changed files',
@@ -332,6 +333,8 @@ export const filesDiffsMessages = defineMessages({
     focusedTurnChangesAria: 'Focused turn changes',
     showingThreadChangesOne: 'Showing 1 change from thread',
     showingThreadChangesMany: 'Showing {count} changes from thread',
+    focusedTurnNoUncommittedChanges: 'Focused thread files have no uncommitted git changes.',
+    dismissNoticeAria: 'Dismiss notice',
     showAllCount: 'Show all ({count})',
     workingTreeCleanTitle: 'Working tree clean',
     workingTreeCleanDiffsDesc: 'There are no modified, staged, or untracked files in this workspace.',
@@ -592,6 +595,7 @@ export const filesDiffsMessages = defineMessages({
 
     // DiffsCommitBar
     gitCommitAria: 'Commit de Git',
+    toggleCommitDrawerAria: 'Alternar panel de commit',
     commitAllStagedTitle: 'Preparar todos los cambios y hacer commit (Ctrl+Enter)',
     changedFilesOne: '1 archivo modificado',
     changedFilesMany: '{count} archivos modificados',
@@ -672,6 +676,8 @@ export const filesDiffsMessages = defineMessages({
     focusedTurnChangesAria: 'Cambios enfocados del turno',
     showingThreadChangesOne: 'Mostrando 1 cambio del hilo',
     showingThreadChangesMany: 'Mostrando {count} cambios del hilo',
+    focusedTurnNoUncommittedChanges: 'Los archivos enfocados del hilo no tienen cambios sin confirmar en Git.',
+    dismissNoticeAria: 'Descartar aviso',
     showAllCount: 'Mostrar todos ({count})',
     workingTreeCleanTitle: 'Árbol de trabajo limpio',
     workingTreeCleanDiffsDesc: 'No hay archivos modificados, preparados ni sin seguimiento en este espacio de trabajo.',

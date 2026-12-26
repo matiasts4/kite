@@ -411,7 +411,7 @@ const BottomDrawerHostInner: React.FC<BottomDrawerHostProps> = ({
           hostTarget?.kind === 'remote'
             ? `bottom-diffs:${scopeKey}:remote:${hostTarget.nodeId}:${hostTarget.remoteWorkspaceId ?? ''}`
             : `bottom-diffs:${scopeKey}`;
-        return <DiffsView key={diffsKey} scopeKey={scopeKey} workspaceId={effectiveWorkspaceId} hostTarget={hostTarget} workspaces={workspaces} onSelectWorkspace={onSelectWorkspace} onOpenFileInEditor={openFile} />;
+        return <DiffsView key={diffsKey} scopeKey={scopeKey} surfaceRole="bottom-drawer" workspaceId={effectiveWorkspaceId} hostTarget={hostTarget} workspaces={workspaces} onSelectWorkspace={onSelectWorkspace} onOpenFileInEditor={openFile} />;
       }
       case 'files':
         return <FilesView key={`bottom-files:${scopeKey}`} scopeKey={scopeKey} workspaceId={effectiveWorkspaceId} workspaces={workspaces} onSelectWorkspace={onSelectWorkspace} />;

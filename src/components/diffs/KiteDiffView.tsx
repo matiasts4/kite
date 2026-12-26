@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   type FileDiffContentsLoader,
   type FileDiffMetadata,
@@ -59,7 +59,7 @@ function isDocumentVisible(): boolean {
   return !document.hidden && document.visibilityState !== 'hidden';
 }
 
-function isElementAncestryVisible(el: HTMLElement | null): boolean {
+function isLayerAncestryVisible(el: HTMLElement | null): boolean {
   if (!isDocumentVisible()) return false;
   if (!el || !el.isConnected) return true;
   let current: HTMLElement | null = el;
@@ -81,15 +81,26 @@ function isElementAncestryVisible(el: HTMLElement | null): boolean {
     if (current.style.display === 'none' || current.style.visibility === 'hidden') {
       return false;
     }
-    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
-      const computed = window.getComputedStyle(current);
-      if (computed.display === 'none' || computed.visibility === 'hidden') {
-        return false;
-      }
-    }
     current = current.parentElement;
   }
   return true;
+}
+
+function collectLayerAncestors(el: HTMLElement | null): HTMLElement[] {
+  const targets: HTMLElement[] = [];
+  let current: HTMLElement | null = el;
+  while (current) {
+    if (
+      current.classList.contains('mode-layer') ||
+      current.classList.contains('workspace-tab-layer') ||
+      current.hasAttribute('hidden') ||
+      current.hasAttribute('aria-hidden')
+    ) {
+      targets.push(current);
+    }
+    current = current.parentElement;
+  }
+  return targets;
 }
 
 const PoolKeyedFileDiff: React.FC<{
@@ -175,8 +186,7 @@ export const KiteDiffView: React.FC<KiteDiffViewProps> = ({
   }, [themeState.diffAdded, themeState.diffRemoved, themeState.codeFont]);
 
   const surfaceRef = useRef<HTMLDivElement | null>(null);
-  const [layerVisible, setLayerVisible] = useState<boolean>(false);
-  const [ioVisible, setIoVisible] = useState<boolean>(true);
+  const [layerVisible, setLayerVisible] = useState<boolean>(() => isDocumentVisible());
   const hasRenderableDiff = Boolean(
     resolvedFileDiff && !(ignoreWhitespace && resolvedFileDiff.hunks.length === 0)
   );
@@ -188,11 +198,8 @@ export const KiteDiffView: React.FC<KiteDiffViewProps> = ({
     }
     const el = surfaceRef.current;
     const syncVisibility = () => {
-      const next = isElementAncestryVisible(el);
+      const next = isLayerAncestryVisible(el);
       setLayerVisible((prev) => (prev === next ? prev : next));
-      if (!next) {
-        setIoVisible(true);
-      }
     };
     syncVisibility();
 
@@ -203,32 +210,18 @@ export const KiteDiffView: React.FC<KiteDiffViewProps> = ({
       document.addEventListener('visibilitychange', handleVisibilityChange);
     }
 
+    const layerTargets = collectLayerAncestors(el);
     const mutationObserver =
-      typeof MutationObserver !== 'undefined' && el
+      typeof MutationObserver !== 'undefined' && layerTargets.length > 0
         ? new MutationObserver(() => syncVisibility())
         : null;
-    if (mutationObserver && el) {
-      let current: HTMLElement | null = el;
-      while (current) {
-        mutationObserver.observe(current, {
+    if (mutationObserver) {
+      for (const target of layerTargets) {
+        mutationObserver.observe(target, {
           attributes: true,
-          attributeFilter: ['class', 'style', 'aria-hidden', 'hidden'],
+          attributeFilter: ['class', 'aria-hidden', 'hidden'],
         });
-        current = current.parentElement;
       }
-    }
-
-    const intersectionObserver =
-      typeof IntersectionObserver !== 'undefined' && el
-        ? new IntersectionObserver((entries) => {
-            const last = entries[entries.length - 1];
-            if (last) {
-              setIoVisible(last.isIntersecting);
-            }
-          })
-        : null;
-    if (intersectionObserver && el) {
-      intersectionObserver.observe(el);
     }
 
     return () => {
@@ -236,15 +229,8 @@ export const KiteDiffView: React.FC<KiteDiffViewProps> = ({
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
       mutationObserver?.disconnect();
-      intersectionObserver?.disconnect();
     };
   }, [hasRenderableDiff]);
-
-  useEffect(() => {
-    if (!layerVisible) {
-      setIoVisible(true);
-    }
-  }, [layerVisible]);
 
   const isTruncated =
     truncated || (typeof diff === 'object' && diff !== null && Boolean(diff.truncated));
@@ -278,7 +264,7 @@ export const KiteDiffView: React.FC<KiteDiffViewProps> = ({
       style={surfaceStyle}
     >
       {layerVisible ? (
-        <DiffWorkerPoolProvider active={ioVisible}>
+        <DiffWorkerPoolProvider active={layerVisible}>
           <PoolKeyedFileDiff fileDiff={resolvedFileDiff} options={options} />
         </DiffWorkerPoolProvider>
       ) : null}

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import type {
   GitFileChange,
   WorkspaceChanges,
@@ -7,10 +7,17 @@ import type {
 import { createWorkspaceGitService } from './gitTypes';
 import type { DiffData } from '../chat/types';
 
+export interface UseWorkspaceGitOptions {
+  /** When false (e.g. DiffsView stream mode), skip fetching single-file `selectedDiffPath` diffs. */
+  fetchSelectedDiff?: boolean;
+}
+
 export function useWorkspaceGit(
   currentWsId: string | null,
-  externalGitService?: WorkspaceGitService
+  externalGitService?: WorkspaceGitService,
+  options?: UseWorkspaceGitOptions
 ) {
+  const fetchSelectedDiff = options?.fetchSelectedDiff ?? true;
   const gitService = useMemo(
     () => externalGitService ?? createWorkspaceGitService(),
     [externalGitService]
@@ -28,14 +35,17 @@ export function useWorkspaceGit(
   const [gitBusy, setGitBusy] = useState<string | null>(null);
   const [gitWriteError, setGitWriteError] = useState<string | null>(null);
   const [commitDraft, setCommitDraft] = useState<string>('');
+  const refreshSeqRef = useRef<number>(0);
 
   const refreshGit = useCallback(
     async (wsId: string) => {
+      const seq = ++refreshSeqRef.current;
       gitService.clearCache?.();
       setGitLoading(true);
       setGitError(null);
       try {
         const changes = await gitService.readWorkspaceChanges(wsId);
+        if (seq !== refreshSeqRef.current) return;
         setGitChanges(changes);
         setSelectedDiffPath((prev) => {
           if (prev && !changes.files.some((f) => f.path === prev)) {
@@ -45,6 +55,7 @@ export function useWorkspaceGit(
           return prev;
         });
       } catch (err: unknown) {
+        if (seq !== refreshSeqRef.current) return;
         const msg = String((err as { message?: string })?.message || err || '');
         if (
           msg.includes('not_a_repository') ||
@@ -64,7 +75,9 @@ export function useWorkspaceGit(
           setGitError(msg || 'Changes could not be read for this folder.');
         }
       } finally {
-        setGitLoading(false);
+        if (seq === refreshSeqRef.current) {
+          setGitLoading(false);
+        }
       }
     },
     [gitService]
@@ -74,14 +87,19 @@ export function useWorkspaceGit(
     if (currentWsId) {
       void refreshGit(currentWsId);
     } else {
+      refreshSeqRef.current += 1;
       setGitChanges(null);
       setSelectedDiffPath(null);
       setDiffData(null);
       setGitError(null);
+      setGitLoading(false);
     }
   }, [currentWsId, refreshGit]);
 
   useEffect(() => {
+    if (!fetchSelectedDiff) {
+      return;
+    }
     if (!currentWsId || !selectedDiffPath || !gitChanges?.isRepo) {
       setDiffData(null);
       setDiffError(null);
@@ -112,7 +130,7 @@ export function useWorkspaceGit(
     return () => {
       cancelled = true;
     };
-  }, [currentWsId, selectedDiffPath, gitChanges, gitService]);
+  }, [fetchSelectedDiff, currentWsId, selectedDiffPath, gitChanges, gitService]);
 
   const handleStageFile = useCallback(
     async (file: GitFileChange) => {

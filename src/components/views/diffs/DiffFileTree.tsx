@@ -17,6 +17,7 @@ export interface DiffFileTreeProps {
   fileStats?: ReadonlyMap<string, DiffLineStat>;
   workspaceId?: string | null;
   compact?: boolean;
+  overlay?: boolean;
 }
 
 export const DiffFileTree: React.FC<DiffFileTreeProps> = ({
@@ -26,6 +27,7 @@ export const DiffFileTree: React.FC<DiffFileTreeProps> = ({
   fileStats,
   workspaceId = null,
   compact = false,
+  overlay = false,
 }) => {
   const { t } = useMessages(filesDiffsMessages);
   const asideRef = useRef<HTMLElement | null>(null);
@@ -144,7 +146,11 @@ export const DiffFileTree: React.FC<DiffFileTreeProps> = ({
   };
 
   return (
-    <aside ref={asideRef} className="diffs-file-tree" aria-label={t('modifiedFilesNavAria')}>
+    <aside
+      ref={asideRef}
+      className={`diffs-file-tree${overlay ? ' diffs-file-tree--overlay' : ''}`}
+      aria-label={t('modifiedFilesNavAria')}
+    >
       <div className="diffs-file-tree-header">
         <div className="diffs-file-tree-title-row">
           <span>{t('filesLabel')}</span>

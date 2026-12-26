@@ -797,6 +797,190 @@ describe('DiffsView Component Tests', () => {
     fireEvent.click(screen.getByLabelText('Dismiss handoff banner'));
     expect(screen.queryByTestId('diffs-handoff-banner')).not.toBeInTheDocument();
   });
+
+  it('prevents workbench or occluded DiffsView instances from stealing RightDock focus requests', async () => {
+    render(
+      <>
+        <DiffsView workspaceId="ws-test" surfaceRole="workbench" />
+        <DiffsView workspaceId="ws-test" surfaceRole="right-dock" isOccluded />
+      </>
+    );
+
+    act(() => {
+      openDiffsInRightDock({
+        workspaceId: 'ws-test',
+        workspaceName: 'kite',
+        focusPaths: ['C:\\Users\\PC\\Desktop\\Proyectos\\kite\\src\\main.ts'],
+        selectedPath: 'C:\\Users\\PC\\Desktop\\Proyectos\\kite\\src\\main.ts',
+      });
+    });
+
+    // Neither workbench nor occluded RightDock should have consumed the pending request
+    expect(screen.queryByText('Showing 1 change from thread')).not.toBeInTheDocument();
+
+    // Now the real visible RightDock DiffsView mounts and receives + expands the request
+    const { container } = render(<DiffsView workspaceId="ws-test" surfaceRole="right-dock" />);
+    expect(screen.getByText('Showing 1 change from thread')).toBeInTheDocument();
+    await waitFor(
+      () => {
+        const texts = getShadowCodeTexts(container);
+        expect(texts.some((t) => t.includes('<title>New Clean Diff</title>'))).toBe(true);
+      },
+      { timeout: 5000 }
+    );
+  });
+
+  it('shows a dismissible notice when focused thread files have no uncommitted git changes', () => {
+    openDiffsInRightDock({
+      workspaceId: 'ws-test',
+      workspaceName: 'kite',
+      focusPaths: ['C:\\Users\\PC\\Desktop\\Proyectos\\kite\\already-committed.ts'],
+    });
+
+    render(<DiffsView workspaceId="ws-test" />);
+    expect(screen.getByTestId('diffs-turn-focus-notice')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText('Dismiss notice'));
+    expect(screen.queryByTestId('diffs-turn-focus-notice')).not.toBeInTheDocument();
+  });
+
+  it('focuses and auto-expands the target file when rendered with initialFocusPath (Workbench)', async () => {
+    const { container } = render(
+      <DiffsView
+        workspaceId="ws-test"
+        surfaceRole="workbench"
+        initialFocusPath="src/main.ts"
+        initialFilter="staged"
+      />
+    );
+
+    await waitFor(
+      () => {
+        const texts = getShadowCodeTexts(container);
+        expect(texts.some((t) => t.includes('<title>New Clean Diff</title>'))).toBe(true);
+      },
+      { timeout: 5000 }
+    );
+    const expandedCard = container.querySelector('article[data-path="src/main.ts"]');
+    expect(expandedCard?.querySelector('diffs-container')).not.toBeNull();
+  });
+
+  it('keeps expanded DiffFileCard mounted (stale-while-revalidate) during refresh instead of flashing spinner', async () => {
+    let resolveSecondFetch!: (value: DiffData) => void;
+    const secondFetch = new Promise<DiffData>((resolve) => {
+      resolveSecondFetch = resolve;
+    });
+
+    const { container } = render(<DiffsView workspaceId="ws-test" />);
+    fireEvent.click(screen.getAllByLabelText('Expand')[0]);
+
+    await waitFor(
+      () => {
+        const texts = getShadowCodeTexts(container);
+        expect(texts.some((t) => t.includes('<title>New Clean Diff</title>'))).toBe(true);
+      },
+      { timeout: 5000 }
+    );
+
+    // Trigger refresh while second fetch is still pending — card must NOT unmount diffs-container or show spinner
+    readWorkspaceFileDiffSpy.mockReturnValueOnce(secondFetch);
+    fireEvent.click(screen.getByRole('button', { name: /Refresh changes/i }));
+
+    expect(container.querySelectorAll('diffs-container')).toHaveLength(1);
+    expect(screen.queryByText('Loading diff…')).not.toBeInTheDocument();
+
+    await act(async () => {
+      resolveSecondFetch({
+        ...mockFileDiff,
+        lines: [
+          ...mockFileDiff.lines.slice(0, 4),
+          { kind: 'added', oldNumber: null, newNumber: 2, text: '<title>Updated Smoothly</title>' },
+        ],
+      });
+      await secondFetch;
+    });
+
+    await waitFor(() => {
+      const texts = getShadowCodeTexts(container);
+      expect(texts.some((t) => t.includes('<title>Updated Smoothly</title>'))).toBe(true);
+    });
+  });
+
+  it('marks collapsed vs expanded DiffFileCard state via data-collapsed and isolates commit typing from parent state', async () => {
+    const handleCommit = vi.fn();
+    const setCommitDraft = vi.fn();
+    useWorkspaceGitSpy.mockImplementation(() => ({
+      ...defaultWorkspaceGitState(),
+      commitDraft: '',
+      setCommitDraft,
+      handleCommit,
+    }));
+
+    const { container } = render(<DiffsView workspaceId="ws-test" />);
+    const cards = container.querySelectorAll('article.diff-file-card');
+    expect(cards[0]).toHaveAttribute('data-collapsed', 'true');
+
+    fireEvent.click(screen.getByLabelText('Expand all files'));
+    expect(cards[0]).toHaveAttribute('data-collapsed', 'false');
+
+    // Expand commit drawer first when empty draft starts collapsed, or type directly if open
+    const commitToggle = screen.queryByTestId('diffs-commit-drawer-toggle');
+    if (commitToggle) {
+      fireEvent.click(commitToggle);
+    }
+    const textarea = screen.getByPlaceholderText(/Commit message/i);
+    fireEvent.change(textarea, { target: { value: 'perf: keep diffs buttery smooth' } });
+    // Typing must stay local to DiffsCommitBar without re-rendering DiffsView via setCommitDraft
+    expect(setCommitDraft).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Commit$/i }));
+    expect(handleCommit).toHaveBeenCalledWith('perf: keep diffs buttery smooth', false);
+  });
+
+  it('uses review-first layout: collapses commit textarea by default when draft is empty and auto-collapses file tree on narrow docks (<640px)', () => {
+    let resizeCallback: (entries: Array<{ contentRect: { width: number } }>) => void = () => {};
+    class MockResizeObserver {
+      constructor(cb: (entries: Array<{ contentRect: { width: number } }>) => void) {
+        resizeCallback = cb;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('ResizeObserver', MockResizeObserver);
+
+    useWorkspaceGitSpy.mockImplementation(() => ({
+      ...defaultWorkspaceGitState(),
+      commitDraft: '',
+    }));
+
+    try {
+      const { container } = render(<DiffsView workspaceId="ws-test" surfaceRole="right-dock" />);
+
+      // Commit drawer starts collapsed when draft is empty & no write error
+      expect(screen.queryByPlaceholderText(/Commit message/i)).not.toBeInTheDocument();
+      const drawerToggle = screen.getByTestId('diffs-commit-drawer-toggle');
+      expect(drawerToggle).toHaveAttribute('aria-expanded', 'false');
+
+      // Clicking drawer toggle expands commit composer cleanly
+      fireEvent.click(drawerToggle);
+      expect(screen.getByPlaceholderText(/Commit message/i)).toBeInTheDocument();
+      expect(drawerToggle).toHaveAttribute('aria-expanded', 'true');
+
+      // Narrow dock (< 640px) auto-collapses DiffFileTree so diffs get full width
+      act(() => {
+        resizeCallback([{ contentRect: { width: 440 } }]);
+      });
+      expect(screen.queryByPlaceholderText('Filter files…')).not.toBeInTheDocument();
+
+      // Re-opening file tree in narrow dock renders it as an overlay drawer without crushing diffs
+      fireEvent.click(screen.getByLabelText(/file tree/i));
+      expect(screen.getByPlaceholderText('Filter files…')).toBeInTheDocument();
+      expect(container.querySelector('.diffs-file-tree--overlay')).not.toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe('DiffCodeViewer Component Tests', () => {

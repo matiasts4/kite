@@ -1,5 +1,6 @@
 pub mod acp_engine;
 pub mod approval;
+pub mod checkpoint_diffs;
 pub mod checkpoints;
 pub mod contract;
 pub mod drivers;

@@ -168,8 +168,19 @@ vi.mock('../views/files/MediaPreviewPane', () => ({
 }));
 
 vi.mock('../views/diffs/DiffsView', () => ({
-  DiffsView: (props: { workspaceId: string | null }) => (
-    <div data-testid="mock-diffs-view" data-workspace-id={props.workspaceId ?? ''} />
+  DiffsView: (props: {
+    workspaceId: string | null;
+    surfaceRole?: string;
+    initialFocusPath?: string | null;
+    initialFilter?: string;
+  }) => (
+    <div
+      data-testid="mock-diffs-view"
+      data-workspace-id={props.workspaceId ?? ''}
+      data-surface-role={props.surfaceRole ?? ''}
+      data-initial-focus-path={props.initialFocusPath ?? ''}
+      data-initial-filter={props.initialFilter ?? ''}
+    />
   ),
 }));
 
@@ -610,6 +621,13 @@ describe('AppWorkbenchAdapter', () => {
     expect(screen.getByRole('tab', { name: 'Diff: App.tsx' })).toBeTruthy();
     expect(screen.getByRole('tab', { name: 'Local App' })).toBeTruthy();
     expect(screen.getAllByTestId('workbench-resizer-horizontal').length).toBeGreaterThanOrEqual(1);
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Diff: App.tsx' }));
+    const diffViews = await screen.findAllByTestId('mock-diffs-view');
+    const appDiffView = diffViews.find((el) => el.getAttribute('data-initial-focus-path') === 'src/App.tsx');
+    expect(appDiffView).toBeTruthy();
+    expect(appDiffView?.getAttribute('data-surface-role')).toBe('workbench');
+    expect(appDiffView?.getAttribute('data-initial-filter')).toBe('staged');
 
     const browser = await screen.findByTestId('mock-browser-view');
     expect(browser.getAttribute('data-workspace-id')).toBe('ws-1');

@@ -138,6 +138,17 @@ describe('diffRendering', () => {
     const meta = parseDiffDataToFileMetadata(raw, { filePath: 'src/app.ts' });
     expect(meta?.name).toBe('src/app.ts');
     expect(getFileDiffLineStat(meta)).toEqual({ additions: 1, deletions: 1 });
+    expect(getDiffDataLineStat(raw)).toEqual({ additions: 1, deletions: 1 });
+    expect(
+      getDiffDataLineStat({
+        truncated: false,
+        rawPatch: raw,
+        lines: [
+          { kind: 'removed', oldNumber: 1, newNumber: null, text: 'old()' },
+          { kind: 'added', oldNumber: null, newNumber: 1, text: 'new()' },
+        ],
+      })
+    ).toEqual({ additions: 1, deletions: 1 });
   });
 });
 

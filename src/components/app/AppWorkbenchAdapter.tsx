@@ -817,15 +817,26 @@ export const AppWorkbenchAdapter: React.FC<AppWorkbenchAdapterProps> = ({
     </ErrorBoundary>
   ), [selectedWorkspaceId]);
 
-  const renderDiff = useCallback<WorkbenchSurfaceRenderer>((tab) => (
-    <div data-testid="workbench-diff-surface" data-diff-path={resolveFilePath(tab)} data-diff-staged={String(Boolean(tab.metadata?.staged))} style={FULL_FLEX}>
-      <ErrorBoundary name="WorkbenchDiffs">
-        <Suspense fallback={<WorkbenchSurfaceFallback />}>
-          <DiffsView workspaceId={tab.workspaceId ?? selectedWorkspaceId} workspaces={workspaces} onOpenFileInEditor={(path) => openEditorTab({ path, preview: true })} />
-        </Suspense>
-      </ErrorBoundary>
-    </div>
-  ), [openEditorTab, selectedWorkspaceId, workspaces]);
+  const renderDiff = useCallback<WorkbenchSurfaceRenderer>((tab) => {
+    const diffPath = resolveFilePath(tab);
+    const diffStaged = Boolean(tab.metadata?.staged);
+    return (
+      <div data-testid="workbench-diff-surface" data-diff-path={diffPath} data-diff-staged={String(diffStaged)} style={FULL_FLEX}>
+        <ErrorBoundary name="WorkbenchDiffs">
+          <Suspense fallback={<WorkbenchSurfaceFallback />}>
+            <DiffsView
+              workspaceId={tab.workspaceId ?? selectedWorkspaceId}
+              workspaces={workspaces}
+              surfaceRole="workbench"
+              initialFocusPath={diffPath || null}
+              initialFilter={diffStaged ? 'staged' : 'all'}
+              onOpenFileInEditor={(path) => openEditorTab({ path, preview: true })}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      </div>
+    );
+  }, [openEditorTab, selectedWorkspaceId, workspaces]);
 
   const renderBrowser = useCallback<WorkbenchSurfaceRenderer>((tab, isActive) => {
     const requestedUrl = typeof tab.metadata?.url === 'string' ? tab.metadata.url : null;

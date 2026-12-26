@@ -12,7 +12,7 @@ import {
 } from '../../lib/diffs/readableSyntaxTheme';
 import { PREFERRED_DIFF_HIGHLIGHTER } from '../../lib/diffs/syntaxHighlighting';
 
-export const DIFF_WORKER_IDLE_DISPOSE_MS = 5_000;
+export const DIFF_WORKER_IDLE_DISPOSE_MS = 30_000;
 
 let activeConsumers = 0;
 let idleTimer: ReturnType<typeof setTimeout> | null = null;

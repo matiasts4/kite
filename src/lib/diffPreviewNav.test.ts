@@ -66,4 +66,17 @@ describe('diffPreviewNav', () => {
       )
     ).toEqual(['README.md', 'src/main.ts']);
   });
+
+  it('prefers full relative suffix over bare basename when workspace displayName differs from folder name', () => {
+    expect(
+      resolveRepoDiffPaths(
+        [
+          'C:\\Users\\PC\\Desktop\\Proyectos\\kite\\scripts\\e2e\\foo.mjs',
+          'C:\\Users\\PC\\Desktop\\Proyectos\\kite\\.kite\\worktrees\\sub-1\\scripts\\build.mjs',
+        ],
+        ['foo.mjs', 'scripts/e2e/foo.mjs', 'scripts/build.mjs'],
+        'Kite Code'
+      )
+    ).toEqual(['scripts/e2e/foo.mjs', 'scripts/build.mjs']);
+  });
 });

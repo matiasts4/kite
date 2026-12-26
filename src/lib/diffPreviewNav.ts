@@ -64,15 +64,34 @@ export function stripSubagentWorktreePrefix(normalizedPath: string): string {
   );
 }
 
-/**
- * Strips the host filesystem prefix before `workspaceName` (or falls back to
- * repo anchor segments) so workspace-relative paths stay concise.
- */
-export function stripWorkspacePathPrefix(filePath: string, workspaceName?: string | null): string {
+const REPO_PATH_ANCHORS = new Set([
+  'src',
+  'src-tauri',
+  'crates',
+  'packages',
+  'apps',
+  'odd',
+  'docs',
+  'tests',
+  'test',
+  'scripts',
+  'public',
+  'server',
+  'config',
+  'lib',
+  'components',
+  '.agents',
+  '.github',
+]);
+
+function stripWorkspacePrefixDetailed(
+  filePath: string,
+  workspaceName?: string | null
+): { stripped: string; confident: boolean } {
   const normalized = stripSubagentWorktreePrefix(normalizePath(filePath));
-  if (!normalized) return '';
+  if (!normalized) return { stripped: '', confident: false };
   if (!/^[A-Za-z]:\//.test(normalized) && !normalized.startsWith('/')) {
-    return normalized;
+    return { stripped: normalized, confident: true };
   }
 
   const parts = normalized.split('/').filter(Boolean);
@@ -80,19 +99,26 @@ export function stripWorkspacePathPrefix(filePath: string, workspaceName?: strin
   if (cleanWs) {
     for (let i = parts.length - 2; i >= 0; i -= 1) {
       if (parts[i].toLowerCase() === cleanWs) {
-        return parts.slice(i + 1).join('/');
+        return { stripped: parts.slice(i + 1).join('/'), confident: true };
       }
     }
   }
 
-  const anchors = new Set(['src', 'src-tauri', 'crates', 'packages', 'apps', 'odd', 'docs', 'tests']);
   for (let i = parts.length - 2; i >= 0; i -= 1) {
-    if (anchors.has(parts[i])) {
-      return parts.slice(i).join('/');
+    if (REPO_PATH_ANCHORS.has(parts[i])) {
+      return { stripped: parts.slice(i).join('/'), confident: true };
     }
   }
 
-  return parts[parts.length - 1] || normalized;
+  return { stripped: parts[parts.length - 1] || normalized, confident: false };
+}
+
+/**
+ * Strips the host filesystem prefix before `workspaceName` (or falls back to
+ * repo anchor segments) so workspace-relative paths stay concise.
+ */
+export function stripWorkspacePathPrefix(filePath: string, workspaceName?: string | null): string {
+  return stripWorkspacePrefixDetailed(filePath, workspaceName).stripped;
 }
 
 /**
@@ -116,18 +142,25 @@ export function resolveRepoDiffPaths(
   const seen = new Set<string>();
 
   for (const rawCandidate of candidates) {
-    const relFromWs = stripWorkspacePathPrefix(rawCandidate, workspaceName);
+    const { stripped: relFromWs, confident } = stripWorkspacePrefixDetailed(
+      rawCandidate,
+      workspaceName
+    );
+    const strippedFull = stripSubagentWorktreePrefix(normalizePath(rawCandidate));
     const fullNorm = normalizePath(rawCandidate);
-    const tryList = [relFromWs, fullNorm].filter(Boolean);
+    const primaryCandidates = Array.from(
+      new Set([confident ? relFromWs : '', strippedFull, fullNorm].filter(Boolean))
+    );
+    const fallbackBasename = !confident && relFromWs ? relFromWs.toLowerCase() : null;
 
     let bestMatch: { raw: string; score: number } | null = null;
     for (const entry of normRepo) {
-      for (const candidate of tryList) {
-        const candLower = candidate.toLowerCase();
-        const repoVariants = cleanPrefix
-          ? [entry.lower, `${cleanPrefix.toLowerCase()}/${entry.lower}`]
-          : [entry.lower];
+      const repoVariants = cleanPrefix
+        ? [entry.lower, `${cleanPrefix.toLowerCase()}/${entry.lower}`]
+        : [entry.lower];
 
+      for (const candidate of primaryCandidates) {
+        const candLower = candidate.toLowerCase();
         for (const repoVariant of repoVariants) {
           if (candLower === repoVariant) {
             const score = 10_000 + repoVariant.length;
@@ -135,7 +168,18 @@ export function resolveRepoDiffPaths(
               bestMatch = { raw: entry.raw, score };
             }
           } else if (candLower.endsWith(`/${repoVariant}`)) {
-            const score = repoVariant.length;
+            const score = 1_000 + repoVariant.length;
+            if (!bestMatch || score > bestMatch.score) {
+              bestMatch = { raw: entry.raw, score };
+            }
+          }
+        }
+      }
+
+      if (fallbackBasename) {
+        for (const repoVariant of repoVariants) {
+          if (fallbackBasename === repoVariant) {
+            const score = 10 + repoVariant.length;
             if (!bestMatch || score > bestMatch.score) {
               bestMatch = { raw: entry.raw, score };
             }

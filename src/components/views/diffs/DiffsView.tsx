@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { getWorkspaceChangesSignature, splitPath } from '../files/gitTypes';
+import { getWorkspaceChangesSignature, splitPath, type GitFileChange } from '../files/gitTypes';
 import type { DockHostTarget } from '../../../lib/remote/dockHostTarget';
 import { useDiffsHostContext } from './useDiffsHostContext';
 import { useWorkspaceGit } from '../files/useWorkspaceGit';
@@ -21,14 +21,13 @@ import {
   FolderIcon,
   CheckIcon,
   AlertCircleIcon,
+  CloseIcon,
 } from '../files/FileIcons';
 import { SpinnerIcon } from '../chat/ChatIcons';
 import {
-  type DiffPreviewRequest,
-  OPEN_RIGHT_DOCK_DIFFS_EVENT,
-  consumePendingDiffPreview,
-  resolveRepoDiffPaths,
-} from '../../../lib/diffPreviewNav';
+  useDiffFocusRouting,
+  type DiffsSurfaceRole,
+} from './useDiffFocusRouting';
 import {
   getDiffDataLineStat,
   isTestFilePath,
@@ -48,6 +47,10 @@ export interface DiffsViewProps {
   workspaceId: string | null;
   hostTarget?: DockHostTarget | null;
   scopeKey?: DockScopeKey;
+  surfaceRole?: DiffsSurfaceRole;
+  isOccluded?: boolean;
+  initialFocusPath?: string | null;
+  initialFilter?: 'all' | 'staged' | 'unstaged';
   workspaces?: Array<{ id: string; name?: string; displayName?: string }>;
   onSelectWorkspace?: (id: string) => void;
   onOpenFileInEditor?: (filePath: string) => void;
@@ -57,6 +60,10 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
   workspaceId,
   hostTarget = null,
   scopeKey,
+  surfaceRole = 'right-dock',
+  isOccluded = false,
+  initialFocusPath = null,
+  initialFilter,
   workspaces = [],
   onSelectWorkspace,
   onOpenFileInEditor,
@@ -112,28 +119,6 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
     const found = effectiveWorkspaces?.find((w) => w.id === currentWsId);
     return found?.displayName || found?.name || t('workspaceFallback');
   }, [currentWsId, effectiveWorkspaces, t]);
-  const {
-    gitChanges,
-    gitLoading,
-    gitError,
-    selectedDiffPath,
-    diffData,
-    diffLoading,
-    diffError,
-    gitBusy,
-    gitWriteError,
-    commitDraft,
-    setCommitDraft,
-    setSelectedDiffPath,
-    setGitWriteError,
-    refreshGit,
-    handleToggleStage,
-    handleStageAll,
-    handleUnstageAll,
-    handleDiscardChanges,
-    handleCommit,
-  } = useWorkspaceGit(currentWsId, gitService);
-
   // Layout & Visibility preferences with localStorage
   const [layout, setLayout] = useState<'unified' | 'split'>(() => {
     try {
@@ -167,6 +152,29 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
     return 'stream'; // Default to stream with all cards collapsed for instant load and easy one-by-one review
   });
 
+  const {
+    gitChanges,
+    gitLoading,
+    gitError,
+    selectedDiffPath,
+    diffData,
+    diffLoading,
+    diffError,
+    gitBusy,
+    gitWriteError,
+    commitDraft,
+    setSelectedDiffPath,
+    setGitWriteError,
+    refreshGit,
+    handleToggleStage,
+    handleStageAll,
+    handleUnstageAll,
+    handleDiscardChanges,
+    handleCommit,
+  } = useWorkspaceGit(currentWsId, gitService, {
+    fetchSelectedDiff: viewMode === 'focused',
+  });
+
   const [ignoreWhitespace, setIgnoreWhitespace] = useState<boolean>(() => {
     try {
       return localStorage.getItem('kite.diffs.ignorews.v1') === 'true';
@@ -182,15 +190,14 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
   });
 
   const [filter, setFilter] = useState<'all' | 'staged' | 'unstaged'>(
-    () => initialPersistedDiffs?.filter ?? 'all'
+    () => initialFilter ?? initialPersistedDiffs?.filter ?? 'all'
   );
-  const [turnFocusPaths, setTurnFocusPaths] = useState<string[] | null>(null);
   const [expandedFiles, setExpandedFiles] = useState<Set<string>>(
     () => new Set(initialPersistedDiffs?.expandedFiles ?? [])
   );
   const [fileStatsMap, setFileStatsMap] = useState<Map<string, DiffLineStat>>(() => new Map());
   const [refreshNonce, setRefreshNonce] = useState<number>(0);
-  const [focusTick, setFocusTick] = useState<number>(0);
+  const [fileContentsEpoch, setFileContentsEpoch] = useState<number>(0);
   const queuedComments = useWorkspaceDiffComments(currentWsId);
   const handleClearComments = useCallback(() => clearDiffComments(currentWsId), [currentWsId]);
   const gitChangesSignature = useMemo(() => getWorkspaceChangesSignature(gitChanges), [gitChanges]);
@@ -203,39 +210,58 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
   useEffect(() => {
     const prev = prevGitStateRef.current;
     const sigChanged = prev.sig !== '' && prev.sig !== gitChangesSignature;
-    const finishedRefresh = prev.loading && !gitLoading;
     const finishedMutation = prev.busy !== null && gitBusy === null;
     prevGitStateRef.current = {
       sig: gitChangesSignature,
       loading: gitLoading,
       busy: gitBusy,
     };
-    if (sigChanged || finishedRefresh || finishedMutation) {
+    if (sigChanged || finishedMutation) {
       setRefreshNonce((n) => n + 1);
     }
   }, [gitChangesSignature, gitLoading, gitBusy]);
-  const pendingFocusRequestRef = useRef<DiffPreviewRequest | null>(null);
-  const focusSeqRef = useRef<number>(0);
-  const pendingFocusRefreshSeqRef = useRef<number>(0);
-  const isMountedRef = useRef<boolean>(true);
-
-  useEffect(() => {
-    isMountedRef.current = true;
-    return () => {
-      isMountedRef.current = false;
-    };
-  }, []);
 
   // Responsive dock width observer
   const containerRef = useRef<HTMLDivElement>(null);
   const [isNarrow, setIsNarrow] = useState<boolean>(false);
+  const [isCompactDock, setIsCompactDock] = useState<boolean>(false);
+  const userToggledTreeRef = useRef<boolean>(false);
+
+  const handleSetFileTreeOpen = useCallback<React.Dispatch<React.SetStateAction<boolean>>>(
+    (updater) => {
+      userToggledTreeRef.current = true;
+      setFileTreeOpen((prev) => {
+        const next = typeof updater === 'function' ? updater(prev) : updater;
+        try {
+          localStorage.setItem('kite.diffs.filetree.v1', String(next));
+        } catch {}
+        return next;
+      });
+    },
+    []
+  );
 
   useEffect(() => {
     const el = containerRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver((entries) => {
       for (const entry of entries) {
-        setIsNarrow(entry.contentRect.width < 500);
+        const width = entry.contentRect.width;
+        setIsNarrow(width < 500);
+        const compact = width > 0 && width < 640;
+        setIsCompactDock(compact);
+        if (!userToggledTreeRef.current) {
+          if (compact) {
+            setFileTreeOpen(false);
+          } else if (width >= 640) {
+            try {
+              const saved = localStorage.getItem('kite.diffs.filetree.v1');
+              setFileTreeOpen(saved !== null ? saved === 'true' : true);
+            } catch {
+              setFileTreeOpen(true);
+            }
+          }
+        }
       }
     });
     ro.observe(el);
@@ -253,12 +279,6 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
       localStorage.setItem('kite.diffs.wordwrap.v1', String(wordWrap));
     } catch {}
   }, [wordWrap]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('kite.diffs.filetree.v1', String(fileTreeOpen));
-    } catch {}
-  }, [fileTreeOpen]);
 
   useEffect(() => {
     try {
@@ -280,6 +300,31 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
 
   // Staged / Unstaged grouping
   const allFiles = gitChanges?.files || [];
+
+  const {
+    turnFocusPaths,
+    turnFocusNotice,
+    hasPendingFocusRequest,
+    clearTurnFocus,
+    dismissTurnFocusNotice,
+  } = useDiffFocusRouting({
+    surfaceRole,
+    isOccluded,
+    currentWsId,
+    activeWorkspaceName,
+    workspacePrefix: gitChanges?.workspacePrefix,
+    allFiles,
+    gitLoading,
+    initialFocusPath,
+    initialFilter,
+    setCurrentWsId,
+    onSelectWorkspace,
+    setViewMode,
+    setFilter,
+    setExpandedFiles,
+    setSelectedDiffPath,
+    refreshGit,
+  });
 
   // Restore persisted selected diff path once git changes arrive for this scope
   const restoredSelectedDiffRef = useRef<boolean>(false);
@@ -396,143 +441,17 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
     if (currentWsId && currentWsId !== currentWorkspaceRef.current) {
       const previousWsId = currentWorkspaceRef.current;
       currentWorkspaceRef.current = currentWsId;
-      if (previousWsId !== null && !pendingFocusRequestRef.current) {
-        setTurnFocusPaths(null);
+      if (previousWsId !== null && !hasPendingFocusRequest()) {
+        clearTurnFocus();
         setExpandedFiles(new Set());
       }
       setFileStatsMap(new Map());
     }
-  }, [currentWsId]);
+  }, [currentWsId, clearTurnFocus, hasPendingFocusRequest]);
 
-  // Apply external focus requests dispatched from Thread ChangedFilesCard
-  const acceptFocusRequest = useCallback(
-    (req: DiffPreviewRequest) => {
-      pendingFocusRequestRef.current = req;
-      const targetWs = req.workspaceId ?? currentWsId;
-      if (req.workspaceId && req.workspaceId !== currentWsId) {
-        setCurrentWsId(req.workspaceId);
-        onSelectWorkspace?.(req.workspaceId);
-      }
-      if (req.viewMode) {
-        setViewMode(req.viewMode);
-      }
-      setFilter('all');
-      if (targetWs) {
-        const refreshResult = refreshGit(targetWs) as unknown;
-        if (
-          refreshResult &&
-          typeof (refreshResult as Promise<unknown>).then === 'function'
-        ) {
-          const seq = ++focusSeqRef.current;
-          pendingFocusRefreshSeqRef.current = seq;
-          setFocusTick((n) => n + 1);
-          Promise.resolve(refreshResult).finally(() => {
-            if (pendingFocusRefreshSeqRef.current === seq) {
-              pendingFocusRefreshSeqRef.current = 0;
-              if (isMountedRef.current) {
-                setFocusTick((n) => n + 1);
-              }
-            }
-          });
-        } else {
-          pendingFocusRefreshSeqRef.current = 0;
-          setFocusTick((n) => n + 1);
-        }
-      } else {
-        pendingFocusRefreshSeqRef.current = 0;
-        setFocusTick((n) => n + 1);
-      }
-    },
-    [currentWsId, onSelectWorkspace, refreshGit]
-  );
-
+  // Pre-load adjacent diffs in background in Focused mode so next/prev switching is 0ms instant
   useEffect(() => {
-    const initial = consumePendingDiffPreview();
-    if (initial) {
-      acceptFocusRequest(initial);
-    }
-    const handleEvent = (e: Event) => {
-      const detail = (e as CustomEvent<DiffPreviewRequest>).detail;
-      const pending = consumePendingDiffPreview();
-      const req = pending ?? detail;
-      if (req) {
-        acceptFocusRequest(req);
-      }
-    };
-    window.addEventListener(OPEN_RIGHT_DOCK_DIFFS_EVENT, handleEvent);
-    return () => window.removeEventListener(OPEN_RIGHT_DOCK_DIFFS_EVENT, handleEvent);
-  }, [acceptFocusRequest]);
-
-  useEffect(() => {
-    const req = pendingFocusRequestRef.current;
-    if (!req) return;
-    if (!currentWsId) return;
-    if (req.workspaceId && req.workspaceId !== currentWsId) return;
-
-    const candidates = req.focusPaths?.length
-      ? req.focusPaths
-      : req.selectedPath
-      ? [req.selectedPath]
-      : [];
-    if (candidates.length === 0) {
-      pendingFocusRequestRef.current = null;
-      pendingFocusRefreshSeqRef.current = 0;
-      setTurnFocusPaths(null);
-      return;
-    }
-
-    const waitingForRefresh =
-      gitLoading || pendingFocusRefreshSeqRef.current !== 0;
-    const repoPaths = allFiles.map((f) => f.path);
-    const matched = resolveRepoDiffPaths(
-      candidates,
-      repoPaths,
-      req.workspaceName ?? activeWorkspaceName,
-      gitChanges?.workspacePrefix
-    );
-
-    if (matched.length > 0) {
-      const primary =
-        (req.selectedPath
-          ? resolveRepoDiffPaths(
-              [req.selectedPath],
-              matched,
-              req.workspaceName ?? activeWorkspaceName,
-              gitChanges?.workspacePrefix
-            )[0]
-          : undefined) || matched[0];
-      setTurnFocusPaths(matched);
-      setFilter('all');
-      setExpandedFiles(new Set(matched));
-      setSelectedDiffPath(primary);
-      if (!waitingForRefresh) {
-        pendingFocusRequestRef.current = null;
-      }
-      if (typeof window !== 'undefined') {
-        window.requestAnimationFrame(() => {
-          const el = document.getElementById(`diff-file-${encodeURIComponent(primary)}`);
-          if (el && typeof el.scrollIntoView === 'function') {
-            el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-          }
-        });
-      }
-    } else if (!waitingForRefresh) {
-      pendingFocusRequestRef.current = null;
-      setTurnFocusPaths(null);
-    }
-  }, [
-    allFiles,
-    gitLoading,
-    gitChanges?.workspacePrefix,
-    activeWorkspaceName,
-    currentWsId,
-    setSelectedDiffPath,
-    focusTick,
-  ]);
-
-  // Pre-load adjacent diffs in background so next/prev switching is 0ms instant
-  useEffect(() => {
-    if (!currentWsId || displayedFiles.length <= 1 || currentIndex < 0) return;
+    if (viewMode !== 'focused' || !currentWsId || displayedFiles.length <= 1 || currentIndex < 0) return;
     const toPreload = [
       displayedFiles[currentIndex - 1],
       displayedFiles[currentIndex + 1],
@@ -541,7 +460,7 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
     for (const f of toPreload) {
       void gitService.readWorkspaceFileDiff(currentWsId, f.path, f.status === 'untracked');
     }
-  }, [currentWsId, displayedFiles, currentIndex, gitService]);
+  }, [viewMode, currentWsId, displayedFiles, currentIndex, gitService]);
 
   // Collapse / Expand All toggle (for Stream mode)
   const allCollapsed = useMemo(() => {
@@ -577,6 +496,9 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
       next.add(path);
       return next;
     });
+    if (isCompactDock) {
+      setFileTreeOpen(false);
+    }
     // If in stream mode, scroll to card
     if (viewMode === 'stream') {
       const targetEl = document.getElementById(`diff-file-${encodeURIComponent(path)}`);
@@ -588,11 +510,29 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
 
   const loadDiffFiles = useMemo(() => {
     if (!currentWsId) return undefined;
-    return createDiffFileContentsLoader(`${currentWsId}:${refreshNonce}`, (oldPath, newPath) =>
+    return createDiffFileContentsLoader(`${currentWsId}:${fileContentsEpoch}`, (oldPath, newPath) =>
       gitService.readWorkspaceDiffFileContents?.(currentWsId, oldPath, newPath) ??
       Promise.resolve({ oldContent: null, newContent: null })
     );
-  }, [currentWsId, refreshNonce, gitService]);
+  }, [currentWsId, fileContentsEpoch, gitService]);
+
+  const handleDiscardCard = useCallback(
+    (target: GitFileChange) => {
+      void handleDiscardChanges(target);
+    },
+    [handleDiscardChanges]
+  );
+
+  const handleOpenFileCard = useCallback(
+    (filePath: string) => {
+      onOpenFileInEditor?.(filePath);
+    },
+    [onOpenFileInEditor]
+  );
+
+  const handleDismissWriteError = useCallback(() => {
+    setGitWriteError(null);
+  }, [setGitWriteError]);
 
   const handleCardStatsComputed = useCallback((filePath: string, stat: DiffLineStat) => {
     setFileStatsMap((prev) => {
@@ -646,40 +586,20 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
     return { additions, deletions };
   }, [displayedFiles, fileStatsMap]);
 
-  // Commit Submission
-  const canCommit = Boolean(
-    gitBusy === null &&
-      commitDraft.trim().length > 0 &&
-      allFiles.length > 0
-  );
-
-  const handleCommitSubmit = () => {
-    if (!canCommit) return;
-    void handleCommit(commitDraft.trim(), hasNoStaged);
-  };
-
-  const handleCommitKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-      e.preventDefault();
-      handleCommitSubmit();
-    }
-  };
-
   if (!currentWsId) {
     return (
       <div className="diffs-container">
         <div className="diffs-empty-state">
-          <FolderIcon size={36} style={{ color: 'var(--text-secondary, #64748b)', marginBottom: '8px' }} />
+          <FolderIcon size={36} className="diffs-empty-icon" />
           <p className="diffs-empty-title">{t('noWorkspaceSelected')}</p>
           <p className="diffs-empty-desc">{t('noWorkspaceSelectedDesc')}</p>
           {workspaces && workspaces.length > 0 && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '12px', width: '100%', maxWidth: '240px' }}>
+            <div className="diffs-empty-ws-list">
               {workspaces.map((ws) => (
                 <button
                   key={ws.id}
                   type="button"
-                  className="diffs-filter-pill active"
-                  style={{ justifyContent: 'flex-start', padding: '6px 12px', height: 'auto' }}
+                  className="diffs-filter-pill active diffs-empty-ws-btn"
                   onClick={() => {
                     setCurrentWsId(ws.id);
                     onSelectWorkspace?.(ws.id);
@@ -689,7 +609,7 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
                   }}
                 >
                   <FolderIcon size={13} />
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  <span className="diffs-empty-ws-name">
                     {ws.displayName ?? ws.name ?? t('workspaceFallback')}
                   </span>
                 </button>
@@ -705,7 +625,7 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
     return (
       <div className="diffs-container">
         <div className="diffs-empty-state">
-          <SpinnerIcon size={24} style={{ color: 'var(--text-secondary, #94a3b8)' }} />
+          <SpinnerIcon size={24} className="diffs-empty-icon" />
           <p className="diffs-empty-desc">{t('readingWorkspaceGitStatus')}</p>
         </div>
       </div>
@@ -729,7 +649,7 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
     return (
       <div className="diffs-container">
         <div className="diffs-empty-state">
-          <AlertCircleIcon size={32} style={{ color: 'var(--status-failed, #f43f5e)' }} />
+          <AlertCircleIcon size={32} className="diffs-empty-icon diffs-empty-icon--danger" />
           <p className="diffs-empty-title">{t('changesCouldNotBeRead')}</p>
           <p className="diffs-empty-desc">{gitError}</p>
         </div>
@@ -743,23 +663,21 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
     <DiffWorkerPoolProvider>
       <DiffInlineCommentsProvider workspaceId={currentWsId}>
       <div className="diffs-container" ref={containerRef}>
-      {/* Top Zone 1: Commit Bar (local workspaces only; remote commits run via thread or Pull Back) */}
+      {/* Top Zone 1: Expandable Commit Bar (collapsed by default for review-first layout) */}
       {!isRemoteHost && (
         <DiffsCommitBar
-          commitDraft={commitDraft}
-          setCommitDraft={setCommitDraft}
+          initialCommitDraft={commitDraft}
+          collapsible={true}
           gitBusy={gitBusy}
-          canCommit={canCommit}
           hasNoStaged={hasNoStaged}
-          onCommitSubmit={handleCommitSubmit}
-          onCommitKeyDown={handleCommitKeyDown}
+          onCommit={handleCommit}
           unstagedCount={unstagedFiles.length}
           stagedCount={stagedFiles.length}
           totalFilesCount={allFiles.length}
           onStageAll={handleStageAll}
           onUnstageAll={handleUnstageAll}
           gitWriteError={gitWriteError}
-          onDismissWriteError={() => setGitWriteError(null)}
+          onDismissWriteError={handleDismissWriteError}
         />
       )}
 
@@ -770,8 +688,7 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
         activeWorkspaceName={activeWorkspaceName}
         remoteHostLabel={remoteHostLabel}
         onSelectWorkspaceId={(id) => {
-          pendingFocusRequestRef.current = null;
-          setTurnFocusPaths(null);
+          clearTurnFocus();
           setCurrentWsId(id);
           if (!isRemoteHost) {
             onSelectWorkspace?.(id);
@@ -782,8 +699,7 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
         }}
         filter={filter}
         setFilter={(nextFilter) => {
-          pendingFocusRequestRef.current = null;
-          setTurnFocusPaths(null);
+          clearTurnFocus();
           setFilter(nextFilter);
         }}
         allFilesCount={allFiles.length}
@@ -793,6 +709,7 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
         onRefresh={() => {
           gitService.clearCache?.();
           setRefreshNonce((n) => n + 1);
+          setFileContentsEpoch((n) => n + 1);
           setFileStatsMap(new Map());
           if (currentWsId) void refreshGit(currentWsId);
         }}
@@ -809,7 +726,7 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
         setHideTestFiles={setHideTestFiles}
         totalStats={totalStats}
         fileTreeOpen={fileTreeOpen}
-        setFileTreeOpen={setFileTreeOpen}
+        setFileTreeOpen={handleSetFileTreeOpen}
         allCollapsed={allCollapsed}
         onToggleAllCollapse={toggleAllCollapse}
         displayedFilesCount={displayedFiles.length}
@@ -841,33 +758,61 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
           <button
             type="button"
             className="diffs-turn-focus-bar__clear"
-            onClick={() => {
-              pendingFocusRequestRef.current = null;
-              setTurnFocusPaths(null);
-            }}
+            onClick={clearTurnFocus}
           >
             {t('showAllCount', { count: allFiles.length })}
           </button>
         </div>
       )}
 
+      {/* Committed / Clean Focused Turn Fallback Notice */}
+      {!isTurnFocusActive && turnFocusNotice && (
+        <div
+          className="diffs-turn-focus-bar diffs-turn-focus-bar--notice"
+          role="status"
+          data-testid="diffs-turn-focus-notice"
+        >
+          <span className="diffs-turn-focus-bar__label">
+            {t('focusedTurnNoUncommittedChanges')}
+          </span>
+          <button
+            type="button"
+            className="diffs-text-btn"
+            onClick={dismissTurnFocusNotice}
+            aria-label={t('dismissNoticeAria')}
+          >
+            <CloseIcon size={11} />
+          </button>
+        </div>
+      )}
+
       {/* Body Area: File Tree + Diff Viewer (Focused or Stream) */}
       <div className="diffs-body">
-        {/* Collapsible File Tree Drawer (Open by default) */}
+        {/* Collapsible File Tree Drawer (overlay drawer on compact docks < 640px) */}
         {fileTreeOpen && displayedFiles.length > 0 && (
-          <DiffFileTree
-            files={displayedFiles}
-            activePath={selectedDiffPath}
-            onSelectFile={handleSelectFileFromTree}
-            fileStats={fileStatsMap}
-            workspaceId={workspaceId}
-          />
+          <>
+            {isCompactDock && (
+              <div
+                className="diffs-tree-overlay-scrim"
+                onClick={() => setFileTreeOpen(false)}
+                aria-hidden="true"
+              />
+            )}
+            <DiffFileTree
+              files={displayedFiles}
+              activePath={selectedDiffPath}
+              onSelectFile={handleSelectFileFromTree}
+              fileStats={fileStatsMap}
+              workspaceId={workspaceId}
+              overlay={isCompactDock}
+            />
+          </>
         )}
 
         {/* Clean Working Tree State */}
         {isClean ? (
           <div className="diffs-empty-state">
-            <CheckIcon size={32} style={{ color: 'var(--status-running, #10b981)' }} />
+            <CheckIcon size={32} className="diffs-empty-icon diffs-empty-icon--success" />
             <p className="diffs-empty-title">{t('workingTreeCleanTitle')}</p>
             <p className="diffs-empty-desc">
               {t('workingTreeCleanDiffsDesc')}
@@ -922,24 +867,12 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
             {/* Focused Diff Code Viewer Content */}
             <div className="diffs-focused-content scroll-quiet" key={activeSelectedFile.path}>
               {diffLoading ? (
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: '8px',
-                    padding: '36px',
-                    color: 'var(--text-secondary, #94a3b8)',
-                    fontSize: '11.5px',
-                  }}
-                >
+                <div className="diffs-focused-loading">
                   <SpinnerIcon size={15} />
                   <span>{t('loadingDiffForFile', { name: splitPath(activeSelectedFile.path).name })}</span>
                 </div>
               ) : diffError ? (
-                <div style={{ padding: '16px', color: 'var(--status-failed, #f43f5e)', fontSize: '11.5px' }}>
-                  {diffError}
-                </div>
+                <div className="diffs-focused-error">{diffError}</div>
               ) : (
                 <DiffCodeViewer
                   diff={diffData}
@@ -972,14 +905,10 @@ export const DiffsView: React.FC<DiffsViewProps> = ({
                 loadDiffFiles={loadDiffFiles}
                 busy={gitBusy !== null}
                 onStatsComputed={handleCardStatsComputed}
-                onToggleCollapse={() => toggleFileCollapse(file.path)}
+                onToggleCollapse={toggleFileCollapse}
                 onToggleStage={handleToggleStage}
-                onDiscard={(target) => void handleDiscardChanges(target)}
-                onOpenFile={(filePath) => {
-                  if (onOpenFileInEditor) {
-                    onOpenFileInEditor(filePath);
-                  }
-                }}
+                onDiscard={handleDiscardCard}
+                onOpenFile={handleOpenFileCard}
               />
             ))}
           </div>

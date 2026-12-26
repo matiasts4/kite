@@ -157,7 +157,7 @@ export const DiffFocusedHeader: React.FC<DiffFocusedHeaderProps> = ({
                     ? t('fileIndexOfTotal', { current: currentIndex + 1, total: displayedFiles.length })
                     : t('filesCountMany', { count: displayedFiles.length })}
                 </span>
-                <ChevronDownIcon size={10} style={{ opacity: 0.6 }} />
+                <ChevronDownIcon size={10} className="diff-counter-caret" />
               </button>
 
               {/* Hidden native select for test and screen reader compatibility */}
@@ -205,10 +205,7 @@ export const DiffFocusedHeader: React.FC<DiffFocusedHeaderProps> = ({
                               setQuickJumpFilter('');
                             }}
                           >
-                            <span
-                              className={`diff-status-pill ${f.status}`}
-                              style={{ width: 14, height: 14, fontSize: 8 }}
-                            >
+                            <span className={`diff-status-pill diff-status-pill--xs ${f.status}`}>
                               {fLetter}
                             </span>
                             <span className="diff-quick-jump-path">
@@ -267,23 +264,12 @@ export const DiffFocusedHeader: React.FC<DiffFocusedHeaderProps> = ({
 
       {/* Discard Confirmation Inline Alert */}
       {showDiscardConfirm && (
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            padding: '8px 12px',
-            background: 'var(--danger-fill, rgba(244, 63, 94, 0.12))',
-            borderBottom: '1px solid color-mix(in srgb, var(--status-failed) 28%, transparent)',
-            fontSize: '11.5px',
-            color: 'var(--danger-ink, var(--status-failed))',
-          }}
-        >
+        <div className="diff-discard-banner">
           <span>
             {t('discardChangesPrefix')} <strong>{name}</strong>
             {t('discardEditsLostSuffix')}
           </span>
-          <div style={{ display: 'flex', gap: '8px' }}>
+          <div className="diff-discard-actions">
             <button
               type="button"
               className="diffs-text-btn"
@@ -293,8 +279,7 @@ export const DiffFocusedHeader: React.FC<DiffFocusedHeaderProps> = ({
             </button>
             <button
               type="button"
-              className="diffs-text-btn"
-              style={{ color: 'var(--status-failed)', fontWeight: 600 }}
+              className="diffs-text-btn diff-discard-confirm"
               onClick={() => {
                 setShowDiscardConfirm(false);
                 void onDiscardChanges(activeSelectedFile);

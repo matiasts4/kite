@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import {
   assertFullHeightShellChrome,
   assertNativeTauriShell,
@@ -87,6 +88,53 @@ export const launchOptions = {
     await fs.writeFile(
       path.join(sandbox.workspaceDir, 'media', 'tone.wav'),
       buildSilentWavBuffer(0.6, 8000),
+    );
+
+    // Initialize a real git repo in the sandbox and create clean uncommitted edits so DiffsView renders real diffs live.
+    const gitOpts = {
+      cwd: sandbox.workspaceDir,
+      windowsHide: true,
+      stdio: 'ignore',
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: 'Kite E2E',
+        GIT_AUTHOR_EMAIL: 'e2e@kite.local',
+        GIT_COMMITTER_NAME: 'Kite E2E',
+        GIT_COMMITTER_EMAIL: 'e2e@kite.local',
+      },
+    };
+    execFileSync('git', ['init', '-b', 'main'], { ...gitOpts, windowsHide: true });
+    execFileSync('git', ['add', '.'], { ...gitOpts, windowsHide: true });
+    execFileSync('git', ['commit', '-m', 'chore: initial sandbox fixture'], { ...gitOpts, windowsHide: true });
+    await fs.writeFile(
+      path.join(sandbox.workspaceDir, 'vite.config.ts'),
+      [
+        '/// <reference types="vitest" />',
+        "import { defineConfig } from 'vite';",
+        "import react from '@vitejs/plugin-react';",
+        '',
+        'export default defineConfig({',
+        '  plugins: [react()],',
+        '  server: { port: 1420, strictPort: true, host: "127.0.0.1" },',
+        '  build: { sourcemap: false },',
+        '});',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(sandbox.workspaceDir, 'docs', 'guide.md'),
+      [
+        '# Workspace Guide',
+        '',
+        'Updated guide notes for live diff review.',
+        '',
+        '![Kite Symbol](../assets/kite-symbol.png)',
+        '',
+        'Jump to [Nested Folder](./nested/).',
+        '',
+      ].join('\n'),
+      'utf8',
     );
 
     // Seed an external dot-folder document + image outside the workspace (reproduces external artifact links)
@@ -746,6 +794,70 @@ async function auditFilesViewAndMedia(page, sandbox, artifactsDir) {
   await page.setViewportSize({ width: 1366, height: 840 });
 }
 
+async function auditRightDockDiffsReviewFirst(page, artifactsDir) {
+  // Dispatch a chat-style Open diff focus request targeting vite.config.ts and verify review-first auto-expand.
+  await page.evaluate(() => {
+    window.dispatchEvent(
+      new CustomEvent('kite:open-right-dock-diffs', {
+        detail: {
+          workspaceId: 'e2e-files-workspace-01',
+          workspaceName: 'kite-sandbox',
+          focusPaths: ['vite.config.ts'],
+          selectedPath: 'vite.config.ts',
+        },
+      }),
+    );
+  });
+
+  const diffsContainer = page.locator('.diffs-container').first();
+  await diffsContainer.waitFor({ state: 'visible', timeout: 10_000 });
+
+  const commitToggle = diffsContainer.locator('[data-testid="diffs-commit-drawer-toggle"]');
+  await commitToggle.waitFor({ state: 'visible', timeout: 10_000 });
+  const commitExpanded = await commitToggle.getAttribute('aria-expanded');
+  if (commitExpanded !== 'false') {
+    throw new Error(`Expected review-first commit drawer collapsed by default, got aria-expanded=${commitExpanded}`);
+  }
+
+  // Focused file card must auto-expand with Shadow DOM diff rendered
+  const focusedCard = diffsContainer.locator('article.diff-file-card[data-path="vite.config.ts"]');
+  await focusedCard.waitFor({ state: 'visible', timeout: 10_000 });
+  await page.waitForFunction(
+    () => {
+      const card = document.querySelector('article.diff-file-card[data-path="vite.config.ts"]');
+      if (!card || card.getAttribute('data-collapsed') !== 'false') return false;
+      const host = card.querySelector('diffs-container');
+      const text = Array.from(host?.shadowRoot?.querySelectorAll('[data-code]') ?? [])
+        .map((n) => n.textContent || '')
+        .join('\n');
+      return text.includes('sourcemap');
+    },
+    null,
+    { timeout: 10_000 },
+  );
+
+  await assertNoHorizontalOverflow(page, 'RightDock Diffs review-first expanded (1366x840)', [
+    '[data-testid="app-browser-sidebar"]',
+    '.diffs-container',
+  ]);
+  await captureArtifactScreenshot(page, artifactsDir, '01a-diffs-review-first-1366x840');
+
+  // Verify expandable commit drawer opens cleanly on click and closes cleanly
+  await assertVisibleAndClickableRect(commitToggle, 'Diffs commit drawer toggle');
+  await commitToggle.click();
+  await diffsContainer.locator('.diffs-commit-textarea').waitFor({ state: 'visible', timeout: 5_000 });
+  await captureArtifactScreenshot(page, artifactsDir, '01b-diffs-commit-drawer-open-1366x840');
+  await commitToggle.click();
+  await diffsContainer.locator('.diffs-commit-textarea').waitFor({ state: 'hidden', timeout: 5_000 });
+
+  // Clear turn focus to view all modified files cleanly
+  const showAllBtn = diffsContainer.locator('.diffs-turn-focus-bar__clear');
+  if (await showAllBtn.isVisible().catch(() => false)) {
+    await assertVisibleAndClickableRect(showAllBtn, 'Diffs show all files button');
+    await showAllBtn.click();
+  }
+}
+
 /**
  * @param {{
  *   page: import('playwright-core').Page,
@@ -780,6 +892,7 @@ export async function run(ctx) {
   // 3. Audit RightDock Dashboard/Prompts primary buttons & opaque New tab menu, then open Diffs & Files.
   await auditRightDockPrimaryButtonsAndNewTabMenu(page, artifactsDir);
   await openDiffsRightDockTab(page);
+  await auditRightDockDiffsReviewFirst(page, artifactsDir);
 
   await auditCodeViewport(page, artifactsDir, '01-code-mode-1366x840', 1366, 840);
   await auditCodeViewport(page, artifactsDir, '02-code-mode-compact-960x680', 960, 680);

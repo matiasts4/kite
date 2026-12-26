@@ -215,6 +215,7 @@ function renderNonWorkspaceSurface(
       <Suspense fallback={<SurfaceLoadingFallback />}>
         <DiffsView
           scopeKey={ctx.scopeKey}
+          surfaceRole="standalone"
           workspaceId={ctx.selectedWorkspaceId}
           workspaces={ctx.workspaces}
           onSelectWorkspace={ctx.onSelectWorkspace}

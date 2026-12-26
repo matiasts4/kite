@@ -1,4 +1,4 @@
-import { describe, expect, it, beforeEach, afterEach } from 'vitest';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { render, waitFor, act } from '@testing-library/react';
 import { KiteDiffView } from './KiteDiffView';
 import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n';
@@ -145,5 +145,33 @@ describe('KiteDiffView', () => {
       expect(wrapper.style.getPropertyValue('--diff-addition')).toBe('#38bdf8');
       expect(wrapper.style.getPropertyValue('--diff-deletion')).toBe('#f59e0b');
     });
+  });
+
+  it('avoids forced getComputedStyle layout walks on ancestor DOM mutations', async () => {
+    const computedStyleSpy = vi.spyOn(window, 'getComputedStyle');
+    const { container } = render(
+      <div className="outer-shell">
+        <div className="inner-pane">
+          <KiteDiffView diff={samplePatch} filePath="src/example.ts" layout="unified" />
+        </div>
+      </div>
+    );
+
+    await waitFor(() => {
+      expect(container.querySelector('diffs-container')).toBeInTheDocument();
+    });
+
+    computedStyleSpy.mockClear();
+    const outer = container.querySelector('.outer-shell') as HTMLElement;
+    act(() => {
+      outer.setAttribute('style', 'padding: 2px');
+      outer.classList.add('hovered');
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(computedStyleSpy).not.toHaveBeenCalled();
+    computedStyleSpy.mockRestore();
   });
 });

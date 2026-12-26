@@ -175,4 +175,8 @@ describe('DiffWorkerPoolProvider', () => {
     });
     expect(mockTerminate).toHaveBeenCalledTimes(1);
   });
+
+  it('keeps idle worker pool warm for at least 30s to prevent scroll/read WASM cold-start stalls', () => {
+    expect(DIFF_WORKER_IDLE_DISPOSE_MS).toBeGreaterThanOrEqual(30_000);
+  });
 });

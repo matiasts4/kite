@@ -134,105 +134,62 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
           </span>
         ) : null}
         {workspaces && workspaces.length > 0 && (
-          <div style={{ position: 'relative' }}>
+          <div className="diffs-folder-picker">
             <button
               type="button"
-              className="_folderButton"
+              className="diffs-folder-btn"
               aria-expanded={isFolderMenuOpen}
               aria-haspopup="menu"
               aria-label={t('folderAria', { name: activeWorkspaceName ?? t('noneLower') })}
               onClick={() => setIsFolderMenuOpen((prev) => !prev)}
               title={t('switchDiffFolderTitle')}
-              style={{
-                height: '24px',
-                padding: '0 8px',
-                fontSize: '11px',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '5px',
-                borderRadius: 'var(--radius-chip, 12px)',
-                background: 'var(--block-fill, rgba(255, 255, 255, 0.05))',
-                border: '1px solid var(--block-stroke, rgba(255, 255, 255, 0.08))',
-                color: 'var(--text-primary, #f1f5f9)',
-                cursor: 'pointer',
-                maxWidth: '160px',
-              }}
             >
-              <FolderIcon size={12} style={{ color: 'var(--accent, #6366f1)', flexShrink: 0 }} />
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              <FolderIcon size={12} className="diffs-folder-icon" />
+              <span className="diffs-folder-label">
                 {activeWorkspaceName ?? t('selectFolder')}
               </span>
-              <ChevronDownIcon size={10} style={{ opacity: 0.6, flexShrink: 0 }} />
+              <ChevronDownIcon size={10} className="diffs-folder-caret" />
             </button>
 
             {folderMenuPresence.mounted && (
               <>
                 <div
-                  style={{ position: 'fixed', inset: 0, zIndex: 49 }}
+                  className="diffs-folder-backdrop"
                   onClick={() => setIsFolderMenuOpen(false)}
                 />
                 <div
                   role="menu"
                   aria-label={t('selectWorkspaceFolderAria')}
-                  className={`ui-menu diffs-overflow-menu diffs-overflow-menu--anchor-left scroll-quiet${
+                  className={`ui-menu diffs-overflow-menu diffs-overflow-menu--anchor-left diffs-folder-menu scroll-quiet${
                     folderMenuPresence.motionClass ? ` ${folderMenuPresence.motionClass}` : ''
                   }`}
-                  style={{
-                    position: 'absolute',
-                    top: 'calc(100% + 4px)',
-                    marginTop: 0,
-                    zIndex: 50,
-                    minWidth: '200px',
-                  }}
                 >
-                  <div className="ui-menu__header" style={{ padding: '6px 10px' }}>
-                    <div
-                      style={{
-                        fontWeight: 600,
-                        fontSize: '11px',
-                        color: 'var(--text-primary, #f0f6fc)',
-                      }}
-                    >
-                      {t('showDiffsFrom')}
-                    </div>
+                  <div className="ui-menu__header">
+                    <span className="ui-menu__title">{t('showDiffsFrom')}</span>
                   </div>
-                  <div
-                    style={{
-                      height: '1px',
-                      background: 'var(--separator, rgba(255,255,255,0.08))',
-                      margin: '4px 0',
-                    }}
-                  />
+                  <div className="ui-menu__rule" aria-hidden="true" />
                   {workspaces.map((ws) => (
                     <button
                       key={ws.id}
                       type="button"
                       role="menuitem"
-                      className={`ui-menu__row${ws.id === currentWsId ? ' active' : ''}`}
-                      style={{
-                        width: '100%',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: '8px',
-                        padding: '6px 10px',
-                        background: ws.id === currentWsId ? 'var(--hover-fill, rgba(255,255,255,0.08))' : 'transparent',
-                        border: 'none',
-                        color: 'var(--text-primary, #f0f6fc)',
-                        fontSize: '11px',
-                        cursor: 'pointer',
-                        textAlign: 'left',
-                      }}
+                      className={`ui-menu__row diffs-folder-menu-row${ws.id === currentWsId ? ' active' : ''}`}
                       onClick={() => {
                         onSelectWorkspaceId(ws.id);
                         setIsFolderMenuOpen(false);
                       }}
                     >
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        <FolderIcon size={12} style={{ color: 'var(--accent, #6366f1)' }} />
-                        <span>{ws.displayName ?? ws.name ?? t('workspaceFallback')}</span>
+                      <span className="diffs-folder-menu-item">
+                        <FolderIcon size={12} className="diffs-folder-icon" />
+                        <span className="ui-menu__row-title">
+                          {ws.displayName ?? ws.name ?? t('workspaceFallback')}
+                        </span>
                       </span>
-                      {ws.id === currentWsId && <CheckIcon size={11} />}
+                      {ws.id === currentWsId && (
+                        <span className="ui-menu__status">
+                          <CheckIcon size={11} />
+                        </span>
+                      )}
                     </button>
                   ))}
                 </div>
@@ -247,9 +204,7 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
           onClick={() => setFilter('all')}
         >
           <span>{t('filterAll')}</span>
-          <span style={{ opacity: 0.7, fontFamily: 'var(--font-mono, monospace)' }}>
-            ({allFilesCount})
-          </span>
+          <span className="diffs-filter-count">({allFilesCount})</span>
         </button>
         <button
           type="button"
@@ -257,9 +212,7 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
           onClick={() => setFilter('staged')}
         >
           <span>{t('filterStaged')}</span>
-          <span style={{ opacity: 0.7, fontFamily: 'var(--font-mono, monospace)' }}>
-            ({stagedFilesCount})
-          </span>
+          <span className="diffs-filter-count">({stagedFilesCount})</span>
         </button>
         <button
           type="button"
@@ -267,9 +220,7 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
           onClick={() => setFilter('unstaged')}
         >
           <span>{t('filterUnstaged')}</span>
-          <span style={{ opacity: 0.7, fontFamily: 'var(--font-mono, monospace)' }}>
-            ({unstagedFilesCount})
-          </span>
+          <span className="diffs-filter-count">({unstagedFilesCount})</span>
         </button>
       </div>
 
@@ -299,11 +250,10 @@ export const DiffsToolbar: React.FC<DiffsToolbarProps> = ({
             {/* View Presentation Mode Toggle: Focused vs Stream */}
             <button
               type="button"
-              className={`diffs-filter-pill ${viewMode === 'focused' ? 'active' : ''}`}
+              className={`diffs-filter-pill diffs-viewmode-pill ${viewMode === 'focused' ? 'active' : ''}`}
               onClick={() => setViewMode((m) => (m === 'focused' ? 'stream' : 'focused'))}
               title={viewMode === 'focused' ? t('switchToStreamTitle') : t('switchToFocusedTitle')}
               aria-label={t('toggleViewModeAria')}
-              style={{ fontSize: '10.5px' }}
             >
               {viewMode === 'focused' ? t('viewModeFocused') : t('viewModeStream')}
             </button>

@@ -56,6 +56,7 @@ import {
   isHiddenNoteItem,
   isInternalDispatchItem,
   isStrictShowCanvasInvocation,
+  isTimelineActionItem,
   liveActivityRowIndex,
   liveThoughtLine,
   reasoningPreviewRemainder,
@@ -1146,7 +1147,9 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
       <ChatWorkEntry
         item={item}
         workspaceId={effectiveWorkspaceId}
+        workspacePath={workspacePath}
         running={item.streaming}
+        standalone={isTimelineActionItem(item)}
         enter={enter}
       />
     );
@@ -1350,12 +1353,14 @@ function areChatItemRowPropsEqual(prev: ChatItemRowProps, next: ChatItemRowProps
     if (!areSubagentRunCardsEqual(prevRun, nextRun)) return false;
   }
   if (usesSwarm && prev.swarmState !== next.swarmState) return false;
+  if (isTool && prev.workspacePath !== next.workspacePath) {
+    return false;
+  }
   if (
     isTool &&
     isStrictShowCanvasInvocation(next.item) &&
     (prev.surfaceHomeMeta !== next.surfaceHomeMeta ||
-      prev.liveShowViews !== next.liveShowViews ||
-      prev.workspacePath !== next.workspacePath)
+      prev.liveShowViews !== next.liveShowViews)
   ) {
     return false;
   }

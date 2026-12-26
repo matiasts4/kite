@@ -534,13 +534,49 @@ export function getFileDiffLineStat(fileDiff: FileDiffMetadata | null | undefine
   return { additions, deletions };
 }
 
+function countUnifiedPatchStats(rawPatch: string): DiffLineStat {
+  let additions = 0;
+  let deletions = 0;
+  let start = 0;
+  const len = rawPatch.length;
+  while (start < len) {
+    let end = rawPatch.indexOf('\n', start);
+    if (end === -1) end = len;
+    const ch = rawPatch.charCodeAt(start);
+    // '+' = 43, '-' = 45
+    if (ch === 43) {
+      if (
+        !(
+          end - start >= 3 &&
+          rawPatch.charCodeAt(start + 1) === 43 &&
+          rawPatch.charCodeAt(start + 2) === 43
+        )
+      ) {
+        additions += 1;
+      }
+    } else if (ch === 45) {
+      if (
+        !(
+          end - start >= 3 &&
+          rawPatch.charCodeAt(start + 1) === 45 &&
+          rawPatch.charCodeAt(start + 2) === 45
+        )
+      ) {
+        deletions += 1;
+      }
+    }
+    start = end + 1;
+  }
+  return { additions, deletions };
+}
+
 export function getDiffDataLineStat(
   diff: DiffData | string | null | undefined,
   options?: { ignoreWhitespace?: boolean; filePath?: string; status?: string; oldPath?: string | null }
 ): DiffLineStat {
   if (!diff) return { additions: 0, deletions: 0 };
 
-  if (options?.ignoreWhitespace || typeof diff === 'string' || diff.rawPatch) {
+  if (options?.ignoreWhitespace) {
     const parsed = parseDiffDataToFileMetadata(diff, options);
     if (parsed) {
       return getFileDiffLineStat(parsed);
@@ -548,14 +584,22 @@ export function getDiffDataLineStat(
   }
 
   if (typeof diff === 'string') {
-    return { additions: 0, deletions: 0 };
+    return countUnifiedPatchStats(diff);
   }
 
-  let additions = 0;
-  let deletions = 0;
-  for (const line of diff.lines) {
-    if (line.kind === 'added') additions++;
-    else if (line.kind === 'removed') deletions++;
+  if (diff.lines.length > 0) {
+    let additions = 0;
+    let deletions = 0;
+    for (const line of diff.lines) {
+      if (line.kind === 'added') additions++;
+      else if (line.kind === 'removed') deletions++;
+    }
+    return { additions, deletions };
   }
-  return { additions, deletions };
+
+  if (diff.rawPatch) {
+    return countUnifiedPatchStats(diff.rawPatch);
+  }
+
+  return { additions: 0, deletions: 0 };
 }

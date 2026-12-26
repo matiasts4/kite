@@ -19,6 +19,13 @@ const LazyKiteDiffView = React.lazy(() =>
 interface HoveredLineTarget {
   lineNumber: number;
   side: DiffCommentSide;
+  fallbackText: string;
+  topPx: number;
+}
+
+interface ComposerLineTarget {
+  lineNumber: number;
+  side: DiffCommentSide;
   linePreview: string;
   topPx: number;
 }
@@ -102,7 +109,7 @@ export const DiffCodeViewer = React.memo<DiffCodeViewerProps>(({
   const hideTimerRef = useRef<number | null>(null);
 
   const [hoveredLine, setHoveredLine] = useState<HoveredLineTarget | null>(null);
-  const [composerTarget, setComposerTarget] = useState<HoveredLineTarget | null>(null);
+  const [composerTarget, setComposerTarget] = useState<ComposerLineTarget | null>(null);
   const [draftBody, setDraftBody] = useState('');
   const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
   const [editingBody, setEditingBody] = useState('');
@@ -135,20 +142,23 @@ export const DiffCodeViewer = React.memo<DiffCodeViewerProps>(({
     if (!wrapperEl) return;
 
     let attachedRoot: ShadowRoot | null = null;
+    let lastLineEl: HTMLElement | null = null;
+    let pendingLineEl: HTMLElement | null = null;
+    let rafId: number | null = null;
+    let mo: MutationObserver | null = null;
 
-    const resolveTargetFromEvent = (event: Event): HoveredLineTarget | null => {
-      const target = event.target as HTMLElement | null;
-      if (!target || typeof target.closest !== 'function') return null;
-
-      const lineEl = target.closest<HTMLElement>('[data-line], [data-column-number]');
-      if (!lineEl) return null;
+    const flushHoverUpdate = () => {
+      rafId = null;
+      const lineEl = pendingLineEl;
+      pendingLineEl = null;
+      if (!lineEl || !lineEl.isConnected) return;
 
       const rawNum =
         lineEl.getAttribute('data-line') ??
         lineEl.getAttribute('data-column-number') ??
         '';
       const lineNumber = Number.parseInt(rawNum, 10);
-      if (!Number.isFinite(lineNumber) || lineNumber <= 0) return null;
+      if (!Number.isFinite(lineNumber) || lineNumber <= 0) return;
 
       const lineType = lineEl.getAttribute('data-line-type') ?? '';
       const side: DiffCommentSide =
@@ -159,21 +169,13 @@ export const DiffCodeViewer = React.memo<DiffCodeViewerProps>(({
       const wrapperRect = wrapperEl.getBoundingClientRect();
       const lineRect = lineEl.getBoundingClientRect();
       const topPx = Math.max(0, Math.round(lineRect.top - wrapperRect.top));
-
-      const linePreview = findLinePreviewFromDiff(
-        diff,
+      const next: HoveredLineTarget = {
         lineNumber,
         side,
-        lineEl.textContent ?? ''
-      );
+        fallbackText: lineEl.textContent ?? '',
+        topPx,
+      };
 
-      return { lineNumber, side, linePreview, topPx };
-    };
-
-    const handlePointerOver = (event: Event) => {
-      const next = resolveTargetFromEvent(event);
-      if (!next) return;
-      cancelHideTimer();
       setHoveredLine((prev) =>
         prev &&
         prev.lineNumber === next.lineNumber &&
@@ -184,7 +186,33 @@ export const DiffCodeViewer = React.memo<DiffCodeViewerProps>(({
       );
     };
 
+    const handlePointerOver = (event: Event) => {
+      const target = event.target as HTMLElement | null;
+      if (!target || typeof target.closest !== 'function') return;
+
+      const lineEl = target.closest<HTMLElement>('[data-line], [data-column-number]');
+      if (!lineEl) return;
+      cancelHideTimer();
+      if (lineEl === lastLineEl) return;
+      lastLineEl = lineEl;
+      pendingLineEl = lineEl;
+
+      if (rafId === null) {
+        if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+          rafId = window.requestAnimationFrame(flushHoverUpdate);
+        } else {
+          flushHoverUpdate();
+        }
+      }
+    };
+
     const handlePointerLeave = () => {
+      lastLineEl = null;
+      pendingLineEl = null;
+      if (rafId !== null && typeof window !== 'undefined') {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
       scheduleHideHovered();
     };
 
@@ -199,30 +227,49 @@ export const DiffCodeViewer = React.memo<DiffCodeViewerProps>(({
       attachedRoot = root;
       attachedRoot.addEventListener('mouseover', handlePointerOver);
       attachedRoot.addEventListener('mouseleave', handlePointerLeave);
+      // Disconnect observer once attached to avoid running on every DOM mutation
+      mo?.disconnect();
     };
 
     attachToShadow();
 
-    const mo =
-      typeof MutationObserver !== 'undefined'
-        ? new MutationObserver(() => attachToShadow())
-        : null;
-    mo?.observe(wrapperEl, { childList: true, subtree: true });
+    if (!attachedRoot && typeof MutationObserver !== 'undefined') {
+      mo = new MutationObserver(() => attachToShadow());
+      mo.observe(wrapperEl, { childList: true, subtree: true });
+    }
 
     return () => {
       mo?.disconnect();
+      if (rafId !== null && typeof window !== 'undefined') {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
       if (attachedRoot) {
         attachedRoot.removeEventListener('mouseover', handlePointerOver);
         attachedRoot.removeEventListener('mouseleave', handlePointerLeave);
       }
     };
-  }, [commentingEnabled, diff, cancelHideTimer, scheduleHideHovered]);
+  }, [commentingEnabled, cancelHideTimer, scheduleHideHovered]);
 
-  const handleOpenComposer = useCallback((target: HoveredLineTarget) => {
-    setComposerTarget(target);
-    setDraftBody('');
-    setEditingCommentId(null);
-  }, []);
+  const handleOpenComposer = useCallback(
+    (target: HoveredLineTarget) => {
+      const linePreview = findLinePreviewFromDiff(
+        diff,
+        target.lineNumber,
+        target.side,
+        target.fallbackText
+      );
+      setComposerTarget({
+        lineNumber: target.lineNumber,
+        side: target.side,
+        linePreview,
+        topPx: target.topPx,
+      });
+      setDraftBody('');
+      setEditingCommentId(null);
+    },
+    [diff]
+  );
 
   const handleSaveDraft = useCallback(() => {
     if (!composerTarget || !filePath || !resolvedAddComment) return;

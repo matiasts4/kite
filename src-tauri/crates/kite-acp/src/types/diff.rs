@@ -101,6 +101,267 @@ pub fn unified_diff_line_counts(diff_text: &str) -> Option<(usize, usize)> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DiffOp {
+    Equal(usize, usize),
+    Delete(usize),
+    Insert(usize),
+}
+
+fn sanitize_diff_header_path(raw: &str) -> String {
+    let cleaned = raw
+        .trim()
+        .strip_prefix(r"\\?\")
+        .unwrap_or(raw.trim())
+        .replace('\\', "/");
+    let trimmed = cleaned.trim_start_matches("./").trim_start_matches('/');
+    if trimmed.is_empty() {
+        "file".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Builds a bounded canonical unified diff (`diff --git` + `---`/`+++` + `@@` hunks)
+/// between `before` and `after`. Returns `None` when `before` and `after` are identical.
+pub fn build_unified_diff(
+    display_path: &str,
+    before: &str,
+    after: &str,
+    context_lines: usize,
+    max_output_lines: usize,
+    max_bytes: usize,
+) -> Option<String> {
+    let a: Vec<&str> = before.lines().collect();
+    let b: Vec<&str> = after.lines().collect();
+    if a == b {
+        return None;
+    }
+
+    let mut prefix = 0usize;
+    while prefix < a.len() && prefix < b.len() && a[prefix] == b[prefix] {
+        prefix += 1;
+    }
+
+    let mut suffix = 0usize;
+    while suffix + prefix < a.len()
+        && suffix + prefix < b.len()
+        && a[a.len() - 1 - suffix] == b[b.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+
+    let a_mid = &a[prefix..a.len() - suffix];
+    let b_mid = &b[prefix..b.len() - suffix];
+    if a_mid.is_empty() && b_mid.is_empty() {
+        return None;
+    }
+
+    let mut ops = Vec::with_capacity(a.len() + b.len());
+    for i in 0..prefix {
+        ops.push(DiffOp::Equal(i, i));
+    }
+
+    const MAX_LCS_CELLS: usize = 400_000;
+    if !a_mid.is_empty()
+        && !b_mid.is_empty()
+        && a_mid.len().saturating_mul(b_mid.len()) <= MAX_LCS_CELLS
+    {
+        let rows = a_mid.len();
+        let cols = b_mid.len();
+        let stride = cols + 1;
+        let mut dp = vec![0u32; (rows + 1) * stride];
+        for i in (0..rows).rev() {
+            for j in (0..cols).rev() {
+                dp[i * stride + j] = if a_mid[i] == b_mid[j] {
+                    dp[(i + 1) * stride + (j + 1)] + 1
+                } else {
+                    dp[(i + 1) * stride + j].max(dp[i * stride + (j + 1)])
+                };
+            }
+        }
+        let mut i = 0usize;
+        let mut j = 0usize;
+        while i < rows && j < cols {
+            if a_mid[i] == b_mid[j] {
+                ops.push(DiffOp::Equal(prefix + i, prefix + j));
+                i += 1;
+                j += 1;
+            } else if dp[(i + 1) * stride + j] >= dp[i * stride + (j + 1)] {
+                ops.push(DiffOp::Delete(prefix + i));
+                i += 1;
+            } else {
+                ops.push(DiffOp::Insert(prefix + j));
+                j += 1;
+            }
+        }
+        while i < rows {
+            ops.push(DiffOp::Delete(prefix + i));
+            i += 1;
+        }
+        while j < cols {
+            ops.push(DiffOp::Insert(prefix + j));
+            j += 1;
+        }
+    } else {
+        for i in 0..a_mid.len() {
+            ops.push(DiffOp::Delete(prefix + i));
+        }
+        for j in 0..b_mid.len() {
+            ops.push(DiffOp::Insert(prefix + j));
+        }
+    }
+
+    let a_tail_start = a.len() - suffix;
+    let b_tail_start = b.len() - suffix;
+    for k in 0..suffix {
+        ops.push(DiffOp::Equal(a_tail_start + k, b_tail_start + k));
+    }
+
+    // Group non-Equal runs with surrounding context lines into unified hunks.
+    let mut hunks: Vec<(usize, usize)> = Vec::new();
+    let mut idx = 0usize;
+    while idx < ops.len() {
+        if matches!(ops[idx], DiffOp::Equal(_, _)) {
+            idx += 1;
+            continue;
+        }
+        let change_start = idx;
+        while idx < ops.len() && !matches!(ops[idx], DiffOp::Equal(_, _)) {
+            idx += 1;
+        }
+        let change_end = idx;
+        let hunk_start = change_start.saturating_sub(context_lines);
+        let hunk_end = (change_end + context_lines).min(ops.len());
+        if let Some(last) = hunks.last_mut() {
+            if hunk_start <= last.1 {
+                last.1 = last.1.max(hunk_end);
+                continue;
+            }
+        }
+        hunks.push((hunk_start, hunk_end));
+    }
+
+    if hunks.is_empty() {
+        return None;
+    }
+
+    let clean_path = sanitize_diff_header_path(display_path);
+    let old_header = if a.is_empty() {
+        "--- /dev/null".to_string()
+    } else {
+        format!("--- a/{clean_path}")
+    };
+    let new_header = if b.is_empty() {
+        "+++ /dev/null".to_string()
+    } else {
+        format!("+++ b/{clean_path}")
+    };
+
+    let mut out = String::new();
+    let mut line_budget = max_output_lines.max(8);
+    let byte_budget = max_bytes.max(512);
+
+    let push_line = |buf: &mut String, line: &str, remaining_lines: &mut usize| -> bool {
+        if *remaining_lines == 0 {
+            return false;
+        }
+        let needed = line.len() + usize::from(!buf.is_empty());
+        if buf.len() + needed > byte_budget {
+            return false;
+        }
+        if !buf.is_empty() {
+            buf.push('\n');
+        }
+        buf.push_str(line);
+        *remaining_lines -= 1;
+        true
+    };
+
+    if !push_line(
+        &mut out,
+        &format!("diff --git a/{clean_path} b/{clean_path}"),
+        &mut line_budget,
+    ) {
+        return None;
+    }
+    if !push_line(&mut out, &old_header, &mut line_budget) {
+        return None;
+    }
+    if !push_line(&mut out, &new_header, &mut line_budget) {
+        return None;
+    }
+
+    for (hunk_start, hunk_end) in hunks {
+        let slice = &ops[hunk_start..hunk_end];
+        let mut old_first: Option<usize> = None;
+        let mut new_first: Option<usize> = None;
+        let mut old_count = 0usize;
+        let mut new_count = 0usize;
+
+        for &op in slice {
+            match op {
+                DiffOp::Equal(oi, ni) => {
+                    if old_first.is_none() {
+                        old_first = Some(oi + 1);
+                    }
+                    if new_first.is_none() {
+                        new_first = Some(ni + 1);
+                    }
+                    old_count += 1;
+                    new_count += 1;
+                }
+                DiffOp::Delete(oi) => {
+                    if old_first.is_none() {
+                        old_first = Some(oi + 1);
+                    }
+                    old_count += 1;
+                }
+                DiffOp::Insert(ni) => {
+                    if new_first.is_none() {
+                        new_first = Some(ni + 1);
+                    }
+                    new_count += 1;
+                }
+            }
+        }
+
+        let old_start = if old_count == 0 {
+            0
+        } else {
+            old_first.unwrap_or(1)
+        };
+        let new_start = if new_count == 0 {
+            0
+        } else {
+            new_first.unwrap_or(1)
+        };
+
+        let header = format!("@@ -{old_start},{old_count} +{new_start},{new_count} @@");
+        if !push_line(&mut out, &header, &mut line_budget) {
+            break;
+        }
+
+        let mut truncated = false;
+        for &op in slice {
+            let formatted = match op {
+                DiffOp::Equal(oi, _) => format!(" {}", a[oi]),
+                DiffOp::Delete(oi) => format!("-{}", a[oi]),
+                DiffOp::Insert(ni) => format!("+{}", b[ni]),
+            };
+            if !push_line(&mut out, &formatted, &mut line_budget) {
+                truncated = true;
+                break;
+            }
+        }
+        if truncated {
+            break;
+        }
+    }
+
+    Some(out)
+}
+
 pub fn normalize_tool_kind_name(raw_kind: &str) -> String {
     match raw_kind.trim().to_ascii_lowercase().as_str() {
         "edit" | "delete" | "move" | "write" | "filechange" | "file_change" | "file-change" => {
@@ -476,7 +737,54 @@ pub fn extract_mentions(text: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::extract_mentions;
+    use super::{build_unified_diff, diff_line_counts, extract_mentions, unified_diff_line_counts};
+
+    #[test]
+    fn build_unified_diff_generates_canonical_hunks_and_matches_line_counts() {
+        let before = "line1\nline2\nold3\nline4\nline5\n";
+        let after = "line1\nline2\nnew3a\nnew3b\nline4\nline5\n";
+
+        let patch = build_unified_diff("src/app.ts", before, after, 2, 200, 32_768)
+            .expect("expected unified diff");
+        assert!(patch.contains("diff --git a/src/app.ts b/src/app.ts"));
+        assert!(patch.contains("--- a/src/app.ts"));
+        assert!(patch.contains("+++ b/src/app.ts"));
+        assert!(patch.contains("@@ -1,5 +1,6 @@"));
+        assert!(patch.contains("-old3"));
+        assert!(patch.contains("+new3a"));
+        assert!(patch.contains("+new3b"));
+        assert_eq!(
+            unified_diff_line_counts(&patch),
+            Some(diff_line_counts(before, after))
+        );
+    }
+
+    #[test]
+    fn build_unified_diff_handles_create_delete_identical_and_bounds() {
+        assert_eq!(
+            build_unified_diff("src/same.ts", "a\nb\n", "a\nb\n", 3, 200, 32_768),
+            None
+        );
+
+        let created = build_unified_diff("src/new.ts", "", "hello\nworld\n", 3, 200, 32_768)
+            .expect("created patch");
+        assert!(created.contains("--- /dev/null"));
+        assert!(created.contains("+++ b/src/new.ts"));
+        assert!(created.contains("@@ -0,0 +1,2 @@"));
+
+        let deleted = build_unified_diff("src/old.ts", "gone\n", "", 3, 200, 32_768)
+            .expect("deleted patch");
+        assert!(deleted.contains("--- a/src/old.ts"));
+        assert!(deleted.contains("+++ /dev/null"));
+        assert!(deleted.contains("@@ -1,1 +0,0 @@"));
+
+        let big_before = (0..120).map(|i| format!("before-{i}")).collect::<Vec<_>>().join("\n");
+        let big_after = (0..120).map(|i| format!("after-{i}")).collect::<Vec<_>>().join("\n");
+        let bounded = build_unified_diff("src/big.ts", &big_before, &big_after, 3, 24, 1_024)
+            .expect("bounded patch");
+        assert!(bounded.lines().count() <= 24);
+        assert!(bounded.len() <= 1_024);
+    }
 
     #[test]
     fn extract_mentions_skips_inline_and_fenced_code() {

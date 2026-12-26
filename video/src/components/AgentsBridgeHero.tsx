@@ -2,10 +2,10 @@ import React from 'react';
 import { interpolate, spring, useCurrentFrame, useVideoConfig } from 'remotion';
 import { Studio3DSprite } from '../teasers/HalftonePrimitives';
 import type { CharacterArchetype, Studio3DEmotion, Studio3DPackId } from '../teasers/teaserConfig';
-import { KITE_MOTION, KITE_THEME, LINEAR_STAGE, innerRadius } from '../theme';
+import { KITE_MOTION, KITE_THEME, LINEAR_STAGE } from '../theme';
 
 export interface AgentsBridgeHeroProps {
-  /** Local frame when the 3 specialist autonomy rails lock into alignment (default 54). */
+  /** Local frame when the 3 specialist rows lock into crisp alignment (default 54). */
   snapFrame?: number;
   /** Total duration of the bridge in frames (default 150 = 2.50s @ 60fps). */
   sceneFrames?: number;
@@ -13,7 +13,7 @@ export interface AgentsBridgeHeroProps {
   kicker?: string;
 }
 
-interface SpecialistRail {
+interface SpecialistLedgerRow {
   name: string;
   description: string;
   autonomyTier: string;
@@ -26,7 +26,7 @@ interface SpecialistRail {
   phaseOffsetFrames: number;
 }
 
-const SPECIALIST_RAILS: readonly SpecialistRail[] = [
+const SPECIALIST_ROWS: readonly SpecialistLedgerRow[] = [
   {
     name: 'Project Guardian',
     description: 'Contracts, IPC handler parity & pre-merge release gates',
@@ -36,7 +36,7 @@ const SPECIALIST_RAILS: readonly SpecialistRail[] = [
     packId: 'studio3d-plush',
     archetype: 'sentinel',
     emotion: 'happy',
-    startShiftX: -72,
+    startShiftX: -52,
     phaseOffsetFrames: 0,
   },
   {
@@ -48,7 +48,7 @@ const SPECIALIST_RAILS: readonly SpecialistRail[] = [
     packId: 'studio3d',
     archetype: 'alpha',
     emotion: 'working',
-    startShiftX: 64,
+    startShiftX: 46,
     phaseOffsetFrames: 16,
   },
   {
@@ -60,16 +60,17 @@ const SPECIALIST_RAILS: readonly SpecialistRail[] = [
     packId: 'studio3d-jelly',
     archetype: 'hunter',
     emotion: 'happy',
-    startShiftX: -48,
+    startShiftX: -36,
     phaseOffsetFrames: 32,
   },
 ] as const;
 
 /**
- * Linear-Grade Layered Depth Autonomy Timeline & `kite-ctx` Telemetry Stage (`05 · AUTONOMOUS AGENTS`).
+ * Borderless Linear Architectural Ledger for Autonomous Agents (`05 · AUTONOMOUS AGENTS`).
  *
- * Replaces boxed cards with 3 stepped machined horizontal specialist rails featuring native 60fps
- * Studio 3D portraits, authentic autonomy policy tiers, and live `kite-ctx v1.0` token-savings telemetry.
+ * Eliminates heavy boxed rows, nested square avatar cages, and boxed telemetry widgets in favor
+ * of an open warm-obsidian editorial ledger separated solely by feathered 1px hairlines,
+ * free-standing 60fps Studio 3D specialists, and an open inline `kite-ctx` KPI readout.
  */
 export const AgentsBridgeHero: React.FC<AgentsBridgeHeroProps> = ({
   snapFrame = 54,
@@ -107,13 +108,12 @@ export const AgentsBridgeHero: React.FC<AgentsBridgeHeroProps> = ({
         extrapolateLeft: 'clamp',
         extrapolateRight: 'clamp',
       });
-  const sheenX = interpolate(sheenProgress, [0, 1], [-110, 135]);
+  const sheenX = interpolate(sheenProgress, [0, 1], [-80, 140]);
   const sheenOpacity =
     sheenProgress > 0 && sheenProgress < 1
-      ? interpolate(sheenProgress, [0, 0.25, 0.72, 1], [0, 0.75, 0.35, 0])
+      ? interpolate(sheenProgress, [0, 0.25, 0.72, 1], [0, 0.65, 0.3, 0])
       : 0;
 
-  // Live `kite-ctx` token-savings meter filling smoothly across the beat
   const ctxPct = Math.round(
     interpolate(frame, [8, Math.max(40, snapFrame + 24)], [18, 72], {
       easing: KITE_MOTION.easeCinematic,
@@ -122,12 +122,12 @@ export const AgentsBridgeHero: React.FC<AgentsBridgeHeroProps> = ({
     }),
   );
 
-  const driftScale = interpolate(frame, [0, Math.max(1, sceneFrames - 1)], [0.992, 1.01], {
+  const driftScale = interpolate(frame, [0, Math.max(1, sceneFrames - 1)], [0.992, 1.012], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
 
-  const stageW = isPortrait ? 880 : 1220;
+  const stageW = isPortrait ? 880 : 1240;
 
   return (
     <div
@@ -135,20 +135,20 @@ export const AgentsBridgeHero: React.FC<AgentsBridgeHeroProps> = ({
         width: stageW,
         display: 'flex',
         flexDirection: 'column',
-        gap: isPortrait ? 24 : 28,
+        gap: isPortrait ? 26 : 32,
         opacity: enterOpacity,
         transform: `scale(${driftScale.toFixed(5)})`,
         willChange: 'transform, opacity',
       }}
     >
-      {/* Top Architectural Header + Live `kite-ctx v1.0` Context Compression Card */}
+      {/* Top Open Header + Borderless Sculptural `kite-ctx` KPI */}
       <div
         style={{
           display: 'flex',
           flexDirection: isPortrait ? 'column' : 'row',
           alignItems: isPortrait ? 'flex-start' : 'flex-end',
           justifyContent: 'space-between',
-          gap: 20,
+          gap: 24,
         }}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -159,7 +159,6 @@ export const AgentsBridgeHero: React.FC<AgentsBridgeHeroProps> = ({
                 height: 7,
                 borderRadius: KITE_THEME.radiusPill,
                 backgroundColor: KITE_THEME.accent,
-                boxShadow: '0 0 0 3px rgba(92, 143, 255, 0.20)',
               }}
             />
             <span
@@ -178,10 +177,10 @@ export const AgentsBridgeHero: React.FC<AgentsBridgeHeroProps> = ({
           <div
             style={{
               fontFamily: KITE_THEME.fontSans,
-              fontSize: isPortrait ? 38 : 46,
+              fontSize: isPortrait ? 40 : 48,
               fontWeight: 600,
-              letterSpacing: '-0.036em',
-              lineHeight: 1.06,
+              letterSpacing: '-0.038em',
+              lineHeight: 1.05,
               color: KITE_THEME.textPrimary,
             }}
           >
@@ -189,87 +188,81 @@ export const AgentsBridgeHero: React.FC<AgentsBridgeHeroProps> = ({
           </div>
         </div>
 
-        {/* Machined `kite-ctx v1.0` Telemetry Module */}
+        {/* Borderless Inline `kite-ctx v1.0` Sculptural Telemetry (zero outer box) */}
         <div
           style={{
-            borderRadius: KITE_THEME.radiusCard,
-            padding: 1,
-            background:
-              'linear-gradient(180deg, rgba(92, 143, 255, 0.38) 0%, rgba(255, 255, 255, 0.08) 100%)',
-            boxShadow: LINEAR_STAGE.shadowFloatingCard,
-            minWidth: 290,
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: isPortrait ? 'flex-start' : 'flex-end',
+            gap: 8,
+            minWidth: 260,
             flexShrink: 0,
           }}
         >
-          <div
-            style={{
-              borderRadius: innerRadius(KITE_THEME.radiusCard),
-              background: LINEAR_STAGE.surfaceRecessed,
-              padding: '12px 16px',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 8,
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-              <span
-                style={{
-                  fontFamily: KITE_THEME.fontMono,
-                  fontSize: 11,
-                  fontWeight: 600,
-                  letterSpacing: '0.08em',
-                  color: LINEAR_STAGE.textInkMuted,
-                }}
-              >
-                KITE-CTX v1.0
-              </span>
-              <span
-                style={{
-                  fontFamily: KITE_THEME.fontMono,
-                  fontSize: 14,
-                  fontWeight: 600,
-                  color: KITE_THEME.statusRunning,
-                  fontVariantNumeric: 'tabular-nums',
-                }}
-              >
-                −{ctxPct}% tokens
-              </span>
-            </div>
-
-            <div
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: 10 }}>
+            <span
               style={{
-                width: '100%',
-                height: 5,
-                borderRadius: KITE_THEME.radiusPill,
-                backgroundColor: 'rgba(255, 255, 255, 0.07)',
-                overflow: 'hidden',
+                fontFamily: KITE_THEME.fontMono,
+                fontSize: 34,
+                fontWeight: 600,
+                letterSpacing: '-0.04em',
+                color: KITE_THEME.statusRunning,
+                fontVariantNumeric: 'tabular-nums',
+                lineHeight: 1,
               }}
             >
-              <div
-                style={{
-                  width: `${ctxPct}%`,
-                  height: '100%',
-                  borderRadius: KITE_THEME.radiusPill,
-                  background: 'linear-gradient(90deg, #5c8fff 0%, #4ade80 100%)',
-                }}
-              />
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 10.5, color: LINEAR_STAGE.textInkDim }}>
-                Lossless CCR · Warm cache
-              </span>
-              <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 10.5, color: '#93c5fd' }}>
-                33 hits
-              </span>
-            </div>
+              −{ctxPct}%
+            </span>
+            <span
+              style={{
+                fontFamily: KITE_THEME.fontMono,
+                fontSize: 12,
+                letterSpacing: '0.08em',
+                color: LINEAR_STAGE.textInkMuted,
+              }}
+            >
+              TOKENS · KITE-CTX
+            </span>
           </div>
+
+          <div
+            style={{
+              width: 240,
+              height: 3,
+              borderRadius: KITE_THEME.radiusPill,
+              backgroundColor: 'rgba(255, 255, 255, 0.08)',
+              overflow: 'hidden',
+            }}
+          >
+            <div
+              style={{
+                width: `${ctxPct}%`,
+                height: '100%',
+                borderRadius: KITE_THEME.radiusPill,
+                background: 'linear-gradient(90deg, #5c8fff 0%, #4ade80 100%)',
+              }}
+            />
+          </div>
+
+          <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 11, color: LINEAR_STAGE.textInkDim }}>
+            Lossless CCR · Warm cache · 33 hits
+          </span>
         </div>
       </div>
 
-      {/* 3 Stepped Linear Autonomy Specialist Rails */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        {SPECIALIST_RAILS.map((rail, idx) => {
+      {/* Borderless Hairline Specialist Ledger */}
+      <div style={{ display: 'flex', flexDirection: 'column' }}>
+        {/* Top feathered rule */}
+        <div
+          style={{
+            height: 1,
+            width: '100%',
+            background:
+              'linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.12) 12%, rgba(255,255,255,0.12) 88%, transparent 100%)',
+          }}
+        />
+
+        {SPECIALIST_ROWS.map((rail, idx) => {
           const rowFade = isInstant
             ? 1
             : interpolate(frame, [idx * 6, idx * 6 + 22], [0, 1], {
@@ -277,49 +270,38 @@ export const AgentsBridgeHero: React.FC<AgentsBridgeHeroProps> = ({
                 extrapolateLeft: 'clamp',
                 extrapolateRight: 'clamp',
               });
-          const preX = interpolate(frame, [0, Math.max(1, snapFrame)], [rail.startShiftX, rail.startShiftX * 0.2], {
+          const preX = interpolate(frame, [0, Math.max(1, snapFrame)], [rail.startShiftX, rail.startShiftX * 0.18], {
             easing: KITE_MOTION.easeCinematic,
             extrapolateLeft: 'clamp',
             extrapolateRight: 'clamp',
           });
           const currentX = isPortrait ? 0 : interpolate(lock, [0, 1], [preX, 0]);
-          const rowScale = interpolate(lock, [0, 1], [0.975, 1]);
 
           return (
-            <div
-              key={rail.name}
-              style={{
-                borderRadius: KITE_THEME.radiusCard,
-                padding: 1,
-                background: `linear-gradient(180deg, ${lock > 0.35 ? `${rail.accent}48` : 'rgba(255,255,255,0.13)'} 0%, rgba(255, 255, 255, 0.05) 100%)`,
-                boxShadow: LINEAR_STAGE.shadowFloatingCard,
-                opacity: rowFade,
-                transform: `translate3d(${currentX.toFixed(2)}px, 0, 0) scale(${rowScale.toFixed(4)})`,
-                willChange: 'transform, opacity',
-              }}
-            >
+            <React.Fragment key={rail.name}>
               <div
                 style={{
                   position: 'relative',
-                  borderRadius: innerRadius(KITE_THEME.radiusCard),
-                  background: `linear-gradient(180deg, ${LINEAR_STAGE.surfaceGlassTop} 0%, ${LINEAR_STAGE.surfaceGlassBottom} 100%)`,
-                  padding: isPortrait ? '16px 20px' : '16px 26px',
+                  padding: isPortrait ? '20px 8px' : '22px 18px',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
-                  gap: 20,
+                  gap: 24,
+                  opacity: rowFade,
+                  transform: `translate3d(${currentX.toFixed(2)}px, 0, 0)`,
                   overflow: 'hidden',
+                  willChange: 'transform, opacity',
                 }}
               >
-                {/* Specular 108deg lock sheen */}
+                {/* Soft lock light sweep across open hairline row */}
                 {sheenOpacity > 0.005 ? (
                   <div
                     aria-hidden="true"
                     style={{
                       position: 'absolute',
-                      inset: -2,
-                      width: '48%',
-                      background: `linear-gradient(108deg, transparent 0%, ${rail.accent}22 44%, rgba(255,255,255,0.16) 52%, transparent 100%)`,
+                      inset: 0,
+                      width: '44%',
+                      background: `linear-gradient(108deg, transparent 0%, ${rail.accent}1a 48%, transparent 100%)`,
                       transform: `translate3d(${sheenX}%, 0, 0)`,
                       opacity: sheenOpacity,
                       pointerEvents: 'none',
@@ -327,39 +309,56 @@ export const AgentsBridgeHero: React.FC<AgentsBridgeHeroProps> = ({
                   />
                 ) : null}
 
-                {/* Left: 60fps Studio 3D Portrait + Name & Description */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: 18, minWidth: 0, flex: 1 }}>
+                {/* Left: Free-Standing 60fps Studio 3D Figurine + Open Typography */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 26, minWidth: 0, flex: 1 }}>
                   <div
                     style={{
-                      width: 76,
-                      height: 76,
-                      borderRadius: KITE_THEME.radiusControl,
-                      background: 'radial-gradient(circle at 50% 42%, #181d2b 0%, #080a0f 85%)',
-                      border: `1px solid ${rail.accent}34`,
+                      position: 'relative',
+                      width: 96,
+                      height: 96,
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'center',
                       flexShrink: 0,
-                      overflow: 'hidden',
                     }}
                   >
+                    <div
+                      aria-hidden="true"
+                      style={{
+                        position: 'absolute',
+                        inset: -8,
+                        borderRadius: 999,
+                        background: `radial-gradient(circle at 50% 56%, ${rail.accent}22 0%, transparent 66%)`,
+                      }}
+                    />
+                    <div
+                      aria-hidden="true"
+                      style={{
+                        position: 'absolute',
+                        bottom: 4,
+                        width: 68,
+                        height: 14,
+                        borderRadius: 999,
+                        background: `radial-gradient(ellipse at 50% 50%, ${rail.accent}2c 0%, transparent 74%)`,
+                      }}
+                    />
                     <Studio3DSprite
                       packId={rail.packId}
                       archetype={rail.archetype}
                       emotion={rail.emotion}
-                      size={74}
+                      size={94}
                       phaseOffsetFrames={rail.phaseOffsetFrames}
                     />
                   </div>
 
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 5, minWidth: 0 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
+                    <div style={{ display: 'flex', alignItems: 'baseline', gap: 14 }}>
                       <span
                         style={{
                           fontFamily: KITE_THEME.fontSans,
-                          fontSize: 21,
+                          fontSize: 24,
                           fontWeight: 600,
-                          letterSpacing: '-0.025em',
+                          letterSpacing: '-0.026em',
                           color: KITE_THEME.textPrimary,
                           lineHeight: 1.15,
                         }}
@@ -368,15 +367,12 @@ export const AgentsBridgeHero: React.FC<AgentsBridgeHeroProps> = ({
                       </span>
                       <span
                         style={{
-                          padding: '3px 9px',
-                          borderRadius: KITE_THEME.radiusPill,
-                          backgroundColor: `${rail.accent}18`,
-                          border: `1px solid ${rail.accent}42`,
                           fontFamily: KITE_THEME.fontMono,
-                          fontSize: 10.5,
+                          fontSize: 11.5,
                           fontWeight: 600,
+                          letterSpacing: '0.08em',
+                          textTransform: 'uppercase',
                           color: rail.accent,
-                          lineHeight: 1.1,
                         }}
                       >
                         {rail.autonomyTier}
@@ -385,9 +381,9 @@ export const AgentsBridgeHero: React.FC<AgentsBridgeHeroProps> = ({
                     <span
                       style={{
                         fontFamily: KITE_THEME.fontSans,
-                        fontSize: 14.5,
+                        fontSize: 15.5,
                         color: LINEAR_STAGE.textInkMuted,
-                        lineHeight: 1.35,
+                        lineHeight: 1.38,
                       }}
                     >
                       {rail.description}
@@ -395,19 +391,8 @@ export const AgentsBridgeHero: React.FC<AgentsBridgeHeroProps> = ({
                   </div>
                 </div>
 
-                {/* Right: Live Verification Telemetry */}
-                <div
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 8,
-                    padding: '9px 14px',
-                    borderRadius: KITE_THEME.radiusControl,
-                    backgroundColor: LINEAR_STAGE.surfaceRecessed,
-                    border: `1px solid ${lock > 0.5 ? `${rail.accent}44` : 'rgba(255,255,255,0.08)'}`,
-                    flexShrink: 0,
-                  }}
-                >
+                {/* Right: Minimal Inline Metric (zero rectangle badge!) */}
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
                   <span
                     style={{
                       width: 7,
@@ -420,7 +405,7 @@ export const AgentsBridgeHero: React.FC<AgentsBridgeHeroProps> = ({
                   <span
                     style={{
                       fontFamily: KITE_THEME.fontMono,
-                      fontSize: 12.5,
+                      fontSize: 14,
                       fontWeight: 600,
                       color: KITE_THEME.textPrimary,
                       fontVariantNumeric: 'tabular-nums',
@@ -431,7 +416,17 @@ export const AgentsBridgeHero: React.FC<AgentsBridgeHeroProps> = ({
                   </span>
                 </div>
               </div>
-            </div>
+
+              {/* Feathered 1px row hairline */}
+              <div
+                style={{
+                  height: 1,
+                  width: '100%',
+                  background:
+                    'linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.10) 12%, rgba(255,255,255,0.10) 88%, transparent 100%)',
+                }}
+              />
+            </React.Fragment>
           );
         })}
       </div>

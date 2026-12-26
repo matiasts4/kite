@@ -36,12 +36,12 @@ export interface ScheduledSfxCue {
   volume: number;
 }
 
-// Exact v15 9-act global start frames (with 8 x 30f beat-locked downbeat cross-dissolves)
+// Exact v15.1 9-act global start frames (with 8 x 30f beat-locked downbeat cross-dissolves)
 const SPOT_STARTS = {
   spot01: 0,
-  spot03: TIMELINE_CUES.t1StartGlobal, // 240  (4.00s  · Ch 01 Agentic Browser)
-  spot04: TIMELINE_CUES.t2StartGlobal, // 840  (14.00s · Ch 02 Subagents)
-  spot05: TIMELINE_CUES.t3StartGlobal, // 1440 (24.00s · Ch 03 KiteSwarm)
+  spot04: TIMELINE_CUES.t1StartGlobal, // 240  (4.00s  · Ch 01 Threads & Subagents)
+  spot05: TIMELINE_CUES.t2StartGlobal, // 840  (14.00s · Ch 02 KiteSwarm)
+  spot03: TIMELINE_CUES.t3StartGlobal, // 1560 (26.00s · Ch 03 Agentic Browser)
   spot06: TIMELINE_CUES.t4StartGlobal, // 2160 (36.00s · Ch 04 Argos Voice & Living Cast)
   spot07: TIMELINE_CUES.t5StartGlobal, // 2520 (42.00s · Ch 05 Autonomous Agents)
   spot09: TIMELINE_CUES.t6StartGlobal, // 3120 (52.00s · Ch 06 Unified Workbench & Diffs)

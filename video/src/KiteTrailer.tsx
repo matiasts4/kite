@@ -34,9 +34,9 @@ export interface KiteTrailerProps {
  * `<= 1` `<OffthreadVideo>` decoder per frame (`0` during transitions):
  *
  *   1. `Scene01ColdOpen`        (270f /  4.50s, global    0..270)   [COLD OPEN]
- *   2. `Spot03AgenticBrowser`   (630f / 10.50s, global  240..870)   [01 · AGENTIC BROWSER]
- *   3. `Spot04Subagents`        (630f / 10.50s, global  840..1470)  [02 · SUBAGENTS]
- *   4. `Spot05SwarmLaManada`    (750f / 12.50s, global 1440..2190)  [03 · KITESWARM]
+ *   2. `Spot04Subagents`        (630f / 10.50s, global  240..870)   [01 · THREADS & SUBAGENTS]
+ *   3. `Spot05SwarmLaManada`    (750f / 12.50s, global  840..1590)  [02 · KITESWARM]
+ *   4. `Spot03AgenticBrowser`   (630f / 10.50s, global 1560..2190)  [03 · AGENTIC BROWSER]
  *   5. `Spot06ArgosVoicePacks`  (390f /  6.50s, global 2160..2550)  [04 · ARGOS VOICE]
  *   6. `Spot07AgentsCampaigns`  (630f / 10.50s, global 2520..3150)  [05 · AUTONOMOUS AGENTS]
  *   7. `Spot09CodeModeDiffs`    (630f / 10.50s, global 3120..3750)  [06 · WORKBENCH & DIFFS]
@@ -66,19 +66,7 @@ export const KiteTrailer: React.FC<KiteTrailerProps> = ({ bgm = true }) => {
         {/* T1: 30f downbeat dissolve (240..270, Bar 2) */}
         <TransitionSeries.Transition presentation={fade()} timing={dissolveTiming} />
 
-        {/* Ch 01. Agentic Browser QA (240..870, 630f) */}
-        <TransitionSeries.Sequence durationInFrames={V15_SPOT_DURATIONS.spot03AgenticBrowser}>
-          <Spot03AgenticBrowser
-            enableSpotAudio={false}
-            sceneFrames={V15_SPOT_DURATIONS.spot03AgenticBrowser}
-            disableTailFade
-          />
-        </TransitionSeries.Sequence>
-
-        {/* T2: 30f downbeat dissolve (840..870, Bar 7) */}
-        <TransitionSeries.Transition presentation={fade()} timing={dissolveTiming} />
-
-        {/* Ch 02. Subagents & Isolation (840..1470, 630f) */}
+        {/* Ch 01. Threads & Subagents (240..870, 630f) */}
         <TransitionSeries.Sequence durationInFrames={V15_SPOT_DURATIONS.spot04Subagents}>
           <Spot04Subagents
             enableSpotAudio={false}
@@ -87,14 +75,26 @@ export const KiteTrailer: React.FC<KiteTrailerProps> = ({ bgm = true }) => {
           />
         </TransitionSeries.Sequence>
 
-        {/* T3: 30f downbeat dissolve (1440..1470, Bar 12) */}
+        {/* T2: 30f downbeat dissolve (840..870, Bar 7) */}
         <TransitionSeries.Transition presentation={fade()} timing={dissolveTiming} />
 
-        {/* Ch 03. KiteSwarm · La Manada (1440..2190, 750f) */}
+        {/* Ch 02. KiteSwarm · La Manada (840..1590, 750f) */}
         <TransitionSeries.Sequence durationInFrames={V15_SPOT_DURATIONS.spot05SwarmLaManada}>
           <Spot05SwarmLaManada
             enableSpotAudio={false}
             sceneFrames={V15_SPOT_DURATIONS.spot05SwarmLaManada}
+            disableTailFade
+          />
+        </TransitionSeries.Sequence>
+
+        {/* T3: 30f downbeat dissolve (1560..1590, Bar 13) */}
+        <TransitionSeries.Transition presentation={fade()} timing={dissolveTiming} />
+
+        {/* Ch 03. Agentic Browser QA (1560..2190, 630f) */}
+        <TransitionSeries.Sequence durationInFrames={V15_SPOT_DURATIONS.spot03AgenticBrowser}>
+          <Spot03AgenticBrowser
+            enableSpotAudio={false}
+            sceneFrames={V15_SPOT_DURATIONS.spot03AgenticBrowser}
             disableTailFade
           />
         </TransitionSeries.Sequence>

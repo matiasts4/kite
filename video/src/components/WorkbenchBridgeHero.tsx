@@ -1,9 +1,9 @@
 import React from 'react';
 import { interpolate, spring, useCurrentFrame, useVideoConfig } from 'remotion';
-import { KITE_MOTION, KITE_THEME, LINEAR_STAGE, innerRadius } from '../theme';
+import { KITE_MOTION, KITE_THEME, LINEAR_STAGE } from '../theme';
 
 export interface WorkbenchBridgeHeroProps {
-  /** Local frame when the unified workbench splits cleanly into Thread + Terminal + Diffs (default 54). */
+  /** Local frame when the two luminous split dividers glide apart across the open canvas (default 54). */
   snapFrame?: number;
   /** Total duration of the bridge in frames (default 150 = 2.50s @ 60fps). */
   sceneFrames?: number;
@@ -11,20 +11,40 @@ export interface WorkbenchBridgeHeroProps {
   kicker?: string;
 }
 
-const DIFF_LINES = [
-  { no: '41', sign: ' ', text: 'export async function dispatch(job) {', kind: 'ctx' as const },
-  { no: '42', sign: '−', text: '  queue.push(job);', kind: 'del' as const },
-  { no: '42', sign: '+', text: '  if (queue.size >= MAX) return reject();', kind: 'add' as const },
-  { no: '43', sign: '+', text: '  dedupe.set(job.id, TTL_300S);', kind: 'add' as const },
+const SPLIT_ZONES = [
+  {
+    index: '01',
+    label: 'THREAD',
+    headline: 'Agent Context',
+    detail: 'Structured tool calls, streaming plans & zero-drift handoffs',
+    meta: 'y = 0 full-height',
+    accent: '#93c5fd',
+  },
+  {
+    index: '02',
+    label: 'TERMINAL',
+    headline: 'Native ConPTY',
+    detail: 'Live interactive CLI sessions with 0.4ms native PTY input',
+    meta: 'agy CLI · live',
+    accent: '#4ade80',
+  },
+  {
+    index: '03',
+    label: 'DIFFS',
+    headline: 'Focused Review',
+    detail: 'Line-exact hunks inside isolated KiteSpace git worktrees',
+    meta: 'wt/idempotency-v2',
+    accent: KITE_THEME.champagneGold,
+  },
 ] as const;
 
 /**
- * Linear-Grade 2.5D Unified Center Workbench & Splits Choreographer (`06 · WORKBENCH & DIFFS`).
+ * Borderless Linear Architectural Split-Plane Choreography (`06 · WORKBENCH & DIFFS`).
  *
- * Replaces the retired `Code | Thread` ModePillHero with Kite `v0.1.157`'s real full-height `y=0`
- * shell architecture: animates smoothly at `snapFrame` from a single centered Thread pane into a
- * crisp 3-pane split (`Thread | Terminal agy | Diffs +28 -4`) crowned by the `y=0` Workbench Tab
- * Strip, KiteSpace isolated worktree pill, and `26px` bottom telemetry StatusBar.
+ * Replaces the fake miniature 3-pane wireframe mockup with pure open-canvas Linear typography
+ * and two luminous 1px vertical split planes gliding apart at `snapFrame`, carving the viewport
+ * into three atmospheric columns (`THREAD | TERMINAL | DIFFS`) before dissolving seamlessly into
+ * Kite `v0.1.157`'s real desktop Workbench capture.
  */
 export const WorkbenchBridgeHero: React.FC<WorkbenchBridgeHeroProps> = ({
   snapFrame = 54,
@@ -50,37 +70,33 @@ export const WorkbenchBridgeHero: React.FC<WorkbenchBridgeHeroProps> = ({
       ? spring({
           frame: frame - snapFrame,
           fps,
-          config: { stiffness: 170, damping: 24, mass: 1.08 },
+          config: { stiffness: 170, damping: 24, mass: 1.05 },
         })
       : 0;
   const split = Math.max(0, Math.min(1, splitSpring));
 
-  const rotX = isInstant ? 0 : interpolate(split, [0, 1], [6.5, 0]);
-  const rotY = isInstant ? 0 : interpolate(split, [0, 1], [2.4, 0]);
-  const driftScale = interpolate(frame, [0, Math.max(1, sceneFrames - 1)], [0.99, 1.012], {
-    extrapolateLeft: 'clamp',
-    extrapolateRight: 'clamp',
-  });
-
-  // Glowing split resizer flash right as panes separate
   const dividerGlow = isInstant
-    ? 0.28
-    : interpolate(frame, [snapFrame - 2, snapFrame + 8, snapFrame + 32], [0, 1, 0.25], {
+    ? 0.35
+    : interpolate(frame, [snapFrame - 2, snapFrame + 10, snapFrame + 38], [0, 1, 0.32], {
         extrapolateLeft: 'clamp',
         extrapolateRight: 'clamp',
       });
 
-  // Pane flex ratios morph smoothly from single full-width Thread -> balanced 3-pane split
-  const threadFlex = interpolate(split, [0, 1], [1.0, 0.30]);
-  const terminalFlex = interpolate(split, [0, 1], [0.001, 0.33]);
-  const diffFlex = interpolate(split, [0, 1], [0.001, 0.37]);
-  const secondaryOpacity = interpolate(split, [0.18, 0.72], [0, 1], {
+  const driftScale = interpolate(frame, [0, Math.max(1, sceneFrames - 1)], [0.992, 1.012], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
 
-  const stageW = isPortrait ? 880 : 1220;
-  const windowH = isPortrait ? 480 : 448;
+  const secondaryReveal = interpolate(split, [0.16, 0.78], [0, 1], {
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
+
+  // Two split planes glide outward from center (50% -> 33.3% & 66.6%)
+  const leftSplitPct = interpolate(split, [0, 1], [50, 33.33]);
+  const rightSplitPct = interpolate(split, [0, 1], [50, 66.67]);
+
+  const stageW = isPortrait ? 880 : 1320;
 
   return (
     <div
@@ -89,13 +105,13 @@ export const WorkbenchBridgeHero: React.FC<WorkbenchBridgeHeroProps> = ({
         display: 'flex',
         flexDirection: 'column',
         alignItems: 'center',
-        gap: 24,
+        gap: isPortrait ? 28 : 36,
         opacity: enterOpacity,
-        transform: `perspective(1600px) rotateX(${rotX.toFixed(2)}deg) rotateY(${rotY.toFixed(2)}deg) scale(${driftScale.toFixed(5)})`,
+        transform: `scale(${driftScale.toFixed(5)})`,
         willChange: 'transform, opacity',
       }}
     >
-      {/* Architectural Header */}
+      {/* Open Architectural Header */}
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, textAlign: 'center' }}>
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
           <span
@@ -104,7 +120,6 @@ export const WorkbenchBridgeHero: React.FC<WorkbenchBridgeHeroProps> = ({
               height: 7,
               borderRadius: KITE_THEME.radiusPill,
               backgroundColor: KITE_THEME.accent,
-              boxShadow: '0 0 0 3px rgba(92, 143, 255, 0.20)',
             }}
           />
           <span
@@ -118,7 +133,7 @@ export const WorkbenchBridgeHero: React.FC<WorkbenchBridgeHeroProps> = ({
           >
             {kicker}
           </span>
-          <span style={{ color: 'rgba(255,255,255,0.18)', fontFamily: KITE_THEME.fontMono, fontSize: 12 }}>/</span>
+          <span style={{ color: 'rgba(255,255,255,0.20)', fontFamily: KITE_THEME.fontMono, fontSize: 12 }}>/</span>
           <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 12, color: KITE_THEME.champagneGold }}>
             FULL-HEIGHT SPLITS · KITESPACE
           </span>
@@ -127,10 +142,10 @@ export const WorkbenchBridgeHero: React.FC<WorkbenchBridgeHeroProps> = ({
         <div
           style={{
             fontFamily: KITE_THEME.fontSans,
-            fontSize: isPortrait ? 36 : 46,
+            fontSize: isPortrait ? 38 : 50,
             fontWeight: 600,
-            letterSpacing: '-0.036em',
-            lineHeight: 1.06,
+            letterSpacing: '-0.038em',
+            lineHeight: 1.05,
             color: KITE_THEME.textPrimary,
           }}
         >
@@ -138,320 +153,199 @@ export const WorkbenchBridgeHero: React.FC<WorkbenchBridgeHeroProps> = ({
         </div>
       </div>
 
-      {/* Machined `v0.1.157` Full-Height Shell Window Schematic */}
+      {/* Borderless Architectural Split-Plane Stage (zero window box, zero fake code mockup!) */}
       <div
         style={{
+          position: 'relative',
           width: '100%',
-          height: windowH,
-          borderRadius: KITE_THEME.radiusDialog,
-          padding: 1,
-          background:
-            'linear-gradient(180deg, rgba(92, 143, 255, 0.42) 0%, rgba(255, 255, 255, 0.12) 38%, rgba(255, 255, 255, 0.05) 100%)',
-          boxShadow: LINEAR_STAGE.shadowDeep,
-          boxSizing: 'border-box',
+          minHeight: isPortrait ? 380 : 286,
+          display: 'flex',
+          flexDirection: 'column',
+          justifyContent: 'space-between',
         }}
       >
+        {/* Top Feathered Horizon Hairline */}
         <div
           style={{
-            position: 'relative',
+            height: 1,
             width: '100%',
-            height: '100%',
-            borderRadius: innerRadius(KITE_THEME.radiusDialog),
-            background: 'linear-gradient(180deg, #0d1017 0%, #090b10 100%)',
-            display: 'flex',
-            flexDirection: 'column',
-            overflow: 'hidden',
+            background:
+              'linear-gradient(90deg, transparent 0%, rgba(92,143,255,0.34) 22%, rgba(255,255,255,0.16) 50%, rgba(226,192,134,0.32) 78%, transparent 100%)',
+          }}
+        />
+
+        {/* Luminous Vertical Split Planes Gliding Apart (landscape) */}
+        {!isPortrait ? (
+          <>
+            <div
+              aria-hidden="true"
+              style={{
+                position: 'absolute',
+                top: 0,
+                bottom: 0,
+                left: `${leftSplitPct.toFixed(2)}%`,
+                width: 1,
+                background: `linear-gradient(180deg, transparent 0%, rgba(92,143,255,${(0.24 + dividerGlow * 0.72).toFixed(2)}) 50%, transparent 100%)`,
+                opacity: Math.max(0.22, split),
+                pointerEvents: 'none',
+              }}
+            />
+            <div
+              aria-hidden="true"
+              style={{
+                position: 'absolute',
+                top: 0,
+                bottom: 0,
+                left: `${rightSplitPct.toFixed(2)}%`,
+                width: 1,
+                background: `linear-gradient(180deg, transparent 0%, rgba(226,192,134,${(0.22 + dividerGlow * 0.72).toFixed(2)}) 50%, transparent 100%)`,
+                opacity: Math.max(0.22, split),
+                pointerEvents: 'none',
+              }}
+            />
+          </>
+        ) : null}
+
+        {/* Three Open Spatial Columns */}
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: isPortrait ? '1fr' : 'repeat(3, 1fr)',
+            gap: isPortrait ? 24 : 0,
+            padding: isPortrait ? '28px 16px' : '44px 0',
           }}
         >
-          {/* Top 1px Specular Rim */}
-          <div
-            aria-hidden="true"
-            style={{
-              position: 'absolute',
-              left: '10%',
-              right: '10%',
-              top: 0,
-              height: 1.5,
-              background: LINEAR_STAGE.cobaltRim,
-              opacity: 0.78,
-              pointerEvents: 'none',
-            }}
-          />
+          {SPLIT_ZONES.map((zone, idx) => {
+            const colOpacity = idx === 0 ? 1 : secondaryReveal;
+            const colShiftX =
+              idx === 0
+                ? interpolate(split, [0, 1], [isPortrait ? 0 : 120, 0])
+                : idx === 1
+                  ? 0
+                  : interpolate(split, [0, 1], [isPortrait ? 0 : -40, 0]);
+            const colShiftY = idx === 0 ? 0 : interpolate(secondaryReveal, [0, 1], [14, 0]);
 
-          {/* Real `v0.1.157` Full-Height `y=0` Workbench Tab Strip (`38px`) */}
-          <div
-            style={{
-              height: 38,
-              padding: '0 16px',
-              backgroundColor: '#0b0d13',
-              borderBottom: '1px solid rgba(255, 255, 255, 0.07)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              flexShrink: 0,
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              {[
-                { label: 'Thread · Webhook v2', active: split < 0.45, accent: '#93c5fd', always: true },
-                { label: 'Terminal · agy', active: split >= 0.45, accent: '#4ade80', always: false },
-                { label: 'Diff · src/runtime.ts', active: false, accent: '#E2C086', always: false },
-              ].map((tab) => (
+            return (
+              <div
+                key={zone.label}
+                style={{
+                  position: 'relative',
+                  padding: isPortrait ? '0 12px' : '0 44px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 12,
+                  opacity: colOpacity,
+                  transform: `translate3d(${colShiftX.toFixed(2)}px, ${colShiftY.toFixed(2)}px, 0)`,
+                }}
+              >
+                {/* Soft localized overhead key-pool behind each column */}
                 <div
-                  key={tab.label}
+                  aria-hidden="true"
                   style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 7,
-                    padding: '6px 12px',
-                    borderRadius: KITE_THEME.radiusSm,
-                    backgroundColor: tab.active ? 'rgba(255, 255, 255, 0.07)' : 'transparent',
-                    border: `1px solid ${tab.active ? 'rgba(255, 255, 255, 0.12)' : 'transparent'}`,
-                    opacity: tab.always ? 1 : secondaryOpacity,
-                    transform: tab.always ? undefined : `translate3d(${interpolate(secondaryOpacity, [0, 1], [-10, 0]).toFixed(1)}px, 0, 0)`,
+                    position: 'absolute',
+                    inset: '-24px 12px',
+                    background: `radial-gradient(ellipse 68% 60% at 30% 24%, ${zone.accent}12 0%, transparent 72%)`,
+                    pointerEvents: 'none',
                   }}
-                >
+                />
+
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10, position: 'relative' }}>
                   <span
                     style={{
                       width: 6,
                       height: 6,
                       borderRadius: KITE_THEME.radiusPill,
-                      backgroundColor: tab.accent,
+                      backgroundColor: zone.accent,
                     }}
                   />
                   <span
                     style={{
                       fontFamily: KITE_THEME.fontMono,
-                      fontSize: 11.5,
-                      fontWeight: tab.active ? 600 : 500,
-                      color: tab.active ? KITE_THEME.textPrimary : LINEAR_STAGE.textInkMuted,
+                      fontSize: 12,
+                      fontWeight: 600,
+                      letterSpacing: '0.16em',
+                      color: zone.accent,
                     }}
                   >
-                    {tab.label}
+                    {zone.index} · {zone.label}
                   </span>
                 </div>
-              ))}
-            </div>
 
-            {/* KiteSpace Isolated Worktree Badge */}
-            <div
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 7,
-                padding: '4px 10px',
-                borderRadius: KITE_THEME.radiusPill,
-                backgroundColor: 'rgba(226, 192, 134, 0.10)',
-                border: '1px solid rgba(226, 192, 134, 0.28)',
-              }}
-            >
-              <span style={{ width: 6, height: 6, borderRadius: 999, backgroundColor: KITE_THEME.champagneGold }} />
-              <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 10.5, fontWeight: 600, color: KITE_THEME.champagneGold }}>
-                KiteSpace · wt/idempotency-v2
-              </span>
-            </div>
-          </div>
+                <div
+                  style={{
+                    position: 'relative',
+                    fontFamily: KITE_THEME.fontSans,
+                    fontSize: isPortrait ? 26 : 30,
+                    fontWeight: 600,
+                    letterSpacing: '-0.03em',
+                    color: KITE_THEME.textPrimary,
+                    lineHeight: 1.12,
+                  }}
+                >
+                  {zone.headline}
+                </div>
 
-          {/* Animated Multi-Pane Split Surface */}
-          <div style={{ flex: 1, display: 'flex', minHeight: 0, position: 'relative' }}>
-            {/* Pane 1: Thread */}
-            <div
-              style={{
-                flex: threadFlex,
-                minWidth: 0,
-                padding: '20px 22px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 14,
-                overflow: 'hidden',
-              }}
-            >
-              <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 10.5, letterSpacing: '0.12em', color: '#93c5fd' }}>
-                THREAD
-              </span>
-              <div
-                style={{
-                  padding: '12px 14px',
-                  borderRadius: KITE_THEME.radiusControl,
-                  backgroundColor: 'rgba(92, 143, 255, 0.08)',
-                  border: '1px solid rgba(92, 143, 255, 0.22)',
-                  fontFamily: KITE_THEME.fontSans,
-                  fontSize: 13.5,
-                  color: KITE_THEME.textPrimary,
-                  lineHeight: 1.4,
-                }}
-              >
-                Enforce 256-slot backpressure cap &amp; 300s dedupe TTL in runtime.ts
+                <div
+                  style={{
+                    position: 'relative',
+                    fontFamily: KITE_THEME.fontSans,
+                    fontSize: 15.5,
+                    lineHeight: 1.48,
+                    color: LINEAR_STAGE.textInkMuted,
+                    maxWidth: 320,
+                  }}
+                >
+                  {zone.detail}
+                </div>
+
+                <span
+                  style={{
+                    position: 'relative',
+                    marginTop: 6,
+                    fontFamily: KITE_THEME.fontMono,
+                    fontSize: 12,
+                    fontWeight: 500,
+                    color: zone.accent,
+                    opacity: 0.9,
+                  }}
+                >
+                  {zone.meta}
+                </span>
               </div>
-              <div style={{ borderLeft: '2px solid rgba(255,255,255,0.12)', paddingLeft: 12, display: 'flex', flexDirection: 'column', gap: 9 }}>
-                <div style={{ fontFamily: KITE_THEME.fontMono, fontSize: 12, color: LINEAR_STAGE.textInkMuted }}>
-                  Read <span style={{ color: '#e2e8f0' }}>src/runtime.ts</span>
-                </div>
-                <div style={{ fontFamily: KITE_THEME.fontMono, fontSize: 12, color: '#93c5fd' }}>
-                  Edited <span style={{ color: '#e2e8f0' }}>src/runtime.ts</span>{' '}
-                  <span style={{ color: '#4ade80' }}>+28</span> <span style={{ color: '#fb7185' }}>−4</span>
-                </div>
-                <div style={{ fontFamily: KITE_THEME.fontMono, fontSize: 12, color: '#4ade80' }}>
-                  Verified · 24/24 green
-                </div>
-              </div>
-            </div>
-
-            {/* Split Resizer 1 */}
-            {split > 0.02 ? (
-              <div
-                style={{
-                  width: 1.5,
-                  background: `linear-gradient(180deg, rgba(92,143,255,${(0.25 + dividerGlow * 0.75).toFixed(2)}) 0%, rgba(255,255,255,0.08) 100%)`,
-                  boxShadow: dividerGlow > 0.2 ? `0 0 14px rgba(92, 143, 255, ${(dividerGlow * 0.65).toFixed(2)})` : undefined,
-                  flexShrink: 0,
-                }}
-              />
-            ) : null}
-
-            {/* Pane 2: Live Terminal (`agy`) */}
-            {split > 0.02 ? (
-              <div
-                style={{
-                  flex: terminalFlex,
-                  minWidth: 0,
-                  padding: '20px 22px',
-                  backgroundColor: '#08090d',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 12,
-                  opacity: secondaryOpacity,
-                  overflow: 'hidden',
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 10.5, letterSpacing: '0.12em', color: '#4ade80' }}>
-                    TERMINAL · AGY
-                  </span>
-                  <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 10.5, color: LINEAR_STAGE.textInkDim }}>
-                    ConPTY · 0.4ms
-                  </span>
-                </div>
-                <div style={{ fontFamily: KITE_THEME.fontMono, fontSize: 12.5, color: '#e2e8f0', lineHeight: 1.55 }}>
-                  <div>
-                    <span style={{ color: '#4ade80' }}>❯</span> agy review src/runtime.ts
-                  </div>
-                  <div style={{ color: '#93c5fd', marginTop: 8 }}>
-                    ✓ Lock-free 256-slot cap verified
-                  </div>
-                  <div style={{ color: '#4ade80', marginTop: 4 }}>
-                    ✓ 300s TTL eviction race-free
-                  </div>
-                  <div style={{ color: KITE_THEME.champagneGold, marginTop: 4 }}>
-                    ✓ Zero breaking IPC regressions
-                  </div>
-                </div>
-              </div>
-            ) : null}
-
-            {/* Split Resizer 2 */}
-            {split > 0.02 ? (
-              <div
-                style={{
-                  width: 1.5,
-                  background: `linear-gradient(180deg, rgba(226,192,134,${(0.22 + dividerGlow * 0.72).toFixed(2)}) 0%, rgba(255,255,255,0.08) 100%)`,
-                  flexShrink: 0,
-                }}
-              />
-            ) : null}
-
-            {/* Pane 3: Focused Diffs */}
-            {split > 0.02 ? (
-              <div
-                style={{
-                  flex: diffFlex,
-                  minWidth: 0,
-                  padding: '20px 0 18px',
-                  backgroundColor: '#0b0d13',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 10,
-                  opacity: secondaryOpacity,
-                  overflow: 'hidden',
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 20px' }}>
-                  <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 11.5, fontWeight: 600, color: '#e2e8f0' }}>
-                    src/runtime.ts
-                  </span>
-                  <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 11.5, fontWeight: 600 }}>
-                    <span style={{ color: '#4ade80' }}>+28</span>{' '}
-                    <span style={{ color: '#fb7185' }}>−4</span>
-                  </span>
-                </div>
-
-                <div style={{ display: 'flex', flexDirection: 'column', marginTop: 4 }}>
-                  {DIFF_LINES.map((row, idx) => {
-                    const bg =
-                      row.kind === 'add'
-                        ? 'rgba(34, 197, 94, 0.12)'
-                        : row.kind === 'del'
-                          ? 'rgba(239, 68, 68, 0.14)'
-                          : 'transparent';
-                    const color =
-                      row.kind === 'add'
-                        ? '#86efac'
-                        : row.kind === 'del'
-                          ? '#fca5a5'
-                          : '#94a3b8';
-                    return (
-                      <div
-                        key={idx}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          height: 36,
-                          padding: '0 18px',
-                          backgroundColor: bg,
-                          borderLeft: `2.5px solid ${row.kind === 'add' ? '#22c55e' : row.kind === 'del' ? '#ef4444' : 'transparent'}`,
-                          fontFamily: KITE_THEME.fontMono,
-                          fontSize: 12.5,
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        <span style={{ width: 30, color: '#475569', fontVariantNumeric: 'tabular-nums' }}>{row.no}</span>
-                        <span style={{ width: 16, color, fontWeight: 700 }}>{row.sign}</span>
-                        <span style={{ color }}>{row.text}</span>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            ) : null}
-          </div>
-
-          {/* Authentic `v0.1.157` `26px` Bottom Telemetry StatusBar */}
-          <div
-            style={{
-              height: 30,
-              padding: '0 16px',
-              backgroundColor: '#07080c',
-              borderTop: '1px solid rgba(255, 255, 255, 0.07)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              fontFamily: KITE_THEME.fontMono,
-              fontSize: 10.5,
-              color: LINEAR_STAGE.textInkMuted,
-              flexShrink: 0,
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-              <span style={{ color: '#4ade80' }}>● KiteSpace: clean</span>
-              <span>kite-ctx · 86% saved</span>
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-              <span style={{ color: '#93c5fd' }}>A 93%</span>
-              <span>Ctx 34%</span>
-              <span style={{ color: KITE_THEME.champagneGold }}>● Argos</span>
-            </div>
-          </div>
+            );
+          })}
         </div>
+
+        {/* Bottom Feathered Horizon Hairline */}
+        <div
+          style={{
+            height: 1,
+            width: '100%',
+            background:
+              'linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.12) 18%, rgba(255,255,255,0.12) 82%, transparent 100%)',
+          }}
+        />
+      </div>
+
+      {/* Quiet Borderless Telemetry Footer */}
+      <div
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: 22,
+          fontFamily: KITE_THEME.fontMono,
+          fontSize: 12,
+          color: LINEAR_STAGE.textInkMuted,
+          opacity: Math.max(0.35, secondaryReveal),
+        }}
+      >
+        <span style={{ color: '#4ade80' }}>● KiteSpace: isolated worktree</span>
+        <span style={{ color: 'rgba(255,255,255,0.18)' }}>·</span>
+        <span>kite-ctx · 86% saved</span>
+        <span style={{ color: 'rgba(255,255,255,0.18)' }}>·</span>
+        <span style={{ color: '#93c5fd' }}>Full-Height y=0 Chrome</span>
       </div>
     </div>
   );

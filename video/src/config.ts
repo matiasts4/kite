@@ -19,9 +19,9 @@ export const BRIDGE_FRAMES = 30;     // First & last 30f of each desktop scene r
  */
 export const V15_SPOT_DURATIONS = {
   spot01ColdOpen: 270,        // 0.00s -> 4.50s    (global 0..270)      [COLD OPEN]
-  spot03AgenticBrowser: 630,  // 4.00s -> 14.50s   (global 240..870)    [01 · AGENTIC BROWSER]
-  spot04Subagents: 630,       // 14.00s -> 24.50s  (global 840..1470)   [02 · SUBAGENTS]
-  spot05SwarmLaManada: 750,   // 24.00s -> 36.50s  (global 1440..2190)  [03 · KITESWARM]
+  spot04Subagents: 630,       // 4.00s -> 14.50s   (global 240..870)    [01 · THREADS & SUBAGENTS]
+  spot05SwarmLaManada: 750,   // 14.00s -> 26.50s  (global 840..1590)   [02 · KITESWARM]
+  spot03AgenticBrowser: 630,  // 26.00s -> 36.50s  (global 1560..2190)  [03 · AGENTIC BROWSER]
   spot06ArgosVoicePacks: 390, // 36.00s -> 42.50s  (global 2160..2550)  [04 · ARGOS VOICE]
   spot07AgentsCampaigns: 630, // 42.00s -> 52.50s  (global 2520..3150)  [05 · AUTONOMOUS AGENTS]
   spot09CodeModeDiffs: 630,   // 52.00s -> 62.50s  (global 3120..3750)  [06 · WORKBENCH & DIFFS]
@@ -61,11 +61,11 @@ export const SCENE_DURATIONS = {
   unifiedClosing: 640,
 } as const;
 
-/** Global & local frame indices for v15 120 BPM audio/visual synchronization anchors (`4680f` / `78.00s`). */
+/** Global & local frame indices for v15.1 120 BPM audio/visual synchronization anchors (`4680f` / `78.00s`). */
 export const TIMELINE_CUES = {
-  t1StartGlobal: 240,               // 4.00s  (Bar 2)  -> Ch 01 Agentic Browser
-  t2StartGlobal: 840,               // 14.00s (Bar 7)  -> Ch 02 Subagents
-  t3StartGlobal: 1440,              // 24.00s (Bar 12) -> Ch 03 KiteSwarm
+  t1StartGlobal: 240,               // 4.00s  (Bar 2)  -> Ch 01 Threads & Subagents
+  t2StartGlobal: 840,               // 14.00s (Bar 7)  -> Ch 02 KiteSwarm
+  t3StartGlobal: 1560,              // 26.00s (Bar 13) -> Ch 03 Agentic Browser
   t4StartGlobal: 2160,              // 36.00s (Bar 18) -> Ch 04 Argos Voice
   t5StartGlobal: 2520,              // 42.00s (Bar 21) -> Ch 05 Autonomous Agents
   t6StartGlobal: 3120,              // 52.00s (Bar 26) -> Ch 06 Workbench & Diffs

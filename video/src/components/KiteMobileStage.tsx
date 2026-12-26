@@ -2,7 +2,7 @@ import React from 'react';
 import { Easing, Img, interpolate, spring, staticFile, useCurrentFrame, useVideoConfig } from 'remotion';
 import { Studio3DSprite } from '../teasers/HalftonePrimitives';
 import { TeaserMobileDetailView, TeaserMobileThreadsView } from '../teasers/TeaserMobileScreens';
-import { KITE_MOTION, KITE_THEME, LINEAR_STAGE, innerRadius } from '../theme';
+import { KITE_MOTION, KITE_THEME, LINEAR_STAGE } from '../theme';
 import { MOBILE_COLORS, MOBILE_FONT, MOBILE_RADII } from './mobile/mobileTheme';
 
 export interface KiteMobileStageProps {
@@ -10,20 +10,19 @@ export interface KiteMobileStageProps {
   sceneFrames?: number;
 }
 
-const TELEMETRY_CHIPS = [
+const TELEMETRY_ITEMS = [
   { label: 'Desktop <-> Mobile · 38ms', dot: KITE_THEME.statusRunning },
   { label: 'Liquid Glass V2', dot: KITE_THEME.accent },
   { label: 'Ubuntu VPS · Live', dot: KITE_THEME.champagneGold },
 ] as const;
 
 /**
- * Linear-Grade Split Cinema Showcase for Kite Mobile `v0.7.3` Liquid Glass V2-A (`07 · KITE MOBILE V2`).
+ * Borderless Split Cinema Showcase for Kite Mobile `v0.7.3` Liquid Glass V2-A (`07 · KITE MOBILE V2`).
  *
- * Left rail: Linear editorial header + compact 2.5D Live Desktop Thread Sync Card + native 60fps
- * Studio 3D `Blueberry Pop` reacting `alert -> happy` when the approval resolves.
- * Center: Animated dashed `38ms` trajectory arc with traveling cobalt/emerald packet.
- * Right rail: Machined 2.5D titanium Android flagship frame rendering authentic Kite Mobile v0.7.3
- * Liquid Glass V2-A (`ApprovalHeroCard` -> Expo Router `slide_from_right` -> Thread Detail `✓ Allow` -> synced).
+ * Left rail: Open editorial lockup + borderless telemetry line + free-standing 60fps Studio 3D
+ * `Blueberry Pop` reacting `alert -> happy` over a sculpted floor halo beside open live-sync status
+ * (zero heavy dark boxes, zero square avatar cage, zero pill clutter).
+ * Right rail: Authentic Kite Mobile v0.7.3 Liquid Glass V2-A inside a 2.5D titanium Android flagship.
  */
 export const KiteMobileStage: React.FC<KiteMobileStageProps> = ({
   sceneFrames = 510,
@@ -44,10 +43,6 @@ export const KiteMobileStage: React.FC<KiteMobileStageProps> = ({
   });
   const stageOpacity = enterProgress * exitOpacity;
 
-  // Exact v15 510f (8.50s) interaction beats matching `TIMELINE_CUES`:
-  //   - `mobileSyncChimeLocal`: 120f
-  //   - `mobileRowTapLocal`: 150f (tap Review -> slide_from_right 156..182f)
-  //   - `mobileApproveLocal`: 294f (tap ✓ Allow -> resolves Phone + Desktop + Blueberry Pop at 297f)
   const rowTapLocal = 150;
   const pushStart = 156;
   const pushEnd = 182;
@@ -69,7 +64,6 @@ export const KiteMobileStage: React.FC<KiteMobileStageProps> = ({
     : 0;
   const resolveProgress = Math.max(0, Math.min(1, resolveSpring));
 
-  // Tactile row tap ripple & press
   const rowTapP = interpolate(frame, [rowTapLocal - 5, rowTapLocal + 12], [0, 1], {
     easing: KITE_MOTION.easeOut,
     extrapolateLeft: 'clamp',
@@ -84,7 +78,6 @@ export const KiteMobileStage: React.FC<KiteMobileStageProps> = ({
     extrapolateRight: 'clamp',
   });
 
-  // Tactile ✓ Allow tap ripple & press
   const allowTapP = interpolate(frame, [approveTapLocal - 5, approveTapLocal + 14], [0, 1], {
     easing: KITE_MOTION.easeOut,
     extrapolateLeft: 'clamp',
@@ -101,7 +94,7 @@ export const KiteMobileStage: React.FC<KiteMobileStageProps> = ({
     { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
   );
 
-  // Sync packet trajectory (Desktop -> Phone at 90..146, Phone -> Desktop at 294..332)
+  // Clean sync arc connecting free-standing Desktop status straight into the iPhone screen
   const outPacketT = interpolate(frame, [88, 146], [0, 1], {
     easing: Easing.bezier(0.35, 0, 0.25, 1),
     extrapolateLeft: 'clamp',
@@ -115,14 +108,13 @@ export const KiteMobileStage: React.FC<KiteMobileStageProps> = ({
   const quadPoint = (t: number) => {
     const u = 1 - t;
     return {
-      x: u * u * 994 + 2 * u * t * 1076 + t * t * 1152,
-      y: u * u * 690 + 2 * u * t * 576 + t * t * 586,
+      x: u * u * 972 + 2 * u * t * 1066 + t * t * 1152,
+      y: u * u * 692 + 2 * u * t * 590 + t * t * 586,
     };
   };
   const sendDot = quadPoint(outPacketT);
   const returnDot = quadPoint(1 - backPacketT);
 
-  // Phone machined 2.5D gentle poise
   const phoneW = 382;
   const phoneH = 786;
   const phoneRotY = interpolate(frame, [0, sceneFrames], [-6.0, -1.6], {
@@ -174,7 +166,7 @@ export const KiteMobileStage: React.FC<KiteMobileStageProps> = ({
         opacity: stageOpacity,
       }}
     >
-      {/* Subtle 38ms Sync Trajectory Arc between Desktop Sync Card & Titanium Phone (landscape) */}
+      {/* Subtle 38ms Sync Trajectory Arc (landscape) */}
       {!isPortrait ? (
         <svg
           aria-hidden="true"
@@ -182,14 +174,14 @@ export const KiteMobileStage: React.FC<KiteMobileStageProps> = ({
           style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none', zIndex: 10 }}
         >
           <path
-            d="M 994 690 Q 1076 576 1152 586"
+            d="M 972 692 Q 1066 590 1152 586"
             fill="none"
             stroke={approved ? KITE_THEME.statusRunning : KITE_THEME.accent}
-            strokeWidth="2.5"
+            strokeWidth="2"
             strokeLinecap="round"
             strokeDasharray="5 12"
             strokeDashoffset={-frame * 2.2}
-            opacity={0.72}
+            opacity={0.74}
           />
           {outPacketT > 0.02 && outPacketT < 0.98 ? (
             <>
@@ -206,7 +198,7 @@ export const KiteMobileStage: React.FC<KiteMobileStageProps> = ({
         </svg>
       ) : null}
 
-      {/* Left Rail: Linear Editorial Lockup + Live Desktop Sync Card + 60fps Studio 3D Blueberry Pop */}
+      {/* Left Rail: Open Borderless Editorial Lockup + Free-Standing Studio 3D Blueberry Pop */}
       <div
         style={{
           flex: isPortrait ? '0 0 auto' : '0 1 680px',
@@ -227,7 +219,6 @@ export const KiteMobileStage: React.FC<KiteMobileStageProps> = ({
               height: 7,
               borderRadius: KITE_THEME.radiusPill,
               backgroundColor: approved ? KITE_THEME.statusRunning : KITE_THEME.accent,
-              boxShadow: `0 0 0 3px ${approved ? 'rgba(74,222,128,0.22)' : 'rgba(92,143,255,0.22)'}`,
             }}
           />
           <span
@@ -247,10 +238,10 @@ export const KiteMobileStage: React.FC<KiteMobileStageProps> = ({
         <div
           style={{
             fontFamily: KITE_THEME.fontSans,
-            fontSize: isPortrait ? 48 : 58,
+            fontSize: isPortrait ? 48 : 60,
             fontWeight: 600,
-            letterSpacing: '-0.038em',
-            lineHeight: 1.04,
+            letterSpacing: '-0.04em',
+            lineHeight: 1.03,
             color: KITE_THEME.textPrimary,
           }}
         >
@@ -262,7 +253,7 @@ export const KiteMobileStage: React.FC<KiteMobileStageProps> = ({
         <div
           style={{
             fontFamily: KITE_THEME.fontSans,
-            fontSize: isPortrait ? 17 : 18.5,
+            fontSize: isPortrait ? 17 : 19,
             lineHeight: 1.48,
             color: LINEAR_STAGE.textInkMuted,
             maxWidth: 540,
@@ -271,121 +262,138 @@ export const KiteMobileStage: React.FC<KiteMobileStageProps> = ({
           Stream live runs, inspect real diffs, and approve worktrees in one tap — synced to Desktop and VPS in 38ms.
         </div>
 
-        {/* Telemetry Chips */}
+        {/* Borderless Inline Telemetry Line (zero dark chip boxes!) */}
         <div
           style={{
             display: 'flex',
             flexWrap: 'wrap',
             justifyContent: isPortrait ? 'center' : 'flex-start',
-            gap: 8,
+            alignItems: 'center',
+            gap: 18,
           }}
         >
-          {TELEMETRY_CHIPS.map((chip) => (
-            <div
-              key={chip.label}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 7,
-                padding: '7px 12px',
-                borderRadius: KITE_THEME.radiusControl,
-                backgroundColor: LINEAR_STAGE.surfaceRecessed,
-                border: '1px solid rgba(255,255,255,0.10)',
-              }}
-            >
+          {TELEMETRY_ITEMS.map((chip) => (
+            <div key={chip.label} style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
               <span style={{ width: 6, height: 6, borderRadius: 999, backgroundColor: chip.dot }} />
-              <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 11.5, color: KITE_THEME.textPrimary }}>
+              <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 12, color: '#cbd5e1' }}>
                 {chip.label}
               </span>
             </div>
           ))}
         </div>
 
-        {/* Floating 2.5D Live Desktop Sync Card + Studio 3D Blueberry Pop */}
-        <div style={{ position: 'relative', width: '100%', maxWidth: 620, marginTop: 4 }}>
+        {/* Feathered 1px Separator */}
+        <div
+          style={{
+            width: '100%',
+            maxWidth: 590,
+            height: 1,
+            marginTop: 4,
+            background:
+              'linear-gradient(90deg, rgba(255,255,255,0.14) 0%, rgba(255,255,255,0.08) 72%, transparent 100%)',
+          }}
+        />
+
+        {/* Borderless Live Desktop Sync Strip + Free-Standing 60fps Studio 3D Blueberry Pop */}
+        <div
+          style={{
+            width: '100%',
+            maxWidth: 600,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 22,
+            paddingTop: 4,
+          }}
+        >
+          {/* Free-Standing `Blueberry Pop` reacting `alert -> happy` (zero square box!) */}
           <div
             style={{
-              borderRadius: KITE_THEME.radiusCard,
-              padding: 1,
-              background: approved
-                ? 'linear-gradient(180deg, rgba(74, 222, 128, 0.45) 0%, rgba(255, 255, 255, 0.08) 100%)'
-                : 'linear-gradient(180deg, rgba(92, 143, 255, 0.36) 0%, rgba(255, 255, 255, 0.08) 100%)',
-              boxShadow: LINEAR_STAGE.shadowFloatingCard,
+              position: 'relative',
+              width: 112,
+              height: 112,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              flexShrink: 0,
             }}
           >
             <div
+              aria-hidden="true"
               style={{
-                borderRadius: innerRadius(KITE_THEME.radiusCard),
-                background: `linear-gradient(180deg, ${LINEAR_STAGE.surfaceGlassTop} 0%, ${LINEAR_STAGE.surfaceGlassBottom} 100%)`,
-                padding: '16px 20px',
-                display: 'flex',
-                alignItems: 'center',
-                gap: 16,
+                position: 'absolute',
+                inset: -14,
+                borderRadius: 999,
+                background: approved
+                  ? 'radial-gradient(circle at 50% 54%, rgba(74,222,128,0.24) 0%, transparent 66%)'
+                  : 'radial-gradient(circle at 50% 54%, rgba(251,191,36,0.20) 0%, transparent 66%)',
               }}
-            >
-              {/* Native 60fps Studio 3D `Blueberry Pop` reacting `alert -> happy` */}
-              <div
+            />
+            <div
+              aria-hidden="true"
+              style={{
+                position: 'absolute',
+                bottom: 4,
+                width: 82,
+                height: 16,
+                borderRadius: 999,
+                background: approved
+                  ? 'radial-gradient(ellipse at 50% 50%, rgba(74,222,128,0.34) 0%, transparent 76%)'
+                  : 'radial-gradient(ellipse at 50% 50%, rgba(92,143,255,0.28) 0%, transparent 76%)',
+              }}
+            />
+            <Studio3DSprite
+              packId="studio3d-jelly"
+              archetype="coordinator"
+              emotion={approved ? 'happy' : 'alert'}
+              size={110}
+            />
+          </div>
+
+          {/* Accent vertical hair-tick */}
+          <div
+            style={{
+              width: 2,
+              height: 68,
+              borderRadius: 999,
+              background: `linear-gradient(180deg, transparent 0%, ${approved ? KITE_THEME.statusRunning : '#fbbf24'} 50%, transparent 100%)`,
+              flexShrink: 0,
+            }}
+          />
+
+          <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 6, textAlign: 'left' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+              <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 11.5, color: LINEAR_STAGE.textInkMuted }}>
+                Desktop · feat/oauth-sync
+              </span>
+              <span
                 style={{
-                  width: 84,
-                  height: 84,
-                  borderRadius: KITE_THEME.radiusControl,
-                  background: 'radial-gradient(circle at 50% 42%, #192136 0%, #080a0f 85%)',
-                  border: `1px solid ${approved ? 'rgba(74,222,128,0.42)' : 'rgba(251,191,36,0.34)'}`,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  flexShrink: 0,
-                  overflow: 'hidden',
+                  fontFamily: KITE_THEME.fontMono,
+                  fontSize: 11.5,
+                  fontWeight: 600,
+                  color: approved ? '#4ade80' : '#fbbf24',
+                  whiteSpace: 'nowrap',
                 }}
               >
-                <Studio3DSprite
-                  packId="studio3d-jelly"
-                  archetype="coordinator"
-                  emotion={approved ? 'happy' : 'alert'}
-                  size={82}
-                />
-              </div>
+                {approved ? '● Synced & Merged ✓' : '● Awaiting Mobile'}
+              </span>
+            </div>
 
-              <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 7, textAlign: 'left' }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-                  <span style={{ fontFamily: KITE_THEME.fontMono, fontSize: 11.5, color: LINEAR_STAGE.textInkMuted }}>
-                    Kite Code Desktop · feat/oauth-sync
-                  </span>
-                  <span
-                    style={{
-                      padding: '3px 9px',
-                      borderRadius: KITE_THEME.radiusPill,
-                      backgroundColor: approved ? 'rgba(34,197,94,0.16)' : 'rgba(245,158,11,0.16)',
-                      border: `1px solid ${approved ? 'rgba(34,197,94,0.40)' : 'rgba(245,158,11,0.40)'}`,
-                      fontFamily: KITE_THEME.fontMono,
-                      fontSize: 10.5,
-                      fontWeight: 600,
-                      color: approved ? '#4ade80' : '#fbbf24',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {approved ? 'Synced & Merged ✓' : 'Awaiting Mobile'}
-                  </span>
-                </div>
+            <div style={{ fontFamily: KITE_THEME.fontSans, fontSize: 19, fontWeight: 600, letterSpacing: '-0.02em', color: '#fafafa' }}>
+              Refactor OAuth token rotation
+            </div>
 
-                <div style={{ fontFamily: KITE_THEME.fontSans, fontSize: 16, fontWeight: 600, color: '#fafafa' }}>
-                  Refactor OAuth token rotation
-                </div>
-
-                <div
-                  style={{
-                    fontFamily: KITE_THEME.fontMono,
-                    fontSize: 12,
-                    color: approved ? '#86efac' : '#93c5fd',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                  }}
-                >
-                  <span>{approved ? '+ const key = signSession(ev); // applied' : 'src/oauth.ts · +284 −41 · 8 files'}</span>
-                  <span style={{ color: approved ? '#4ade80' : LINEAR_STAGE.textInkMuted }}>38ms</span>
-                </div>
-              </div>
+            <div
+              style={{
+                fontFamily: KITE_THEME.fontMono,
+                fontSize: 12.5,
+                color: approved ? '#86efac' : '#93c5fd',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+              }}
+            >
+              <span>{approved ? '+ const key = signSession(ev); // applied' : 'src/oauth.ts · +284 −41 · 8 files'}</span>
+              <span style={{ color: approved ? '#4ade80' : LINEAR_STAGE.textInkMuted }}>38ms</span>
             </div>
           </div>
         </div>
@@ -437,7 +445,6 @@ export const KiteMobileStage: React.FC<KiteMobileStageProps> = ({
                 flexDirection: 'column',
               }}
             >
-              {/* Wallpaper backdrop (zero CSS blur per Remotion rules) */}
               <Img
                 src={staticFile('brand/mobile-backdrop.jpg')}
                 style={{
@@ -489,9 +496,8 @@ export const KiteMobileStage: React.FC<KiteMobileStageProps> = ({
                 <span style={{ fontFamily: MOBILE_FONT.mono, fontSize: 10.5, color: '#cbd5e1' }}>5G · 98%</span>
               </div>
 
-              {/* Native Expo Router Stack Container (`Threads` -> `slide_from_right` -> `Thread Detail`) */}
+              {/* Native Expo Router Stack Container */}
               <div style={{ position: 'relative', flex: 1, minHeight: 0, overflow: 'hidden', zIndex: 10 }}>
-                {/* Screen 1: Kite Mobile v0.7.3 Liquid Glass V2-A Threads */}
                 {threadsOpacity > 0.005 ? (
                   <div
                     style={{
@@ -512,7 +518,6 @@ export const KiteMobileStage: React.FC<KiteMobileStageProps> = ({
                   </div>
                 ) : null}
 
-                {/* Screen 2: Kite Mobile v0.7.3 Liquid Glass Thread Detail + Approval */}
                 {stackPush > 0.005 ? (
                   <div
                     style={{

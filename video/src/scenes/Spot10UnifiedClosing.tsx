@@ -7,27 +7,26 @@ import { Spot10AudioTrack } from '../spotAudio';
 import { SPOT_10_UNIFIED_CLOSING } from '../spotsConfig';
 import { PixelPackSprite, Studio3DSprite } from '../teasers/HalftonePrimitives';
 import type { CharacterArchetype, Studio3DEmotion, Studio3DPackId } from '../teasers/teaserConfig';
-import { KITE_MOTION, KITE_THEME, LINEAR_STAGE, innerRadius } from '../theme';
+import { KITE_MOTION, KITE_THEME, LINEAR_STAGE } from '../theme';
 
 export interface Spot10UnifiedClosingProps {
   enableSpotAudio?: boolean;
   sceneFrames?: number;
 }
 
-interface LogoTileProps {
+interface EcosystemGlyphProps {
   logo: string;
   name: string;
   delayFrames: number;
-  tileSize: number;
   logoSize: number;
   isPortrait: boolean;
 }
 
-const LogoTile: React.FC<LogoTileProps> = ({
+/** Frameless floating ecosystem mark over a subtle circular ambient halo (zero harsh square tile walls!). */
+const EcosystemGlyph: React.FC<EcosystemGlyphProps> = ({
   logo,
   name,
   delayFrames,
-  tileSize,
   logoSize,
   isPortrait,
 }) => {
@@ -38,64 +37,49 @@ const LogoTile: React.FC<LogoTileProps> = ({
     extrapolateRight: 'clamp',
   });
 
-  const tileOuterR = KITE_THEME.radiusCard;
-  const tileInnerR = innerRadius(tileOuterR);
-
   return (
     <div
       style={{
         display: 'flex',
         flexDirection: 'column',
         alignItems: 'center',
-        gap: isPortrait ? 5 : 6,
+        gap: isPortrait ? 6 : 8,
         opacity: enter,
-        transform: `translate3d(0, ${interpolate(enter, [0, 1], [10, 0]).toFixed(2)}px, 0) scale(${interpolate(enter, [0, 1], [0.93, 1]).toFixed(4)})`,
+        transform: `translate3d(0, ${interpolate(enter, [0, 1], [10, 0]).toFixed(2)}px, 0) scale(${interpolate(enter, [0, 1], [0.92, 1]).toFixed(4)})`,
       }}
     >
       <div
         style={{
-          width: tileSize,
-          height: tileSize,
-          borderRadius: tileOuterR,
-          padding: 1,
+          position: 'relative',
+          width: isPortrait ? 44 : 52,
+          height: isPortrait ? 44 : 52,
+          borderRadius: 999,
           background:
-            'linear-gradient(180deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0.05) 100%)',
-          boxShadow: KITE_THEME.shadowCard,
-          boxSizing: 'border-box',
+            'radial-gradient(circle at 50% 42%, rgba(255, 255, 255, 0.065) 0%, rgba(255, 255, 255, 0.015) 68%, transparent 100%)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
           flexShrink: 0,
         }}
       >
-        <div
+        <Img
+          src={staticFile(logo)}
+          alt={name}
           style={{
-            width: '100%',
-            height: '100%',
-            borderRadius: tileInnerR,
-            backgroundColor: KITE_THEME.surfacePane,
-            boxShadow: KITE_THEME.insetHighlight,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
+            width: logoSize,
+            height: logoSize,
+            objectFit: 'contain',
+            display: 'block',
           }}
-        >
-          <Img
-            src={staticFile(logo)}
-            alt={name}
-            style={{
-              width: logoSize,
-              height: logoSize,
-              objectFit: 'contain',
-              display: 'block',
-            }}
-          />
-        </div>
+        />
       </div>
 
       <span
         style={{
           fontFamily: KITE_THEME.fontSans,
-          fontSize: 10.5,
+          fontSize: 11.5,
           fontWeight: 500,
-          letterSpacing: '-0.005em',
+          letterSpacing: '-0.008em',
           color: LINEAR_STAGE.textInkMuted,
           lineHeight: 1.1,
           whiteSpace: 'nowrap',
@@ -127,17 +111,7 @@ type HybridCastItem =
       phaseOffsetFrames: number;
     };
 
-const HYBRID_CAST_STRIP: readonly HybridCastItem[] = [
-  {
-    kind: 'studio3d',
-    name: 'Argos Prime',
-    role: 'CLOVER-POD 3D',
-    accent: KITE_THEME.champagneGold,
-    packId: 'studio3d',
-    archetype: 'coordinator',
-    emotion: 'happy',
-    phaseOffsetFrames: 0,
-  },
+const HYBRID_CAST_LINEUP: readonly HybridCastItem[] = [
   {
     kind: 'studio3d',
     name: 'Honey Bear',
@@ -146,7 +120,27 @@ const HYBRID_CAST_STRIP: readonly HybridCastItem[] = [
     packId: 'studio3d-plush',
     archetype: 'alpha',
     emotion: 'happy',
+    phaseOffsetFrames: 0,
+  },
+  {
+    kind: 'studio3d',
+    name: 'Silver Node',
+    role: 'Liquid Chrome',
+    accent: '#cbd5e1',
+    packId: 'studio3d-chrome',
+    archetype: 'arctic',
+    emotion: 'working',
     phaseOffsetFrames: 12,
+  },
+  {
+    kind: 'studio3d',
+    name: 'Argos Prime',
+    role: 'CLOVER-POD 3D',
+    accent: KITE_THEME.champagneGold,
+    packId: 'studio3d',
+    archetype: 'coordinator',
+    emotion: 'happy',
+    phaseOffsetFrames: 24,
   },
   {
     kind: 'studio3d',
@@ -156,14 +150,14 @@ const HYBRID_CAST_STRIP: readonly HybridCastItem[] = [
     packId: 'studio3d-crystal',
     archetype: 'arctic',
     emotion: 'happy',
-    phaseOffsetFrames: 24,
+    phaseOffsetFrames: 36,
   },
   {
     kind: 'pixel',
     name: 'Anime Legends',
     role: 'PixelFX Aura',
     accent: '#818cf8',
-    phaseOffsetFrames: 36,
+    phaseOffsetFrames: 48,
   },
 ] as const;
 
@@ -175,15 +169,14 @@ const ARCHITECTURE_PILLARS = [
 ] as const;
 
 /**
- * Spot 10 — Linear Spatial Architecture Matrix & Peak Closing (`480f` / `8.00s` @ 60fps).
+ * Spot 10 — Borderless Open Ecosystem Matrix & Peak Closing (`480f` / `8.00s` @ 60fps).
  *
  *   - Phase A (`0..246f`, cross-morph `210..246f`):
- *     Symmetrical 8+8 Ecosystem Matrix (`ECOSYSTEM_AGENTS` + `ECOSYSTEM_TOOLS`) +
- *     Hybrid 60fps Studio 3D & Anime/PixelFX Cast Rail + Architectural Pillars strip.
+ *     Zero giant outer card, zero 16 square tiles, zero 4 cast boxes:
+ *     Frameless 8+8 ecosystem marks separated by feathered 1px rules + 5 free-standing
+ *     60fps Studio 3D & Anime PixelFX figures over sculpted floor pools + borderless pillar line.
  *   - Phase B (`222..480f`, chime @ `240f` Bar 37, crisp `36f` fade-to-zero `444..480f`):
- *     Standalone unclipped `512px` Kite mark + `Kite Code` lockup +
- *     `"One native workspace for every agent."` + `"Windows · Linux · Kite Mobile · Remote Nodes"`.
- *     Final frame lands cleanly at `0.0` opacity over pure warm-obsidian `#090a0c`.
+ *     Standalone unclipped Royal Cobalt `512px` Kite mark + `Kite Code` lockup -> pure `#090a0c`.
  */
 export const Spot10UnifiedClosing: React.FC<Spot10UnifiedClosingProps> = ({
   enableSpotAudio = true,
@@ -192,9 +185,8 @@ export const Spot10UnifiedClosing: React.FC<Spot10UnifiedClosingProps> = ({
   const frame = useCurrentFrame();
   const { width, height } = useVideoConfig();
   const isPortrait = height > width;
-  const total = sceneFrames; // 480f
+  const total = sceneFrames;
 
-  // --- Phase A (`0..246f`, smooth cross-morph `210..246f`) ---
   const chassisEnter = interpolate(frame, [0, 22], [0, 1], {
     easing: KITE_MOTION.easeCinematic,
     extrapolateLeft: 'clamp',
@@ -206,7 +198,7 @@ export const Spot10UnifiedClosing: React.FC<Spot10UnifiedClosingProps> = ({
     extrapolateRight: 'clamp',
   });
   const chassisOpacity = chassisEnter * (1 - chassisExit);
-  const chassisDrift = interpolate(frame, [0, 246], [0.992, 1.01], {
+  const chassisDrift = interpolate(frame, [0, 246], [0.992, 1.012], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
@@ -222,16 +214,6 @@ export const Spot10UnifiedClosing: React.FC<Spot10UnifiedClosingProps> = ({
   });
   const footerEnter = interpolate(frame, [32, 60], [0, 1], {
     easing: KITE_MOTION.easeCinematic,
-    extrapolateLeft: 'clamp',
-    extrapolateRight: 'clamp',
-  });
-
-  const sheenX = interpolate(frame, [46, 118], [-110, 145], {
-    easing: KITE_MOTION.easeOut,
-    extrapolateLeft: 'clamp',
-    extrapolateRight: 'clamp',
-  });
-  const sheenOpacity = interpolate(frame, [46, 66, 100, 118], [0, 1, 0.72, 0], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
@@ -268,11 +250,8 @@ export const Spot10UnifiedClosing: React.FC<Spot10UnifiedClosingProps> = ({
     extrapolateRight: 'clamp',
   });
 
-  const outerR = KITE_THEME.radiusDialog;
-  const innerR = innerRadius(outerR);
-  const tileSize = isPortrait ? 42 : 48;
-  const logoSize = isPortrait ? 20 : 22;
-  const colWidth = isPortrait ? 62 : 76;
+  const logoSize = isPortrait ? 24 : 28;
+  const colWidth = isPortrait ? 82 : 108;
   const colGap = isPortrait ? 12 : 18;
   const rowGap = isPortrait ? 14 : 16;
 
@@ -280,23 +259,34 @@ export const Spot10UnifiedClosing: React.FC<Spot10UnifiedClosingProps> = ({
     fontFamily: KITE_THEME.fontMono,
     fontSize: 11,
     fontWeight: 600,
-    letterSpacing: '0.14em',
+    letterSpacing: '0.16em',
     textTransform: 'uppercase',
     color: LINEAR_STAGE.textInkDim,
     lineHeight: 1,
-    width: isPortrait ? 'auto' : 78,
-    paddingBottom: isPortrait ? 0 : 16,
+    width: isPortrait ? 'auto' : 88,
+    paddingBottom: isPortrait ? 0 : 18,
     flexShrink: 0,
   };
 
   const accelDelay = (base: number, index: number) =>
     base + Math.round(index * (2.6 - index * 0.14));
 
+  const featheredRule = (
+    <div
+      style={{
+        height: 1,
+        width: '100%',
+        background:
+          'linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.10) 14%, rgba(255,255,255,0.10) 86%, transparent 100%)',
+      }}
+    />
+  );
+
   return (
     <ObsidianCanvas mood="neutral">
       {enableSpotAudio ? <Spot10AudioTrack /> : null}
 
-      {/* Phase A: Linear Spatial Architecture Matrix + Hybrid 60fps 3D & Anime Cast */}
+      {/* Phase A: Borderless Open Ecosystem & Free-Standing Living Cast */}
       {chassisOpacity > 0.005 ? (
         <AbsoluteFill
           style={{
@@ -304,14 +294,14 @@ export const Spot10UnifiedClosing: React.FC<Spot10UnifiedClosingProps> = ({
             flexDirection: 'column',
             alignItems: 'center',
             justifyContent: 'center',
-            gap: isPortrait ? 18 : 22,
-            padding: isPortrait ? '0 32px' : '0 72px',
+            gap: isPortrait ? 20 : 26,
+            padding: isPortrait ? '0 36px' : '0 84px',
             opacity: chassisOpacity,
             transform: `translate3d(0, ${chassisY.toFixed(2)}px, 0) scale(${chassisScale.toFixed(5)})`,
             willChange: 'transform, opacity',
           }}
         >
-          {/* Linear Editorial Header */}
+          {/* Editorial Header */}
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, textAlign: 'center' }}>
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 9 }}>
               <span
@@ -320,7 +310,6 @@ export const Spot10UnifiedClosing: React.FC<Spot10UnifiedClosingProps> = ({
                   height: 7,
                   borderRadius: KITE_THEME.radiusPill,
                   backgroundColor: KITE_THEME.champagneGold,
-                  boxShadow: '0 0 0 3px rgba(226, 192, 134, 0.20)',
                 }}
               />
               <span
@@ -339,279 +328,232 @@ export const Spot10UnifiedClosing: React.FC<Spot10UnifiedClosingProps> = ({
             <div
               style={{
                 fontFamily: KITE_THEME.fontSans,
-                fontSize: isPortrait ? 30 : 40,
+                fontSize: isPortrait ? 34 : 46,
                 fontWeight: 600,
-                letterSpacing: '-0.034em',
-                lineHeight: 1.08,
+                letterSpacing: '-0.036em',
+                lineHeight: 1.06,
                 color: '#f8fafc',
-                maxWidth: isPortrait ? 640 : 920,
+                maxWidth: isPortrait ? 640 : 960,
               }}
             >
               Bring every agent. Keep one native workspace.
             </div>
           </div>
 
-          {/* Machined 8+8 Obsidian Deck + Hybrid 60fps Cast */}
+          {/* Open Borderless Architectural Matrix (ZERO giant outer rectangle!) */}
           <div
             style={{
-              position: 'relative',
-              borderRadius: outerR,
-              padding: 1,
-              background:
-                'linear-gradient(180deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0.06) 44%, rgba(255, 255, 255, 0.03) 100%)',
-              boxShadow: LINEAR_STAGE.shadowDeep,
-              maxWidth: '100%',
+              width: isPortrait ? '100%' : 1120,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: isPortrait ? 18 : 22,
             }}
           >
+            {featheredRule}
+
+            {/* Row 1: AGENTS */}
             <div
               style={{
-                position: 'relative',
-                borderRadius: innerR,
-                background: `linear-gradient(180deg, ${LINEAR_STAGE.surfaceGlassTop} 0%, ${LINEAR_STAGE.surfaceGlassBottom} 100%)`,
-                boxShadow: KITE_THEME.insetHighlight,
-                overflow: 'hidden',
-                padding: isPortrait ? '22px 24px 20px' : '26px 40px 22px',
                 display: 'flex',
-                flexDirection: 'column',
-                gap: isPortrait ? 16 : 18,
+                flexDirection: isPortrait ? 'column' : 'row',
+                alignItems: isPortrait ? 'flex-start' : 'center',
+                gap: isPortrait ? 12 : 24,
               }}
             >
-              {/* Top 1px Specular Rim */}
-              <div
-                aria-hidden="true"
-                style={{
-                  position: 'absolute',
-                  left: '12%',
-                  right: '12%',
-                  top: 0,
-                  height: 1.5,
-                  background: LINEAR_STAGE.specularRim,
-                  opacity: 0.72,
-                }}
-              />
-
-              {sheenOpacity > 0.005 ? (
-                <div
-                  aria-hidden="true"
-                  style={{
-                    position: 'absolute',
-                    inset: 0,
-                    width: '48%',
-                    background:
-                      'linear-gradient(108deg, transparent 0%, rgba(255, 255, 255, 0.05) 48%, transparent 100%)',
-                    transform: `translate3d(${sheenX}%, 0, 0)`,
-                    opacity: sheenOpacity,
-                    pointerEvents: 'none',
-                  }}
-                />
-              ) : null}
-
-              {/* Row 1: AGENTS (8 verified marks) */}
+              <span style={microLabelStyle}>AGENTS</span>
               <div
                 style={{
-                  display: 'flex',
-                  flexDirection: isPortrait ? 'column' : 'row',
-                  alignItems: isPortrait ? 'flex-start' : 'center',
-                  gap: isPortrait ? 12 : 24,
+                  flex: 1,
+                  display: 'grid',
+                  gridTemplateColumns: isPortrait
+                    ? `repeat(4, ${colWidth}px)`
+                    : `repeat(8, ${colWidth}px)`,
+                  columnGap: colGap,
+                  rowGap,
+                  justifyItems: 'center',
                 }}
               >
-                <span style={microLabelStyle}>AGENTS</span>
+                {ECOSYSTEM_AGENTS.map((agent, index) => (
+                  <EcosystemGlyph
+                    key={agent.name}
+                    logo={agent.logo}
+                    name={agent.name}
+                    delayFrames={accelDelay(4, index)}
+                    logoSize={logoSize}
+                    isPortrait={isPortrait}
+                  />
+                ))}
+              </div>
+            </div>
+
+            {featheredRule}
+
+            {/* Row 2: MCP TOOLS */}
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: isPortrait ? 'column' : 'row',
+                alignItems: isPortrait ? 'flex-start' : 'center',
+                gap: isPortrait ? 12 : 24,
+              }}
+            >
+              <span style={microLabelStyle}>TOOLS</span>
+              <div
+                style={{
+                  flex: 1,
+                  display: 'grid',
+                  gridTemplateColumns: isPortrait
+                    ? `repeat(4, ${colWidth}px)`
+                    : `repeat(8, ${colWidth}px)`,
+                  columnGap: colGap,
+                  rowGap,
+                  justifyItems: 'center',
+                }}
+              >
+                {ECOSYSTEM_TOOLS.map((tool, index) => (
+                  <EcosystemGlyph
+                    key={tool.name}
+                    logo={tool.logo}
+                    name={tool.name}
+                    delayFrames={accelDelay(12, index)}
+                    logoSize={logoSize}
+                    isPortrait={isPortrait}
+                  />
+                ))}
+              </div>
+            </div>
+
+            {featheredRule}
+
+            {/* Row 3: 5 Free-Standing Hybrid Studio 3D + Anime PixelFX Cast (ZERO boxes!) */}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-around',
+                gap: isPortrait ? 12 : 28,
+                padding: '6px 12px',
+                opacity: castReveal,
+                transform: `translate3d(0, ${interpolate(castReveal, [0, 1], [10, 0]).toFixed(2)}px, 0)`,
+              }}
+            >
+              {HYBRID_CAST_LINEUP.map((cast) => (
                 <div
+                  key={cast.name}
                   style={{
-                    display: 'grid',
-                    gridTemplateColumns: isPortrait
-                      ? `repeat(4, ${colWidth}px)`
-                      : `repeat(8, ${colWidth}px)`,
-                    columnGap: colGap,
-                    rowGap,
-                    justifyItems: 'center',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    gap: 6,
                   }}
                 >
-                  {ECOSYSTEM_AGENTS.map((agent, index) => (
-                    <LogoTile
-                      key={agent.name}
-                      logo={agent.logo}
-                      name={agent.name}
-                      delayFrames={accelDelay(4, index)}
-                      tileSize={tileSize}
-                      logoSize={logoSize}
-                      isPortrait={isPortrait}
-                    />
-                  ))}
-                </div>
-              </div>
-
-              <div style={{ height: 1, width: '100%', backgroundColor: KITE_THEME.shellSeam }} />
-
-              {/* Row 2: MCP TOOLS (8 verified marks) */}
-              <div
-                style={{
-                  display: 'flex',
-                  flexDirection: isPortrait ? 'column' : 'row',
-                  alignItems: isPortrait ? 'flex-start' : 'center',
-                  gap: isPortrait ? 12 : 24,
-                }}
-              >
-                <span style={microLabelStyle}>TOOLS</span>
-                <div
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: isPortrait
-                      ? `repeat(4, ${colWidth}px)`
-                      : `repeat(8, ${colWidth}px)`,
-                    columnGap: colGap,
-                    rowGap,
-                    justifyItems: 'center',
-                  }}
-                >
-                  {ECOSYSTEM_TOOLS.map((tool, index) => (
-                    <LogoTile
-                      key={tool.name}
-                      logo={tool.logo}
-                      name={tool.name}
-                      delayFrames={accelDelay(12, index)}
-                      tileSize={tileSize}
-                      logoSize={logoSize}
-                      isPortrait={isPortrait}
-                    />
-                  ))}
-                </div>
-              </div>
-
-              <div style={{ height: 1, width: '100%', backgroundColor: KITE_THEME.shellSeam }} />
-
-              {/* Row 3: Hybrid Native 60fps Studio 3D + Anime/PixelFX Cast Rail */}
-              <div
-                style={{
-                  display: 'flex',
-                  flexDirection: isPortrait ? 'column' : 'row',
-                  alignItems: isPortrait ? 'flex-start' : 'center',
-                  justifyContent: 'space-between',
-                  gap: isPortrait ? 12 : 24,
-                  opacity: castReveal,
-                  transform: `translate3d(0, ${interpolate(castReveal, [0, 1], [8, 0]).toFixed(2)}px, 0)`,
-                }}
-              >
-                <span style={{ ...microLabelStyle, paddingBottom: 0 }}>CAST</span>
-                <div
-                  style={{
-                    flex: 1,
-                    display: 'grid',
-                    gridTemplateColumns: isPortrait ? 'repeat(2, 1fr)' : 'repeat(4, 1fr)',
-                    gap: isPortrait ? 12 : 14,
-                    width: '100%',
-                  }}
-                >
-                  {HYBRID_CAST_STRIP.map((cast) => (
-                    <div
-                      key={cast.name}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 10,
-                        padding: '6px 12px',
-                        borderRadius: KITE_THEME.radiusControl,
-                        backgroundColor: LINEAR_STAGE.surfaceRecessed,
-                        border: `1px solid ${cast.accent}30`,
-                      }}
-                    >
-                      <div
-                        style={{
-                          width: 48,
-                          height: 48,
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          flexShrink: 0,
-                        }}
-                      >
-                        {cast.kind === 'studio3d' ? (
-                          <Studio3DSprite
-                            packId={cast.packId}
-                            archetype={cast.archetype}
-                            emotion={cast.emotion}
-                            size={48}
-                            phaseOffsetFrames={cast.phaseOffsetFrames}
-                          />
-                        ) : (
-                          <PixelPackSprite
-                            packId="anime"
-                            archetype="coordinator"
-                            state="special"
-                            aura="surge"
-                            size={42}
-                            phaseOffsetFrames={cast.phaseOffsetFrames}
-                          />
-                        )}
-                      </div>
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                        <span
-                          style={{
-                            fontFamily: KITE_THEME.fontSans,
-                            fontSize: 12.5,
-                            fontWeight: 600,
-                            color: KITE_THEME.textPrimary,
-                            lineHeight: 1.1,
-                          }}
-                        >
-                          {cast.name}
-                        </span>
-                        <span
-                          style={{
-                            fontFamily: KITE_THEME.fontMono,
-                            fontSize: 10,
-                            color: cast.accent,
-                            lineHeight: 1.1,
-                          }}
-                        >
-                          {cast.role}
-                        </span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div style={{ height: 1, width: '100%', backgroundColor: KITE_THEME.shellSeam }} />
-
-              {/* Architectural Pillar Pills */}
-              <div
-                style={{
-                  display: 'flex',
-                  flexWrap: 'wrap',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: 10,
-                  opacity: footerEnter,
-                  transform: `translate3d(0, ${interpolate(footerEnter, [0, 1], [6, 0]).toFixed(2)}px, 0)`,
-                }}
-              >
-                {ARCHITECTURE_PILLARS.map((pillar) => (
-                  <span
-                    key={pillar}
+                  <div
                     style={{
-                      padding: '5px 11px',
-                      borderRadius: KITE_THEME.radiusPill,
-                      backgroundColor: 'rgba(255, 255, 255, 0.035)',
-                      border: '1px solid rgba(255, 255, 255, 0.09)',
+                      position: 'relative',
+                      width: isPortrait ? 78 : 96,
+                      height: isPortrait ? 78 : 96,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    <div
+                      aria-hidden="true"
+                      style={{
+                        position: 'absolute',
+                        bottom: 4,
+                        width: isPortrait ? 58 : 74,
+                        height: 14,
+                        borderRadius: 999,
+                        background: `radial-gradient(ellipse at 50% 50%, ${cast.accent}34 0%, transparent 74%)`,
+                      }}
+                    />
+                    {cast.kind === 'studio3d' ? (
+                      <Studio3DSprite
+                        packId={cast.packId}
+                        archetype={cast.archetype}
+                        emotion={cast.emotion}
+                        size={isPortrait ? 76 : 94}
+                        phaseOffsetFrames={cast.phaseOffsetFrames}
+                      />
+                    ) : (
+                      <PixelPackSprite
+                        packId="anime"
+                        archetype="coordinator"
+                        state="special"
+                        aura="surge"
+                        size={isPortrait ? 68 : 82}
+                        phaseOffsetFrames={cast.phaseOffsetFrames}
+                        groundShadow
+                      />
+                    )}
+                  </div>
+                  <span
+                    style={{
+                      fontFamily: KITE_THEME.fontSans,
+                      fontSize: 13,
+                      fontWeight: 600,
+                      color: KITE_THEME.textPrimary,
+                      lineHeight: 1.1,
+                    }}
+                  >
+                    {cast.name}
+                  </span>
+                  <span
+                    style={{
                       fontFamily: KITE_THEME.fontMono,
-                      fontSize: 11,
+                      fontSize: 10.5,
+                      color: cast.accent,
+                      lineHeight: 1.1,
+                    }}
+                  >
+                    {cast.role}
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            {featheredRule}
+
+            {/* Quiet Borderless Architecture Pillars Line (zero pill boxes) */}
+            <div
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 16,
+                opacity: footerEnter * 0.88,
+                transform: `translate3d(0, ${interpolate(footerEnter, [0, 1], [6, 0]).toFixed(2)}px, 0)`,
+              }}
+            >
+              {ARCHITECTURE_PILLARS.map((pillar, idx) => (
+                <React.Fragment key={pillar}>
+                  {idx > 0 ? (
+                    <span style={{ color: 'rgba(255, 255, 255, 0.22)', fontFamily: KITE_THEME.fontMono, fontSize: 12 }}>
+                      ·
+                    </span>
+                  ) : null}
+                  <span
+                    style={{
+                      fontFamily: KITE_THEME.fontMono,
+                      fontSize: 12,
                       fontWeight: 500,
-                      letterSpacing: '0.04em',
+                      letterSpacing: '0.06em',
                       color: '#cbd5e1',
                       lineHeight: 1,
                     }}
                   >
                     {pillar}
                   </span>
-                ))}
-              </div>
+                </React.Fragment>
+              ))}
             </div>
           </div>
         </AbsoluteFill>
       ) : null}
 
-      {/* Phase B: Standalone Unclipped 512px Kite Mark + Kite Code Closing Lockup */}
+      {/* Phase B: Standalone Unclipped 512px Royal Cobalt Kite Mark + Kite Code Closing Lockup */}
       {iconEnter > 0.005 ? (
         <AbsoluteFill
           style={{
@@ -653,9 +595,9 @@ export const Spot10UnifiedClosing: React.FC<Spot10UnifiedClosingProps> = ({
               <div
                 style={{
                   fontFamily: KITE_THEME.fontSans,
-                  fontSize: isPortrait ? 50 : 60,
+                  fontSize: isPortrait ? 52 : 62,
                   fontWeight: 600,
-                  letterSpacing: '-0.038em',
+                  letterSpacing: '-0.04em',
                   lineHeight: 1.04,
                   color: KITE_THEME.textPrimary,
                   opacity: wordmarkEnter,

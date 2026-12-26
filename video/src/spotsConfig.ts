@@ -21,7 +21,7 @@ export const SPOT_01_COLD_OPEN: SpotCatalogEntry = {
   width: 1920,
   height: 1080,
   status: 'ready',
-  description: 'Linear architectural drafting grid, bare Kite mark + Argos optical ignition, and crisp headline lockup.',
+  description: 'Linear architectural drafting lines, updated Royal Cobalt Kite mark origami reveal, and crisp headline lockup.',
 };
 
 /** Archived from v13 (removed from v14 master timeline per builder feedback). */
@@ -153,13 +153,13 @@ export const SPOT_10_UNIFIED_CLOSING: SpotCatalogEntry = {
 
 export const SPOTS_ROADMAP: readonly SpotCatalogEntry[] = [
   SPOT_01_COLD_OPEN,
-  SPOT_03_AGENTIC_BROWSER,
   SPOT_04_SUBAGENTS,
   SPOT_05_SWARM_LA_MANADA,
+  SPOT_03_AGENTIC_BROWSER,
   SPOT_06_ARGOS_VOICE_PACKS,
   SPOT_07_AGENTS_CAMPAIGNS,
-  SPOT_08_KITE_MOBILE,
   SPOT_09_CODE_MODE_DIFFS,
+  SPOT_08_KITE_MOBILE,
   SPOT_10_UNIFIED_CLOSING,
   DESIGN_SYSTEM_PREVIEW,
 ] as const;

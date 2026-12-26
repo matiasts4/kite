@@ -100,7 +100,7 @@ export const Spot05SwarmLaManada: React.FC<Spot05SwarmLaManadaProps> = ({
         videoSrc: 'captures/spot-05-swarm.mp4',
         tailImageSrc: 'captures/spot-05-swarm-last.png',
         bridgeFrames: OUT_BRIDGE_FRAMES,
-        chapterLabel: '03 · KITESWARM',
+        chapterLabel: '02 · KITESWARM',
         chapterSubtitle: 'Cross-provider pack, Hex Field & Constellation',
         accentColor: EDITORIAL_STAGE.accents.emerald,
         pushStartSec: resolvedManifest.swarmOpenedSec,

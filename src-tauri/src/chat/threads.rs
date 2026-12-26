@@ -1358,20 +1358,13 @@ pub fn summary_of_with_session(thread: &Value, (is_warm, session_state): (bool, 
     let status_val = thread.get("status").cloned().unwrap_or(json!("idle"));
     let status_str = status_val.as_str().unwrap_or("idle");
 
-    let has_pending_approval = thread
-        .get("pendingApproval")
-        .is_some_and(|v| !v.is_null());
-    let has_pending_user_input = thread
-        .get("pendingUserInput")
-        .is_some_and(|v| !v.is_null());
-    let unread = thread
-        .get("unread")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let is_settled = !unread
-        && !matches!(status_str, "running" | "waiting" | "pendingApproval")
-        && !has_pending_approval
-        && !has_pending_user_input;
+    let has_pending_approval = thread.get("pendingApproval").is_some_and(|v| !v.is_null());
+    let has_pending_user_input = thread.get("pendingUserInput").is_some_and(|v| !v.is_null());
+    let unread = thread.get("unread").and_then(Value::as_bool).unwrap_or(false);
+    let compaction_trigger = crate::chat::runtime::context_pipeline::active_compaction_trigger_for_thread(thread_id);
+    let is_compacting = compaction_trigger.is_some();
+    let eff_status = if status_str == "running" && is_compacting { "idle" } else { status_str };
+    let is_settled = !unread && !matches!(eff_status, "running" | "waiting" | "pendingApproval") && !has_pending_approval && !has_pending_user_input;
     let items_len = thread
         .get("items")
         .and_then(Value::as_array)
@@ -1440,6 +1433,8 @@ pub fn summary_of_with_session(thread: &Value, (is_warm, session_state): (bool, 
         "titleOrigin": thread.get("titleOrigin").cloned().unwrap_or(Value::Null),
         "provider": thread.get("provider").cloned().unwrap_or(json!("antigravity")),
         "status": status_val,
+        "isCompacting": is_compacting,
+        "compactionTrigger": compaction_trigger,
         "unread": unread,
         "sessionState": session_state,
         "isWarm": is_warm,

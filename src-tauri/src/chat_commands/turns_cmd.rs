@@ -107,6 +107,10 @@ pub fn list_live_chat_runs(_request: Option<Value>) -> Vec<Value> {
             .and_then(|t| t.get("sideChat").and_then(|v| v.as_bool()))
             .unwrap_or(false);
 
+        let compaction_trigger =
+            crate::chat::runtime::context_pipeline::active_compaction_trigger_for_thread(&tid);
+        let is_compacting = compaction_trigger.is_some();
+
         active.push(json!({
             "runId": run_id,
             "threadId": tid,
@@ -115,6 +119,8 @@ pub fn list_live_chat_runs(_request: Option<Value>) -> Vec<Value> {
             "provider": provider,
             "title": title,
             "needsYou": needs_you,
+            "isCompacting": is_compacting,
+            "compactionTrigger": compaction_trigger,
             "parentThreadId": parent_thread_id,
             "startedByAgent": started_by_agent,
             "sideChat": side_chat,

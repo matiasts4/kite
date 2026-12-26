@@ -23,6 +23,38 @@ export type {
 /** Official historical and current releases for Kite Code Desktop */
 export const KITE_RELEASES: RawReleaseNote[] = [
   {
+    version: '0.1.159',
+    tag: 'v0.1.159',
+    date: 'Dec 26, 2026',
+    title: 'Permissions & Agents Inbox Precision Console Overhaul',
+    items: [
+      {
+        kind: 'changed',
+        description: 'Redesigned permission and dangerous-command approval cards (ChatApprovalCard, MandateApprovalCard, BrowserApprovalBanner) with quiet translucent console surfaces, a 2px left semantic rail, mono evidence trays, and flat high-contrast action controls.',
+      },
+      {
+        kind: 'added',
+        description: 'Styled ComposerPendingUserInputPanel into a native console card with numbered keyboard keycaps (1-9), multi-select toggling, and working custom-answer submission.',
+      },
+      {
+        kind: 'changed',
+        description: 'Unified the Agents side Inbox (AgentControlPanel & AgentCockpitPanel) onto a single 36px header, removed the 360px width cap and dashed empty wireframe boxes, and added complete English/Spanish localization across Cockpit, Status Strip, and Settings Drill-In.',
+      },
+      {
+        kind: 'changed',
+        description: 'Redesigned the full-view Agents Triage Inbox onto a single compact command bar and hairline master-detail layout, and extracted agent-proposal-detail.css.',
+      },
+      {
+        kind: 'added',
+        description: 'Added read-only git_workbench_worktree_diff IPC to hydrate real worktree file trees and unified diffs inside Agents Triage Ready to Review.',
+      },
+      {
+        kind: 'fixed',
+        description: 'Prevented asynchronous diff hydration in ReadyToReviewTab from clearing draft steer text while typing.',
+      },
+    ],
+  },
+  {
     version: '0.1.158',
     tag: 'v0.1.158',
     date: 'Dec 26, 2026',

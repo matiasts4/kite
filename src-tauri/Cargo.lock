@@ -2350,7 +2350,7 @@ dependencies = [
 
 [[package]]
 name = "kite-code"
-version = "0.1.158"
+version = "0.1.159"
 dependencies = [
  "base64 0.22.1",
  "cpal",

@@ -6,6 +6,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.1.159] - 2026-12-26
+
+> Permissions & Agents Inbox Precision Console Overhaul
+
+### Added
+- Styled ComposerPendingUserInputPanel into a native console card with numbered keyboard keycaps (1-9), multi-select toggling, and working custom-answer submission.
+- Added read-only git_workbench_worktree_diff IPC to hydrate real worktree file trees and unified diffs inside Agents Triage Ready to Review.
+
+### Changed
+- Redesigned permission and dangerous-command approval cards (ChatApprovalCard, MandateApprovalCard, BrowserApprovalBanner) with quiet translucent console surfaces, a 2px left semantic rail, mono evidence trays, and flat high-contrast action controls.
+- Unified the Agents side Inbox (AgentControlPanel & AgentCockpitPanel) onto a single 36px header, removed the 360px width cap and dashed empty wireframe boxes, and added complete English/Spanish localization across Cockpit, Status Strip, and Settings Drill-In.
+- Redesigned the full-view Agents Triage Inbox onto a single compact command bar and hairline master-detail layout, and extracted agent-proposal-detail.css.
+
+### Fixed
+- Prevented asynchronous diff hydration in ReadyToReviewTab from clearing draft steer text while typing.
+
+---
+
 ## [0.1.158] - 2026-12-26
 
 > Embedded Browser Overhaul, Studio 3D Presets, Unified Auth and Actionable KiteSpace

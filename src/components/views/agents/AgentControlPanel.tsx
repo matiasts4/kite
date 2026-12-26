@@ -1,16 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
-  Clock,
   Compass,
   GitBranch,
   Hand,
-  LayoutDashboard,
   ListChecks,
   ShieldCheck,
-  SlidersHorizontal,
   Sparkles,
-  X,
 } from 'lucide-react';
 import { invokeCommand } from '../../../lib/ipc/core';
 import { updateAgentProfile } from '../../../lib/ipc/agents';
@@ -21,6 +17,7 @@ import type { AgentItemsRailSummary, AgentWorkItem } from '../../../lib/ipc/agen
 import type { AgentSuggestion } from '../../../lib/ipc/agentSuggestions';
 import type { AgentProfile, ProactivePosture, Workspace } from '../../../types';
 import { AgentCockpitPanel, type CockpitTrustLadderProps } from './cockpit/AgentCockpitPanel';
+import { AgentControlPanelHeader } from './cockpit/AgentControlPanelHeader';
 import { buildAgentCockpitPanelProps } from './cockpit/cockpitAdapter';
 import { AgentOverviewTab } from './cockpit/AgentOverviewTab';
 import { CockpitSettingsSubpageRenderer } from './cockpit/CockpitSettingsSubpageRenderer';
@@ -34,6 +31,7 @@ import {
 } from './cockpit/useControlPanelResize';
 import {
   createCockpitSettingsNavState,
+  navigateCockpitToSegment,
   openCockpitSettings,
   type CockpitSettingsNavState,
   type CockpitSettingsSubpageId,
@@ -55,6 +53,7 @@ import { AgentEvolutionPanel, type AgentEvolutionSummary } from './AgentEvolutio
 import { PendingWritesQueuePanel } from './sections/PendingWritesQueuePanel';
 import { getEngineDisplayName } from './engineMetadata';
 import {
+  isArgosPrimaryAgent,
   parseMemoryEntries,
   type AgentHomeSnapshot,
   type AgentMindSnapshot,
@@ -668,46 +667,29 @@ export const AgentControlPanel: React.FC<AgentControlPanelProps> = ({
         onKeyDown={handleResizeKeyDown}
         onDoubleClick={handleResizeDoubleClick}
       />
-      <header className="agent-control-panel__header">
-        <div className="agent-control-panel__title-group">
-          <SlidersHorizontal size={13} className="agent-control-panel__title-icon" aria-hidden="true" />
-          <h2 className="agent-control-panel__title">{t('panelTitle')}</h2>
-        </div>
-        <div className="agent-control-panel__header-actions">
-          <button
-            type="button"
-            className="agent-control-panel__icon-btn"
-            data-testid="control-panel-cockpit-toggle"
-            aria-pressed={effectiveViewMode === 'cockpit'}
-            aria-label={effectiveViewMode === 'cockpit' ? 'Switch to tabbed inspector' : 'Switch to calm cockpit'}
-            title={effectiveViewMode === 'cockpit' ? 'Switch to tabbed inspector' : 'Switch to calm cockpit'}
-            onClick={toggleViewMode}
-          >
-            <LayoutDashboard size={14} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            className="agent-control-panel__icon-btn"
-            aria-label={t('openRoutinesLabel')}
-            title={t('openRoutinesLabel')}
-            onClick={() => onOpenRoutines?.()}
-          >
-            <Clock size={14} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            className="agent-control-panel__icon-btn"
-            aria-label={t('closeInspectorAriaLabel')}
-            title={t('closeControlPanelTitle')}
-            onClick={onClose}
-          >
-            <X size={14} aria-hidden="true" />
-          </button>
-        </div>
-      </header>
+      <AgentControlPanelHeader
+        effectiveViewMode={effectiveViewMode}
+        hasNeedsYou={needsYouCount > 0 || Boolean(liveApprovalState?.approval)}
+        isRunning={evolutionSummary.isRunning}
+        isArgosPrimary={isArgosPrimaryAgent(agent)}
+        cockpitSettingsNav={cockpitSettingsNav}
+        onToggleCockpitSettings={() =>
+          setCockpitSettingsNav((prev) =>
+            prev.level === 'root'
+              ? openCockpitSettings(prev, 0)
+              : navigateCockpitToSegment(prev, { level: 'root', subpage: null }),
+          )
+        }
+        onToggleViewMode={toggleViewMode}
+        onOpenRoutines={onOpenRoutines}
+        onStartVoiceCall={onStartVoiceCall}
+        onEmergencyStop={onEmergencyStop}
+        onClose={onClose}
+      />
 
       {effectiveViewMode === 'cockpit' ? (
         <AgentCockpitPanel
+          embedded
           needsYouCountOverride={needsYouCount}
           proposalsCountOverride={pendingSuggestionsCount}
           {...buildAgentCockpitPanelProps({

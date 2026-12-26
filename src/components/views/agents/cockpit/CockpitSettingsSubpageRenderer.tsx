@@ -3,6 +3,8 @@ import { ChevronRight } from 'lucide-react';
 import type { ProactivePosture, RoutineItem } from '../../../../types';
 import type { CockpitSettingsSubpageId } from '../../../../lib/agentCockpit/cockpitSettingsNav';
 import type { agentControlPanelMessages } from '../../../../lib/i18n/messages/agentControlPanel';
+import { useMessages } from '../../../../lib/i18n';
+import { agentCockpitMessages } from '../../../../lib/i18n/messages/agentCockpit';
 import type { AgentControlPanelModule } from '../AgentControlPanel';
 
 type AgentControlPanelMessageKey = keyof typeof agentControlPanelMessages.en;
@@ -82,6 +84,10 @@ export const CockpitSettingsSubpageRenderer: React.FC<CockpitSettingsSubpageRend
   onStartVoiceCall,
   onEmergencyStop,
 }) => {
+  const { t: tc } = useMessages(agentCockpitMessages);
+  const activePostureOption = postureOptions.find((opt) => opt.id === postureState);
+  const postureLabel = activePostureOption ? t(activePostureOption.labelKey) : postureState;
+
   if (subpage === 'identity') {
     return (
       <SubpageCard
@@ -90,7 +96,7 @@ export const CockpitSettingsSubpageRenderer: React.FC<CockpitSettingsSubpageRend
         actions={
           <>
             <button type="button" className="agent-overview-action-btn" onClick={() => onOpenModule('settings')}>
-              <span>Identity & Character Pack</span>
+              <span>{tc('subpageIdentityAction')}</span>
               <ChevronRight size={13} aria-hidden="true" />
             </button>
             <button type="button" className="agent-overview-action-btn" onClick={onOpenBundleModal}>
@@ -111,7 +117,7 @@ export const CockpitSettingsSubpageRenderer: React.FC<CockpitSettingsSubpageRend
         actions={
           <>
             <button type="button" className="agent-overview-action-btn" onClick={() => onOpenModule('settings')}>
-              <span>Engine & Model Settings</span>
+              <span>{tc('subpageEngineAction')}</span>
               <ChevronRight size={13} aria-hidden="true" />
             </button>
             <button type="button" className="agent-overview-action-btn" onClick={onOpenDryRunEval}>
@@ -128,7 +134,7 @@ export const CockpitSettingsSubpageRenderer: React.FC<CockpitSettingsSubpageRend
     return (
       <SubpageCard
         heading={t('overviewPostureHeading')}
-        body={`Posture: ${postureState}`}
+        body={tc('subpagePostureSummary', { posture: postureLabel })}
         actions={
           <>
             <div className="agent-posture-selector" role="radiogroup" aria-label={t('overviewPostureRadiogroupAriaLabel')}>
@@ -160,7 +166,11 @@ export const CockpitSettingsSubpageRenderer: React.FC<CockpitSettingsSubpageRend
     return (
       <SubpageCard
         heading={t('overviewKnowledgeHeading')}
-        body={`${memoryCount ?? 0} memory notes · ${skillsCount} skills · ${packCount} packs`}
+        body={tc('subpageMemorySummary', {
+          memoryCount: memoryCount ?? 0,
+          skillsCount,
+          packCount,
+        })}
         actions={
           <>
             <button type="button" className="agent-overview-action-btn" onClick={() => onOpenModule('memory')}>
@@ -188,13 +198,13 @@ export const CockpitSettingsSubpageRenderer: React.FC<CockpitSettingsSubpageRend
   if (subpage === 'voice') {
     return (
       <SubpageCard
-        heading="Voice & Argos"
-        body="Voice handoff and group room routing stay active while chat stays mounted."
+        heading={tc('subpageVoiceTitle')}
+        body={tc('subpageVoiceSummary')}
         actions={
           <>
             {onStartVoiceCall && (
               <button type="button" className="agent-overview-action-btn" onClick={onStartVoiceCall}>
-                <span>Start Voice Call</span>
+                <span>{tc('subpageStartVoiceCall')}</span>
                 <ChevronRight size={13} aria-hidden="true" />
               </button>
             )}
@@ -208,10 +218,13 @@ export const CockpitSettingsSubpageRenderer: React.FC<CockpitSettingsSubpageRend
     );
   }
 
+  const activeRoutineCount = routines.filter((r) => r.enabled).length;
   return (
     <SubpageCard
-      heading="Routines & Safety"
-      body={`${routines.filter((r) => r.enabled).length} active routines configured.`}
+      heading={tc('subpageRoutinesTitle')}
+      body={tc(activeRoutineCount === 1 ? 'subpageRoutinesSummaryOne' : 'subpageRoutinesSummaryMany', {
+        count: activeRoutineCount,
+      })}
       actions={
         <>
           {onOpenRoutines && (
@@ -221,12 +234,12 @@ export const CockpitSettingsSubpageRenderer: React.FC<CockpitSettingsSubpageRend
             </button>
           )}
           <button type="button" className="agent-overview-action-btn" onClick={() => onOpenModule('audit')}>
-            <span>Audit Trail</span>
+            <span>{tc('subpageAuditTrail')}</span>
             <ChevronRight size={13} aria-hidden="true" />
           </button>
           {onEmergencyStop && (
             <button type="button" className="agent-overview-action-btn" onClick={onEmergencyStop}>
-              <span>Emergency Stop</span>
+              <span>{tc('subpageEmergencyStop')}</span>
               <ChevronRight size={13} aria-hidden="true" />
             </button>
           )}

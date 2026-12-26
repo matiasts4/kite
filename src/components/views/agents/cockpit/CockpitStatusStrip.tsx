@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { GitPullRequest, Link2, Pause, ShieldAlert } from 'lucide-react';
 import type { AgentCockpitSummary, PrWatchRecord } from '../../../../lib/ipc/agentItems';
+import { useMessages } from '../../../../lib/i18n';
+import { agentCockpitMessages } from '../../../../lib/i18n/messages/agentCockpit';
 
 export interface CloseGuardPromptState {
   itemId: string;
@@ -21,6 +23,7 @@ export const CockpitStatusStrip: React.FC<CockpitStatusStripProps> = ({
   prWatches = [],
   onPausePrWatch,
 }) => {
+  const { t } = useMessages(agentCockpitMessages);
   const activeWatches = prWatches.filter((watch) => watch.state === 'active');
   const resolvedLinksCount = cockpitSummary?.activeWorkLinksCount ?? activeWorkLinksCount ?? 0;
   const resolvedWatchCount = Math.max(
@@ -36,29 +39,33 @@ export const CockpitStatusStrip: React.FC<CockpitStatusStripProps> = ({
     <section
       className="ck-status-strip"
       data-testid="ck-status-strip"
-      aria-label="Active links and PR watches"
+      aria-label={t('statusStripAria')}
     >
       <div className="ck-status-strip__chips">
         {resolvedLinksCount > 0 && (
           <span className="ck-status-chip" data-testid="ck-active-work-links-chip">
-            <Link2 size={11} aria-hidden="true" />
+            <Link2 size={12} aria-hidden="true" />
             <span>
-              {resolvedLinksCount} active {resolvedLinksCount === 1 ? 'link' : 'links'}
+              {t(resolvedLinksCount === 1 ? 'activeLinkOne' : 'activeLinkMany', {
+                count: resolvedLinksCount,
+              })}
             </span>
           </span>
         )}
         {resolvedWatchCount > 0 && (
           <span className="ck-status-chip" data-testid="ck-pr-watch-count-chip">
-            <GitPullRequest size={11} aria-hidden="true" />
+            <GitPullRequest size={12} aria-hidden="true" />
             <span>
-              {resolvedWatchCount} PR {resolvedWatchCount === 1 ? 'watch' : 'watches'}
+              {t(resolvedWatchCount === 1 ? 'prWatchOne' : 'prWatchMany', {
+                count: resolvedWatchCount,
+              })}
             </span>
           </span>
         )}
       </div>
 
       {activeWatches.length > 0 && (
-        <div className="ck-watch-list" aria-label="Active PR watches">
+        <div className="ck-watch-list" aria-label={t('activePrWatchesAria')}>
           {activeWatches.map((watch) => (
             <div
               key={watch.id}
@@ -72,11 +79,11 @@ export const CockpitStatusStrip: React.FC<CockpitStatusStripProps> = ({
                 <button
                   type="button"
                   className="ck-btn ck-btn--inline"
-                  aria-label={`Pause watch for ${watch.prSubject}`}
+                  aria-label={t('pauseWatchAria', { subject: watch.prSubject })}
                   onClick={() => onPausePrWatch(watch.id)}
                 >
                   <Pause size={11} aria-hidden="true" />
-                  <span>Pause</span>
+                  <span>{t('actionPause')}</span>
                 </button>
               )}
             </div>
@@ -98,6 +105,7 @@ export const CloseGuardBanner: React.FC<CloseGuardBannerProps> = ({
   onForceClose,
   onCancel,
 }) => {
+  const { t } = useMessages(agentCockpitMessages);
   const [reason, setReason] = useState('');
   const trimmedReason = reason.trim();
 
@@ -109,7 +117,9 @@ export const CloseGuardBanner: React.FC<CloseGuardBannerProps> = ({
     >
       <div className="ck-close-guard__head">
         <ShieldAlert size={13} aria-hidden="true" />
-        <span className="ck-close-guard__title">Cannot close "{prompt.title}"</span>
+        <span className="ck-close-guard__title">
+          {t('closeGuardTitle', { title: prompt.title })}
+        </span>
       </div>
       <p className="ck-close-guard__message">{prompt.message}</p>
       <form
@@ -124,8 +134,8 @@ export const CloseGuardBanner: React.FC<CloseGuardBannerProps> = ({
         <input
           type="text"
           className="ck-reply-input"
-          aria-label="Force close reason"
-          placeholder="Reason for force closing..."
+          aria-label={t('forceCloseReasonAria')}
+          placeholder={t('forceCloseReasonPlaceholder')}
           value={reason}
           onChange={(e) => setReason(e.target.value)}
         />
@@ -135,7 +145,7 @@ export const CloseGuardBanner: React.FC<CloseGuardBannerProps> = ({
             className="ck-btn ck-btn--danger"
             disabled={!trimmedReason}
           >
-            Force close
+            {t('forceCloseBtn')}
           </button>
           <button
             type="button"
@@ -145,7 +155,7 @@ export const CloseGuardBanner: React.FC<CloseGuardBannerProps> = ({
               onCancel();
             }}
           >
-            Cancel
+            {t('cancelBtn')}
           </button>
         </div>
       </form>

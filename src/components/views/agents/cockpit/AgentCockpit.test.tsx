@@ -1,9 +1,11 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { resetAppLocaleForTests, setAppLocale } from '../../../../lib/i18n';
 import { AgentCockpitPanel } from './AgentCockpitPanel';
 import { SidebarAgentRow } from './SidebarAgentRow';
 
 afterEach(() => {
+  resetAppLocaleForTests('en');
   vi.useRealTimers();
 });
 
@@ -290,6 +292,47 @@ describe('AgentCockpitPanel', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(onCancelForceClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('suppresses duplicate cockpit header when embedded and localizes labels in Spanish', () => {
+    const { container } = render(
+      <AgentCockpitPanel
+        embedded
+        agentId="agent-1"
+        agentName="Atlas"
+        workItems={[{ id: 'item-1', title: 'Revisar deploy' }]}
+        cockpitSummary={{
+          agentId: 'agent-1',
+          needsYouCount: 1,
+          liveApprovalCount: 0,
+          pendingWritesCount: 0,
+          openItemsCount: 1,
+          snoozedCount: 0,
+          staleCount: 0,
+          workingCount: 0,
+          waitingCount: 0,
+          plannedCount: 0,
+          doneCount: 0,
+          upcomingCount: 0,
+          activeWorkLinksCount: 1,
+          prWatchCount: 2,
+        }}
+      />,
+    );
+
+    expect(container.querySelector('.ck-header')).toBeNull();
+    expect(container.querySelector('.ck-panel--embedded')).toBeTruthy();
+
+    act(() => {
+      setAppLocale('es');
+    });
+
+    expect(screen.getByLabelText('Panel de Atlas')).toBeInTheDocument();
+    expect(screen.getByText('Requiere tu atención')).toBeInTheDocument();
+    expect(screen.getByText('Trabajo')).toBeInTheDocument();
+    expect(screen.getByText('Sin elementos de trabajo activos.')).toBeInTheDocument();
+    expect(screen.getByTestId('ck-active-work-links-chip')).toHaveTextContent('1 enlace activo');
+    expect(screen.getByTestId('ck-pr-watch-count-chip')).toHaveTextContent('2 seguimientos de PR');
   });
 });
 

@@ -23,6 +23,34 @@ export type {
 /** Official historical and current releases for Kite Code Desktop */
 export const KITE_RELEASES: RawReleaseNote[] = [
   {
+    version: '0.1.160',
+    tag: 'v0.1.160',
+    date: 'Dec 26, 2026',
+    title: 'Browser DPI & Warm Switching, Diffs UX, Auto-Archive & Unread Dot Fix',
+    items: [
+      {
+        kind: 'fixed',
+        description: 'Preserved the sidebar and agent-rail unread green dot and finished sort order across background auto and idle compaction without duplicate settle notifications.',
+      },
+      {
+        kind: 'added',
+        description: 'Hardened embedded browser viewport DPI scaling, CDP action resilience, and warm surface switching when opening threads with active browser agents.',
+      },
+      {
+        kind: 'added',
+        description: 'Upgraded Diffs review UX with checkpoint diffs, worker-pool rendering, narrow toolbar polish, eager diff stat badges, and per-action thread navigation.',
+      },
+      {
+        kind: 'added',
+        description: 'Added configurable chat auto-archive with Settings controls and confirmation modal.',
+      },
+      {
+        kind: 'fixed',
+        description: 'Hid the composer execution host selector after a thread starts and on remote threads.',
+      },
+    ],
+  },
+  {
     version: '0.1.159',
     tag: 'v0.1.159',
     date: 'Dec 26, 2026',

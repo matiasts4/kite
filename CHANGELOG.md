@@ -6,6 +6,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.1.160] - 2026-12-26
+
+> Browser DPI & Warm Switching, Diffs UX, Auto-Archive & Unread Dot Fix
+
+### Added
+- Hardened embedded browser viewport DPI scaling, CDP action resilience, and warm surface switching when opening threads with active browser agents.
+- Upgraded Diffs review UX with checkpoint diffs, worker-pool rendering, narrow toolbar polish, eager diff stat badges, and per-action thread navigation.
+- Added configurable chat auto-archive with Settings controls and confirmation modal.
+
+### Fixed
+- Preserved the sidebar and agent-rail unread green dot and finished sort order across background auto and idle compaction without duplicate settle notifications.
+- Hid the composer execution host selector after a thread starts and on remote threads.
+
+---
+
 ## [0.1.159] - 2026-12-26
 
 > Permissions & Agents Inbox Precision Console Overhaul

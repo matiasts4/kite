@@ -59,6 +59,40 @@
   color: var(--status-running, var(--success));
 }
 
+.settings-inline-status--error {
+  color: var(--status-failed, var(--danger));
+}
+
+.settings-custom-days {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-custom-days__input {
+  width: 88px;
+  height: var(--vl-control-md, 32px);
+  padding: 0 10px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--glass-inner-border, var(--control-stroke));
+  background: var(--glass-field-bg, var(--control-fill));
+  color: var(--text-primary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.settings-custom-days__input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.settings-custom-days__unit {
+  font-size: 12px;
+  color: var(--text-secondary);
+  user-select: none;
+}
+
 .terminal-font-stepper__btn {
   min-width: 32px;
   padding: 0 8px;

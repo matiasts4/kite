@@ -360,6 +360,7 @@ export const ticketsPromptsWorkspacesEn = {
     archivedExpiresToday: 'Expires today',
     archivedExpiresInDays: 'Expires in {days} days',
     archivedRestore: 'Restore',
+    archivedAgentTag: 'Agent',
     archivedRestoreAria: 'Restore {title}',
     archivedDeleteAria: 'Delete {title} permanently',
     archivedDeleteTitle: 'Delete permanently',

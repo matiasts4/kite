@@ -8,6 +8,7 @@ import { Sidebar } from './components/Sidebar';
 import type { WorkspaceSessionTab, ChatThreadSummary } from './components/sidebar/types';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
 import { openSettingsTab, resolveGalleryRedirectForSettingsTab } from './lib/settingsNav';
+import { syncAutoArchiveActiveThreads } from './lib/ipc/autoArchiveSettings';
 import {
   CLOSE_MARKETPLACE_EVENT,
   OPEN_MARKETPLACE_EVENT,
@@ -204,7 +205,7 @@ export const App: React.FC = () => {
     if (rightDockVisible) {
       setHasOpenedRightDock(true);
     } else {
-      hideAllBrowserSurfaces();
+      hideAllBrowserSurfaces('right-dock');
     }
   }, [rightDockVisible]);
 
@@ -603,6 +604,7 @@ export const App: React.FC = () => {
 
   const [isUsageModalOpen, setIsUsageModalOpen] = useState<boolean>(false);
   const [isArchivedChatsOpen, setIsArchivedChatsOpen] = useState<boolean>(false);
+  const [archivedChatsIncludeAll, setArchivedChatsIncludeAll] = useState<boolean>(false);
   const [isSshModalOpen, setIsSshModalOpen] = useState<boolean>(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState<boolean>(false);
   const appPlatform = getPlatform();
@@ -1539,7 +1541,9 @@ export const App: React.FC = () => {
     },
     [closeWorkspaceStage]
   );
-  const handleOpenArchivedChats = useCallback(() => setIsArchivedChatsOpen(true), []);
+  const handleOpenArchivedChats = useCallback(() => { setArchivedChatsIncludeAll(false); setIsArchivedChatsOpen(true); }, []);
+  const handleOpenAllArchivedChats = useCallback(() => { setArchivedChatsIncludeAll(true); setIsArchivedChatsOpen(true); }, []);
+  useEffect(() => { syncAutoArchiveActiveThreads([selectedThreadId, selectedAgentThreadId]); }, [selectedThreadId, selectedAgentThreadId]);
   const handleConnectSsh = useCallback(() => setIsSshModalOpen(true), []);
   const handleOpenRemoteNodes = useCallback(() => openSettingsTab('remote'), []);
   const handleCloseRightDock = useCallback(() => setRightDockVisible(false), []);
@@ -2513,18 +2517,13 @@ export const App: React.FC = () => {
             setRemoteWorkspaceTarget(null);
           }}
           isArchivedChatsOpen={isArchivedChatsOpen}
-          onCloseArchivedChats={() => setIsArchivedChatsOpen(false)}
-          onRestoredArchivedChat={async (threadId) => {
-            setThreadSurface('thread');
-            setWorkMode('chat');
-            setRoutinesOpen(false);
-            setCampaignsOpen(false);
-            setMarketplaceOpen(false);
-            setRemoteWorkspaceTarget(null);
-            await loadThreads();
-            if (threadId) {
-              setSelectedThreadId(threadId);
-            }
+          archivedChatsIncludeAll={archivedChatsIncludeAll}
+          onCloseArchivedChats={() => { setIsArchivedChatsOpen(false); setArchivedChatsIncludeAll(false); }}
+          onRestoredArchivedChat={async (threadId, profileId) => {
+            setSettingsOpen(false); setRoutinesOpen(false); setCampaignsOpen(false); setMarketplaceOpen(false); setRemoteWorkspaceTarget(null);
+            if (profileId) { setWorkMode('agent'); setSelectedAgentId(profileId); if (threadId) setSelectedAgentThreadId(threadId); return; }
+            setThreadSurface('thread'); setWorkMode('chat'); await loadThreads();
+            if (threadId) setSelectedThreadId(threadId);
           }}
           isSshModalOpen={isSshModalOpen} onCloseSshModal={() => setIsSshModalOpen(false)}
           workspaceId={effectiveModWorkspaceId} threadId={activeDockThreadId}
@@ -2562,6 +2561,7 @@ export const App: React.FC = () => {
               onUpdateCustomizations={updateCustomizations}
               onResetThemeOverrides={resetThemeOverrides}
               onResetAllCustomizations={resetAllCustomizations}
+              onOpenArchivedChats={handleOpenAllArchivedChats}
             />
           </Suspense>
         )}

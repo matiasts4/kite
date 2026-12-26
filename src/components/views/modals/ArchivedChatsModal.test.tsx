@@ -212,4 +212,43 @@ describe('ArchivedChatsModal', () => {
 
     expect(screen.getByText('Archived chats')).toBeInTheDocument();
   });
+
+  it('loads all archived chats with agent badges when includeAll is enabled', async () => {
+    const now = Date.now();
+    vi.mocked(ipc.listArchivedChats).mockResolvedValueOnce([
+      {
+        id: 'chat-agent-1',
+        title: 'Nightly Audit',
+        profileId: 'agent-qa',
+        agentName: 'QA Runner',
+        revision: 'rev-1',
+        archivedAtUnixMs: now,
+        expiresAtUnixMs: now + 30 * 24 * 3600 * 1000,
+        provider: 'claude',
+      },
+    ]);
+    vi.mocked(ipc.restoreArchivedChat).mockResolvedValueOnce(undefined);
+
+    const onRestored = vi.fn();
+    render(
+      <ArchivedChatsModal
+        isOpen={true}
+        includeAll={true}
+        onClose={vi.fn()}
+        onRestored={onRestored}
+      />
+    );
+
+    await waitFor(() => {
+      expect(ipc.listArchivedChats).toHaveBeenCalledWith(null, { includeAll: true });
+      expect(screen.getByText('Nightly Audit')).toBeInTheDocument();
+      expect(screen.getByTestId('archived-agent-tag')).toHaveTextContent('QA Runner');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Restore Nightly Audit' }));
+    await waitFor(() => {
+      expect(ipc.restoreArchivedChat).toHaveBeenCalledWith('chat-agent-1', 'agent-qa');
+      expect(onRestored).toHaveBeenCalledWith('chat-agent-1', 'agent-qa');
+    });
+  });
 });

@@ -15,7 +15,11 @@ pub(crate) use threads_cmd::{
 };
 pub(crate) use turns_cmd::start_agent_chat_turn as start_agent_chat_turn_sync;
 #[cfg(test)]
-pub(crate) use threads_cmd::load_chat_thread as load_chat_thread_sync;
+pub(crate) use threads_cmd::{
+    list_archived_chats as list_archived_chats_sync,
+    load_chat_thread as load_chat_thread_sync,
+    restore_archived_chat as restore_archived_chat_sync,
+};
 #[cfg(test)]
 pub(crate) use turns_cmd::respond_chat_approval as respond_chat_approval_sync;
 

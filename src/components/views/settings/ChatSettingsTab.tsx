@@ -28,6 +28,7 @@ import {
   type CompactionSettings,
 } from '../../../lib/ipc/compactionSettings';
 import type { AgentUiMode } from '../../../lib/surfaces/types';
+import { AutoArchiveSection } from './AutoArchiveSection';
 
 const TOOL_VISIBILITY_ROWS: Array<{
   id: ToolVisibilityMode;
@@ -59,7 +60,11 @@ const AGENT_UI_MODE_ROWS: Array<{
   { id: 'off', titleKey: 'agentUiOffTitle', detailKey: 'agentUiOffDetail' },
 ];
 
-export function ChatSettingsTab() {
+export interface ChatSettingsTabProps {
+  onOpenArchivedChats?: () => void;
+}
+
+export function ChatSettingsTab({ onOpenArchivedChats }: ChatSettingsTabProps = {}) {
   const { t } = useMessages(settingsCoreMessages);
   const { t: tSurfaces } = useMessages(surfacesMessages);
   const [mode, setMode] = useState<ToolVisibilityMode>(() => readToolVisibility());
@@ -327,6 +332,8 @@ export function ChatSettingsTab() {
           </div>
         </div>
       </section>
+
+      <AutoArchiveSection onOpenArchivedChats={onOpenArchivedChats} />
     </>
   );
 }

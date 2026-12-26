@@ -48,8 +48,9 @@ export interface AppModalsProps {
   onOpenUsageAgent?: (agentId: string) => void;
 
   isArchivedChatsOpen: boolean;
+  archivedChatsIncludeAll?: boolean;
   onCloseArchivedChats: () => void;
-  onRestoredArchivedChat: (threadId?: string) => Promise<void> | void;
+  onRestoredArchivedChat: (threadId?: string, profileId?: string | null) => Promise<void> | void;
 
   isSshModalOpen: boolean;
   onCloseSshModal: () => void;
@@ -88,6 +89,7 @@ export const AppModals: React.FC<AppModalsProps> = ({
   onOpenUsageAgent,
 
   isArchivedChatsOpen,
+  archivedChatsIncludeAll = false,
   onCloseArchivedChats,
   onRestoredArchivedChat,
 
@@ -196,7 +198,8 @@ export const AppModals: React.FC<AppModalsProps> = ({
           <ArchivedChatsModal
             isOpen={isArchivedChatsOpen}
             onClose={onCloseArchivedChats}
-            profileId={workMode === 'agent' ? selectedAgentId : null}
+            profileId={archivedChatsIncludeAll ? null : workMode === 'agent' ? selectedAgentId : null}
+            includeAll={archivedChatsIncludeAll}
             onRestored={onRestoredArchivedChat}
           />
         </Suspense>

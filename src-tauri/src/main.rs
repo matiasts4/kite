@@ -642,7 +642,7 @@ fn main() {
         )
         .setup(move |app| {
             let _ = APP_HANDLE.set(app.handle().clone());
-            chat::runtime::context_pipeline::start_idle_compaction_watcher();
+            chat::runtime::context_pipeline::start_idle_compaction_watcher(); chat::runtime::auto_archive::start_auto_archive_watcher();
             log_trace(&format!(
                 "Setup hook running (setup_start: {}ms)",
                 startup_t0.elapsed().as_millis()
@@ -1152,7 +1152,7 @@ fn main() {
             recommend_continuation_targets,
             get_handoff_preview,
             get_system_metrics,
-            fetch_context_monitor, session_context_stats::fetch_session_context_stats, chat::runtime::thread_compaction_ipc::compact_thread_context, chat::runtime::compaction_settings::get_compaction_settings, chat::runtime::compaction_settings::set_compaction_settings,
+            fetch_context_monitor, session_context_stats::fetch_session_context_stats, chat::runtime::thread_compaction_ipc::compact_thread_context, chat::runtime::compaction_settings::get_compaction_settings, chat::runtime::compaction_settings::set_compaction_settings, chat::runtime::auto_archive::get_chat_auto_archive_settings, chat::runtime::auto_archive::set_chat_auto_archive_settings, chat::runtime::auto_archive::preview_chat_auto_archive, chat::runtime::auto_archive::run_chat_auto_archive_now, chat::runtime::auto_archive::set_chat_auto_archive_active_threads,
             refresh_context_monitor,
             reset_context_monitor,
             get_browser_cost_metrics,

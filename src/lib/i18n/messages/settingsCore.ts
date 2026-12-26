@@ -175,6 +175,43 @@ export const settingsCoreMessages = defineMessages({
     chatBackgroundCompactionDetail:
       'Prepares context summaries while the agent works in Codex, Claude, and OpenCode. Precomputed summaries count toward usage.',
     chatBackgroundCompactionAria: 'Background compaction',
+    chatAutoArchiveSection: 'Auto-archive inactive chats',
+    chatAutoArchiveToggleTitle: 'Auto-archive inactive chats',
+    chatAutoArchiveToggleDetail:
+      'Automatically soft-archives inactive sidebar and agent chats at startup and hourly. Pinned, active, unread, and currently open chats are never touched.',
+    chatAutoArchiveToggleAria: 'Auto-archive inactive chats',
+    chatAutoArchiveAfterTitle: 'Archive after inactivity',
+    chatAutoArchiveAfterDetail:
+      'Chats with no activity for longer than this period are moved to Archived chats (reversible at any time).',
+    chatAutoArchivePreset7d: '7 days',
+    chatAutoArchivePreset14d: '14 days',
+    chatAutoArchivePreset30d: '30 days (Recommended)',
+    chatAutoArchivePreset60d: '60 days',
+    chatAutoArchivePreset90d: '90 days',
+    chatAutoArchivePresetCustom: 'Custom…',
+    chatAutoArchiveCustomDaysTitle: 'Custom inactivity period',
+    chatAutoArchiveCustomDaysDetail:
+      'Enter any number of days between 1 and 3650. Changing the value updates the preview without archiving immediately.',
+    chatAutoArchiveCustomDaysAria: 'Custom inactivity days',
+    chatAutoArchiveCustomDaysUnit: 'days',
+    chatAutoArchiveCleanupTitle: 'Archived chats & cleanup',
+    chatAutoArchiveArchivedOnlyTitle: 'Archived chats',
+    chatAutoArchiveArchivedOnlyDetail:
+      'Review, search, or restore manually or automatically archived chats at any time.',
+    chatAutoArchivePreviewLoading: 'Checking inactive chats…',
+    chatAutoArchivePreviewNone: 'No inactive chats match this threshold right now.',
+    chatAutoArchivePreviewOne: '1 inactive chat matches right now.',
+    chatAutoArchivePreviewMany: '{count} inactive chats match right now.',
+    chatAutoArchivePreviewSplit:
+      '{total} inactive chats match right now ({sidebar} sidebar · {agent} agents).',
+    chatAutoArchiveRunNowButton: 'Archive now',
+    chatAutoArchiveRunningButton: 'Archiving…',
+    chatAutoArchiveViewArchivedButton: 'Archived chats',
+    chatAutoArchiveResultOne: 'Archived 1 inactive chat.',
+    chatAutoArchiveResultMany: 'Archived {count} inactive chats.',
+    chatAutoArchiveResultNone: 'No inactive chats needed archiving.',
+    chatAutoArchiveSaveError: 'Could not save auto-archive settings. Try again.',
+    chatAutoArchiveRunError: 'Could not archive inactive chats right now. Try again.',
 
     // AboutTab & ChangelogTab
     aboutAppSection: 'Application',
@@ -429,6 +466,43 @@ export const settingsCoreMessages = defineMessages({
     chatBackgroundCompactionDetail:
       'Prepara resúmenes de contexto mientras el agente trabaja en Codex, Claude y OpenCode. Los resúmenes precalculados cuentan para el uso.',
     chatBackgroundCompactionAria: 'Compactación en segundo plano',
+    chatAutoArchiveSection: 'Autoarchivado de chats inactivos',
+    chatAutoArchiveToggleTitle: 'Autoarchivar chats inactivos',
+    chatAutoArchiveToggleDetail:
+      'Archiva automáticamente chats inactivos del sidebar y de agentes al iniciar y cada hora. Nunca toca chats fijados, activos, sin leer ni abiertos en pantalla.',
+    chatAutoArchiveToggleAria: 'Autoarchivar chats inactivos',
+    chatAutoArchiveAfterTitle: 'Archivar tras inactividad',
+    chatAutoArchiveAfterDetail:
+      'Los chats sin actividad durante más de este periodo se mueven a Chats archivados (reversible en cualquier momento).',
+    chatAutoArchivePreset7d: '7 días',
+    chatAutoArchivePreset14d: '14 días',
+    chatAutoArchivePreset30d: '30 días (Recomendado)',
+    chatAutoArchivePreset60d: '60 días',
+    chatAutoArchivePreset90d: '90 días',
+    chatAutoArchivePresetCustom: 'Personalizado…',
+    chatAutoArchiveCustomDaysTitle: 'Periodo de inactividad personalizado',
+    chatAutoArchiveCustomDaysDetail:
+      'Ingresa una cantidad de días entre 1 y 3650. Cambiar el valor actualiza la vista previa sin archivar de inmediato.',
+    chatAutoArchiveCustomDaysAria: 'Días de inactividad personalizados',
+    chatAutoArchiveCustomDaysUnit: 'días',
+    chatAutoArchiveCleanupTitle: 'Chats archivados y limpieza',
+    chatAutoArchiveArchivedOnlyTitle: 'Chats archivados',
+    chatAutoArchiveArchivedOnlyDetail:
+      'Revisa, busca o restaura chats archivados manual o automáticamente en cualquier momento.',
+    chatAutoArchivePreviewLoading: 'Comprobando chats inactivos…',
+    chatAutoArchivePreviewNone: 'Ningún chat inactivo coincide con este umbral ahora mismo.',
+    chatAutoArchivePreviewOne: '1 chat inactivo coincide ahora mismo.',
+    chatAutoArchivePreviewMany: '{count} chats inactivos coinciden ahora mismo.',
+    chatAutoArchivePreviewSplit:
+      '{total} chats inactivos coinciden ahora mismo ({sidebar} del sidebar · {agent} de agentes).',
+    chatAutoArchiveRunNowButton: 'Archivar ahora',
+    chatAutoArchiveRunningButton: 'Archivando…',
+    chatAutoArchiveViewArchivedButton: 'Chats archivados',
+    chatAutoArchiveResultOne: 'Se archivó 1 chat inactivo.',
+    chatAutoArchiveResultMany: 'Se archivaron {count} chats inactivos.',
+    chatAutoArchiveResultNone: 'No había chats inactivos para archivar.',
+    chatAutoArchiveSaveError: 'No se pudo guardar la configuración de autoarchivado. Inténtalo de nuevo.',
+    chatAutoArchiveRunError: 'No se pudieron archivar los chats inactivos ahora. Inténtalo de nuevo.',
 
     // AboutTab & ChangelogTab
     aboutAppSection: 'Aplicación',

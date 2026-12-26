@@ -362,6 +362,7 @@ export const ticketsPromptsWorkspacesEs: { readonly [K in keyof typeof ticketsPr
     archivedExpiresToday: 'Expira hoy',
     archivedExpiresInDays: 'Expira en {days} días',
     archivedRestore: 'Restaurar',
+    archivedAgentTag: 'Agente',
     archivedRestoreAria: 'Restaurar {title}',
     archivedDeleteAria: 'Eliminar {title} permanentemente',
     archivedDeleteTitle: 'Eliminar permanentemente',

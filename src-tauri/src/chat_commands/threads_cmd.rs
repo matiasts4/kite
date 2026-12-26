@@ -618,17 +618,21 @@ pub(super) fn archived_summary(thread: &Value) -> Option<Value> {
 }
 
 pub fn list_archived_chats(request: Option<Value>) -> Vec<Value> {
-    let owner = body(&request)
-        .and_then(|req| req.get("profileId"))
-        .and_then(|value| value.as_str())
-        .map(|id| id.to_string());
+    let req = body(&request);
+    let owner = req.and_then(|r| r.get("profileId")).and_then(Value::as_str).map(str::to_string);
+    let include_all = req.and_then(|r| r.get("includeAll")).and_then(Value::as_bool).unwrap_or(false) && owner.is_none();
+    let agent_names = if include_all {
+        crate::persist::agents().lock().unwrap_or_else(|e| e.into_inner()).iter().map(|a| (a.id.clone(), a.name.clone())).collect::<std::collections::HashMap<_, _>>()
+    } else { std::collections::HashMap::new() };
     let items = threads().lock().unwrap();
-    items
-        .iter()
-        .filter(|thread| archived_owner(thread, owner.as_deref()))
-        .filter_map(archived_summary)
-        .take(1000)
-        .collect()
+    let mut rows: Vec<Value> = items.iter().filter(|t| include_all || archived_owner(t, owner.as_deref())).filter_map(|t| {
+        let mut s = archived_summary(t)?;
+        if let Some(name) = s.get("profileId").and_then(Value::as_str).and_then(|pid| agent_names.get(pid)) { s["agentName"] = json!(name); }
+        Some(s)
+    }).collect();
+    rows.sort_by(|a, b| b.get("archivedAtUnixMs").and_then(Value::as_i64).unwrap_or(0).cmp(&a.get("archivedAtUnixMs").and_then(Value::as_i64).unwrap_or(0)));
+    rows.truncate(1000);
+    rows
 }
 
 pub fn restore_archived_chat(request: Option<Value>) -> Value {

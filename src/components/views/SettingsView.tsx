@@ -186,6 +186,7 @@ export interface SettingsViewProps {
   onResetAllCustomizations?: () => void;
   embedded?: boolean;
   initialTab?: SettingsTabId | null;
+  onOpenArchivedChats?: () => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -203,6 +204,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onResetAllCustomizations: propOnResetAllCustomizations,
   embedded = false,
   initialTab,
+  onOpenArchivedChats,
 }) => {
   const { t } = useMessages(settingsCoreMessages);
   const settingsTabs = useMemo<SettingsTabConfig[]>(
@@ -1114,7 +1116,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 animate={{ opacity: 1 }}
                 transition={reduceMotion ? tweens.instant : tweens.fade}
               >
-                {activeTab === 'chat' && <ChatSettingsTab />}
+                {activeTab === 'chat' && (
+                  <ChatSettingsTab onOpenArchivedChats={onOpenArchivedChats} />
+                )}
 
                 {activeTab === 'browser' && <BrowserTab />}
 

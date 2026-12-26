@@ -17,7 +17,8 @@ export interface ArchivedChatsModalProps {
   isOpen: boolean;
   onClose: () => void;
   profileId?: string | null;
-  onRestored?: (threadId: string) => void;
+  includeAll?: boolean;
+  onRestored?: (threadId: string, profileId?: string | null) => void;
 }
 
 const SearchIcon: React.FC<{ size?: number; className?: string }> = ({ size = 13, className = '' }) => (
@@ -150,6 +151,7 @@ export const ArchivedChatsModal: React.FC<ArchivedChatsModalProps> = ({
   isOpen,
   onClose,
   profileId = null,
+  includeAll = false,
   onRestored,
 }) => {
   const { locale, t } = useMessages(ticketsPromptsWorkspacesMessages);
@@ -169,7 +171,10 @@ export const ArchivedChatsModal: React.FC<ArchivedChatsModalProps> = ({
     setConfirmDelete(null);
 
     try {
-      const results = await listArchivedChats(profileId);
+      const results = await listArchivedChats(
+        profileId,
+        includeAll && !profileId ? { includeAll: true } : undefined
+      );
       if (reqSeqRef.current === seq) {
         setChats(results);
       }
@@ -183,7 +188,7 @@ export const ArchivedChatsModal: React.FC<ArchivedChatsModalProps> = ({
         setLoading(false);
       }
     }
-  }, [profileId]);
+  }, [includeAll, profileId]);
 
   useEffect(() => {
     if (isOpen) {
@@ -207,7 +212,11 @@ export const ArchivedChatsModal: React.FC<ArchivedChatsModalProps> = ({
       if (confirmDelete?.id === chat.id) setConfirmDelete(null);
       window.dispatchEvent(new CustomEvent('kite:threads-changed'));
       if (onRestored) {
-        onRestored(chat.id);
+        if (chat.profileId) {
+          onRestored(chat.id, chat.profileId);
+        } else {
+          onRestored(chat.id);
+        }
       }
     } catch (err: unknown) {
       console.error('[ArchivedChatsModal] restore error:', err);
@@ -240,6 +249,7 @@ export const ArchivedChatsModal: React.FC<ArchivedChatsModalProps> = ({
     return chats.filter(
       (c) =>
         c.title.toLowerCase().includes(q) ||
+        (c.agentName ?? '').toLowerCase().includes(q) ||
         (c.provider ?? '').toLowerCase().includes(q) ||
         (c.model ?? '').toLowerCase().includes(q)
     );
@@ -370,6 +380,14 @@ export const ArchivedChatsModal: React.FC<ArchivedChatsModalProps> = ({
                       >
                         {expiry.text}
                       </span>
+                      {includeAll && chat.profileId && (
+                        <>
+                          <span className="archived-chats__item-meta-dot" aria-hidden="true">·</span>
+                          <span className="archived-chats__model-tag" data-testid="archived-agent-tag">
+                            {chat.agentName || t('archivedAgentTag')}
+                          </span>
+                        </>
+                      )}
                       {chat.model && (
                         <>
                           <span className="archived-chats__item-meta-dot" aria-hidden="true">·</span>

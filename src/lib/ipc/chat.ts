@@ -250,6 +250,7 @@ export interface ArchivedChatSummary {
   schemaVersion?: number;
   id: string;
   profileId: string | null;
+  agentName?: string | null;
   title: string;
   revision: number | string;
   archivedAtUnixMs: number;
@@ -258,8 +259,8 @@ export interface ArchivedChatSummary {
   model?: string | null;
 }
 
-export async function listArchivedChats(profileId?: string | null): Promise<ArchivedChatSummary[]> {
-  const payload = profileId ? { profileId } : {};
+export async function listArchivedChats(profileId?: string | null, options?: { includeAll?: boolean }): Promise<ArchivedChatSummary[]> {
+  const payload = profileId ? { profileId } : options?.includeAll ? { includeAll: true } : {};
   const res = await invokeCommand<ArchivedChatSummary[]>('list_archived_chats', payload);
   return Array.isArray(res) ? res : [];
 }

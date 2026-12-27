@@ -20,6 +20,7 @@ const ipcMocks = vi.hoisted(() => ({
   listInstalledPlugins: vi.fn(),
   testPluginMcpServer: vi.fn(),
   installCustomMcp: vi.fn(),
+  installCustomMcpServer: vi.fn(),
   loadContextMonitor: vi.fn(),
   refreshContextMonitor: vi.fn(),
   getCtxEconomyConfig: vi.fn(),
@@ -42,6 +43,7 @@ vi.mock('../../../lib/ipc/pluginRuntime', async () => {
     listInstalledPlugins: ipcMocks.listInstalledPlugins,
     testPluginMcpServer: ipcMocks.testPluginMcpServer,
     installCustomMcp: ipcMocks.installCustomMcp,
+    installCustomMcpServer: ipcMocks.installCustomMcpServer,
   };
 });
 
@@ -175,6 +177,12 @@ describe('Native Mini-Mods v4 (mcp-hub & context-radar — T7)', () => {
       latencyMs: 62,
       error: null,
     });
+    ipcMocks.installCustomMcpServer.mockResolvedValue({
+      dirId: 'custom-fs',
+      name: 'filesystem',
+      enabled: true,
+      mcpServers: [],
+    });
     const sampleTotals = {
       requests: 12,
       rawTokens: 120_000,
@@ -214,6 +222,7 @@ describe('Native Mini-Mods v4 (mcp-hub & context-radar — T7)', () => {
       loadModManifest('mcp-hub'),
       loadModManifest('usage-insights'),
     ]);
+    expect(mcpManifest.version).toBe('1.1.0');
     expect(mcpManifest.defaultSlots).toEqual(['titlebar.pill']);
     expect(usageManifest.defaultSlots).toContain('titlebar.pill');
     expect(mcpManifest.dataSlices).toContain('mcp');
@@ -246,6 +255,69 @@ describe('Native Mini-Mods v4 (mcp-hub & context-radar — T7)', () => {
 
     await user.click(screen.getByTestId('mcp-hub-add-btn'));
     expect(await screen.findByTestId('add-custom-mcp-modal')).toBeInTheDocument();
+  });
+
+  it('McpHubMiniMod renders dock root, filters Ready/Issues, submits inline Add Server form, and projects status-bar pill', async () => {
+    const user = userEvent.setup();
+    const manifest = await loadModManifest('mcp-hub');
+
+    const { rerender } = render(
+      <McpHubMiniMod
+        manifest={manifest}
+        region="right-dock"
+        slot="right-dock"
+        data={BASE_DATA}
+        onAction={vi.fn()}
+      />
+    );
+
+    expect(screen.getByTestId('mcp-hub-dock')).toBeInTheDocument();
+    expect(screen.getByTestId('mcp-hub-content')).toBeInTheDocument();
+    expect(await screen.findByTestId('mcp-hub-server-github')).toBeInTheDocument();
+    expect(screen.getByTestId('mcp-hub-server-stripe')).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('mcp-hub-filter-ready'));
+    expect(screen.getByTestId('mcp-hub-server-github')).toBeInTheDocument();
+    expect(screen.queryByTestId('mcp-hub-server-stripe')).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId('mcp-hub-filter-issues'));
+    expect(screen.queryByTestId('mcp-hub-server-github')).not.toBeInTheDocument();
+    expect(screen.getByTestId('mcp-hub-server-stripe')).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('mcp-hub-filter-all'));
+    expect(screen.getByTestId('mcp-hub-server-github')).toBeInTheDocument();
+
+    // Open inline Add Server card, verify validation error, then submit valid stdio server
+    await user.click(screen.getByTestId('mcp-hub-add-btn'));
+    expect(await screen.findByTestId('add-custom-mcp-modal')).toBeInTheDocument();
+    await user.click(screen.getByTestId('mcp-hub-add-submit'));
+    expect(screen.getByTestId('mcp-hub-add-error')).toHaveTextContent('Enter a server name.');
+
+    await user.type(screen.getByTestId('mcp-hub-add-name'), 'filesystem');
+    await user.type(screen.getByTestId('mcp-hub-add-args'), '-y @modelcontextprotocol/server-filesystem');
+    await user.click(screen.getByTestId('mcp-hub-add-submit'));
+    await waitFor(() => {
+      expect(ipcMocks.installCustomMcpServer).toHaveBeenCalledWith({
+        name: 'filesystem',
+        displayName: 'filesystem',
+        transport: 'stdio',
+        command: 'npx',
+        args: ['-y', '@modelcontextprotocol/server-filesystem'],
+      });
+    });
+    expect(await screen.findByTestId('mcp-hub-test-notice')).toHaveTextContent('filesystem: added');
+
+    // Status-bar pill projection
+    rerender(
+      <McpHubMiniMod
+        manifest={manifest}
+        region="status-bar"
+        slot="status-bar"
+        data={BASE_DATA}
+        onAction={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId('mcp-hub-statusbar')).toHaveTextContent('MCP1/2');
   });
 
   it('McpHubMiniMod deduplicates cross-provider MCP servers, ignores hashed session caches and disabled entries, and reports unique server count', async () => {

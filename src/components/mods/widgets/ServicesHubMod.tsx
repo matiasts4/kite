@@ -10,9 +10,11 @@ import {
   Radio,
   RefreshCw,
   RotateCw,
+  Search,
   Square,
   Terminal,
   Trash2,
+  X,
 } from 'lucide-react';
 import {
   getManagedServiceLogs,
@@ -27,15 +29,8 @@ import {
 import { dispatchModIntent } from '../../../lib/mods/modIntentDispatcher';
 import type { ModRendererProps } from '../../../lib/mods/modRendererRegistry';
 import { useModHostSlice } from '../../../lib/mods/useModHostSlice';
-import {
-  InstrumentEmpty,
-  InstrumentHeader,
-  InstrumentRow,
-  InstrumentSection,
-  InstrumentShell,
-  InstrumentTelemetryStrip,
-  type InstrumentTone,
-} from '../kit/InstrumentPrimitives';
+import { InstrumentEmpty, InstrumentShell } from '../kit/InstrumentPrimitives';
+import { isWindowVisiblyActive, subscribeWindowResume } from '../../app/windowVisibility';
 import './services-hub-mod.css';
 
 type StatusFilter = 'all' | 'running' | 'stopped';
@@ -60,25 +55,19 @@ function resolveWorkspacePath(
 ): string | null {
   const main = gitWorktrees.find((wt) => wt.isMain) ?? gitWorktrees[0];
   if (main?.path) return main.path;
+  if (typeof window === 'undefined' || !window.localStorage) return null;
   try {
-    const raw = localStorage.getItem('kite.workspaces.v1');
-    const selectedId = localStorage.getItem('kite.selectedWorkspaceId');
+    const raw = window.localStorage.getItem('kite.workspaces.v1');
+    const selectedId = window.localStorage.getItem('kite.selectedWorkspaceId');
     if (raw) {
       const list = JSON.parse(raw) as Array<{ id?: string; path?: string }>;
       const match = (selectedId ? list.find((w) => w.id === selectedId) : list[0]) ?? list[0];
       if (match?.path) return match.path;
     }
-  } catch {
-    // Ignore storage errors in restricted environments.
+  } catch (err) {
+    console.warn('[services-hub] Unable to read saved workspace list:', err);
   }
   return null;
-}
-
-function statusToTone(status: string): InstrumentTone {
-  if (status === 'running') return 'ok';
-  if (status === 'error') return 'danger';
-  if (status === 'exited') return 'warn';
-  return 'neutral';
 }
 
 function formatLogTimestamp(tsMs: number): string {
@@ -88,6 +77,17 @@ function formatLogTimestamp(tsMs: number): string {
   const mm = String(d.getMinutes()).padStart(2, '0');
   const ss = String(d.getSeconds()).padStart(2, '0');
   return `${hh}:${mm}:${ss}`;
+}
+
+function formatUptime(startedAtMs: number | null, nowMs: number): string | null {
+  if (!startedAtMs || !Number.isFinite(startedAtMs) || startedAtMs <= 0) return null;
+  const elapsedSec = Math.max(0, Math.floor((nowMs - startedAtMs) / 1000));
+  if (elapsedSec < 60) return `${elapsedSec}s`;
+  const elapsedMin = Math.floor(elapsedSec / 60);
+  if (elapsedMin < 60) return `${elapsedMin}m`;
+  const hours = Math.floor(elapsedMin / 60);
+  const mins = elapsedMin % 60;
+  return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
 }
 
 function buildErrorLogsPrompt(service: ServiceEntryDto, lines: readonly ServiceLogLineDto[]): string {
@@ -115,10 +115,13 @@ export const ServicesHubMod: React.FC<ModRendererProps> = ({
 
   const [services, setServices] = useState<ServiceEntryDto[]>([]);
   const [loading, setLoading] = useState(false);
+  const [bulkBusy, setBulkBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [filter, setFilter] = useState<StatusFilter>('all');
+  const [logFilter, setLogFilter] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [busyIds, setBusyIds] = useState<Record<string, boolean>>({});
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const [logsDto, setLogsDto] = useState<ServiceLogsDto | null>(null);
   const [loadingLogs, setLoadingLogs] = useState(false);
@@ -154,6 +157,7 @@ export const ServicesHubMod: React.FC<ModRendererProps> = ({
       const snapshot = await listServicesHub(workspacePath);
       const next = snapshot.services ?? [];
       setServices(next);
+      setNowMs(Date.now());
       setSelectedId((current) => {
         if (current && next.some((s) => s.id === current)) return current;
         const runningFirst = next.find((s) => s.status === 'running') ?? next[0];
@@ -201,10 +205,17 @@ export const ServicesHubMod: React.FC<ModRendererProps> = ({
 
   useEffect(() => {
     if (!selectedService || selectedService.status !== 'running' || !workspacePath) return;
-    const interval = window.setInterval(() => {
+    const poll = () => {
+      if (!isWindowVisiblyActive()) return;
+      setNowMs(Date.now());
       void loadLogs(selectedService.id);
-    }, 2000);
-    return () => window.clearInterval(interval);
+    };
+    const interval = window.setInterval(poll, 2000);
+    const unsubResume = subscribeWindowResume(poll);
+    return () => {
+      window.clearInterval(interval);
+      unsubResume();
+    };
   }, [selectedService, workspacePath, loadLogs]);
 
   const upsertService = useCallback((updated: ServiceEntryDto) => {
@@ -230,6 +241,7 @@ export const ServicesHubMod: React.FC<ModRendererProps> = ({
         normalizeRunner(service.runner)
       );
       upsertService(updated);
+      setNowMs(Date.now());
       setSelectedId(updated.id);
       void loadLogs(updated.id);
     } catch (err) {
@@ -272,12 +284,105 @@ export const ServicesHubMod: React.FC<ModRendererProps> = ({
         normalizeRunner(service.runner)
       );
       upsertService(started);
+      setNowMs(Date.now());
       setSelectedId(started.id);
       void loadLogs(started.id);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : `Failed to restart ${service.name}`);
     } finally {
       setBusyIds((prev) => ({ ...prev, [service.id]: false }));
+    }
+  };
+
+  const handleStartAll = async () => {
+    if (!workspacePath) return;
+    const targets = services.filter((s) => s.status !== 'running');
+    if (targets.length === 0) return;
+    setBulkBusy(true);
+    setErrorMsg(null);
+    setBusyIds((prev) => {
+      const next = { ...prev };
+      for (const svc of targets) next[svc.id] = true;
+      return next;
+    });
+    try {
+      const results = await Promise.allSettled(
+        targets.map((svc) =>
+          startManagedService(
+            workspacePath,
+            svc.id,
+            svc.name,
+            svc.command,
+            normalizeRunner(svc.runner)
+          )
+        )
+      );
+      const errors: string[] = [];
+      let firstStartedId: string | null = null;
+      results.forEach((res, idx) => {
+        if (res.status === 'fulfilled') {
+          upsertService(res.value);
+          if (!firstStartedId) firstStartedId = res.value.id;
+        } else {
+          const reason =
+            res.reason instanceof Error
+              ? res.reason.message
+              : `Failed to start ${targets[idx].name}`;
+          errors.push(reason);
+        }
+      });
+      setNowMs(Date.now());
+      if (errors.length > 0) setErrorMsg(errors[0]);
+      if (!selectedId && firstStartedId) setSelectedId(firstStartedId);
+      if (selectedId) void loadLogs(selectedId);
+    } finally {
+      setBusyIds((prev) => {
+        const next = { ...prev };
+        for (const svc of targets) next[svc.id] = false;
+        return next;
+      });
+      setBulkBusy(false);
+    }
+  };
+
+  const handleStopAll = async () => {
+    if (!workspacePath) return;
+    const targets = services.filter((s) => s.status === 'running');
+    if (targets.length === 0) return;
+    setBulkBusy(true);
+    setErrorMsg(null);
+    setBusyIds((prev) => {
+      const next = { ...prev };
+      for (const svc of targets) next[svc.id] = true;
+      return next;
+    });
+    try {
+      const results = await Promise.allSettled(
+        targets.map((svc) => stopManagedService(workspacePath, svc.id))
+      );
+      const errors: string[] = [];
+      results.forEach((res, idx) => {
+        if (res.status === 'fulfilled') {
+          upsertService(res.value);
+        } else {
+          const reason =
+            res.reason instanceof Error
+              ? res.reason.message
+              : `Failed to stop ${targets[idx].name}`;
+          errors.push(reason);
+        }
+      });
+      if (errors.length > 0) setErrorMsg(errors[0]);
+      if (selectedId && targets.some((t) => t.id === selectedId)) {
+        void loadLogs(selectedId);
+      }
+    } finally {
+      setBusyIds((prev) => {
+        const next = { ...prev };
+        for (const svc of targets) next[svc.id] = false;
+        return next;
+      });
+      setBulkBusy(false);
     }
   };
 
@@ -293,8 +398,8 @@ export const ServicesHubMod: React.FC<ModRendererProps> = ({
       try {
         const fetched = await getManagedServiceLogs(workspacePath, service.id, 100);
         lines = fetched.lines;
-      } catch {
-        // Proceed with service metadata even if log tail fetch fails.
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : `Unable to fetch logs for ${service.name}`);
       }
     }
     dispatchModIntent(
@@ -306,7 +411,7 @@ export const ServicesHubMod: React.FC<ModRendererProps> = ({
     );
   };
 
-  const visibleLogLines = useMemo(() => {
+  const sessionLogLines = useMemo(() => {
     if (!logsDto || !selectedService || logsDto.serviceId !== selectedService.id) return [];
     const offset = clearedOffsets[selectedService.id] ?? 0;
     const total = logsDto.totalLines;
@@ -314,20 +419,33 @@ export const ServicesHubMod: React.FC<ModRendererProps> = ({
     return logsDto.lines.slice(startIdx);
   }, [logsDto, selectedService, clearedOffsets]);
 
+  const normalizedLogQuery = logFilter.trim().toLowerCase();
+
+  const visibleLogLines = useMemo(() => {
+    if (!normalizedLogQuery) return sessionLogLines;
+    return sessionLogLines.filter(
+      (line) =>
+        line.text.toLowerCase().includes(normalizedLogQuery) ||
+        line.stream.toLowerCase().includes(normalizedLogQuery)
+    );
+  }, [sessionLogLines, normalizedLogQuery]);
+
   const handleCopyLogs = async () => {
     const text = visibleLogLines.map((l) => `[${l.stream}] ${l.text}`).join('\n');
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+      setErrorMsg('Clipboard unavailable in this environment');
+      return;
+    }
     try {
-      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(text);
+      setCopiedLogs(true);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
       }
-    } catch {
-      // Clipboard may be unavailable in restricted contexts.
+      copyTimerRef.current = window.setTimeout(() => setCopiedLogs(false), 1600);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to copy logs to clipboard');
     }
-    setCopiedLogs(true);
-    if (copyTimerRef.current !== null) {
-      window.clearTimeout(copyTimerRef.current);
-    }
-    copyTimerRef.current = window.setTimeout(() => setCopiedLogs(false), 1600);
   };
 
   const handleClearLogView = () => {
@@ -350,8 +468,11 @@ export const ServicesHubMod: React.FC<ModRendererProps> = ({
     () => services.filter((s) => s.status === 'running').length,
     [services]
   );
+  const stoppedCount = services.length - runningCount;
   const errorCount = useMemo(
-    () => services.filter((s) => s.status === 'error' || (s.exitCode !== null && s.exitCode !== 0)).length,
+    () =>
+      services.filter((s) => s.status === 'error' || (s.exitCode !== null && s.exitCode !== 0))
+        .length,
     [services]
   );
 
@@ -386,6 +507,11 @@ export const ServicesHubMod: React.FC<ModRendererProps> = ({
   }, [services, filter]);
 
   const summaryLabel = `${runningCount} running · ${uniquePorts.length} ports`;
+  const headerCountLabel =
+    services.length > 0 ? `${runningCount} / ${services.length} running` : '0 running';
+  const logCountLabel = normalizedLogQuery
+    ? `${visibleLogLines.length} / ${sessionLogLines.length} lines`
+    : `${visibleLogLines.length} lines`;
 
   if (region === 'status-bar') {
     return (
@@ -394,7 +520,7 @@ export const ServicesHubMod: React.FC<ModRendererProps> = ({
         className="sh-statusbar-chip"
         data-testid="services-hub-statusbar"
         onClick={openDockView}
-        title="Open Services & Process Hub"
+        title={`Open Services & Ports (${workspaceLabel})`}
       >
         <span
           className="sh-status-dot"
@@ -410,291 +536,394 @@ export const ServicesHubMod: React.FC<ModRendererProps> = ({
     return (
       <section className="sh-sidebar" data-testid="services-hub-sidebar">
         <div className="sh-sidebar__head">
-          <span className="sh-sidebar__title">
-            <Activity size={13} aria-hidden="true" />
-            <span>Services Hub</span>
-          </span>
+          <div className="sh-sidebar__identity">
+            <span className="sh-sidebar__title">
+              <Activity size={14} strokeWidth={1.5} aria-hidden="true" />
+              <span>Services & Ports</span>
+            </span>
+            <span className="sh-sidebar__summary" data-testid="services-hub-sidebar-summary">
+              {summaryLabel}
+            </span>
+          </div>
           <button type="button" className="sh-btn" onClick={openDockView}>
             Open
           </button>
         </div>
-        <span className="sh-sidebar__summary" data-testid="services-hub-sidebar-summary">
-          {summaryLabel}
-        </span>
-        {filteredServices.slice(0, 3).map((svc) => {
-          const isRunning = svc.status === 'running';
-          return (
-            <InstrumentRow
-              key={svc.id}
-              leading={<span className="sh-status-dot" data-status={svc.status} />}
-              primary={svc.name}
-              secondary={svc.detectedPorts.length > 0 ? `:${svc.detectedPorts[0]}` : svc.runner}
-              actions={
-                <button
-                  type="button"
-                  className="sh-btn sh-btn--icon"
-                  aria-label={isRunning ? `Stop ${svc.name}` : `Start ${svc.name}`}
-                  disabled={Boolean(busyIds[svc.id])}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    void (isRunning ? handleStop(svc) : handleStart(svc));
-                  }}
+
+        {filteredServices.length > 0 ? (
+          <div className="sh-sidebar__list">
+            {filteredServices.slice(0, 4).map((svc) => {
+              const isRunning = svc.status === 'running';
+              return (
+                <div
+                  key={svc.id}
+                  className="sh-sidebar-row"
+                  data-status={svc.status}
+                  onClick={openDockView}
                 >
-                  {isRunning ? <Square size={10} /> : <Play size={10} />}
-                </button>
-              }
-              onClick={openDockView}
-            />
-          );
-        })}
+                  <span className="sh-status-dot" data-status={svc.status} aria-hidden="true" />
+                  <div className="sh-sidebar-row__meta">
+                    <span className="sh-sidebar-row__name">{svc.name}</span>
+                    <span className="sh-sidebar-row__detail">
+                      {svc.detectedPorts.length > 0 ? `:${svc.detectedPorts[0]}` : svc.runner}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="sh-icon-btn"
+                    aria-label={isRunning ? `Stop ${svc.name}` : `Start ${svc.name}`}
+                    disabled={Boolean(busyIds[svc.id])}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void (isRunning ? handleStop(svc) : handleStart(svc));
+                    }}
+                  >
+                    {isRunning ? (
+                      <Square size={14} strokeWidth={1.5} aria-hidden="true" />
+                    ) : (
+                      <Play size={14} strokeWidth={1.5} aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="sh-sidebar__empty">
+            {loading ? 'Scanning workspace scripts…' : 'No services detected'}
+          </p>
+        )}
       </section>
     );
   }
 
+  const selectedPort = selectedService?.detectedPorts[0] ?? null;
+
   return (
     <InstrumentShell className="sh-shell" data-testid="services-hub-dock">
-      <InstrumentHeader
-        icon={<Activity size={14} />}
-        title="Services & Process Hub"
-        subtitle={workspaceLabel}
-        badge={summaryLabel}
-        tone={runningCount > 0 ? 'ok' : errorCount > 0 ? 'danger' : 'neutral'}
-        actions={
-          <>
-            <div className="sh-filter-group" role="group" aria-label="Filter services">
-              {(['all', 'running', 'stopped'] as const).map((f) => (
-                <button
-                  key={f}
-                  type="button"
-                  className="sh-filter-btn"
-                  aria-pressed={filter === f}
-                  onClick={() => setFilter(f)}
-                >
-                  {f === 'all' ? 'All' : f === 'running' ? 'Running' : 'Stopped'}
-                </button>
-              ))}
-            </div>
-            <button
-              type="button"
-              className="sh-btn sh-btn--icon"
-              aria-label="Refresh services"
-              disabled={loading}
-              onClick={() => void loadServices()}
-            >
-              <RefreshCw size={12} aria-hidden="true" />
-            </button>
-          </>
-        }
-      />
-
-      <InstrumentTelemetryStrip
-        ariaLabel="Services hub telemetry"
-        items={[
-          { id: 'running', label: 'Running', value: runningCount, tone: runningCount > 0 ? 'ok' : 'neutral' },
-          { id: 'ports', label: 'Ports', value: uniquePorts.length, tone: uniquePorts.length > 0 ? 'accent' : 'neutral' },
-          { id: 'errors', label: 'Errors', value: errorCount, tone: errorCount > 0 ? 'danger' : 'neutral' },
-          { id: 'total', label: 'Services', value: services.length, tone: 'neutral' },
-        ]}
-      />
+      <header className="sh-header">
+        <div className="sh-header__identity">
+          <h2 className="sh-header__title">Services & Ports</h2>
+          <span
+            className="sh-count-pill"
+            data-tone={runningCount > 0 ? 'ok' : errorCount > 0 ? 'danger' : 'neutral'}
+            title={workspaceLabel}
+          >
+            {headerCountLabel}
+          </span>
+        </div>
+        <div className="sh-header__actions">
+          <button
+            type="button"
+            className="sh-btn"
+            data-testid="sh-start-all-btn"
+            aria-label="Start all services"
+            disabled={bulkBusy || stoppedCount === 0}
+            onClick={() => void handleStartAll()}
+          >
+            <Play size={14} strokeWidth={1.5} aria-hidden="true" />
+            <span className="sh-btn__label">Start all</span>
+          </button>
+          <button
+            type="button"
+            className="sh-btn"
+            data-testid="sh-stop-all-btn"
+            aria-label="Stop all services"
+            disabled={bulkBusy || runningCount === 0}
+            onClick={() => void handleStopAll()}
+          >
+            <Square size={14} strokeWidth={1.5} aria-hidden="true" />
+            <span className="sh-btn__label">Stop all</span>
+          </button>
+          <button
+            type="button"
+            className="sh-btn"
+            aria-label="Refresh services"
+            disabled={loading}
+            onClick={() => void loadServices()}
+          >
+            <RefreshCw size={14} strokeWidth={1.5} aria-hidden="true" />
+            <span className="sh-btn__label">Refresh</span>
+          </button>
+        </div>
+      </header>
 
       {errorMsg ? (
         <div className="sh-error-banner" role="alert" data-testid="services-hub-error">
-          <AlertTriangle size={13} aria-hidden="true" />
+          <AlertTriangle size={14} strokeWidth={1.5} aria-hidden="true" />
           <span>{errorMsg}</span>
         </div>
       ) : null}
 
-      <div className="sh-split">
-        <aside className="sh-process-pane" aria-label="Managed services">
-          <InstrumentSection title={`Processes (${filteredServices.length})`} divider>
+      <div className="sh-body">
+        <aside className="sh-rail" aria-label="Managed services">
+          <div className="sh-rail__toolbar">
+            <div className="sh-filter-group" role="group" aria-label="Filter services">
+              {(
+                [
+                  { id: 'all', label: 'All', count: services.length },
+                  { id: 'running', label: 'Running', count: runningCount },
+                  { id: 'stopped', label: 'Stopped', count: stoppedCount },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className="sh-filter-btn"
+                  aria-pressed={filter === item.id}
+                  onClick={() => setFilter(item.id)}
+                >
+                  <span>{item.label}</span>
+                  <span className="sh-filter-btn__count">{item.count}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="sh-rail__list">
             {filteredServices.length === 0 ? (
-              <span className="instrument-row__secondary">
+              <div className="sh-rail__empty">
                 {loading ? 'Scanning workspace scripts…' : 'No services match current filter'}
-              </span>
+              </div>
             ) : (
               filteredServices.map((svc) => {
                 const isRunning = svc.status === 'running';
+                const isSelected = selectedId === svc.id;
                 const isBusy = Boolean(busyIds[svc.id]);
+                const uptime = isRunning ? formatUptime(svc.startedAtMs, nowMs) : null;
                 const exitTone =
                   svc.exitCode === null ? 'neutral' : svc.exitCode === 0 ? 'ok' : 'danger';
+
                 return (
-                  <InstrumentRow
+                  <div
                     key={svc.id}
-                    selected={selectedId === svc.id}
-                    tone={statusToTone(svc.status)}
-                    leading={
+                    className="sh-service-card"
+                    data-selected={isSelected ? 'true' : undefined}
+                    data-status={svc.status}
+                  >
+                    <button
+                      type="button"
+                      className="sh-service-card__select"
+                      aria-pressed={isSelected}
+                      onClick={() => setSelectedId(svc.id)}
+                    >
                       <span
                         className="sh-status-dot"
                         data-status={svc.status}
                         aria-label={`Status: ${svc.status}`}
                       />
-                    }
-                    primary={
-                      <span className="sh-primary-line">
-                        <span>{svc.name}</span>
-                        <span className="sh-runner-badge">{svc.runner}</span>
-                        {svc.exitCode !== null ? (
-                          <span className="sh-exit-pill" data-tone={exitTone}>
-                            exit {svc.exitCode}
-                          </span>
-                        ) : null}
+                      <span className="sh-service-card__info">
+                        <span className="sh-service-card__name-row">
+                          <span className="sh-service-card__name">{svc.name}</span>
+                          <span className="sh-runner-tag">{svc.runner}</span>
+                        </span>
+                        <span className="sh-service-card__meta-row">
+                          {svc.pid ? <span className="sh-meta-text">pid {svc.pid}</span> : null}
+                          {uptime ? <span className="sh-meta-text">{uptime}</span> : null}
+                          {svc.exitCode !== null ? (
+                            <span className="sh-exit-pill" data-tone={exitTone}>
+                              exit {svc.exitCode}
+                            </span>
+                          ) : null}
+                          {!svc.pid && svc.exitCode === null && svc.detectedPorts.length === 0 ? (
+                            <span className="sh-cmd-text">{svc.command}</span>
+                          ) : null}
+                        </span>
                       </span>
-                    }
-                    secondary={
-                      <span className="sh-secondary-line">
-                        <span className="sh-cmd-text">{svc.command}</span>
-                        {svc.detectedPorts.map((port) => (
+                    </button>
+
+                    <div className="sh-service-card__ports-and-actions">
+                      {svc.detectedPorts.length > 0 ? (
+                        <div className="sh-port-list">
+                          {svc.detectedPorts.map((port) => (
+                            <button
+                              key={port}
+                              type="button"
+                              className="sh-port-chip"
+                              data-testid={`sh-port-chip-${port}`}
+                              title={`Open http://localhost:${port} in Browser`}
+                              onClick={() => handleOpenPort(port)}
+                            >
+                              <span>:{port}</span>
+                            </button>
+                          ))}
+                        </div>
+                      ) : (
+                        <span />
+                      )}
+
+                      <div className="sh-service-actions">
+                        {svc.detectedPorts.length > 0 ? (
                           <button
-                            key={port}
                             type="button"
-                            className="sh-port-chip"
-                            data-testid={`sh-port-chip-${port}`}
-                            title={`Open http://localhost:${port} in Browser`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleOpenPort(port);
-                            }}
+                            className="sh-icon-btn"
+                            aria-label={`Open ${svc.name} in browser`}
+                            title={`Open http://localhost:${svc.detectedPorts[0]}`}
+                            onClick={() => handleOpenPort(svc.detectedPorts[0])}
                           >
-                            <span>:{port}</span>
-                            <ExternalLink size={9} aria-hidden="true" />
+                            <ExternalLink size={14} strokeWidth={1.5} aria-hidden="true" />
                           </button>
-                        ))}
-                      </span>
-                    }
-                    actions={
-                      <>
+                        ) : null}
+                        <button
+                          type="button"
+                          className="sh-icon-btn"
+                          aria-label={`Restart ${svc.name}`}
+                          title="Restart"
+                          disabled={isBusy}
+                          onClick={() => void handleRestart(svc)}
+                        >
+                          <RotateCw size={14} strokeWidth={1.5} aria-hidden="true" />
+                        </button>
                         {isRunning ? (
                           <button
                             type="button"
-                            className="sh-btn sh-btn--icon sh-btn--danger"
+                            className="sh-icon-btn sh-icon-btn--stop"
                             aria-label={`Stop ${svc.name}`}
                             title="Stop"
                             disabled={isBusy}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void handleStop(svc);
-                            }}
+                            onClick={() => void handleStop(svc)}
                           >
-                            <Square size={11} aria-hidden="true" />
+                            <Square size={14} strokeWidth={1.5} aria-hidden="true" />
                           </button>
                         ) : (
                           <button
                             type="button"
-                            className="sh-btn sh-btn--icon sh-btn--ok"
+                            className="sh-icon-btn sh-icon-btn--start"
                             aria-label={`Start ${svc.name}`}
                             title="Start"
                             disabled={isBusy}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void handleStart(svc);
-                            }}
+                            onClick={() => void handleStart(svc)}
                           >
-                            <Play size={11} aria-hidden="true" />
+                            <Play size={14} strokeWidth={1.5} aria-hidden="true" />
                           </button>
                         )}
                         <button
                           type="button"
-                          className="sh-btn sh-btn--icon"
-                          aria-label={`Restart ${svc.name}`}
-                          title="Restart"
-                          disabled={isBusy}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void handleRestart(svc);
-                          }}
-                        >
-                          <RotateCw size={11} aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          className="sh-btn sh-btn--icon sh-btn--accent"
+                          className="sh-icon-btn sh-icon-btn--agent"
                           aria-label={`Send error logs for ${svc.name} to agent`}
                           title="Send error logs to agent"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void handleSendLogsToAgent(svc);
-                          }}
+                          onClick={() => void handleSendLogsToAgent(svc)}
                         >
-                          <MessageSquarePlus size={11} aria-hidden="true" />
+                          <MessageSquarePlus size={14} strokeWidth={1.5} aria-hidden="true" />
                         </button>
-                      </>
-                    }
-                    onClick={() => setSelectedId(svc.id)}
-                  />
+                      </div>
+                    </div>
+                  </div>
                 );
               })
             )}
-          </InstrumentSection>
 
-          {extraHostPorts.length > 0 ? (
-            <InstrumentSection title={`External Ports (${extraHostPorts.length})`} divider={false}>
-              {extraHostPorts.map((hp) => (
-                <InstrumentRow
-                  key={`${hp.host ?? 'localhost'}:${hp.port}`}
-                  leading={<Radio size={12} aria-hidden="true" />}
-                  primary={`:${hp.port}`}
-                  secondary={hp.label || hp.processName || hp.url}
-                  actions={
+            {extraHostPorts.length > 0 ? (
+              <div className="sh-external-ports">
+                <div className="sh-external-ports__label">
+                  <span>External ports</span>
+                  <span className="sh-meta-text">{extraHostPorts.length}</span>
+                </div>
+                {extraHostPorts.map((hp) => (
+                  <div
+                    key={`${hp.host ?? 'localhost'}:${hp.port}`}
+                    className="sh-external-port-row"
+                  >
+                    <Radio size={14} strokeWidth={1.5} className="sh-external-port-row__icon" aria-hidden="true" />
+                    <div className="sh-external-port-row__info">
+                      <span className="sh-external-port-row__port">:{hp.port}</span>
+                      <span className="sh-meta-text">
+                        {hp.label || hp.processName || hp.url}
+                      </span>
+                    </div>
                     <button
                       type="button"
-                      className="sh-btn sh-btn--ok"
+                      className="sh-icon-btn"
+                      aria-label={`Open port ${hp.port} in browser`}
+                      title={`Open ${hp.url || `http://localhost:${hp.port}`}`}
                       onClick={() => handleOpenPort(hp.port, hp.url)}
                     >
-                      <ExternalLink size={11} aria-hidden="true" />
-                      <span>Open</span>
+                      <ExternalLink size={14} strokeWidth={1.5} aria-hidden="true" />
                     </button>
-                  }
-                />
-              ))}
-            </InstrumentSection>
-          ) : null}
+                  </div>
+                ))}
+              </div>
+            ) : null}
+          </div>
         </aside>
 
-        <div className="sh-log-pane">
+        <section className="sh-log-pane" aria-label="Service logs">
           {selectedService ? (
             <>
               <div className="sh-log-header">
                 <div className="sh-log-title">
-                  <span className="sh-status-dot" data-status={selectedService.status} />
-                  <span>{selectedService.name}</span>
-                  <span className="sh-runner-badge">{selectedService.runner}</span>
-                  <span className="sh-log-meta" data-testid="sh-log-count">
-                    {visibleLogLines.length} lines
-                  </span>
-                  {selectedService.pid ? (
-                    <span className="sh-log-meta">PID {selectedService.pid}</span>
+                  <span className="sh-status-dot" data-status={selectedService.status} aria-hidden="true" />
+                  <span className="sh-log-title__name">{selectedService.name}</span>
+                  {selectedPort !== null ? (
+                    <span className="sh-log-meta">· :{selectedPort}</span>
                   ) : null}
+                  {selectedService.pid ? (
+                    <span className="sh-log-meta">· pid {selectedService.pid}</span>
+                  ) : null}
+                  <span className="sh-log-count" data-testid="sh-log-count">
+                    {logCountLabel}
+                  </span>
                 </div>
-                <div className="sh-log-actions">
+
+                <div className="sh-log-controls">
+                  <label className="sh-log-filter">
+                    <Search size={14} strokeWidth={1.5} aria-hidden="true" />
+                    <input
+                      type="search"
+                      className="sh-log-filter__input"
+                      data-testid="sh-log-filter"
+                      aria-label="Filter logs"
+                      placeholder="Filter logs…"
+                      value={logFilter}
+                      onChange={(e) => setLogFilter(e.target.value)}
+                    />
+                    {logFilter ? (
+                      <button
+                        type="button"
+                        className="sh-log-filter__clear"
+                        aria-label="Clear log filter"
+                        onClick={() => setLogFilter('')}
+                      >
+                        <X size={14} strokeWidth={1.5} aria-hidden="true" />
+                      </button>
+                    ) : null}
+                  </label>
                   <button
                     type="button"
-                    className="sh-btn"
+                    className="sh-icon-btn sh-icon-btn--bordered"
                     data-testid="sh-copy-logs-btn"
+                    aria-label={copiedLogs ? 'Copied logs' : 'Copy logs'}
+                    title={copiedLogs ? 'Copied' : 'Copy logs'}
                     disabled={visibleLogLines.length === 0}
                     onClick={() => void handleCopyLogs()}
                   >
-                    {copiedLogs ? <Check size={11} /> : <Copy size={11} />}
-                    <span>{copiedLogs ? 'Copied' : 'Copy'}</span>
+                    {copiedLogs ? (
+                      <Check size={14} strokeWidth={1.5} aria-hidden="true" />
+                    ) : (
+                      <Copy size={14} strokeWidth={1.5} aria-hidden="true" />
+                    )}
                   </button>
                   <button
                     type="button"
-                    className="sh-btn"
+                    className="sh-icon-btn sh-icon-btn--bordered"
                     data-testid="sh-clear-logs-btn"
-                    disabled={visibleLogLines.length === 0}
+                    aria-label="Clear log view"
+                    title="Clear view"
+                    disabled={sessionLogLines.length === 0}
                     onClick={handleClearLogView}
                   >
-                    <Trash2 size={11} />
-                    <span>Clear view</span>
+                    <Trash2 size={14} strokeWidth={1.5} aria-hidden="true" />
                   </button>
                   <button
                     type="button"
-                    className="sh-btn"
+                    className="sh-icon-btn sh-icon-btn--bordered"
                     data-testid="sh-refresh-logs-btn"
+                    aria-label="Refresh logs"
+                    title="Refresh logs"
                     disabled={loadingLogs}
                     onClick={() => void loadLogs(selectedService.id)}
                   >
-                    <RefreshCw size={11} />
-                    <span>Refresh logs</span>
+                    <RefreshCw size={14} strokeWidth={1.5} aria-hidden="true" />
                   </button>
                 </div>
               </div>
@@ -702,9 +931,24 @@ export const ServicesHubMod: React.FC<ModRendererProps> = ({
               <div className="sh-log-stream" data-testid="sh-log-stream" role="log">
                 {visibleLogLines.length === 0 ? (
                   <InstrumentEmpty
-                    icon={<Terminal size={16} />}
-                    title="No log output yet"
-                    hint="Start the service or click Refresh logs to stream stdout and stderr."
+                    icon={<Terminal size={14} strokeWidth={1.5} />}
+                    title={normalizedLogQuery ? 'No matching log lines' : 'No log output yet'}
+                    hint={
+                      normalizedLogQuery
+                        ? 'Try a different keyword or clear the filter to show all captured lines.'
+                        : 'Start the service or click refresh to stream stdout and stderr.'
+                    }
+                    action={
+                      normalizedLogQuery ? (
+                        <button
+                          type="button"
+                          className="sh-btn"
+                          onClick={() => setLogFilter('')}
+                        >
+                          Clear filter
+                        </button>
+                      ) : undefined
+                    }
                   />
                 ) : (
                   visibleLogLines.map((line, idx) => (
@@ -722,12 +966,12 @@ export const ServicesHubMod: React.FC<ModRendererProps> = ({
             </>
           ) : (
             <InstrumentEmpty
-              icon={<Activity size={16} />}
+              icon={<Activity size={14} strokeWidth={1.5} />}
               title="Select a service"
-              hint="Choose a workspace script or process on the left to inspect live logs, ports, and exit codes."
+              hint="Choose a workspace script or process to inspect live logs, ports, and exit codes."
             />
           )}
-        </div>
+        </section>
       </div>
     </InstrumentShell>
   );

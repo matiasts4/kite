@@ -240,6 +240,49 @@ describe('TitleBarModPills (T6 — titlebar.pill Mini-Mods system)', () => {
     expect(pill).toHaveTextContent('Ideas0');
   });
 
+  it('renders live pills for git-workbench, decisions-inbox, and usage-insights', () => {
+    for (const [id, name] of [
+      ['git-workbench', 'Git Graph & PR Workbench'],
+      ['decisions-inbox', 'Decisions Inbox'],
+      ['usage-insights', 'Usage Insights'],
+    ]) {
+      registerInstalledMod(makeTitlebarModManifest(id, name));
+      enableMod(id, 'titlebar.pill');
+    }
+
+    act(() => {
+      batchPublishModHostSlices({
+        git: {
+          workspaceId: 'ws-1',
+          workspaceName: 'kite',
+          branch: 'feat/quota-rollout',
+          ahead: 2,
+          behind: 0,
+          changedCount: 3,
+          modifiedFiles: [],
+          worktrees: [],
+        },
+        asks: [
+          { id: 'd1', kind: 'approval', title: 'Approve migration', threadId: 't1', createdAtMs: Date.now() },
+        ],
+        context: {
+          usedTokens: 90_000,
+          maxTokens: 200_000,
+          occupancyPct: 45,
+          savedTokens: 30_000,
+          savedPct: 25,
+          activeThreadId: 't1',
+          updatedAtMs: Date.now(),
+        },
+      });
+    });
+
+    render(<TitleBarModPills />);
+    expect(screen.getByTestId('titlebar-mod-pill-git-workbench')).toHaveTextContent('quota-rollo…*3');
+    expect(screen.getByTestId('titlebar-mod-pill-decisions-inbox')).toHaveTextContent('Decisions1');
+    expect(screen.getByTestId('titlebar-mod-pill-usage-insights')).toHaveTextContent('CTX45%-25%');
+  });
+
   it('renders unified actionable KiteSpace Spaces pill (kitespace-spaces) with hydrated telemetry and migrates legacy IDs', async () => {
     workspaceBackendMocks.listWorkspaceSpaces.mockResolvedValue({
       ok: true,

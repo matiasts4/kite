@@ -257,11 +257,49 @@ describe('CalmInboxBand (Phase 2 S1 — Calm Inbox v3)', () => {
     expect(screen.getByTestId('calm-inbox-shelf-count-settled').textContent).toBe('0');
   });
 
+  it('supports header filter pills to toggle shelves and Inspect action to open diffs', () => {
+    const onSelectThread = vi.fn();
+    render(
+      <CalmInboxBand
+        workspaces={WORKSPACES}
+        threads={THREADS}
+        agents={AGENTS}
+        selectedWorkspaceId="ws-1"
+        selectedThreadId="th-working"
+        workMode="chat"
+        onSelectThread={onSelectThread}
+      />
+    );
+
+    const workingFilter = screen.getByTestId('calm-inbox-filter-working');
+    expect(workingFilter.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(workingFilter);
+    expect(workingFilter.getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('calm-inbox-shelf-toggle-working').getAttribute('aria-expanded')).toBe('true');
+
+    fireEvent.click(screen.getByTestId('calm-inbox-inspect-th-needs'));
+    expect(onSelectThread).toHaveBeenCalledWith('th-needs');
+    expect(getShared(CALM_INBOX_RIGHT_SURFACE_KEY)).toBe('calm-inbox-diffs');
+  });
+
   it('validates template-packs/packs/threads/template.json v3 surfaceTree and option patches strictly', () => {
     const manifestPath = path.resolve('template-packs', 'packs', 'threads', 'template.json');
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as {
       schemaVersion: number;
+      version: string;
       name: string;
+      preview: {
+        wireframe: {
+          surface: string;
+          muted: string;
+          accent: string;
+          ink: string;
+          palette: string[];
+        };
+      };
+      themeDefaults: {
+        darkThemeId: string;
+      };
       layout: {
         readingMeasure: string;
         shellComposition: { frameWorkspace: boolean };
@@ -274,7 +312,15 @@ describe('CalmInboxBand (Phase 2 S1 — Calm Inbox v3)', () => {
     };
 
     expect(manifest.schemaVersion).toBe(3);
+    expect(manifest.version).toBe('3.3.0');
     expect(manifest.name).toBe('Calm Inbox');
+    expect(manifest.themeDefaults.darkThemeId).toBe('kite-dark');
+    expect(manifest.preview.wireframe.palette).toEqual([
+      '#111318',
+      '#171a21',
+      '#60a5fa',
+      '#f3f4f6',
+    ]);
     expect(manifest.layout.readingMeasure).toBe('focused');
     expect(manifest.layout.shellComposition.frameWorkspace).toBe(false);
 

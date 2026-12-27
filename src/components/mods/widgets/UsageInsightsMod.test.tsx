@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import usageInsightsManifestJson from '../../../../template-packs/mods/usage-insights/mod.json';
 import { resetExtensionSharedBusForTests } from '../../../lib/extensions/extensionSharedBus';
 import * as usageIpc from '../../../lib/ipc/usage';
@@ -208,6 +208,7 @@ describe('UsageInsightsMod', () => {
     if (!check.ok) return;
     expect(check.manifest.schemaVersion).toBe(3);
     expect(check.manifest.id).toBe('usage-insights');
+    expect(check.manifest.version).toBe('1.1.0');
     expect(check.manifest.overlay?.kind).toBe('dialog');
     expect(check.manifest.overlay?.widthPx).toBe(920);
     expect(check.manifest.overlay?.heightPx).toBe(620);
@@ -231,15 +232,19 @@ describe('UsageInsightsMod', () => {
       />
     );
 
+    expect(screen.getByTestId('usage-insights-dock')).toBeTruthy();
     expect(screen.getByTestId('usage-insights-dashboard')).toBeTruthy();
     expect(screen.getByTestId('usage-insights-ctx-pct').textContent).toBe('62%');
     expect(screen.getByTestId('usage-insights-saved-pct').textContent).toBe('34%');
+    expect(screen.getByTestId('usage-insights-heatmap-card')).toBeTruthy();
+    expect(screen.getByTestId('usage-insights-stacked-card')).toBeTruthy();
     expect(screen.getByTestId('usage-insights-quotas-list')).toBeTruthy();
 
     await waitFor(() => {
       expect(screen.getByTestId('usage-insights-leaderboard')).toBeTruthy();
     });
-    expect(screen.getByText('claude-sonnet-4')).toBeTruthy();
+    expect(within(screen.getByTestId('usage-insights-leaderboard')).getByText('claude-sonnet-4')).toBeTruthy();
+    expect(within(screen.getByTestId('usage-insights-model-legend')).getByText('claude-sonnet-4')).toBeTruthy();
 
     // Hover a heatmap cell and verify tooltip updates
     const svg = screen.getByTestId('usage-insights-heatmap-svg');

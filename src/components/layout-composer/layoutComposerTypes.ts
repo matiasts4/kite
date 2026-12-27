@@ -13,6 +13,18 @@ export interface OpenLayoutFileDetail {
   preferDiff?: boolean;
 }
 
+let pendingLayoutFileOpen: OpenLayoutFileDetail | null = null;
+
+export function queuePendingLayoutFileOpen(detail: OpenLayoutFileDetail): void {
+  pendingLayoutFileOpen = detail;
+}
+
+export function consumePendingLayoutFileOpen(): OpenLayoutFileDetail | null {
+  const next = pendingLayoutFileOpen;
+  pendingLayoutFileOpen = null;
+  return next;
+}
+
 export interface SelectLayoutSpecDetail {
   id: string;
   title: string;

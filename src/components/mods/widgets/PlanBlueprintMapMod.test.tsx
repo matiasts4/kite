@@ -36,6 +36,7 @@ describe('PlanBlueprintMapMod', () => {
     expect(res.ok, res.ok ? '' : res.errors.join('; ')).toBe(true);
     if (!res.ok) return;
     expect(res.manifest.schemaVersion).toBe(3);
+    expect(res.manifest.version).toBe('1.1.0');
     expect(res.manifest.overlay?.kind).toBe('dialog');
     expect(res.manifest.overlay?.widthPx).toBe(980);
     expect(res.manifest.overlay?.heightPx).toBe(640);
@@ -171,6 +172,9 @@ describe('PlanBlueprintMapMod', () => {
       const node = screen.getByTestId('blueprint-node-ui_canvas');
       fireEvent.click(node);
       expect(screen.getByTestId('blueprint-node-inspector')).toBeTruthy();
+      expect(screen.getByText('Owner path')).toBeTruthy();
+      expect(screen.getByText('Linked tasks')).toBeTruthy();
+      expect(screen.getByTestId('blueprint-request-edit-btn').textContent).toContain('Dispatch edit to thread');
 
       // Press `E` to open inline scoped change prompt box
       fireEvent.keyDown(window, { key: 'E' });
@@ -209,6 +213,7 @@ describe('PlanBlueprintMapMod', () => {
     );
     expect(screen.getByTestId('plan-blueprint-sidebar')).toBeTruthy();
     expect(screen.getByText('Core Spec')).toBeTruthy();
+    expect(screen.getByText('1/2 done')).toBeTruthy();
     unmount();
 
     render(<PlanBlueprintMapMod {...makeProps({ region: 'status-bar', slot: 'status-bar' })} />);

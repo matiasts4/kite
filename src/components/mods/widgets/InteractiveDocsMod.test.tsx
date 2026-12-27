@@ -18,11 +18,11 @@ const MOCK_MANIFEST: KiteModManifest = {
   schemaVersion: 3,
   id: 'interactive-docs',
   name: 'Interactive Docs & Guided Tour',
-  version: '1.0.0',
+  version: '1.1.0',
   description: 'Interactive Markdown docs and guided code tour.',
   author: 'Kite Code',
   minKiteVersion: '0.1.0',
-  category: 'workflow',
+  category: 'navigation',
   runtimeKind: 'declarative',
   tags: ['docs', 'tour'],
   iconName: 'notebook-pen',
@@ -76,11 +76,17 @@ describe('InteractiveDocsMod', () => {
     resetExtensionSharedBusForTests();
   });
 
-  it('renders formatted Markdown blocks and supports double-click inline editing', async () => {
+  it('renders root dock testid, Mermaid flow nodes, and supports double-click inline editing', async () => {
     render(<InteractiveDocsMod {...makeProps()} />);
+
+    expect(screen.getByTestId('interactive-docs-dock')).toBeTruthy();
 
     const paragraphBlock = await screen.findByTestId('doc-block-1');
     expect(paragraphBlock.textContent).toContain('Double-click any Markdown block');
+
+    const diagramNodes = screen.getByLabelText('Diagram nodes');
+    expect(diagramNodes.textContent).toContain('ODD Spec');
+    expect(diagramNodes.textContent).toContain('Guided Code Tour');
 
     fireEvent.doubleClick(paragraphBlock);
     const textarea = screen.getByLabelText('Inline markdown editor for block 2');
@@ -96,6 +102,17 @@ describe('InteractiveDocsMod', () => {
     });
   });
 
+  it('toggles raw Mermaid source from the diagram card footer', async () => {
+    render(<InteractiveDocsMod {...makeProps()} />);
+
+    await screen.findByTestId('interactive-docs-blocks');
+    const sourceToggle = screen.getByRole('button', { name: /^source$/i });
+    fireEvent.click(sourceToggle);
+
+    expect(screen.getByRole('button', { name: /hide source/i })).toBeTruthy();
+    expect(screen.getByTestId('doc-block-3').textContent).toContain('flowchart LR');
+  });
+
   it('blocks silent overwrite when an agent modifies the file during inline edit and offers resolution actions', async () => {
     render(<InteractiveDocsMod {...makeProps()} />);
 
@@ -105,7 +122,6 @@ describe('InteractiveDocsMod', () => {
     const textarea = screen.getByLabelText('Inline markdown editor for block 2');
     fireEvent.change(textarea, { target: { value: 'My local paragraph draft.' } });
 
-    // Simulate an autonomous agent modifying README.md while user is editing
     act(() => {
       setShared(INTERACTIVE_DOCS_DOC_REVISION_BUS_KEY, {
         filePath: 'README.md',
@@ -123,7 +139,6 @@ describe('InteractiveDocsMod', () => {
     expect(screen.getByRole('button', { name: 'Reload agent version' })).toBeTruthy();
     expect(screen.getByRole('button', { name: /copy diff/i })).toBeTruthy();
 
-    // Choosing "Reload agent version" loads the agent's content cleanly
     fireEvent.click(screen.getByRole('button', { name: 'Reload agent version' }));
     await waitFor(() => {
       expect(screen.queryByTestId('agent-conflict-banner')).toBeNull();
@@ -161,7 +176,7 @@ describe('InteractiveDocsMod', () => {
     }
   });
 
-  it('navigates Guided Tour stops with Prev/Next and keyboard arrows, opens editor, and asks agent', async () => {
+  it('navigates Guided Tour stops with rail, Prev/Next, and keyboard arrows, opens editor, and asks agent', async () => {
     setShared(INTERACTIVE_DOCS_GUIDED_TOUR_BUS_KEY, [
       {
         id: 'stop-1',
@@ -191,6 +206,7 @@ describe('InteractiveDocsMod', () => {
     window.addEventListener(MOD_INSERT_PROMPT_EVENT, promptSpy);
     try {
       render(<InteractiveDocsMod {...makeProps({ onOpenFile })} />);
+      await screen.findByTestId('interactive-docs-blocks');
 
       fireEvent.click(screen.getByRole('tab', { name: /guided tour/i }));
       expect(screen.getByTestId('tour-progress-label').textContent).toContain('Stop 1 / 2');
@@ -198,23 +214,28 @@ describe('InteractiveDocsMod', () => {
         'Store & Markdown Parser'
       );
 
-      // Navigate with Next button
       fireEvent.click(screen.getByRole('button', { name: /next/i }));
       expect(screen.getByTestId('tour-progress-label').textContent).toContain('Stop 2 / 2');
+      expect(
+        screen.getByRole('button', { name: /2\. overlay dialog wiring/i }).getAttribute('aria-current')
+      ).toBe('step');
 
-      // Navigate back with ArrowLeft keyboard shortcut
       fireEvent.keyDown(window, { key: 'ArrowLeft' });
       expect(screen.getByTestId('tour-progress-label').textContent).toContain('Stop 1 / 2');
 
-      // Open in Editor calls onOpenFile with filePath & startLine
       fireEvent.click(screen.getByRole('button', { name: /open in editor/i }));
       expect(onOpenFile).toHaveBeenCalledWith('src/components/mods/widgets/guidedTourStore.ts', 42);
 
-      // Ask agent about this stop dispatches kite:insert-prompt
       fireEvent.click(screen.getByRole('button', { name: /ask agent about this stop/i }));
       expect(promptSpy).toHaveBeenCalledTimes(1);
     } finally {
       window.removeEventListener(MOD_INSERT_PROMPT_EVENT, promptSpy);
     }
+  });
+
+  it('renders refined compact sidebar widget with root dock testid', () => {
+    render(<InteractiveDocsMod {...makeProps({ region: 'sidebar', slot: 'sidebar.mod-dock' })} />);
+    expect(screen.getByTestId('interactive-docs-dock')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /open interactive docs/i })).toBeTruthy();
   });
 });

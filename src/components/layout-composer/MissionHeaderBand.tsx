@@ -1,12 +1,35 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Gauge, LayoutGrid, Radar } from 'lucide-react';
 import { useModHostSlice } from '../../lib/mods/useModHostSlice';
+import { isWindowVisiblyActive, subscribeWindowResume } from '../app/windowVisibility';
 import {
   buildLiveAgentCards,
   formatElapsedClock,
   openLayoutsSettings,
   type LayoutBandBaseProps,
 } from './layoutComposerTypes';
+
+export const ElapsedClock = React.memo<{ startAnchorMs: number }>(({ startAnchorMs }) => {
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  useEffect(() => {
+    const tick = () => {
+      if (!isWindowVisiblyActive()) return;
+      setNowMs(Date.now());
+    };
+    const id = window.setInterval(tick, 1000);
+    const unsubResume = subscribeWindowResume(tick);
+    return () => {
+      window.clearInterval(id);
+      unsubResume();
+    };
+  }, []);
+  return (
+    <span className="lsc-mission-head__clock" data-testid="mission-elapsed-clock">
+      T+ {formatElapsedClock(startAnchorMs, nowMs)}
+    </span>
+  );
+});
+ElapsedClock.displayName = 'ElapsedClock';
 
 export const MissionHeaderBand: React.FC<LayoutBandBaseProps> = ({
   workspaces,
@@ -24,12 +47,6 @@ export const MissionHeaderBand: React.FC<LayoutBandBaseProps> = ({
   const mountTsRef = useRef<number>(Date.now());
   const startAnchorMs =
     sessionSlice.startedAtMs > 0 ? sessionSlice.startedAtMs : mountTsRef.current;
-
-  const [nowMs, setNowMs] = useState<number>(() => Date.now());
-  useEffect(() => {
-    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, []);
 
   const cards = useMemo(
     () =>
@@ -69,7 +86,6 @@ export const MissionHeaderBand: React.FC<LayoutBandBaseProps> = ({
     return { active, needsYou, complete };
   }, [cards]);
 
-  const elapsed = formatElapsedClock(startAnchorMs, nowMs);
   const quotaPct = quotasSlice.lowestRemainingPct;
 
   return (
@@ -86,9 +102,7 @@ export const MissionHeaderBand: React.FC<LayoutBandBaseProps> = ({
           <span>Live</span>
         </span>
         <span className="lsc-mission-head__divider" aria-hidden="true" />
-        <span className="lsc-mission-head__clock" data-testid="mission-elapsed-clock">
-          T+ {elapsed}
-        </span>
+        <ElapsedClock startAnchorMs={startAnchorMs} />
       </div>
 
       <div className="lsc-mission-head__stats">

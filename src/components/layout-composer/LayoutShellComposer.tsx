@@ -76,7 +76,7 @@ type DragAxis =
 const NARROW_PLANS_BREAKPOINT_PX = 1040;
 const DEFAULT_PLANS_NAV_PX = 248;
 
-export const LayoutShellComposer: React.FC<LayoutShellComposerProps> = ({
+const LayoutShellComposerInner: React.FC<LayoutShellComposerProps> = ({
   activeLayoutId,
   suppressed = false,
   rightDockOpen = false,
@@ -810,3 +810,5 @@ export const LayoutShellComposer: React.FC<LayoutShellComposerProps> = ({
     </div>
   );
 };
+export const LayoutShellComposer = React.memo(LayoutShellComposerInner);
+LayoutShellComposer.displayName = 'LayoutShellComposer';

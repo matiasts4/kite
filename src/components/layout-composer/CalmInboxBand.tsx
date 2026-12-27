@@ -301,6 +301,23 @@ export const CalmInboxBand: React.FC<CalmInboxBandProps> = ({
     }
   }, [onToggleRightDock, rightDockOpen, setRightSurface]);
 
+  const handleInspectCard = useCallback(
+    (threadId: string) => {
+      onSelectThread(threadId);
+      setRightSurface('calm-inbox-diffs');
+      openPanelInRegion('diffs', 'right-dock', { source: 'calm-inbox' });
+    },
+    [onSelectThread, setRightSurface]
+  );
+
+  const handleFilterShelfToggle = useCallback(
+    (key: CalmInboxShelfKey) => {
+      setNavMode('inbox');
+      toggleShelf(key);
+    },
+    [setNavMode, toggleShelf]
+  );
+
   const shelves: ReadonlyArray<{
     key: CalmInboxShelfKey;
     label: string;
@@ -330,7 +347,7 @@ export const CalmInboxBand: React.FC<CalmInboxBandProps> = ({
               data-testid="calm-inbox-tab-inbox"
               onClick={() => setNavMode('inbox')}
             >
-              <Inbox size={12} aria-hidden="true" />
+              <Inbox size={14} strokeWidth={1.5} aria-hidden="true" />
               <span>Inbox</span>
             </button>
             <button
@@ -341,20 +358,44 @@ export const CalmInboxBand: React.FC<CalmInboxBandProps> = ({
               data-testid="calm-inbox-tab-workspaces"
               onClick={() => setNavMode('workspaces')}
             >
-              <FolderKanban size={12} aria-hidden="true" />
+              <FolderKanban size={14} strokeWidth={1.5} aria-hidden="true" />
               <span>Workspaces</span>
             </button>
           </div>
 
-          <span
-            className="ci-needs-pill"
-            data-active={needsYouCount > 0 ? 'true' : 'false'}
-            data-testid="calm-inbox-needs-you-pill"
-          >
-            <span className="ci-needs-pill__dot" aria-hidden="true" />
-            <span className="ci-needs-pill__count">{needsYouCount}</span>
-            <span>Needs You</span>
-          </span>
+          <span className="ci-header__divider" aria-hidden="true" />
+
+          <div className="ci-filters" role="group" aria-label="Attention queue filters">
+            <button
+              type="button"
+              className="ci-needs-pill"
+              data-active={needsYouCount > 0 ? 'true' : 'false'}
+              data-testid="calm-inbox-needs-you-pill"
+              onClick={() => setNavMode('inbox')}
+            >
+              <span className="ci-needs-pill__dot" aria-hidden="true" />
+              <span>Needs you</span>
+              <span className="ci-needs-pill__count">{needsYouCount}</span>
+            </button>
+
+            {shelves.map(({ key, label, items }) => {
+              const isOpen = navMode === 'inbox' && openShelves[key];
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  aria-pressed={isOpen}
+                  className="ci-filter-pill"
+                  data-open={isOpen ? 'true' : 'false'}
+                  data-testid={`calm-inbox-filter-${key}`}
+                  onClick={() => handleFilterShelfToggle(key)}
+                >
+                  <span>{label}</span>
+                  <span className="ci-filter-pill__count">{items.length}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         <div className="ci-header__right">
@@ -364,9 +405,9 @@ export const CalmInboxBand: React.FC<CalmInboxBandProps> = ({
             aria-pressed={rightSurface === 'calm-inbox-files'}
             data-testid="calm-inbox-files-btn"
             onClick={() => handleOpenRightSurface('calm-inbox-files', 'files')}
-            title="Show Files in right review stack"
+            title="Show files in right review stack"
           >
-            <FolderOpen size={12} aria-hidden="true" />
+            <FolderOpen size={14} strokeWidth={1.5} aria-hidden="true" />
             <span>Files</span>
           </button>
           <button
@@ -375,9 +416,9 @@ export const CalmInboxBand: React.FC<CalmInboxBandProps> = ({
             aria-pressed={rightSurface === 'calm-inbox-diffs'}
             data-testid="calm-inbox-diffs-btn"
             onClick={() => handleOpenRightSurface('calm-inbox-diffs', 'diffs')}
-            title="Show Diffs in right review stack"
+            title="Show diffs in right review stack"
           >
-            <FileDiff size={12} aria-hidden="true" />
+            <FileDiff size={14} strokeWidth={1.5} aria-hidden="true" />
             <span>Diffs</span>
             {gitSlice.changedCount > 0 ? (
               <span className="ci-drawer-btn__count">{gitSlice.changedCount}</span>
@@ -390,18 +431,18 @@ export const CalmInboxBand: React.FC<CalmInboxBandProps> = ({
             onClick={handleHideRightSurface}
             title="Hide right review stack"
           >
-            <PanelRightClose size={12} aria-hidden="true" />
+            <PanelRightClose size={14} strokeWidth={1.5} aria-hidden="true" />
             <span>Hide</span>
           </button>
           <button
             type="button"
             aria-label="Layouts & Mods"
-            className="lsc-icon-btn"
+            className="ci-icon-btn"
             data-testid="layout-open-settings-btn"
             onClick={openLayoutsSettings}
             title="Switch layout or open Layouts & Mods"
           >
-            <LayoutGrid size={12} aria-hidden="true" />
+            <LayoutGrid size={14} strokeWidth={1.5} aria-hidden="true" />
           </button>
         </div>
       </header>
@@ -438,12 +479,14 @@ export const CalmInboxBand: React.FC<CalmInboxBandProps> = ({
                   >
                     <div className="ci-card__main">
                       <div className="ci-card__top">
+                        <span className="ci-status-dot ci-status-dot--warn" aria-hidden="true" />
                         <span className="ci-card__title">{card.title}</span>
-                      </div>
-                      <span className="ci-card__summary">{summarizeDecisionCard(card)}</span>
-                      <div className="ci-card__meta">
-                        <span className="ci-ws-badge">{card.workspaceName}</span>
                         <span className="ci-age">{card.ageLabel}</span>
+                      </div>
+                      <div className="ci-card__meta">
+                        <span className="ci-card__summary">{summarizeDecisionCard(card)}</span>
+                        <span className="ci-meta-sep" aria-hidden="true">·</span>
+                        <span className="ci-ws-label">{card.workspaceName}</span>
                       </div>
                     </div>
 
@@ -458,22 +501,32 @@ export const CalmInboxBand: React.FC<CalmInboxBandProps> = ({
                       </button>
                       <button
                         type="button"
-                        className="ci-card__btn"
+                        className="ci-card__btn ci-card__btn--quiet"
+                        data-testid={`calm-inbox-inspect-${card.threadId}`}
+                        onClick={() => handleInspectCard(card.threadId)}
+                        title="Focus thread and open diffs"
+                      >
+                        <FileDiff size={14} strokeWidth={1.5} aria-hidden="true" />
+                        <span>Inspect</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="ci-card__btn ci-card__btn--quiet"
                         data-testid={`calm-inbox-snooze-${card.threadId}`}
                         onClick={() => handleSnooze(card.threadId)}
                         title="Snooze for 30 minutes"
                       >
-                        <Clock size={11} aria-hidden="true" />
-                        <span>Snooze (30m)</span>
+                        <Clock size={14} strokeWidth={1.5} aria-hidden="true" />
+                        <span>Snooze</span>
                       </button>
                       <button
                         type="button"
-                        className="ci-card__btn"
+                        className="ci-card__btn ci-card__btn--quiet"
                         data-testid={`calm-inbox-settle-${card.threadId}`}
                         onClick={() => handleSettle(card.threadId)}
-                        title="Move to Settled shelf"
+                        title="Move to settled shelf"
                       >
-                        <CheckCircle2 size={11} aria-hidden="true" />
+                        <CheckCircle2 size={14} strokeWidth={1.5} aria-hidden="true" />
                         <span>Settle</span>
                       </button>
                     </div>
@@ -496,10 +549,15 @@ export const CalmInboxBand: React.FC<CalmInboxBandProps> = ({
                     >
                       <span className="ci-shelf__label-group">
                         {isOpen ? (
-                          <ChevronDown size={12} aria-hidden="true" />
+                          <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
                         ) : (
-                          <ChevronRight size={12} aria-hidden="true" />
+                          <ChevronRight size={14} strokeWidth={1.5} aria-hidden="true" />
                         )}
+                        <span
+                          className={`ci-status-dot ci-status-dot--${key}`}
+                          data-active={items.length > 0 ? 'true' : 'false'}
+                          aria-hidden="true"
+                        />
                         <span>{label}</span>
                       </span>
                       <span className="ci-shelf__count" data-testid={`calm-inbox-shelf-count-${key}`}>
@@ -532,7 +590,8 @@ export const CalmInboxBand: React.FC<CalmInboxBandProps> = ({
                             >
                               <div className="ci-shelf-row__left">
                                 <span className="ci-shelf-row__title">{card.title}</span>
-                                <span className="ci-ws-badge">{card.workspaceName}</span>
+                                <span className="ci-meta-sep" aria-hidden="true">·</span>
+                                <span className="ci-ws-label">{card.workspaceName}</span>
                               </div>
                               <div className="ci-shelf-row__right">
                                 <span className="ci-age">{card.ageLabel}</span>
@@ -543,33 +602,33 @@ export const CalmInboxBand: React.FC<CalmInboxBandProps> = ({
                                   {key === 'snoozed' ? (
                                     <button
                                       type="button"
-                                      className="ci-card__btn"
+                                      className="ci-card__btn ci-card__btn--quiet"
                                       data-testid={`calm-inbox-wake-${card.threadId}`}
                                       onClick={() => handleWake(card.threadId)}
                                     >
-                                      <Sun size={11} aria-hidden="true" />
+                                      <Sun size={14} strokeWidth={1.5} aria-hidden="true" />
                                       <span>Wake</span>
                                     </button>
                                   ) : null}
                                   {key === 'settled' ? (
                                     <button
                                       type="button"
-                                      className="ci-card__btn"
+                                      className="ci-card__btn ci-card__btn--quiet"
                                       data-testid={`calm-inbox-unsettle-${card.threadId}`}
                                       onClick={() => handleUnsettle(card)}
                                     >
-                                      <RotateCcw size={11} aria-hidden="true" />
+                                      <RotateCcw size={14} strokeWidth={1.5} aria-hidden="true" />
                                       <span>Un-settle</span>
                                     </button>
                                   ) : null}
                                   {key === 'working' ? (
                                     <button
                                       type="button"
-                                      className="ci-card__btn"
+                                      className="ci-card__btn ci-card__btn--quiet"
                                       data-testid={`calm-inbox-snooze-working-${card.threadId}`}
                                       onClick={() => handleSnooze(card.threadId)}
                                     >
-                                      <BellOff size={11} aria-hidden="true" />
+                                      <BellOff size={14} strokeWidth={1.5} aria-hidden="true" />
                                       <span>Snooze</span>
                                     </button>
                                   ) : null}

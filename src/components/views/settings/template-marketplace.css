@@ -165,8 +165,8 @@
 .tpl-card {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2, 8px);
-  padding: var(--space-3, 12px);
+  gap: var(--space-3, 12px);
+  padding: var(--space-4, 16px);
   border-radius: var(--card-radius, 12px);
   border: 1px solid var(--glass-card-border, var(--vl-stroke));
   background: var(--glass-elevated-bg, var(--block-fill));
@@ -181,8 +181,8 @@
 }
 
 .tpl-card[data-active='true'] {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 8%, var(--glass-elevated-bg, transparent));
+  border-color: color-mix(in srgb, var(--accent) 44%, var(--vl-stroke));
+  background: color-mix(in srgb, var(--accent) 4%, var(--glass-elevated-bg, transparent));
 }
 
 .tpl-card__preview {
@@ -239,7 +239,7 @@
   height: 100%;
   aspect-ratio: 16 / 10;
   object-fit: cover;
-  object-position: top left;
+  object-position: center center;
   display: block;
   transition: transform var(--duration-ink, 150ms) var(--ease-ink, ease);
 }

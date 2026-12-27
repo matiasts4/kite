@@ -1,0 +1,615 @@
+/* ==========================================================================
+ * Zen Canvas v3.3 — Matte Graphite Focus Surfaces
+ * Option A (whisper-quiet left hover edge dot rail + top bar) and
+ * Option B (floating bottom dot pill capsule).
+ * 100% semantic tokens, 4-tier radii, 3-tier heights, zero raw color literals.
+ * ========================================================================== */
+
+/* --- Shared Rescue Pill (soft amber dot + quiet mono shortcut hint) --- */
+.zen-rescue-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 10px;
+  border: 1px solid color-mix(in srgb, var(--status-warn, var(--warning)) 26%, var(--vl-stroke));
+  border-radius: var(--pill-radius, 9999px);
+  background: color-mix(in srgb, var(--status-warn, var(--warning)) 7%, var(--surface-elevated, var(--pane)));
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: var(--text-meta, 11.5px);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  flex: 0 0 auto;
+  -webkit-app-region: no-drag;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.zen-rescue-pill:hover {
+  border-color: color-mix(in srgb, var(--status-warn, var(--warning)) 44%, var(--vl-stroke));
+  background: color-mix(in srgb, var(--status-warn, var(--warning)) 12%, var(--surface-elevated, var(--pane)));
+}
+
+.zen-rescue-pill:focus-visible {
+  outline: 2px solid var(--vl-focus, var(--accent));
+  outline-offset: 1px;
+}
+
+.zen-rescue-pill__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--pill-radius, 9999px);
+  background: var(--status-warn, var(--warning));
+  flex: 0 0 auto;
+}
+
+.zen-rescue-pill__label {
+  color: var(--text-secondary);
+  transition: color 140ms ease;
+}
+
+.zen-rescue-pill:hover .zen-rescue-pill__label {
+  color: var(--text-primary);
+}
+
+.zen-rescue-pill__kbd {
+  font-family: var(--font-mono);
+  font-size: var(--text-badge, 10.5px);
+  font-weight: 400;
+  color: var(--text-faint);
+  letter-spacing: 0.01em;
+  padding-left: 2px;
+}
+
+/* --- Shared Circular Pip Tokens --- */
+.zen-pip {
+  display: block;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--pill-radius, 9999px);
+  background: color-mix(in srgb, var(--text-faint) 52%, transparent);
+  flex: 0 0 auto;
+  transition: transform 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.zen-pip--working {
+  background: color-mix(in srgb, var(--accent) 82%, var(--text-secondary));
+}
+
+.zen-pip--done {
+  background: color-mix(in srgb, var(--status-done, var(--success)) 78%, var(--text-secondary));
+}
+
+.zen-pip--needs-you {
+  background: var(--status-warn, var(--warning));
+}
+
+.zen-pip--active {
+  width: 7px;
+  height: 7px;
+  background: var(--text-primary);
+  box-shadow:
+    0 0 0 2px var(--bg),
+    0 0 0 3px color-mix(in srgb, var(--text-primary) 26%, transparent);
+}
+
+.zen-pip--needs-you.zen-pip--active {
+  background: var(--status-warn, var(--warning));
+  box-shadow:
+    0 0 0 2px var(--bg),
+    0 0 0 3px color-mix(in srgb, var(--status-warn, var(--warning)) 38%, transparent);
+}
+
+/* --- 1. Zen Focus Top Bar (`band:zen-bar`, 36px whisper-quiet chrome) --- */
+.zen-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: var(--chrome-band-height, 36px);
+  min-height: var(--chrome-band-height, 36px);
+  padding-left: calc(var(--collapsed-sidebar-inset, 0px) + 12px);
+  padding-right: calc(var(--center-caption-inset, 0px) + 12px);
+  border-bottom: 1px solid var(--shell-seam, var(--separator));
+  background: var(--bg);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  box-sizing: border-box;
+  user-select: none;
+  -webkit-app-region: drag;
+  transition: background-color 160ms ease, border-color 160ms ease;
+}
+
+.zen-bar--chrome-hidden {
+  border-bottom-color: transparent;
+  background: transparent;
+}
+
+.zen-bar__left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1 1 auto;
+  min-width: 0;
+  transition: opacity 160ms ease;
+}
+
+.zen-bar--chrome-hidden .zen-bar__left {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.zen-bar__brand {
+  font-size: var(--text-caption, 12px);
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+.zen-bar__sep {
+  font-size: var(--text-caption, 12px);
+  color: var(--text-faint);
+  flex: 0 0 auto;
+}
+
+.zen-bar__title {
+  font-size: var(--text-caption, 12px);
+  font-weight: 400;
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.zen-bar__right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex: 0 0 auto;
+  -webkit-app-region: no-drag;
+}
+
+.zen-bar__tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0.42;
+  transition: opacity 160ms ease;
+}
+
+.zen-bar:hover .zen-bar__tools,
+.zen-bar:focus-within .zen-bar__tools {
+  opacity: 1;
+}
+
+.zen-bar__icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--vl-control-sm, 26px);
+  height: var(--vl-control-sm, 26px);
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--control-radius, 8px);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex: 0 0 auto;
+  -webkit-app-region: no-drag;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.zen-bar__icon-btn:hover {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+.zen-bar__icon-btn:focus-visible {
+  outline: 2px solid var(--vl-focus, var(--accent));
+  outline-offset: -1px;
+}
+
+.zen-bar__icon-btn--active {
+  background: var(--selected-fill);
+  color: var(--text-primary);
+}
+
+.zen-bar__chrome-btn {
+  border-color: var(--shell-seam, var(--vl-stroke));
+  background: color-mix(in srgb, var(--surface-elevated, var(--pane)) 65%, transparent);
+  color: var(--text-faint);
+}
+
+.zen-bar__chrome-btn:hover {
+  border-color: var(--vl-stroke);
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+/* --- 2. Zen Left Hover Edge Dot Rail (Option A, 34px width) --- */
+.zen-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  width: 34px;
+  height: 100%;
+  min-height: 0;
+  padding: 12px 0;
+  box-sizing: border-box;
+  border-right: 1px solid var(--shell-seam, var(--separator));
+  background: var(--bg);
+  gap: 10px;
+  opacity: 0.38;
+  transition: opacity 160ms ease, border-color 160ms ease;
+}
+
+.zen-rail[data-chrome-hidden='true'] {
+  opacity: 0.1;
+  border-right-color: transparent;
+}
+
+.zen-rail[data-revealed='true'] {
+  opacity: 1;
+  border-right-color: var(--shell-seam, var(--separator));
+}
+
+.zen-rail--expanded {
+  width: 184px;
+  align-items: stretch;
+  padding: 12px 8px;
+}
+
+.zen-rail__alert-wrap {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--shell-seam, var(--separator));
+  flex: 0 0 auto;
+}
+
+.zen-rail__needs {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: var(--vl-control-sm, 26px);
+  height: var(--vl-control-sm, 26px);
+  padding: 0 6px;
+  border: 1px solid color-mix(in srgb, var(--status-warn, var(--warning)) 28%, var(--vl-stroke));
+  border-radius: var(--pill-radius, 9999px);
+  background: color-mix(in srgb, var(--status-warn, var(--warning)) 8%, var(--surface-elevated, var(--pane)));
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-badge, 10.5px);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.zen-rail--expanded .zen-rail__needs {
+  width: 100%;
+  gap: 6px;
+  font-family: var(--font-sans);
+  font-size: var(--text-meta, 11.5px);
+}
+
+.zen-rail__needs:hover {
+  border-color: color-mix(in srgb, var(--status-warn, var(--warning)) 46%, var(--vl-stroke));
+  background: color-mix(in srgb, var(--status-warn, var(--warning)) 14%, var(--surface-elevated, var(--pane)));
+}
+
+.zen-rail__needs:focus-visible {
+  outline: 2px solid var(--vl-focus, var(--accent));
+  outline-offset: 1px;
+}
+
+.zen-rail__needs-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--pill-radius, 9999px);
+  background: var(--status-warn, var(--warning));
+  flex: 0 0 auto;
+}
+
+.zen-rail__dots {
+  flex: 1 1 0%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  overflow-y: auto;
+  scrollbar-width: none;
+  min-height: 0;
+  width: 100%;
+}
+
+.zen-rail--expanded .zen-rail__dots {
+  align-items: stretch;
+  justify-content: flex-start;
+}
+
+.zen-rail__dots::-webkit-scrollbar {
+  display: none;
+}
+
+.zen-rail__item {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: var(--vl-control-sm, 26px);
+  height: var(--vl-control-sm, 26px);
+  padding: 0;
+  border: 0;
+  border-radius: var(--pill-radius, 9999px);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex: 0 0 auto;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.zen-rail--expanded .zen-rail__item {
+  width: 100%;
+  justify-content: flex-start;
+  padding: 0 8px;
+  border-radius: var(--control-radius, 8px);
+}
+
+.zen-rail__item:hover {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+.zen-rail__item:hover .zen-pip:not(.zen-pip--active) {
+  transform: scale(1.18);
+  background: var(--text-secondary);
+}
+
+.zen-rail__item:hover .zen-pip--needs-you:not(.zen-pip--active) {
+  background: var(--status-warn, var(--warning));
+}
+
+.zen-rail__item:focus-visible {
+  outline: 2px solid var(--vl-focus, var(--accent));
+  outline-offset: -1px;
+}
+
+.zen-rail__item--active {
+  color: var(--text-primary);
+}
+
+.zen-rail--expanded .zen-rail__item--active {
+  background: var(--selected-fill);
+}
+
+.zen-rail__label {
+  font-size: var(--text-caption, 12px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.zen-rail__footer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding-top: 8px;
+  border-top: 1px solid var(--shell-seam, var(--separator));
+  width: 100%;
+  flex: 0 0 auto;
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+
+.zen-rail[data-revealed='true'] .zen-rail__footer,
+.zen-rail--expanded .zen-rail__footer {
+  opacity: 1;
+}
+
+.zen-rail--expanded .zen-rail__footer {
+  flex-direction: row;
+  justify-content: space-between;
+}
+
+.zen-rail__ctrl {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--vl-control-sm, 26px);
+  height: var(--vl-control-sm, 26px);
+  padding: 0;
+  border: 0;
+  border-radius: var(--control-radius, 8px);
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.zen-rail__ctrl:hover {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+.zen-rail__ctrl:focus-visible {
+  outline: 2px solid var(--vl-focus, var(--accent));
+  outline-offset: -1px;
+}
+
+.zen-rail__ctrl--active {
+  background: var(--selected-fill);
+  color: var(--text-primary);
+}
+
+.zen-rail__ctrl:disabled {
+  opacity: 0.32;
+  cursor: default;
+}
+
+/* Floating rounded tooltip card portaled outside `.st-node` overflow clip */
+.zen-rail-tooltip {
+  position: fixed;
+  z-index: 80;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 260px;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 10px;
+  border: 1px solid var(--vl-stroke);
+  border-radius: var(--control-radius, 8px);
+  background: var(--surface-overlay, var(--menu-plate, var(--pane)));
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: var(--text-meta, 11.5px);
+  font-weight: 500;
+  white-space: nowrap;
+  pointer-events: none;
+  transform: translateY(-50%);
+  box-shadow: var(--vl-shadow-card, 0 8px 20px -12px color-mix(in srgb, var(--text-primary) 0%, var(--bg) 90%));
+}
+
+.zen-rail-tooltip__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.zen-rail-tooltip__status {
+  color: var(--text-faint);
+  font-weight: 400;
+  flex: 0 0 auto;
+}
+
+.zen-rail-tooltip__status--needs-you {
+  color: var(--status-warn, var(--warning));
+}
+
+.zen-floating-needs {
+  position: absolute;
+  top: 8px;
+  right: 12px;
+  z-index: 6;
+}
+
+/* --- 3. Zen Bottom Floating Dot Pill (Option B, 36px calm band) --- */
+.zen-dots-band {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--chrome-band-height, 36px);
+  min-height: var(--chrome-band-height, 36px);
+  padding: 0 12px;
+  background: var(--bg);
+  box-sizing: border-box;
+  transition: opacity 160ms ease;
+}
+
+.zen-dots-band[data-chrome-hidden='true'] {
+  opacity: 0.16;
+}
+
+.zen-dots-band[data-chrome-hidden='true']:hover,
+.zen-dots-band[data-chrome-hidden='true']:focus-within,
+.zen-dots-band[data-has-needs='true'] {
+  opacity: 1;
+}
+
+.zen-dots__capsule {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--vl-control-md, 32px);
+  max-width: 100%;
+  padding: 0 4px 0 6px;
+  border: 1px solid var(--vl-stroke);
+  border-radius: var(--pill-radius, 9999px);
+  background: var(--surface-elevated, var(--pane));
+  box-sizing: border-box;
+}
+
+.zen-dots__row {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  flex: 0 0 auto;
+}
+
+.zen-dots__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--vl-control-sm, 26px);
+  height: var(--vl-control-sm, 26px);
+  padding: 0;
+  border: 0;
+  border-radius: var(--pill-radius, 9999px);
+  background: transparent;
+  cursor: pointer;
+  flex: 0 0 auto;
+  transition: background-color 140ms ease;
+}
+
+.zen-dots__btn:hover {
+  background: var(--hover-fill);
+}
+
+.zen-dots__btn:hover .zen-pip:not(.zen-pip--active) {
+  transform: scale(1.18);
+  background: var(--text-secondary);
+}
+
+.zen-dots__btn:focus-visible {
+  outline: 2px solid var(--vl-focus, var(--accent));
+  outline-offset: -1px;
+}
+
+.zen-dots__divider {
+  width: 1px;
+  height: 12px;
+  background: var(--shell-seam, var(--vl-stroke));
+  flex: 0 0 auto;
+}
+
+.zen-dots__meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding-right: 6px;
+}
+
+.zen-dots__counter {
+  font-family: var(--font-mono);
+  font-size: var(--text-meta, 11.5px);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-faint);
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+.zen-dots__caption {
+  font-size: var(--text-meta, 11.5px);
+  font-weight: 500;
+  color: var(--text-secondary);
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.zen-dots__rescue {
+  height: var(--vl-control-sm, 26px);
+  padding: 0 9px;
+}

@@ -100,7 +100,7 @@ const TitleBarPillButton: React.FC<{
       window.addEventListener('kite:plugins-updated', onPluginsUpdated);
       return () => window.removeEventListener('kite:plugins-updated', onPluginsUpdated);
     }
-    if (mod.manifest.id === 'context-radar') {
+    if (mod.manifest.id === 'context-radar' || mod.manifest.id === 'usage-insights') {
       void refreshContextRadarTelemetry({
         forceRefresh: false,
         threadContextPct: activeThreadContextPct,
@@ -145,6 +145,7 @@ const TitleBarPillButton: React.FC<{
           tone,
         };
       }
+      case 'usage-insights':
       case 'context-radar': {
         const activeThread =
           threads.find((t) => t.id === session.activeThreadId) ?? threads.find((t) => t.isActive);
@@ -152,7 +153,7 @@ const TitleBarPillButton: React.FC<{
           typeof activeThread?.contextPct === 'number' && Number.isFinite(activeThread.contextPct)
             ? Math.max(0, Math.min(100, Math.round(activeThread.contextPct)))
             : Math.max(0, Math.min(100, Math.round(context.occupancyPct)));
-        const cfg = getModConfig('context-radar', mod.manifest);
+        const cfg = getModConfig(mod.manifest.id, mod.manifest);
         const warnAt = typeof cfg.warnThresholdPct === 'number' ? cfg.warnThresholdPct : 70;
         const showSavings = cfg.showSavingsBadge !== false;
         const tone: ModTone = pct >= 85 ? 'danger' : pct >= warnAt ? 'warn' : 'ok';
@@ -161,6 +162,39 @@ const TitleBarPillButton: React.FC<{
           value: `${pct}%`,
           ...(showSavings && context.savedPct > 0 ? { suffix: `-${context.savedPct}%` } : {}),
           tone,
+        };
+      }
+      case 'git-workbench': {
+        const rawBranch = git.branch || 'main';
+        const shortBranch = rawBranch.split('/').pop() || rawBranch;
+        const trimmed = shortBranch.length > 12 ? `${shortBranch.slice(0, 11)}…` : shortBranch;
+        const syncPart =
+          git.ahead > 0 || git.behind > 0
+            ? `${git.ahead > 0 ? `↑${git.ahead}` : ''}${git.behind > 0 ? `↓${git.behind}` : ''}`
+            : undefined;
+        const suffix =
+          git.changedCount > 0 ? `*${git.changedCount}` : syncPart;
+        const tone: ModTone =
+          git.changedCount > 0 ? 'warn' : git.ahead > 0 || git.behind > 0 ? 'accent' : 'ok';
+        const tooltip =
+          locale === 'es'
+            ? `${localizedTitle} · ${rawBranch} · ${git.changedCount > 0 ? `${git.changedCount} cambios` : 'limpio'}`
+            : `${localizedTitle} · ${rawBranch} · ${git.changedCount > 0 ? `${git.changedCount} changed` : 'clean'}`;
+        return {
+          label: trimmed,
+          value: '',
+          ...(suffix ? { suffix } : {}),
+          tooltip,
+          tone,
+        };
+      }
+      case 'decisions-inbox': {
+        const count = asks.length;
+        const urgent = asks.some((a) => a.kind === 'error' || a.urgent) || count >= 3;
+        return {
+          label: locale === 'es' ? 'Decisiones' : 'Decisions',
+          value: String(count),
+          tone: urgent ? 'danger' : count > 0 ? 'warn' : 'ok',
         };
       }
       case 'focus-timer': {
@@ -649,7 +683,7 @@ export const TitleBarModPills: React.FC<TitleBarModPillsProps> = ({
       data-testid="titlebar-mod-pills"
       data-surface={surface}
       role="group"
-      aria-label={locale === 'es' ? 'Mini mods en barra superior' : 'TitleBar mini mods'}
+      aria-label={locale === 'es' ? 'Mini mods en barra de estado' : 'Status bar mini mods'}
     >
       {visibleMods.map((mod) => (
         <TitleBarPillButton

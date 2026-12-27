@@ -17,7 +17,6 @@ export const GALLERY_INITIAL_SUBTAB_KEY = 'kite.gallery.initialSubTab';
 
 const REGION_FILTER_KEYS: ReadonlyArray<readonly [ModRegionFilter, SettingsCustomizationMessageKey]> = [
   ['all', 'filterAll'],
-  ['titlebar', 'filterTitlebar'],
   ['dock', 'filterDock'],
   ['sidebar', 'filterSidebar'],
   ['status-bar', 'filterStatusBar'],
@@ -93,7 +92,7 @@ export function matchesModFilters(
     if (regionFilter === 'titlebar' && !slots.has('titlebar.pill')) return false;
     if (regionFilter === 'dock' && !slots.has('right-dock') && !slots.has('bottom-drawer')) return false;
     if (regionFilter === 'sidebar' && !Array.from(slots).some((s) => SIDEBAR_SLOT_KEYS.has(s))) return false;
-    if (regionFilter === 'status-bar' && !slots.has('status-bar')) return false;
+    if (regionFilter === 'status-bar' && !slots.has('status-bar') && !slots.has('titlebar.pill')) return false;
     if (regionFilter === 'composer' && !slots.has('composer.toolbar')) return false;
   }
   const trimmed = query.trim().toLowerCase();

@@ -66,6 +66,7 @@ describe('KiteVerse Studio v3 (S4)', () => {
     expect(result.ok, result.ok ? '' : result.errors.join('; ')).toBe(true);
     if (!result.ok) return;
     expect(result.manifest.schemaVersion).toBe(3);
+    expect(result.manifest.version).toBe('3.1.0');
     expect(result.manifest.overlay).toEqual({
       kind: 'dialog',
       widthPx: 980,
@@ -290,6 +291,8 @@ describe('KiteVerse Studio v3 (S4)', () => {
 
     render(<KiteVerseMod region="right-dock" data={BASE_DATA} onAction={vi.fn()} />);
 
+    expect(screen.getByText('KiteVerse Studio')).toBeTruthy();
+    expect(screen.getByTestId('kv-ambient-strip-toggle').textContent).toContain('Ambient strip');
     expect(screen.getByTestId('kv-server-rack').textContent).toContain('MCP 2/3');
     expect(screen.getByTestId('kv-desk-coord-1')).toBeTruthy();
     expect(screen.getByTestId('kv-intern-intern-1').getAttribute('data-graduating')).toBe('true');

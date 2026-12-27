@@ -2,17 +2,19 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowUpRight,
   Check,
-  CheckCircle2,
+  Circle,
   ExternalLink,
+  Eye,
+  GitBranch,
   Loader2,
   Mic,
   NotebookPen,
   Pencil,
-  Plus,
   RotateCcw,
   Send,
   Smartphone,
   Sparkles,
+  Tag,
   Trash2,
   X,
 } from 'lucide-react';
@@ -23,11 +25,9 @@ import { dispatchModIntent } from '../../../lib/mods/modIntentDispatcher';
 import type { ModRendererProps } from '../../../lib/mods/modRendererRegistry';
 import {
   InstrumentEmpty,
-  InstrumentHeader,
   InstrumentShell,
   InstrumentTabs,
   type InstrumentTabItem,
-  type InstrumentTone,
 } from '../kit/InstrumentPrimitives';
 import {
   addQuickNoteItem,
@@ -43,6 +43,8 @@ type FilterTabId = 'open' | 'investigating' | 'suggested' | 'done';
 type TargetChoice = 'auto' | 'evolution-architect' | 'argos';
 type ScopeChoice = 'workspace' | 'all';
 
+const ICON_PROPS = { size: 14, strokeWidth: 1.5, 'aria-hidden': true as const };
+
 function formatRelativeAge(createdAtMs: number): string {
   const diffSec = Math.max(0, Math.floor((Date.now() - createdAtMs) / 1000));
   if (diffSec < 60) return 'now';
@@ -53,22 +55,32 @@ function formatRelativeAge(createdAtMs: number): string {
   return `${Math.floor(hours / 24)}d`;
 }
 
+function formatWorkspaceChipLabel(workspaceId: string): string {
+  const trimmed = workspaceId.trim();
+  const cleaned = trimmed.replace(/^ws[-_]/i, '');
+  if (!cleaned) return trimmed;
+  const segments = cleaned.split(/[\\/]/).filter(Boolean);
+  return segments[segments.length - 1] || cleaned;
+}
+
 function resolveDefaultTarget(raw: unknown): TargetChoice {
   if (raw === 'evolution-architect' || raw === 'argos') return raw;
   return 'auto';
 }
 
-function statusTone(status: QuickNoteStatus): InstrumentTone {
-  switch (status) {
-    case 'open':
-      return 'accent';
-    case 'investigating':
-      return 'warn';
-    case 'suggested':
-      return 'ok';
-    default:
-      return 'neutral';
-  }
+function noteDotTone(note: QuickNoteItem): 'neutral' | 'accent' | 'warn' | 'ok' {
+  if (note.status === 'investigating') return 'warn';
+  if (note.status === 'suggested') return 'ok';
+  if (note.status === 'done') return 'neutral';
+  if (note.targetAgent === 'argos') return 'warn';
+  if (note.targetAgent === 'evolution-architect') return 'accent';
+  return 'neutral';
+}
+
+function renderTargetIcon(target: TargetChoice) {
+  if (target === 'evolution-architect') return <GitBranch {...ICON_PROPS} />;
+  if (target === 'argos') return <Eye {...ICON_PROPS} />;
+  return <Circle {...ICON_PROPS} />;
 }
 
 export const QuickNotesMod: React.FC<ModRendererProps> = ({
@@ -76,11 +88,46 @@ export const QuickNotesMod: React.FC<ModRendererProps> = ({
   slot,
   config,
   workspaceId,
+  onAction,
   onOpenInDock,
 }) => {
-  const { t } = useMessages(quickNotesModMessages);
+  const { t, locale } = useMessages(quickNotesModMessages);
   const store = useQuickNotesStore();
   const trimmedWsId = workspaceId?.trim() || null;
+  const isEs = locale === 'es';
+
+  const ui = useMemo(
+    () => ({
+      capture: isEs ? 'Capturar' : 'Capture',
+      capturePlaceholder: isEs
+        ? 'Anotá una idea para Argos o Evolution Architect…'
+        : 'Jot an idea for Argos or Evolution Architect…',
+      mobileSynced: isEs ? 'Móvil sincronizado' : 'Mobile synced',
+      mobileSyncedTitle: (count: number) =>
+        count > 0
+          ? isEs
+            ? `${count} sincronizadas desde Kite Mobile`
+            : `${count} synced from Kite Mobile`
+          : isEs
+            ? 'Sincronizado con Kite Mobile'
+            : 'Synced with Kite Mobile',
+      promote: isEs ? 'Promover' : 'Promote',
+      resolve: isEs ? 'Resolver' : 'Resolve',
+      reopenShort: isEs ? 'Reabrir' : 'Reopen',
+      sidebarTitle: isEs ? 'Notas rápidas' : 'Quick notes',
+      sidebarPlaceholder: isEs ? 'Agregar nota rápida…' : 'Add quick note…',
+      pillShort: isEs ? 'Notas' : 'Notes',
+      scopeHint: (isWorkspace: boolean) =>
+        isWorkspace
+          ? isEs
+            ? 'Filtrado al workspace actual. Clic para ver todas.'
+            : 'Scoped to current workspace. Click to view all.'
+          : isEs
+            ? 'Mostrando todos los workspaces. Clic para filtrar.'
+            : 'Showing all workspaces. Click to scope to workspace.',
+    }),
+    [isEs]
+  );
 
   const defaultScope: ScopeChoice =
     trimmedWsId && config?.scopeToWorkspaceByDefault !== false ? 'workspace' : 'all';
@@ -99,10 +146,11 @@ export const QuickNotesMod: React.FC<ModRendererProps> = ({
   } | null>(null);
 
   const bannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
 
   const isPopover = slot === 'titlebar.pill';
-  const isSidebar = region === 'sidebar' && !isPopover;
+  const isStatusBar = (region === 'status-bar' || slot === 'status-bar') && !isPopover;
+  const isSidebar = region === 'sidebar' && !isPopover && !isStatusBar;
   const effectiveScope: ScopeChoice = trimmedWsId ? scope : 'all';
 
   useEffect(() => {
@@ -143,6 +191,11 @@ export const QuickNotesMod: React.FC<ModRendererProps> = ({
     return counts;
   }, [scopedNotes]);
 
+  const mobileCount = useMemo(
+    () => store.notes.reduce((acc, note) => acc + (note.source === 'mobile' ? 1 : 0), 0),
+    [store.notes]
+  );
+
   const visibleNotes = useMemo(
     () => scopedNotes.filter((n) => n.status === activeTab),
     [activeTab, scopedNotes]
@@ -158,31 +211,45 @@ export const QuickNotesMod: React.FC<ModRendererProps> = ({
     [t, tabCounts]
   );
 
+  const submitDraft = useCallback(async () => {
+    const text = draft.trim();
+    if (!text || submitting) return;
+    setSubmitting(true);
+    try {
+      await addQuickNoteItem({
+        text,
+        workspaceId: effectiveScope === 'workspace' ? trimmedWsId : null,
+        targetAgent: target === 'auto' ? null : target,
+        source: 'desktop',
+      });
+      setDraft('');
+      setActiveTab('open');
+      inputRef.current?.focus();
+    } catch (err) {
+      console.warn('[QuickNotesMod] Failed to create quick note:', err);
+      showBanner('danger', t('errorCreate'));
+    } finally {
+      setSubmitting(false);
+    }
+  }, [draft, effectiveScope, showBanner, submitting, t, target, trimmedWsId]);
+
   const handleCreate = useCallback(
     async (e: React.FormEvent) => {
       e.preventDefault();
       e.stopPropagation();
-      const text = draft.trim();
-      if (!text || submitting) return;
-      setSubmitting(true);
-      try {
-        await addQuickNoteItem({
-          text,
-          workspaceId: effectiveScope === 'workspace' ? trimmedWsId : null,
-          targetAgent: target === 'auto' ? null : target,
-          source: 'desktop',
-        });
-        setDraft('');
-        setActiveTab('open');
-        inputRef.current?.focus();
-      } catch (err) {
-        console.warn('[QuickNotesMod] Failed to create quick note:', err);
-        showBanner('danger', t('errorCreate'));
-      } finally {
-        setSubmitting(false);
+      await submitDraft();
+    },
+    [submitDraft]
+  );
+
+  const handleComposerKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        void submitDraft();
       }
     },
-    [draft, effectiveScope, showBanner, submitting, t, target, trimmedWsId]
+    [submitDraft]
   );
 
   const handleDispatch = useCallback(
@@ -264,8 +331,50 @@ export const QuickNotesMod: React.FC<ModRendererProps> = ({
     );
   }, []);
 
+  const handleOpenOverlay = useCallback(() => {
+    if (onOpenInDock) {
+      onOpenInDock();
+      return;
+    }
+    dispatchModIntent(
+      {
+        type: 'overlay.open',
+        modId: 'quick-notes',
+        title: 'Quick Notes & Ideas',
+        widthPx: 420,
+        heightPx: 540,
+        overlayKind: 'popup',
+      },
+      {
+        explicitUserGesture: true,
+        sourceModId: 'quick-notes',
+        onLegacyAction: onAction,
+      }
+    );
+  }, [onAction, onOpenInDock]);
+
+  if (isStatusBar) {
+    return (
+      <button
+        type="button"
+        className="qn-statusbar-pill"
+        data-testid="mod-quick-notes-statusbar"
+        onClick={handleOpenOverlay}
+        title={t('pillTooltip', { open: tabCounts.open, suggested: tabCounts.suggested })}
+        aria-label={`${t('title')}: ${t('sidebarOpenCount', { count: tabCounts.open })}`}
+      >
+        <NotebookPen {...ICON_PROPS} />
+        <span className="qn-statusbar-pill__label">{ui.pillShort}</span>
+        <span className="qn-statusbar-pill__sep" aria-hidden="true" />
+        <span className="qn-statusbar-pill__count">{tabCounts.open}</span>
+      </button>
+    );
+  }
+
   if (isSidebar) {
-    const latestOpen = scopedNotes.find((n) => n.status === 'open') ?? scopedNotes[0] ?? null;
+    const recentNotes = scopedNotes.filter((n) => n.status === 'open').slice(0, 2);
+    const sidebarRows = recentNotes.length > 0 ? recentNotes : scopedNotes.slice(0, 2);
+
     return (
       <div
         className="qn-sidebar-card"
@@ -275,17 +384,12 @@ export const QuickNotesMod: React.FC<ModRendererProps> = ({
         onClick={() => onOpenInDock?.()}
       >
         <div className="qn-sidebar-card__header">
-          <span className="qn-sidebar-card__brand">
-            <NotebookPen size={12} aria-hidden="true" />
-            <span className="qn-sidebar-card__title">{t('title')}</span>
-          </span>
+          <span className="qn-sidebar-card__title">{ui.sidebarTitle}</span>
           <span className="qn-sidebar-card__count">
             {t('sidebarOpenCount', { count: tabCounts.open })}
           </span>
         </div>
-        <p className="qn-sidebar-card__preview">
-          {latestOpen ? latestOpen.text : t('sidebarEmpty')}
-        </p>
+
         <form
           className="qn-sidebar-form"
           onClick={(e) => e.stopPropagation()}
@@ -296,20 +400,35 @@ export const QuickNotesMod: React.FC<ModRendererProps> = ({
             className="qn-sidebar-form__input"
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            placeholder={t('inputPlaceholder')}
+            placeholder={ui.sidebarPlaceholder}
             aria-label={t('inputAria')}
             data-testid="quick-notes-sidebar-input"
           />
           <button
             type="submit"
-            className="qn-icon-btn qn-icon-btn--accent"
+            className="qn-sidebar-form__submit"
             disabled={!draft.trim() || submitting}
             aria-label={t('addButton')}
             title={t('addButton')}
           >
-            <Plus size={12} aria-hidden="true" />
+            {submitting ? <Loader2 {...ICON_PROPS} className="qn-spin" /> : <Send {...ICON_PROPS} />}
           </button>
         </form>
+
+        {sidebarRows.length > 0 ? (
+          <div className="qn-sidebar-list">
+            {sidebarRows.map((note) => (
+              <div key={note.id} className="qn-sidebar-row">
+                <span className="qn-sidebar-row__text">{note.text}</span>
+                <span className="qn-sidebar-row__age">
+                  {formatRelativeAge(note.createdAtUnixMs)}
+                </span>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="qn-sidebar-card__empty">{t('sidebarEmpty')}</p>
+        )}
       </div>
     );
   }
@@ -321,328 +440,321 @@ export const QuickNotesMod: React.FC<ModRendererProps> = ({
       className={`qn-mod${isPopover ? ' qn-mod--popover' : ''}`}
       data-testid="mod-quick-notes"
     >
-      {!isPopover && (
-        <InstrumentHeader
-          icon={<NotebookPen size={14} />}
-          title={t('title')}
-          subtitle={t('subtitle')}
-          count={tabCounts.open}
-          tone={tabCounts.open > 0 ? 'accent' : 'neutral'}
-          actions={
-            trimmedWsId ? (
-              <div className="qn-scope-pills" role="group" aria-label={t('scopeWorkspace')}>
-                <button
-                  type="button"
-                  className={`qn-chip${effectiveScope === 'workspace' ? ' qn-chip--active' : ''}`}
-                  onClick={() => setScope('workspace')}
-                >
-                  {t('scopeWorkspace')}
-                </button>
-                <button
-                  type="button"
-                  className={`qn-chip${effectiveScope === 'all' ? ' qn-chip--active' : ''}`}
-                  onClick={() => setScope('all')}
-                >
-                  {t('scopeAll')}
-                </button>
-              </div>
-            ) : undefined
-          }
-        />
-      )}
+      <header className="qn-header">
+        <div className="qn-header__identity">
+          <h2 className="qn-header__title">{t('title')}</h2>
+          <span className="qn-header__count">
+            {t('sidebarOpenCount', { count: tabCounts.open })}
+          </span>
+        </div>
+        <span
+          className="qn-header__sync"
+          title={ui.mobileSyncedTitle(mobileCount)}
+        >
+          <Smartphone {...ICON_PROPS} />
+          <span>{ui.mobileSynced}</span>
+        </span>
+      </header>
 
-      <form className="qn-composer" onSubmit={handleCreate} data-testid="quick-notes-form">
-        <div className="qn-composer__row">
-          <input
+      <div className="qn-body">
+        <form className="qn-composer" onSubmit={handleCreate} data-testid="quick-notes-form">
+          <textarea
             ref={inputRef}
-            type="text"
             className="qn-composer__input"
+            rows={2}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            placeholder={t('inputPlaceholder')}
+            onKeyDown={handleComposerKeyDown}
+            placeholder={ui.capturePlaceholder}
             aria-label={t('inputAria')}
             data-testid="quick-notes-input"
           />
-          <button
-            type="submit"
-            className="qn-composer__submit"
-            disabled={!draft.trim() || submitting}
-            aria-label={t('addButton')}
-            data-testid="quick-notes-add-btn"
-          >
-            {submitting ? <Loader2 size={13} className="qn-spin" /> : <Plus size={13} />}
-          </button>
-        </div>
 
-        <div className="qn-composer__meta">
-          <div className="qn-target-pills" role="radiogroup" aria-label={t('targetAny')}>
-            {(
-              [
-                ['auto', t('targetAny')],
-                ['evolution-architect', t('targetEvolution')],
-                ['argos', t('targetArgos')],
-              ] as const
-            ).map(([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                role="radio"
-                aria-checked={target === value}
-                className={`qn-chip${target === value ? ' qn-chip--active' : ''}`}
-                data-testid={`quick-notes-target-${value}`}
-                onClick={() => setTarget(value)}
-              >
-                {label}
-              </button>
-            ))}
+          <div className="qn-composer__toolbar">
+            <div className="qn-composer__chips">
+              <div className="qn-target-pills" role="radiogroup" aria-label={t('targetAny')}>
+                {(
+                  [
+                    ['auto', t('targetAny')],
+                    ['evolution-architect', t('targetEvolution')],
+                    ['argos', t('targetArgos')],
+                  ] as const
+                ).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    role="radio"
+                    aria-checked={target === value}
+                    className={`qn-chip${target === value ? ' qn-chip--active' : ''}`}
+                    data-testid={`quick-notes-target-${value}`}
+                    onClick={() => setTarget(value)}
+                  >
+                    {renderTargetIcon(value)}
+                    <span>{label}</span>
+                  </button>
+                ))}
+              </div>
+
+              {trimmedWsId ? (
+                <button
+                  type="button"
+                  className={`qn-chip qn-chip--scope${effectiveScope === 'workspace' ? ' qn-chip--scoped' : ''}`}
+                  data-testid="quick-notes-scope-chip"
+                  title={ui.scopeHint(effectiveScope === 'workspace')}
+                  onClick={() => setScope((prev) => (prev === 'workspace' ? 'all' : 'workspace'))}
+                >
+                  <Tag {...ICON_PROPS} />
+                  <span>
+                    {effectiveScope === 'workspace'
+                      ? formatWorkspaceChipLabel(trimmedWsId)
+                      : t('scopeAll')}
+                  </span>
+                </button>
+              ) : null}
+            </div>
+
+            <button
+              type="submit"
+              className="qn-capture-btn"
+              disabled={!draft.trim() || submitting}
+              aria-label={t('addButton')}
+              data-testid="quick-notes-add-btn"
+            >
+              {submitting ? <Loader2 {...ICON_PROPS} className="qn-spin" /> : null}
+              <span>{ui.capture}</span>
+            </button>
           </div>
+        </form>
 
-          {isPopover && trimmedWsId ? (
+        {feedbackBanner ? (
+          <div
+            className="qn-banner"
+            data-tone={feedbackBanner.tone}
+            role="status"
+            data-testid="quick-notes-banner"
+          >
+            <span>{feedbackBanner.text}</span>
             <button
               type="button"
-              className={`qn-chip${effectiveScope === 'workspace' ? ' qn-chip--active' : ''}`}
-              onClick={() => setScope((prev) => (prev === 'workspace' ? 'all' : 'workspace'))}
+              className="qn-banner__close"
+              onClick={() => setFeedbackBanner(null)}
+              aria-label={t('cancel')}
             >
-              {effectiveScope === 'workspace' ? t('scopeWorkspace') : t('scopeAll')}
+              <X {...ICON_PROPS} />
             </button>
-          ) : null}
-        </div>
-      </form>
+          </div>
+        ) : null}
 
-      {feedbackBanner ? (
-        <div
-          className="qn-banner"
-          data-tone={feedbackBanner.tone}
-          role="status"
-          data-testid="quick-notes-banner"
-        >
-          <span>{feedbackBanner.text}</span>
-          <button
-            type="button"
-            className="qn-banner__close"
-            onClick={() => setFeedbackBanner(null)}
-            aria-label={t('cancel')}
-          >
-            <X size={11} />
-          </button>
-        </div>
-      ) : null}
+        {store.error ? (
+          <div className="qn-banner" data-tone="danger" role="alert">
+            <span>{store.error || t('errorLoad')}</span>
+          </div>
+        ) : null}
 
-      {store.error ? (
-        <div className="qn-banner" data-tone="danger" role="alert">
-          <span>{store.error || t('errorLoad')}</span>
-        </div>
-      ) : null}
+        <InstrumentTabs
+          tabs={tabs}
+          activeId={activeTab}
+          onChange={(id) => setActiveTab(id as FilterTabId)}
+          variant="underline"
+          ariaLabel={t('title')}
+          className="qn-tabs"
+        />
 
-      <InstrumentTabs
-        tabs={tabs}
-        activeId={activeTab}
-        onChange={(id) => setActiveTab(id as FilterTabId)}
-        variant="underline"
-        ariaLabel={t('title')}
-      />
+        <div className="qn-list scroll-quiet" data-testid="quick-notes-list">
+          {visibleNotes.length === 0 ? (
+            <InstrumentEmpty
+              icon={<Sparkles {...ICON_PROPS} />}
+              title={activeTab === 'open' ? t('emptyOpenTitle') : t('emptyFilterTitle')}
+              hint={activeTab === 'open' ? t('emptyOpenDesc') : t('emptyFilterDesc')}
+            />
+          ) : (
+            visibleNotes.map((note) => {
+              const isBusy = store.busyIds.has(note.id);
+              const isEditing = editingId === note.id;
+              const hasDetail = Boolean(
+                note.agentFeedback || note.linkedThreadId || note.linkedSuggestionId
+              );
 
-      <div className="qn-list scroll-quiet" data-testid="quick-notes-list">
-        {visibleNotes.length === 0 ? (
-          <InstrumentEmpty
-            icon={<Sparkles size={16} />}
-            title={activeTab === 'open' ? t('emptyOpenTitle') : t('emptyFilterTitle')}
-            hint={activeTab === 'open' ? t('emptyOpenDesc') : t('emptyFilterDesc')}
-          />
-        ) : (
-          visibleNotes.map((note) => {
-            const isBusy = store.busyIds.has(note.id);
-            const isEditing = editingId === note.id;
-            const targetLabel =
-              note.targetAgent === 'evolution-architect'
-                ? t('targetEvolution')
-                : note.targetAgent === 'argos'
-                  ? t('targetArgos')
-                  : null;
-
-            return (
-              <article
-                key={note.id}
-                className="qn-card"
-                data-status={note.status}
-                data-testid={`quick-note-item-${note.id}`}
-              >
-                {isEditing ? (
-                  <div className="qn-edit">
-                    <textarea
-                      className="qn-edit__textarea"
-                      value={editDraft}
-                      onChange={(e) => setEditDraft(e.target.value)}
-                      rows={2}
-                      data-testid="quick-note-edit-textarea"
-                    />
-                    <div className="qn-edit__actions">
-                      <button
-                        type="button"
-                        className="qn-btn qn-btn--primary"
-                        onClick={() => void handleSaveEdit(note.id)}
-                        disabled={!editDraft.trim() || isBusy}
-                      >
-                        <Check size={11} />
-                        <span>{t('save')}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="qn-btn"
-                        onClick={() => {
-                          setEditingId(null);
-                          setEditDraft('');
-                        }}
-                      >
-                        {t('cancel')}
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <>
-                    <div className="qn-card__top">
-                      <p className="qn-card__text">{note.text}</p>
-                    </div>
-
-                    <div className="qn-card__meta">
-                      <span className="qn-pill" data-tone={statusTone(note.status)}>
-                        {note.status === 'open'
-                          ? t('statusOpen')
-                          : note.status === 'investigating'
-                            ? t('statusInvestigating')
-                            : note.status === 'suggested'
-                              ? t('statusSuggested')
-                              : t('statusDone')}
-                      </span>
-
-                      {targetLabel ? <span className="qn-meta-tag">{targetLabel}</span> : null}
-
-                      {note.source === 'mobile' ? (
-                        <span className="qn-meta-tag">
-                          <Smartphone size={10} aria-hidden="true" />
-                          {t('sourceMobile')}
-                        </span>
-                      ) : note.source === 'voice' ? (
-                        <span className="qn-meta-tag">
-                          <Mic size={10} aria-hidden="true" />
-                          {t('sourceVoice')}
-                        </span>
-                      ) : null}
-
-                      <span className="qn-meta-age">{formatRelativeAge(note.createdAtUnixMs)}</span>
-                    </div>
-
-                    {note.agentFeedback ? (
-                      <div className="qn-card__feedback">
-                        <Sparkles size={11} className="qn-card__feedback-icon" aria-hidden="true" />
-                        <span>{note.agentFeedback}</span>
+              return (
+                <article
+                  key={note.id}
+                  className={`qn-row${isEditing ? ' qn-row--editing' : ''}`}
+                  data-status={note.status}
+                  data-busy={isBusy ? 'true' : undefined}
+                  data-testid={`quick-note-item-${note.id}`}
+                >
+                  {isEditing ? (
+                    <div className="qn-edit">
+                      <textarea
+                        className="qn-edit__textarea"
+                        value={editDraft}
+                        onChange={(e) => setEditDraft(e.target.value)}
+                        rows={2}
+                        data-testid="quick-note-edit-textarea"
+                      />
+                      <div className="qn-edit__actions">
+                        <button
+                          type="button"
+                          className="qn-capture-btn"
+                          onClick={() => void handleSaveEdit(note.id)}
+                          disabled={!editDraft.trim() || isBusy}
+                        >
+                          <Check {...ICON_PROPS} />
+                          <span>{t('save')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="qn-action-btn"
+                          onClick={() => {
+                            setEditingId(null);
+                            setEditDraft('');
+                          }}
+                        >
+                          {t('cancel')}
+                        </button>
                       </div>
-                    ) : null}
-
-                    <div className="qn-card__actions">
-                      {note.status === 'open' ? (
-                        <>
-                          <button
-                            type="button"
-                            className="qn-btn qn-btn--accent"
-                            disabled={isBusy}
-                            data-testid={`quick-note-dispatch-evo-${note.id}`}
-                            onClick={() => void handleDispatch(note, 'evolution-architect')}
-                            title={t('sendToEvolution')}
-                          >
-                            {isBusy ? (
-                              <Loader2 size={11} className="qn-spin" />
-                            ) : (
-                              <Send size={11} />
-                            )}
-                            <span>{t('targetEvolution')}</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="qn-btn"
-                            disabled={isBusy}
-                            data-testid={`quick-note-dispatch-argos-${note.id}`}
-                            onClick={() => void handleDispatch(note, 'argos')}
-                            title={t('sendToArgos')}
-                          >
-                            <Sparkles size={11} />
-                            <span>{t('targetArgos')}</span>
-                          </button>
-                        </>
-                      ) : null}
-
-                      {note.linkedThreadId ? (
-                        <button
-                          type="button"
-                          className="qn-btn"
-                          onClick={() => handleOpenThread(note.linkedThreadId!)}
-                        >
-                          <ArrowUpRight size={11} />
-                          <span>{t('openThread')}</span>
-                        </button>
-                      ) : null}
-
-                      {note.linkedSuggestionId ? (
-                        <button
-                          type="button"
-                          className="qn-btn qn-btn--ok"
-                          onClick={() => handleOpenAgentsView(note.linkedAgentId)}
-                        >
-                          <ExternalLink size={11} />
-                          <span>{t('openAgents')}</span>
-                        </button>
-                      ) : null}
-
-                      <span className="qn-card__spacer" />
-
-                      <button
-                        type="button"
-                        className="qn-icon-btn"
-                        disabled={isBusy}
-                        aria-label={t('edit')}
-                        title={t('edit')}
-                        onClick={() => {
-                          setEditingId(note.id);
-                          setEditDraft(note.text);
-                        }}
-                      >
-                        <Pencil size={11} />
-                      </button>
-
-                      <button
-                        type="button"
-                        className="qn-icon-btn"
-                        disabled={isBusy}
-                        aria-label={note.status === 'done' ? t('reopen') : t('markDone')}
-                        title={note.status === 'done' ? t('reopen') : t('markDone')}
-                        data-testid={`quick-note-done-${note.id}`}
-                        onClick={() => void handleToggleDone(note)}
-                      >
-                        {note.status === 'done' ? (
-                          <RotateCcw size={11} />
-                        ) : (
-                          <CheckCircle2 size={11} />
-                        )}
-                      </button>
-
-                      <button
-                        type="button"
-                        className="qn-icon-btn qn-icon-btn--danger"
-                        disabled={isBusy}
-                        aria-label={t('delete')}
-                        title={t('delete')}
-                        data-testid={`quick-note-delete-${note.id}`}
-                        onClick={() => void handleDelete(note.id)}
-                      >
-                        <Trash2 size={11} />
-                      </button>
                     </div>
-                  </>
-                )}
-              </article>
-            );
-          })
-        )}
+                  ) : (
+                    <>
+                      <div className="qn-row__main">
+                        <span
+                          className="qn-row__dot"
+                          data-tone={noteDotTone(note)}
+                          aria-hidden="true"
+                        />
+                        <span className="qn-row__text" title={note.text}>
+                          {note.text}
+                        </span>
+                        {note.source === 'mobile' ? (
+                          <span className="qn-row__source" title={t('sourceMobile')}>
+                            <Smartphone {...ICON_PROPS} />
+                          </span>
+                        ) : note.source === 'voice' ? (
+                          <span className="qn-row__source" title={t('sourceVoice')}>
+                            <Mic {...ICON_PROPS} />
+                          </span>
+                        ) : null}
+                        <span className="qn-row__age">
+                          {formatRelativeAge(note.createdAtUnixMs)}
+                        </span>
+
+                        <div className="qn-row__actions">
+                          {note.status === 'open' ? (
+                            <>
+                              <button
+                                type="button"
+                                className="qn-action-btn"
+                                disabled={isBusy}
+                                data-testid={`quick-note-dispatch-evo-${note.id}`}
+                                onClick={() => void handleDispatch(note, 'evolution-architect')}
+                                title={t('sendToEvolution')}
+                              >
+                                {isBusy ? (
+                                  <Loader2 {...ICON_PROPS} className="qn-spin" />
+                                ) : (
+                                  <span>{ui.promote}</span>
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                className="qn-icon-btn"
+                                disabled={isBusy}
+                                data-testid={`quick-note-dispatch-argos-${note.id}`}
+                                onClick={() => void handleDispatch(note, 'argos')}
+                                aria-label={t('sendToArgos')}
+                                title={t('sendToArgos')}
+                              >
+                                <Eye {...ICON_PROPS} />
+                              </button>
+                            </>
+                          ) : null}
+
+                          <button
+                            type="button"
+                            className="qn-action-btn"
+                            disabled={isBusy}
+                            aria-label={note.status === 'done' ? t('reopen') : t('markDone')}
+                            title={note.status === 'done' ? t('reopen') : t('markDone')}
+                            data-testid={`quick-note-done-${note.id}`}
+                            onClick={() => void handleToggleDone(note)}
+                          >
+                            {note.status === 'done' ? (
+                              <>
+                                <RotateCcw {...ICON_PROPS} />
+                                <span>{ui.reopenShort}</span>
+                              </>
+                            ) : (
+                              <span>{ui.resolve}</span>
+                            )}
+                          </button>
+
+                          <button
+                            type="button"
+                            className="qn-icon-btn"
+                            disabled={isBusy}
+                            aria-label={t('edit')}
+                            title={t('edit')}
+                            onClick={() => {
+                              setEditingId(note.id);
+                              setEditDraft(note.text);
+                            }}
+                          >
+                            <Pencil {...ICON_PROPS} />
+                          </button>
+
+                          <button
+                            type="button"
+                            className="qn-icon-btn qn-icon-btn--danger"
+                            disabled={isBusy}
+                            aria-label={t('delete')}
+                            title={t('delete')}
+                            data-testid={`quick-note-delete-${note.id}`}
+                            onClick={() => void handleDelete(note.id)}
+                          >
+                            <Trash2 {...ICON_PROPS} />
+                          </button>
+                        </div>
+                      </div>
+
+                      {hasDetail ? (
+                        <div className="qn-row__detail">
+                          {note.agentFeedback ? (
+                            <div className="qn-row__feedback">
+                              <Sparkles {...ICON_PROPS} />
+                              <span>{note.agentFeedback}</span>
+                            </div>
+                          ) : null}
+                          <div className="qn-row__links">
+                            {note.linkedThreadId ? (
+                              <button
+                                type="button"
+                                className="qn-action-btn"
+                                onClick={() => handleOpenThread(note.linkedThreadId!)}
+                              >
+                                <ArrowUpRight {...ICON_PROPS} />
+                                <span>{t('openThread')}</span>
+                              </button>
+                            ) : null}
+                            {note.linkedSuggestionId ? (
+                              <button
+                                type="button"
+                                className="qn-action-btn"
+                                onClick={() => handleOpenAgentsView(note.linkedAgentId)}
+                              >
+                                <ExternalLink {...ICON_PROPS} />
+                                <span>{t('openAgents')}</span>
+                              </button>
+                            ) : null}
+                          </div>
+                        </div>
+                      ) : null}
+                    </>
+                  )}
+                </article>
+              );
+            })
+          )}
+        </div>
       </div>
     </InstrumentShell>
   );

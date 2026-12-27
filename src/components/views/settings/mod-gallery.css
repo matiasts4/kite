@@ -1,17 +1,61 @@
 /* Kite Code — Region Mods Gallery Cards & Controls
    Token-backed: 4-tier glass surfaces, 4-tier radii, 3-tier control heights, zero hardcoded hex. */
 
+.mod-gallery__sections {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5, 20px);
+  min-width: 0;
+}
+
+.mod-gallery__section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3, 12px);
+  min-width: 0;
+}
+
+.mod-gallery__section-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--glass-inner-border, var(--vl-stroke));
+}
+
+.mod-gallery__section-title {
+  margin: 0;
+  font-size: var(--text-body-sm, 13px);
+  font-weight: var(--weight-semibold, 600);
+  color: var(--text-primary);
+}
+
+.mod-gallery__section-count {
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-micro, 10.5px);
+  font-weight: var(--weight-medium, 500);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
 .mod-gallery__grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--space-4, 16px);
+  min-width: 0;
+}
+
+@container (max-width: 760px) {
+  .mod-gallery__grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .mod-card {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2, 8px);
-  padding: var(--space-3, 12px);
+  gap: var(--space-3, 12px);
+  padding: var(--space-4, 16px);
   border-radius: var(--card-radius, 12px);
   border: 1px solid var(--glass-card-border, var(--vl-stroke));
   background: var(--glass-elevated-bg, var(--block-fill));
@@ -26,8 +70,8 @@
 }
 
 .mod-card[data-active='true'] {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 8%, var(--glass-elevated-bg, transparent));
+  border-color: color-mix(in srgb, var(--accent) 44%, var(--vl-stroke));
+  background: color-mix(in srgb, var(--accent) 4%, var(--glass-elevated-bg, transparent));
 }
 
 .mod-card__head {
@@ -117,9 +161,9 @@
 }
 
 .mod-card__badge--official {
-  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  color: var(--accent);
+  border-color: var(--glass-inner-border, var(--vl-stroke));
+  background: var(--glass-field-bg, var(--chip-fill));
+  color: var(--text-secondary);
 }
 
 .mod-card__badge--sandboxed {
@@ -458,17 +502,18 @@
 }
 
 .mod-card__btn {
-  height: var(--control-row, 28px);
-  padding: 0 10px;
+  height: var(--vl-control-md, 32px);
+  padding: 0 12px;
   border-radius: var(--control-radius, 8px);
   font-size: var(--text-caption, 12px);
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   white-space: nowrap;
 }
 
 .mod-card__btn--danger {
+  margin-left: auto;
   color: var(--danger-ink);
 }
 

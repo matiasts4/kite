@@ -2,7 +2,7 @@
   "schemaVersion": 3,
   "id": "zen",
   "name": "Zen Canvas",
-  "version": "3.2.0",
+  "version": "3.3.0",
   "description": "Typography-first focused reading canvas with a whisper-quiet hover-only edge rail, instant Ctrl+Shift+Enter chrome toggle, and a single rescue pill when another agent needs you.",
   "author": "Kite Code",
   "minKiteVersion": "0.1.0",
@@ -26,13 +26,13 @@
       "frameWorkspace": false,
       "recommendedMods": ["interactive-docs", "usage-insights", "kite-verse"],
       "accent": "#a78bfa",
-      "surface": "#0e1018",
+      "surface": "#111318",
       "ink": "#f3f4f6",
-      "muted": "#171a26",
-      "palette": ["#0e1018", "#171a26", "#a78bfa", "#f3f4f6"],
+      "muted": "#171a21",
+      "palette": ["#111318", "#171a21", "#a78bfa", "#f3f4f6"],
       "badge": "Zen"
     },
-    "swatches": ["#0e1018", "#171a26", "#a78bfa", "#c4b5fd", "#f3f4f6"]
+    "swatches": ["#111318", "#171a21", "#a78bfa", "#c4b5fd", "#f3f4f6"]
   },
   "shapes": {
     "radiusPreset": "soft",
@@ -197,7 +197,7 @@
   ],
   "themeDefaults": {
     "appearanceMode": "dark",
-    "darkThemeId": "nord",
+    "darkThemeId": "kite-dark",
     "backdropPreset": "none",
     "accent": "#a78bfa",
     "surfaceTranslucent": false,

@@ -16,6 +16,7 @@ import type { ModRendererProps } from '../../../lib/mods/modRendererRegistry';
 import type { ModTone } from '../../../lib/mods/modTypes';
 import { useModHostSlice } from '../../../lib/mods/useModHostSlice';
 import { PanelHeader, PanelShell } from '../../ui/PanelPrimitives';
+import { isWindowVisiblyActive, subscribeWindowResume } from '../../app/windowVisibility';
 import './high-utility-mods.css';
 import '../titlebar-mod-pills.css';
 
@@ -140,13 +141,19 @@ export const ContextRadarMiniMod: React.FC<ModRendererProps> = ({
   );
 
   useEffect(() => {
-    void loadTelemetry(false);
-    const interval = window.setInterval(() => {
-      if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
-        void loadTelemetry(false);
-      }
-    }, IDLE_REFRESH_MS);
-    return () => window.clearInterval(interval);
+    if (isWindowVisiblyActive()) {
+      void loadTelemetry(false);
+    }
+    const poll = () => {
+      if (!isWindowVisiblyActive()) return;
+      void loadTelemetry(false);
+    };
+    const interval = window.setInterval(poll, IDLE_REFRESH_MS);
+    const unsubResume = subscribeWindowResume(poll);
+    return () => {
+      window.clearInterval(interval);
+      unsubResume();
+    };
   }, [loadTelemetry]);
 
   const intentOpts = {

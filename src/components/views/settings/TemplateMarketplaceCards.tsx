@@ -36,6 +36,7 @@ import {
   type SelectedLayoutScope,
   type WorkspaceContextInfo,
 } from './TemplateWireframePreview';
+import './template-marketplace.css';
 
 export {
   WireframePreview,

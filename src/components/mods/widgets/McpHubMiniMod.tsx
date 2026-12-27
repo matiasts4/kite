@@ -1,20 +1,23 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
   CheckCircle2,
   ExternalLink,
   Loader2,
+  Plug,
   Plus,
-  Puzzle,
   RefreshCw,
   Settings2,
-  Zap,
+  X,
 } from 'lucide-react';
 import { useMessages } from '../../../lib/i18n';
 import { modsSecondaryAndArgosUiMessages } from '../../../lib/i18n/messages/modsSecondaryAndArgosUi';
 import { invokeCommand } from '../../../lib/ipc';
 import {
+  installCustomMcpServer,
   listInstalledPlugins,
   testPluginMcpServer,
+  type CustomMcpInstallSpec,
   type PluginRecordDto,
 } from '../../../lib/ipc/pluginRuntime';
 import { openMarketplace } from '../../../lib/marketplaceNav';
@@ -23,10 +26,12 @@ import { publishModHostSlice } from '../../../lib/mods/modHostContext';
 import type { ModRendererProps } from '../../../lib/mods/modRendererRegistry';
 import type { ModMcpServerItem, ModTone } from '../../../lib/mods/modTypes';
 import { useModHostSlice } from '../../../lib/mods/useModHostSlice';
-import { PanelHeader, PanelShell } from '../../ui/PanelPrimitives';
-import { AddCustomMcpModal } from '../../views/plugins/AddCustomMcpModal';
-import './high-utility-mods.css';
-import '../titlebar-mod-pills.css';
+import { PanelShell } from '../../ui/PanelPrimitives';
+import { AddCustomMcpModal, parseShellArgs } from '../../views/plugins/AddCustomMcpModal';
+import './mcp-hub-mod.css';
+
+type McpHubFilter = 'all' | 'ready' | 'issues';
+type QuickTransport = 'stdio' | 'http';
 
 interface ProviderMcpServerDto {
   id?: string;
@@ -45,6 +50,11 @@ interface ProviderMcpServerDto {
   latencyMs?: number | null;
 }
 
+interface ProviderMcpResponse {
+  allServers?: ProviderMcpServerDto[];
+  servers?: ProviderMcpServerDto[];
+}
+
 function isHashedSessionMcpName(raw?: string): boolean {
   return Boolean(raw && /_[0-9a-f]{8}$/i.test(raw.trim()));
 }
@@ -57,29 +67,16 @@ function collapseDoubledMcpName(raw: string): string {
 
 function canonicalMcpServerKey(raw?: string): string {
   if (!raw) return '';
-  let normalized = raw
-    .trim()
-    .toLowerCase()
-    .replace(/^mcp:[^:]+:/, '')
-    .trim();
+  const normalized = raw.trim().toLowerCase().replace(/^mcp:[^:]+:/, '').trim();
   const doubled = normalized.match(/^(.+)_\1$/);
-  if (doubled) {
-    normalized = doubled[1];
-  }
-  return normalized;
+  return doubled ? doubled[1] : normalized;
 }
 
 function statusPriority(status: ModMcpServerItem['status']): number {
-  switch (status) {
-    case 'error':
-      return 3;
-    case 'needs_config':
-      return 2;
-    case 'connected':
-      return 1;
-    default:
-      return 0;
-  }
+  if (status === 'error') return 3;
+  if (status === 'needs_config') return 2;
+  if (status === 'connected') return 1;
+  return 0;
 }
 
 function normalizeServerStatus(raw?: string): ModMcpServerItem['status'] {
@@ -97,15 +94,9 @@ function isDisabledServer(server: ProviderMcpServerDto): boolean {
 
 function normalizeTransport(server: ProviderMcpServerDto): 'http' | 'stdio' {
   const t = server.transport?.trim().toLowerCase() ?? '';
-  if (t === 'http' || t === 'sse' || t.startsWith('http://') || t.startsWith('https://') || server.url) {
-    return 'http';
-  }
-  return 'stdio';
-}
-
-interface ProviderMcpResponse {
-  allServers?: ProviderMcpServerDto[];
-  servers?: ProviderMcpServerDto[];
+  return t === 'http' || t === 'sse' || t.startsWith('http://') || t.startsWith('https://') || server.url
+    ? 'http'
+    : 'stdio';
 }
 
 export async function refreshMcpHubSlice(): Promise<ModMcpServerItem[]> {
@@ -180,14 +171,10 @@ export async function refreshMcpHubSlice(): Promise<ModMcpServerItem[]> {
       continue;
     }
 
-    const mergedProviders = Array.from(
-      new Set([...(existing.providers ?? []), ...(incomingProvider ? [incomingProvider] : [])])
-    );
     const preferIncomingStatus = statusPriority(incomingStatus) > statusPriority(existing.status);
     const gainedPluginId = !existing.pluginId && Boolean(incomingPluginId);
     const preferCleanName =
-      cleanName.length < existing.name.length &&
-      canonicalMcpServerKey(cleanName) === canonicalKey;
+      cleanName.length < existing.name.length && canonicalMcpServerKey(cleanName) === canonicalKey;
 
     deduped.set(canonicalKey, {
       ...existing,
@@ -197,14 +184,12 @@ export async function refreshMcpHubSlice(): Promise<ModMcpServerItem[]> {
       status: preferIncomingStatus ? incomingStatus : existing.status,
       toolCount: Math.max(existing.toolCount, toolCount),
       pluginId: existing.pluginId ?? incomingPluginId,
-      providers: mergedProviders,
+      providers: Array.from(new Set([...(existing.providers ?? []), ...(incomingProvider ? [incomingProvider] : [])])),
       lastError: existing.lastError ?? item.lastError ?? null,
-      latencyMs:
-        existing.latencyMs ?? (typeof item.latencyMs === 'number' ? item.latencyMs : null),
+      latencyMs: existing.latencyMs ?? (typeof item.latencyMs === 'number' ? item.latencyMs : null),
     });
   }
 
-  // Also include plugin-owned MCP servers missing required config if not already returned
   for (const plugin of installedPlugins) {
     if (!plugin.enabled) continue;
     for (const srv of plugin.mcpServers ?? []) {
@@ -217,10 +202,7 @@ export async function refreshMcpHubSlice(): Promise<ModMcpServerItem[]> {
           ...existing,
           id: existing.pluginId ? existing.id : srv.id,
           pluginId: existing.pluginId ?? plugin.dirId,
-          status:
-            statusPriority(srvStatus) > statusPriority(existing.status)
-              ? srvStatus
-              : existing.status,
+          status: statusPriority(srvStatus) > statusPriority(existing.status) ? srvStatus : existing.status,
           providers: Array.from(new Set([...(existing.providers ?? []), 'kite'])),
         });
         continue;
@@ -240,7 +222,6 @@ export async function refreshMcpHubSlice(): Promise<ModMcpServerItem[]> {
   }
 
   const servers = Array.from(deduped.values());
-
   let readyCount = 0;
   let needsConfigCount = 0;
   let errorCount = 0;
@@ -272,9 +253,22 @@ export const McpHubMiniMod: React.FC<ModRendererProps> = ({
   const mcpSlice = useModHostSlice('mcp');
   const [refreshing, setRefreshing] = useState(false);
   const [testingKey, setTestingKey] = useState<string | null>(null);
-  const [testNotice, setTestNotice] = useState<string | null>(null);
+  const [testNotice, setTestNotice] = useState<{ text: string; ok: boolean } | null>(null);
+  const [filter, setFilter] = useState<McpHubFilter>('all');
+
+  const [addOpen, setAddOpen] = useState(false);
+  const [addTransport, setAddTransport] = useState<QuickTransport>('stdio');
+  const [addName, setAddName] = useState('');
+  const [addCommand, setAddCommand] = useState('npx');
+  const [addArgs, setAddArgs] = useState('');
+  const [addUrl, setAddUrl] = useState('');
+  const [addError, setAddError] = useState<string | null>(null);
+  const [addSubmitting, setAddSubmitting] = useState(false);
   const [customModalOpen, setCustomModalOpen] = useState(false);
+
   const showOnlyIssuesFirst = config?.showOnlyIssues === true;
+  const isPopover = slot === 'titlebar.pill';
+  const isEs = locale === 'es';
 
   const loadServers = useCallback(async () => {
     setRefreshing(true);
@@ -288,9 +282,7 @@ export const McpHubMiniMod: React.FC<ModRendererProps> = ({
   useEffect(() => {
     void loadServers();
     if (typeof window === 'undefined') return undefined;
-    const onUpdated = () => {
-      void loadServers();
-    };
+    const onUpdated = () => void loadServers();
     window.addEventListener('kite:plugins-updated', onUpdated);
     return () => window.removeEventListener('kite:plugins-updated', onUpdated);
   }, [loadServers]);
@@ -305,93 +297,179 @@ export const McpHubMiniMod: React.FC<ModRendererProps> = ({
     return copy;
   }, [mcpSlice.servers, showOnlyIssuesFirst]);
 
-  const aggregateTone: ModTone =
-    mcpSlice.errorCount > 0
-      ? 'danger'
-      : mcpSlice.needsConfigCount > 0
-        ? 'warn'
-        : mcpSlice.readyCount > 0
-          ? 'ok'
-          : 'neutral';
-
-  const intentOpts = {
-    explicitUserGesture: true,
-    sourceModId: 'mcp-hub',
-    onLegacyAction: onAction,
-  } as const;
+  const filteredServers = useMemo(() => {
+    if (filter === 'ready') {
+      return orderedServers.filter((s) => s.status === 'connected' || s.status === 'configured');
+    }
+    if (filter === 'issues') {
+      return orderedServers.filter((s) => s.status === 'needs_config' || s.status === 'error');
+    }
+    return orderedServers;
+  }, [orderedServers, filter]);
 
   const totalToolsCount = useMemo(
     () => mcpSlice.servers.reduce((acc, s) => acc + (s.toolCount > 0 ? s.toolCount : 0), 0),
-    [mcpSlice.servers]
+    [mcpSlice.servers],
   );
 
-  const isEs = locale === 'es';
+  const issuesCount = mcpSlice.needsConfigCount + mcpSlice.errorCount;
+  const aggregateTone: ModTone =
+    mcpSlice.errorCount > 0 ? 'danger' : mcpSlice.needsConfigCount > 0 ? 'warn' : mcpSlice.readyCount > 0 ? 'ok' : 'neutral';
+  const issuesTone: ModTone = mcpSlice.errorCount > 0 ? 'danger' : mcpSlice.needsConfigCount > 0 ? 'warn' : 'neutral';
+  const intentOpts = { explicitUserGesture: true, sourceModId: 'mcp-hub', onLegacyAction: onAction } as const;
+
   const copy = {
     title: isEs ? 'Centro MCP' : 'MCP Hub',
-    subtitle: isEs
-      ? `${mcpSlice.readyCount}/${mcpSlice.totalCount} servidores`
-      : `${mcpSlice.readyCount}/${mcpSlice.totalCount} servers`,
+    subtitle: isEs ? `${mcpSlice.readyCount}/${mcpSlice.totalCount} servidores` : `${mcpSlice.readyCount}/${mcpSlice.totalCount} servers`,
     summaryLine: isEs
       ? `${mcpSlice.readyCount}/${mcpSlice.totalCount} servidores listos${totalToolsCount > 0 ? ` · ${totalToolsCount} herr.` : ''}`
       : `${mcpSlice.readyCount}/${mcpSlice.totalCount} servers ready${totalToolsCount > 0 ? ` · ${totalToolsCount} tools` : ''}`,
     empty: isEs
       ? 'No hay servidores MCP activos. Agrega uno o explora el Marketplace.'
       : 'No active MCP servers yet. Add a custom MCP or browse the Marketplace.',
+    emptyReady: isEs ? 'No hay servidores listos todavía.' : 'No ready servers yet.',
+    emptyIssues: isEs ? 'Sin incidencias detectadas.' : 'No issues detected.',
+    showAll: isEs ? 'Mostrar todos' : 'Show all',
+    filterAll: isEs ? 'Todos' : 'All',
+    filterReady: isEs ? 'Listos' : 'Ready',
+    filterIssues: isEs ? 'Incidencias' : 'Issues',
     test: isEs ? 'Probar' : 'Test',
     configure: isEs ? 'Configurar' : 'Configure',
-    addMcp: isEs ? 'Agregar MCP' : 'Add MCP',
-    marketplace: isEs ? 'Marketplace' : 'Marketplace',
-    connected: isEs ? 'Conectado' : 'Connected',
-    configured: isEs ? 'Listo' : 'Ready',
-    needsConfig: isEs ? 'Falta config.' : 'Needs config',
-    error: isEs ? 'Error' : 'Error',
+    add: isEs ? 'Agregar' : 'Add',
+    addServerTitle: isEs ? 'Agregar servidor MCP' : 'Add MCP server',
+    addServerSubmit: isEs ? 'Agregar servidor' : 'Add server',
+    adding: isEs ? 'Agregando...' : 'Adding...',
+    cancel: isEs ? 'Cancelar' : 'Cancel',
+    advancedJson: isEs ? 'Avanzado / JSON' : 'Advanced / JSON',
+    nameLabel: isEs ? 'Nombre' : 'Name',
+    commandLabel: isEs ? 'Comando' : 'Command',
+    argsLabel: isEs ? 'Argumentos' : 'Args',
+    urlLabel: isEs ? 'URL del servidor' : 'Server URL',
+    nameRequired: isEs ? 'Ingresa un nombre de servidor.' : 'Enter a server name.',
+    commandRequired: isEs ? 'Ingresa un comando.' : 'Enter a command.',
+    urlRequired: isEs ? 'Ingresa una URL http(s) válida.' : 'Enter a valid http(s) URL.',
+    marketplace: 'Marketplace',
+    openPlugins: isEs ? 'Abrir plugins' : 'Open plugins',
+    needsConfig: isEs ? 'Falta config' : 'Needs config',
+    error: 'Error',
     toolsLabel: (n: number) => (isEs ? `${n} herr.` : `${n} tools`),
-    hostsLabel: (n: number) => (isEs ? `${n} hosts` : `${n} hosts`),
     refreshAria: isEs ? 'Actualizar servidores MCP' : 'Refresh MCP servers',
+    dismissAria: isEs ? 'Cerrar aviso' : 'Dismiss notice',
+    closeAddAria: isEs ? 'Cerrar formulario' : 'Close add server form',
+  };
+
+  const resetQuickForm = () => {
+    setAddTransport('stdio');
+    setAddName('');
+    setAddCommand('npx');
+    setAddArgs('');
+    setAddUrl('');
+    setAddError(null);
+  };
+
+  const closeQuickForm = () => {
+    if (addSubmitting) return;
+    setAddOpen(false);
+    resetQuickForm();
+  };
+
+  const handleToggleAdd = () => {
+    if (addOpen) {
+      closeQuickForm();
+      return;
+    }
+    setCustomModalOpen(false);
+    setAddError(null);
+    setAddOpen(true);
+  };
+
+  const handleQuickSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (addSubmitting) return;
+    setAddError(null);
+
+    const trimmedName = addName.trim();
+    if (!trimmedName) {
+      setAddError(copy.nameRequired);
+      return;
+    }
+
+    let spec: CustomMcpInstallSpec;
+    if (addTransport === 'http') {
+      const trimmedUrl = addUrl.trim();
+      if (!/^https?:\/\/\S+/i.test(trimmedUrl)) {
+        setAddError(copy.urlRequired);
+        return;
+      }
+      spec = { name: trimmedName, displayName: trimmedName, transport: 'http', url: trimmedUrl };
+    } else {
+      const trimmedCommand = addCommand.trim();
+      if (!trimmedCommand) {
+        setAddError(copy.commandRequired);
+        return;
+      }
+      spec = {
+        name: trimmedName,
+        displayName: trimmedName,
+        transport: 'stdio',
+        command: trimmedCommand,
+        args: parseShellArgs(addArgs),
+      };
+    }
+
+    setAddSubmitting(true);
+    try {
+      await installCustomMcpServer(spec);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('kite:plugins-updated'));
+      }
+      await refreshMcpHubSlice();
+      setTestNotice({ text: isEs ? `${trimmedName}: agregado` : `${trimmedName}: added`, ok: true });
+      setAddOpen(false);
+      resetQuickForm();
+    } catch (err) {
+      console.warn('[McpHubMiniMod] Failed to add custom MCP server:', err);
+      setAddError((err instanceof Error ? err.message : String(err)) || copy.error);
+    } finally {
+      setAddSubmitting(false);
+    }
   };
 
   const handleTestServer = async (srv: ModMcpServerItem) => {
     if (!srv.pluginId || testingKey) return;
-    const key = srv.id;
-    setTestingKey(key);
+    setTestingKey(srv.id);
     setTestNotice(null);
     try {
       const res = await testPluginMcpServer(srv.id);
       const count = res.toolCount ?? res.toolNames?.length ?? 0;
-      if (res.ok) {
-        setTestNotice(
-          isEs
-            ? `${srv.name}: OK (${count} herramientas, ${res.latencyMs}ms)`
-            : `${srv.name}: OK (${count} tools, ${res.latencyMs}ms)`
-        );
-      } else {
-        setTestNotice(`${srv.name}: ${res.error || copy.error}`);
-      }
+      setTestNotice(
+        res.ok
+          ? {
+              text: isEs
+                ? `${srv.name}: OK (${count} herr., ${res.latencyMs}ms)`
+                : `${srv.name}: OK (${count} tools, ${res.latencyMs}ms)`,
+              ok: true,
+            }
+          : { text: `${srv.name}: ${res.error || copy.error}`, ok: false },
+      );
       await refreshMcpHubSlice();
     } catch (err) {
-      setTestNotice(`${srv.name}: ${err instanceof Error ? err.message : copy.error}`);
+      console.warn('[McpHubMiniMod] Failed to test MCP server:', srv.name, err);
+      setTestNotice({ text: `${srv.name}: ${err instanceof Error ? err.message : copy.error}`, ok: false });
     } finally {
       setTestingKey(null);
     }
   };
 
-  const handleOpenPluginsSettings = () => {
+  const handleOpenPluginsSettings = () =>
     dispatchModIntent({ type: 'settings.open', tab: 'plugins' }, intentOpts);
-  };
+  const handleOpenMarketplace = () => openMarketplace({ pillar: 'plugins', subTab: 'gallery' });
 
-  const handleOpenMarketplace = () => {
-    openMarketplace({ pillar: 'plugins', subTab: 'gallery' });
-  };
-
-  const handleCustomMcpInstalled = async () => {
-    await refreshMcpHubSlice();
-  };
-
-  if (region === 'status-bar' && slot !== 'titlebar.pill') {
+  if (region === 'status-bar' && !isPopover) {
     return (
       <button
         type="button"
-        className={`hum-status-chip hum-tone--${aggregateTone}`}
+        className={`mcphub-statusbar mcphub-tone--${aggregateTone}`}
         data-testid="mcp-hub-statusbar"
         onClick={() =>
           onOpenInDock
@@ -400,177 +478,371 @@ export const McpHubMiniMod: React.FC<ModRendererProps> = ({
         }
         title={`${copy.title} · ${copy.subtitle}`}
       >
-        <span className="hum-dot" aria-hidden="true" />
-        <span>
-          MCP {mcpSlice.readyCount}/{mcpSlice.totalCount}
+        <span className="mcphub-dot" aria-hidden="true" />
+        <span>MCP</span>
+        <span className="mcphub-statusbar__count">
+          {mcpSlice.readyCount}/{mcpSlice.totalCount}
         </span>
       </button>
     );
   }
 
+  const addButton = (
+    <button
+      type="button"
+      className={`mcphub-btn ${isPopover ? 'mcphub-btn--primary' : ''}`}
+      data-testid="mcp-hub-add-btn"
+      aria-expanded={addOpen}
+      onClick={handleToggleAdd}
+    >
+      <Plus size={14} strokeWidth={1.5} aria-hidden="true" />
+      <span>{copy.add}</span>
+    </button>
+  );
+
+  const refreshButton = (
+    <button
+      type="button"
+      className="mcphub-btn mcphub-btn--icon mcphub-btn--ghost"
+      aria-label={copy.refreshAria}
+      disabled={refreshing}
+      onClick={() => void loadServers()}
+    >
+      <RefreshCw size={14} strokeWidth={1.5} className={refreshing ? 'mcphub-spin' : undefined} aria-hidden="true" />
+    </button>
+  );
+
+  const filterItems: Array<{ id: McpHubFilter; label: string; count: number; dotTone?: ModTone }> = [
+    { id: 'all', label: copy.filterAll, count: mcpSlice.totalCount },
+    { id: 'ready', label: copy.filterReady, count: mcpSlice.readyCount, dotTone: 'ok' },
+    { id: 'issues', label: copy.filterIssues, count: issuesCount, dotTone: issuesCount > 0 ? issuesTone : undefined },
+  ];
+
+  const emptyMessage =
+    mcpSlice.servers.length === 0 ? copy.empty : filter === 'ready' ? copy.emptyReady : copy.emptyIssues;
+
   const content = (
-    <div className="minimod-stack" data-testid="mcp-hub-content">
-      {orderedServers.length > 0 && (
-        <div className="minimod-summary-bar" data-testid="mcp-hub-summary">
+    <div
+      className={`mcphub-content ${isPopover ? 'mcphub-content--popover' : 'mcphub-content--dock'}`}
+      data-testid="mcp-hub-content"
+    >
+      {isPopover && orderedServers.length > 0 && (
+        <div className="mcphub-summary-line" data-testid="mcp-hub-summary">
           <span>{copy.summaryLine}</span>
         </div>
       )}
 
-      {testNotice && (
-        <div className="hum-badge hum-tone--accent" data-testid="mcp-hub-test-notice" role="status">
-          <CheckCircle2 size={11} aria-hidden="true" />
-          <span>{testNotice}</span>
+      {orderedServers.length > 0 && (
+        <div className="mcphub-toolbar">
+          <div className="mcphub-filters" role="group" aria-label={copy.title}>
+            {filterItems.map((item) => {
+              const active = filter === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-pressed={active}
+                  data-testid={`mcp-hub-filter-${item.id}`}
+                  className={`mcphub-filter-pill ${active ? 'mcphub-filter-pill--active' : ''}`}
+                  onClick={() => setFilter(item.id)}
+                >
+                  {item.dotTone && <span className={`mcphub-dot mcphub-tone--${item.dotTone}`} aria-hidden="true" />}
+                  <span>{item.label}</span>
+                  <span className="mcphub-filter-pill__count">{item.count}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
 
-      {orderedServers.length === 0 ? (
-        <div className="minimod-empty" data-testid="mcp-hub-empty">
-          {copy.empty}
-        </div>
-      ) : (
-        <ul className="minimod-server-list" data-testid="mcp-hub-server-list">
-          {orderedServers.map((srv) => {
-            const tone: ModTone =
-              srv.status === 'error'
-                ? 'danger'
-                : srv.status === 'needs_config'
-                  ? 'warn'
-                  : srv.status === 'connected'
-                    ? 'ok'
-                    : 'accent';
-            const statusText =
-              srv.status === 'connected'
-                ? copy.connected
-                : srv.status === 'needs_config'
-                  ? copy.needsConfig
-                  : srv.status === 'error'
-                    ? copy.error
-                    : copy.configured;
-            const isTesting = testingKey === srv.id;
-
-            return (
-              <li
-                key={srv.id}
-                className="minimod-server-row"
-                data-testid={`mcp-hub-server-${srv.name}`}
+      {addOpen && (
+        <div className="mcphub-add-wrap">
+          <section
+            className="mcphub-add-card"
+            data-testid="add-custom-mcp-modal"
+            aria-label={copy.addServerTitle}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.stopPropagation();
+                closeQuickForm();
+              }
+            }}
+          >
+            <div className="mcphub-add-card__head">
+              <h4 className="mcphub-add-card__title">{copy.addServerTitle}</h4>
+              <button
+                type="button"
+                className="mcphub-btn mcphub-btn--icon mcphub-btn--ghost"
+                aria-label={copy.closeAddAria}
+                disabled={addSubmitting}
+                onClick={closeQuickForm}
               >
-                <div className="minimod-server-row__main">
-                  <div className="minimod-server-row__top">
-                    <span className={`hum-dot hum-tone--${tone}`} aria-hidden="true" />
-                    <span className="minimod-server-row__name">{srv.name}</span>
-                    <span className="hum-badge hum-tone--neutral">
-                      {srv.transport.toUpperCase()}
-                    </span>
-                    {srv.providers && srv.providers.length > 1 && (
-                      <span
-                        className="hum-badge hum-tone--neutral"
-                        title={srv.providers.join(', ')}
-                      >
-                        {copy.hostsLabel(srv.providers.length)}
-                      </span>
-                    )}
-                  </div>
-                  <span className="minimod-server-row__meta">
-                    {statusText}
-                    {srv.toolCount > 0 ? ` · ${copy.toolsLabel(srv.toolCount)}` : ''}
-                    {srv.latencyMs != null ? ` · ${srv.latencyMs}ms` : ''}
-                  </span>
-                  {srv.lastError && (
-                    <span className="minimod-server-row__error" title={srv.lastError}>
-                      {srv.lastError}
-                    </span>
-                  )}
-                </div>
+                <X size={14} strokeWidth={1.5} aria-hidden="true" />
+              </button>
+            </div>
 
-                <div className="minimod-server-row__actions">
-                  {srv.status === 'needs_config' ? (
-                    <button
-                      type="button"
-                      className="minimod-action-btn"
-                      onClick={handleOpenPluginsSettings}
-                    >
-                      <Settings2 size={11} aria-hidden="true" />
-                      <span>{copy.configure}</span>
-                    </button>
-                  ) : srv.pluginId ? (
-                    <button
-                      type="button"
-                      className="minimod-action-btn"
-                      data-testid={`mcp-hub-test-${srv.name}`}
-                      disabled={isTesting}
-                      onClick={() => void handleTestServer(srv)}
-                    >
-                      {isTesting ? (
-                        <Loader2 size={11} className="tp-spin" aria-hidden="true" />
-                      ) : (
-                        <Zap size={11} aria-hidden="true" />
-                      )}
-                      <span>{copy.test}</span>
-                    </button>
-                  ) : null}
+            <div className="mcphub-segmented" role="group" aria-label="Transport">
+              {(['stdio', 'http'] as const).map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  aria-pressed={addTransport === t}
+                  disabled={addSubmitting}
+                  className={`mcphub-segmented__btn ${addTransport === t ? 'mcphub-segmented__btn--active' : ''}`}
+                  onClick={() => {
+                    setAddTransport(t);
+                    setAddError(null);
+                  }}
+                >
+                  {t === 'stdio' ? 'Stdio' : 'HTTP'}
+                </button>
+              ))}
+            </div>
+
+            <form className="mcphub-add-form" onSubmit={(e) => void handleQuickSubmit(e)}>
+              <div className="mcphub-field">
+                <label className="mcphub-field__label" htmlFor="mcphub-quick-name">{copy.nameLabel}</label>
+                <input
+                  id="mcphub-quick-name"
+                  type="text"
+                  className="mcphub-input mcphub-input--mono"
+                  placeholder="filesystem"
+                  value={addName}
+                  disabled={addSubmitting}
+                  data-testid="mcp-hub-add-name"
+                  onChange={(e) => {
+                    setAddName(e.currentTarget.value);
+                    if (addError) setAddError(null);
+                  }}
+                />
+              </div>
+
+              {addTransport === 'stdio' ? (
+                <div className="mcphub-field-row">
+                  <div className="mcphub-field">
+                    <label className="mcphub-field__label" htmlFor="mcphub-quick-command">{copy.commandLabel}</label>
+                    <input
+                      id="mcphub-quick-command"
+                      type="text"
+                      className="mcphub-input mcphub-input--mono"
+                      placeholder="npx"
+                      value={addCommand}
+                      disabled={addSubmitting}
+                      data-testid="mcp-hub-add-command"
+                      onChange={(e) => {
+                        setAddCommand(e.currentTarget.value);
+                        if (addError) setAddError(null);
+                      }}
+                    />
+                  </div>
+                  <div className="mcphub-field">
+                    <label className="mcphub-field__label" htmlFor="mcphub-quick-args">{copy.argsLabel}</label>
+                    <input
+                      id="mcphub-quick-args"
+                      type="text"
+                      className="mcphub-input mcphub-input--mono"
+                      placeholder="-y @mcp/server"
+                      value={addArgs}
+                      disabled={addSubmitting}
+                      data-testid="mcp-hub-add-args"
+                      onChange={(e) => setAddArgs(e.currentTarget.value)}
+                    />
+                  </div>
                 </div>
-              </li>
-            );
-          })}
-        </ul>
+              ) : (
+                <div className="mcphub-field">
+                  <label className="mcphub-field__label" htmlFor="mcphub-quick-url">{copy.urlLabel}</label>
+                  <input
+                    id="mcphub-quick-url"
+                    type="url"
+                    className="mcphub-input mcphub-input--mono"
+                    placeholder="https://example.com/mcp"
+                    value={addUrl}
+                    disabled={addSubmitting}
+                    data-testid="mcp-hub-add-url"
+                    onChange={(e) => {
+                      setAddUrl(e.currentTarget.value);
+                      if (addError) setAddError(null);
+                    }}
+                  />
+                </div>
+              )}
+
+              {addError && (
+                <div className="mcphub-add-error" role="alert" data-testid="mcp-hub-add-error">
+                  <AlertCircle size={14} strokeWidth={1.5} aria-hidden="true" />
+                  <span>{addError}</span>
+                </div>
+              )}
+
+              <div className="mcphub-add-card__footer">
+                <button
+                  type="button"
+                  className="mcphub-btn mcphub-btn--ghost"
+                  data-testid="mcp-hub-add-advanced-btn"
+                  disabled={addSubmitting}
+                  onClick={() => {
+                    setAddOpen(false);
+                    setAddError(null);
+                    setCustomModalOpen(true);
+                  }}
+                >
+                  {copy.advancedJson}
+                </button>
+                <div className="mcphub-add-card__submit-group">
+                  <button type="button" className="mcphub-btn mcphub-btn--ghost" disabled={addSubmitting} onClick={closeQuickForm}>
+                    {copy.cancel}
+                  </button>
+                  <button type="submit" className="mcphub-btn mcphub-btn--primary" data-testid="mcp-hub-add-submit" disabled={addSubmitting}>
+                    {addSubmitting && <Loader2 size={14} strokeWidth={1.5} className="mcphub-spin" aria-hidden="true" />}
+                    <span>{addSubmitting ? copy.adding : copy.addServerSubmit}</span>
+                  </button>
+                </div>
+              </div>
+            </form>
+          </section>
+        </div>
       )}
 
-      <div className="minimod-footer">
-        <button
-          type="button"
-          className="minimod-action-btn minimod-action-btn--primary"
-          data-testid="mcp-hub-add-btn"
-          onClick={() => setCustomModalOpen(true)}
-        >
-          <Plus size={12} aria-hidden="true" />
-          <span>{copy.addMcp}</span>
-        </button>
-
-        <div className="minimod-footer__actions">
-          <button
-            type="button"
-            className="minimod-action-btn"
-            aria-label={copy.refreshAria}
-            disabled={refreshing}
-            onClick={() => void loadServers()}
+      {testNotice && (
+        <div className="mcphub-notice-wrap">
+          <div
+            className={`mcphub-notice ${testNotice.ok ? 'mcphub-notice--ok' : 'mcphub-notice--error'}`}
+            data-testid="mcp-hub-test-notice"
+            role="status"
           >
-            <RefreshCw size={11} className={refreshing ? 'tp-spin' : undefined} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            className="minimod-action-btn"
-            data-testid="mcp-hub-marketplace-btn"
-            onClick={handleOpenMarketplace}
-          >
-            <ExternalLink size={11} aria-hidden="true" />
-            <span>{copy.marketplace}</span>
-          </button>
+            <span className="mcphub-notice__icon" aria-hidden="true">
+              {testNotice.ok ? <CheckCircle2 size={14} strokeWidth={1.5} /> : <AlertCircle size={14} strokeWidth={1.5} />}
+            </span>
+            <span className="mcphub-notice__text" title={testNotice.text}>{testNotice.text}</span>
+            <button type="button" className="mcphub-notice__close" aria-label={copy.dismissAria} onClick={() => setTestNotice(null)}>
+              <X size={14} strokeWidth={1.5} aria-hidden="true" />
+            </button>
+          </div>
         </div>
+      )}
+
+      <div className="mcphub-list-wrap">
+        {filteredServers.length === 0 ? (
+          <div className="mcphub-empty" data-testid="mcp-hub-empty">
+            <Plug size={14} strokeWidth={1.5} className="mcphub-empty__icon" aria-hidden="true" />
+            <span>{emptyMessage}</span>
+            {mcpSlice.servers.length > 0 && filter !== 'all' && (
+              <button type="button" className="mcphub-btn mcphub-btn--ghost" onClick={() => setFilter('all')}>
+                {copy.showAll}
+              </button>
+            )}
+          </div>
+        ) : (
+          <ul className="mcphub-list" data-testid="mcp-hub-server-list">
+            {filteredServers.map((srv) => {
+              const tone: ModTone = srv.status === 'error' ? 'danger' : srv.status === 'needs_config' ? 'warn' : 'ok';
+              const isTesting = testingKey === srv.id;
+              const metricParts: string[] = [];
+              if (srv.toolCount > 0) metricParts.push(copy.toolsLabel(srv.toolCount));
+              if (srv.latencyMs != null) metricParts.push(`${srv.latencyMs}ms`);
+              const metricText = metricParts.length > 0 ? metricParts.join(' · ') : srv.transport;
+
+              return (
+                <li key={srv.id} className="mcphub-row" data-testid={`mcp-hub-server-${srv.name}`}>
+                  <div className="mcphub-row__main">
+                    <div className="mcphub-row__lead">
+                      <span className="mcphub-row__plug" aria-hidden="true"><Plug size={14} strokeWidth={1.5} /></span>
+                      <span className={`mcphub-dot mcphub-tone--${tone}`} aria-hidden="true" />
+                      <span className="mcphub-row__name" title={srv.name}>{srv.name}</span>
+                    </div>
+                    {srv.lastError && <span className="mcphub-row__sub" title={srv.lastError}>{srv.lastError}</span>}
+                  </div>
+                  <div className="mcphub-row__tail">
+                    {srv.status === 'needs_config' ? (
+                      <span className="mcphub-row__status--warn">{copy.needsConfig}</span>
+                    ) : srv.status === 'error' ? (
+                      <span className="mcphub-row__status--danger">{copy.error}</span>
+                    ) : (
+                      <span className="mcphub-row__metrics">{metricText}</span>
+                    )}
+                    {srv.status === 'needs_config' ? (
+                      <button type="button" className="mcphub-row-btn mcphub-row-btn--warn" onClick={handleOpenPluginsSettings}>
+                        <Settings2 size={14} strokeWidth={1.5} aria-hidden="true" />
+                        <span>{copy.configure}</span>
+                      </button>
+                    ) : srv.pluginId ? (
+                      <button
+                        type="button"
+                        className="mcphub-row-btn"
+                        data-testid={`mcp-hub-test-${srv.name}`}
+                        disabled={isTesting}
+                        onClick={() => void handleTestServer(srv)}
+                      >
+                        {isTesting && <Loader2 size={14} strokeWidth={1.5} className="mcphub-spin" aria-hidden="true" />}
+                        <span>{copy.test}</span>
+                      </button>
+                    ) : null}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+
+      <div className="mcphub-footer">
+        {isPopover ? (
+          <>
+            {addButton}
+            <div className="mcphub-footer__group">
+              {refreshButton}
+              <button type="button" className="mcphub-btn" data-testid="mcp-hub-marketplace-btn" onClick={handleOpenMarketplace}>
+                <ExternalLink size={14} strokeWidth={1.5} aria-hidden="true" />
+                <span>{copy.marketplace}</span>
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <button type="button" className="mcphub-btn mcphub-btn--ghost" onClick={handleOpenPluginsSettings}>
+              <Settings2 size={14} strokeWidth={1.5} aria-hidden="true" />
+              <span>{copy.openPlugins}</span>
+            </button>
+            <button type="button" className="mcphub-btn mcphub-btn--ghost" data-testid="mcp-hub-marketplace-btn" onClick={handleOpenMarketplace}>
+              <ExternalLink size={14} strokeWidth={1.5} aria-hidden="true" />
+              <span>{copy.marketplace}</span>
+            </button>
+          </>
+        )}
       </div>
 
       {customModalOpen && (
         <AddCustomMcpModal
           open={customModalOpen}
           onClose={() => setCustomModalOpen(false)}
-          onInstalled={handleCustomMcpInstalled}
+          onInstalled={async () => {
+            await refreshMcpHubSlice();
+          }}
         />
       )}
     </div>
   );
 
-  if (slot === 'titlebar.pill') {
-    return content;
-  }
+  if (isPopover) return content;
 
   return (
-    <PanelShell surface="nested" padded className="hum-panel" data-testid="mcp-hub-dock">
-      <PanelHeader
-        compact
-        icon={<Puzzle size={14} aria-hidden="true" />}
-        title={copy.title}
-        subtitle={copy.subtitle}
-      />
-      <div className="hum-body">{content}</div>
+    <PanelShell surface="nested" padded={false} className="mcphub-dock" data-testid="mcp-hub-dock">
+      <header className="mcphub-header">
+        <div className="mcphub-header__lead">
+          <span className="mcphub-header__icon" aria-hidden="true"><Plug size={14} strokeWidth={1.5} /></span>
+          <span className="mcphub-header__title">{copy.title}</span>
+          {orderedServers.length > 0 && (
+            <span className="mcphub-header__summary" data-testid="mcp-hub-summary">{copy.summaryLine}</span>
+          )}
+        </div>
+        <div className="mcphub-header__actions">
+          {addButton}
+          {refreshButton}
+        </div>
+      </header>
+      {content}
     </PanelShell>
   );
 };

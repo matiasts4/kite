@@ -33,6 +33,8 @@ export interface KiteVerseAmbientStripProps {
   className?: string;
 }
 
+const ICON_PROPS = { size: 14, strokeWidth: 1.5, 'aria-hidden': true as const };
+
 function focusAmbientActor(actor: AmbientCompanionActor): void {
   if (actor.agentId) {
     dispatchModIntent(
@@ -91,10 +93,15 @@ export const KiteVerseAmbientStrip: React.FC<KiteVerseAmbientStripProps> = ({
     >
       <div className="kv-ambient-strip__rail">
         <div className="kv-ambient-strip__meta">
-          <span className="kv-ambient-strip__badge" data-tone={alertCount > 0 ? 'warn' : 'ok'}>
+          <span
+            className="kv-ambient-strip__badge"
+            data-tone={alertCount > 0 ? 'warn' : 'ok'}
+          >
             <span className="kv-ambient-strip__pulse" aria-hidden="true" />
             <span>{activeCount} live</span>
-            {alertCount > 0 ? <span className="kv-ambient-strip__alert">· {alertCount}!</span> : null}
+            {alertCount > 0 ? (
+              <span className="kv-ambient-strip__alert">· {alertCount}!</span>
+            ) : null}
           </span>
         </div>
 
@@ -152,7 +159,7 @@ export const KiteVerseAmbientStrip: React.FC<KiteVerseAmbientStripProps> = ({
                         presetId={storedPreset}
                         archetype={archetype}
                         pixelState={meta.pixelState}
-                        size={34}
+                        size={28}
                         mode="snapshot"
                       />
                     ) : (
@@ -160,13 +167,13 @@ export const KiteVerseAmbientStrip: React.FC<KiteVerseAmbientStripProps> = ({
                         archetype={archetype}
                         state={meta.pixelState}
                         preset={activePreset}
-                        size={34}
+                        size={28}
                         budgetMode={budgetMode}
                       />
                     )}
                     {actor.graduating ? (
                       <span className="kv-ambient-actor__grad" title="Graduated">
-                        <Sparkles size={10} />
+                        <Sparkles {...ICON_PROPS} />
                       </span>
                     ) : null}
                   </span>
@@ -176,8 +183,14 @@ export const KiteVerseAmbientStrip: React.FC<KiteVerseAmbientStripProps> = ({
                       className={`kv-ambient-nameplate kv-ambient-nameplate--${meta.tone}`}
                       data-testid={`kv-ambient-nameplate-${actor.id}`}
                     >
-                      <span className={`kv-state-dot kv-state-dot--${actor.state}`} aria-hidden="true" />
+                      <span
+                        className={`kv-state-dot kv-state-dot--${actor.state}`}
+                        aria-hidden="true"
+                      />
                       <span className="kv-ambient-nameplate__text">{actor.name}</span>
+                      <span className="kv-ambient-nameplate__state">
+                        · {meta.shortLabel.toLowerCase()}
+                      </span>
                     </span>
                   ) : null}
                 </button>
@@ -196,7 +209,7 @@ export const KiteVerseAmbientStrip: React.FC<KiteVerseAmbientStripProps> = ({
             aria-label="Hide ambient strip"
             onClick={() => setShared(AMBIENT_STRIP_BUS_KEY, false)}
           >
-            <X size={12} aria-hidden="true" />
+            <X {...ICON_PROPS} />
           </button>
         ) : null}
       </div>

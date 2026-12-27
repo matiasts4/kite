@@ -288,12 +288,52 @@ describe('OrchestratorDeckBand (Spec S3)', () => {
     window.removeEventListener('kite:insert-prompt', listener);
   });
 
-  it('validates board/template.json v3 root surfaceTree and all deck-position option trees', () => {
+  it('toggles all subagent trees from the header Tree button and renders side tactical rail variants', () => {
+    const nowMs = Date.now();
+    render(
+      <OrchestratorDeckBand
+        agents={AGENTS}
+        onSelectThread={vi.fn()}
+        orientation="side"
+        selectedThreadId="coord-1"
+        selectedWorkspaceId="ws-kite"
+        threads={makeThreads(nowMs)}
+        workMode="chat"
+        workspaces={WORKSPACES}
+      />
+    );
+
+    expect(screen.getByTestId('orchestrator-agent-count').textContent?.trim()).toBe('4');
+    expect(screen.getByTestId('orchestrator-card-coord-1').getAttribute('data-variant')).toBe('featured');
+    expect(screen.getByTestId('orchestrator-card-coord-2').getAttribute('data-variant')).toBe('compact');
+
+    const treeBtn = screen.getByTestId('orchestrator-tree-toggle');
+    expect(treeBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('orchestrator-subagents-coord-1')).toBeTruthy();
+
+    fireEvent.click(treeBtn);
+    expect(treeBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(screen.queryByTestId('orchestrator-subagents-coord-1')).toBeNull();
+
+    // Per-card expand still works even when global Tree toggle is off
+    fireEvent.click(screen.getByTestId('orchestrator-toggle-coord-1'));
+    expect(screen.getByTestId('orchestrator-subagents-coord-1')).toBeTruthy();
+
+    // Turning Tree toggle back on expands all again cleanly
+    fireEvent.click(treeBtn);
+    expect(treeBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('orchestrator-subagents-coord-1')).toBeTruthy();
+  });
+
+  it('validates board/template.json v3.3.0 matte graphite defaults and all deck-position option trees', () => {
     const raw = JSON.parse(
       fs.readFileSync(path.resolve('template-packs', 'packs', 'board', 'template.json'), 'utf8')
     ) as {
       schemaVersion: number;
+      version: string;
       name: string;
+      preview: { wireframe: { surface: string; muted: string; accent: string; ink: string; palette: string[] } };
+      themeDefaults: { darkThemeId: string };
       layout: { surfaceTree: unknown };
       options: Array<{
         id: string;
@@ -302,7 +342,14 @@ describe('OrchestratorDeckBand (Spec S3)', () => {
     };
 
     expect(raw.schemaVersion).toBe(3);
+    expect(raw.version).toBe('3.3.0');
     expect(raw.name).toBe('Orchestrator Deck');
+    expect(raw.themeDefaults.darkThemeId).toBe('kite-dark');
+    expect(raw.preview.wireframe.surface).toBe('#111318');
+    expect(raw.preview.wireframe.muted).toBe('#171a21');
+    expect(raw.preview.wireframe.accent).toBe('#818cf8');
+    expect(raw.preview.wireframe.ink).toBe('#e2e8f0');
+    expect(raw.preview.wireframe.palette).toEqual(['#111318', '#171a21', '#818cf8', '#e2e8f0']);
 
     const rootResult = validateSurfaceTree(raw.layout.surfaceTree, 'board.layout.surfaceTree');
     expect(rootResult.ok).toBe(true);

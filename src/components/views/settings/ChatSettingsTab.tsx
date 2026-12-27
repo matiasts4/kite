@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { SelectMenu, type SelectMenuRow } from '../../ui/SelectMenu';
+import { SegmentedIndicator } from '../../ui/SegmentedIndicator';
 import {
   readDefaultFollowUp,
   writeDefaultFollowUp,
@@ -43,11 +44,11 @@ const TOOL_VISIBILITY_ROWS: Array<{
 
 const FOLLOW_UP_ROWS: Array<{
   id: FollowUpMode;
-  titleKey: SettingsCoreMessageKey;
+  shortKey: SettingsCoreMessageKey;
   detailKey: SettingsCoreMessageKey;
 }> = [
-  { id: 'queue', titleKey: 'chatQueueTitle', detailKey: 'chatQueueDetail' },
-  { id: 'steer', titleKey: 'chatSteerTitle', detailKey: 'chatSteerDetail' },
+  { id: 'queue', shortKey: 'chatQueueShort', detailKey: 'chatQueueDetail' },
+  { id: 'steer', shortKey: 'chatSteerShort', detailKey: 'chatSteerDetail' },
 ];
 
 const AGENT_UI_MODE_ROWS: Array<{
@@ -135,111 +136,114 @@ export function ChatSettingsTab({ onOpenArchivedChats }: ChatSettingsTabProps = 
       });
   };
 
+  const toolVisibilitySelectRows: SelectMenuRow[] = useMemo(
+    () =>
+      TOOL_VISIBILITY_ROWS.map((row) => ({
+        id: row.id,
+        title: t(row.titleKey),
+        detail: t(row.detailKey),
+      })),
+    [t]
+  );
+
+  const activeToolVisibility =
+    TOOL_VISIBILITY_ROWS.find((row) => row.id === mode) ?? TOOL_VISIBILITY_ROWS[0];
+  const activeFollowUp =
+    FOLLOW_UP_ROWS.find((row) => row.id === followUpMode) ?? FOLLOW_UP_ROWS[0];
+  const activeAgentUi =
+    AGENT_UI_MODE_ROWS.find((row) => row.id === agentUiMode) ?? AGENT_UI_MODE_ROWS[0];
+
+  const handleSelectToolVisibility = (id: string) => {
+    const matched = TOOL_VISIBILITY_ROWS.find((row) => row.id === id);
+    if (!matched) return;
+    setMode(matched.id);
+    writeToolVisibility(matched.id);
+  };
+
   return (
     <>
-      <section className="settings-group" aria-labelledby="settings-chat-visibility">
-        <h2 id="settings-chat-visibility" className="settings-group__title">
-          {t('chatVisibilitySection')}
+      <section className="settings-group" aria-labelledby="settings-chat-behavior">
+        <h2 id="settings-chat-behavior" className="settings-group__title">
+          {t('chatBehaviorSection')}
         </h2>
-        <div className="ui-card" role="radiogroup" aria-labelledby="settings-chat-visibility">
-          {TOOL_VISIBILITY_ROWS.map((row) => {
-            const selected = mode === row.id;
-            return (
-              <button
-                key={row.id}
-                type="button"
-                role="radio"
-                aria-checked={selected}
-                className={`ui-card__row settings-row settings-choice-row${selected ? ' is-selected' : ''}`}
-                onClick={() => {
-                  setMode(row.id);
-                  writeToolVisibility(row.id);
-                }}
-              >
-                <div className="settings-row__copy">
-                  <h3 className="settings-row__title">{t(row.titleKey)}</h3>
-                  <p>{t(row.detailKey)}</p>
-                </div>
-                <div className="settings-row__control">
-                  <span
-                    className={`settings-radio-dot${selected ? ' is-selected' : ''}`}
-                    aria-hidden="true"
-                  />
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      </section>
+        <div className="ui-card">
+          <div className="ui-card__row settings-row" data-testid="chat-tool-visibility-row">
+            <div className="settings-row__copy">
+              <h3 className="settings-row__title">{t('chatVisibilitySection')}</h3>
+              <p>{t(activeToolVisibility.detailKey)}</p>
+            </div>
+            <div className="settings-row__control settings-row__control--menu">
+              <SelectMenu
+                label={t('chatVisibilitySection')}
+                variant="field"
+                className="settings-select"
+                value={mode}
+                triggerLabel={t(activeToolVisibility.titleKey)}
+                rows={toolVisibilitySelectRows}
+                onSelect={handleSelectToolVisibility}
+              />
+            </div>
+          </div>
 
-      <section className="settings-group" aria-labelledby="settings-chat-followup">
-        <h2 id="settings-chat-followup" className="settings-group__title">
-          {t('chatFollowUpSection')}
-        </h2>
-        <div className="ui-card" role="radiogroup" aria-labelledby="settings-chat-followup">
-          {FOLLOW_UP_ROWS.map((row) => {
-            const selected = followUpMode === row.id;
-            return (
-              <button
-                key={row.id}
-                type="button"
-                role="radio"
-                aria-checked={selected}
-                className={`ui-card__row settings-row settings-choice-row${selected ? ' is-selected' : ''}`}
-                onClick={() => {
-                  setFollowUpMode(row.id);
-                  writeDefaultFollowUp(row.id);
-                }}
-              >
-                <div className="settings-row__copy">
-                  <h3 className="settings-row__title">{t(row.titleKey)}</h3>
-                  <p>{t(row.detailKey)}</p>
-                </div>
-                <div className="settings-row__control">
-                  <span
-                    className={`settings-radio-dot${selected ? ' is-selected' : ''}`}
-                    aria-hidden="true"
-                  />
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      </section>
+          <div className="ui-card__row settings-row" data-testid="chat-followup-row">
+            <div className="settings-row__copy">
+              <h3 className="settings-row__title">{t('chatFollowUpSection')}</h3>
+              <p>{t(activeFollowUp.detailKey)}</p>
+            </div>
+            <div className="settings-row__control">
+              <fieldset aria-label={t('chatFollowUpSection')} className="ui-segmented">
+                {FOLLOW_UP_ROWS.map((row) => {
+                  const selected = followUpMode === row.id;
+                  return (
+                    <button
+                      key={row.id}
+                      type="button"
+                      aria-pressed={selected}
+                      data-testid={`chat-followup-${row.id}`}
+                      className="ui-segmented__item"
+                      onClick={() => {
+                        setFollowUpMode(row.id);
+                        writeDefaultFollowUp(row.id);
+                      }}
+                    >
+                      {selected && <SegmentedIndicator group="settings-chat-followup" />}
+                      <span>{t(row.shortKey)}</span>
+                    </button>
+                  );
+                })}
+              </fieldset>
+            </div>
+          </div>
 
-      <section className="settings-group" aria-labelledby="settings-chat-agent-ui">
-        <h2 id="settings-chat-agent-ui" className="settings-group__title">
-          {tSurfaces('agentUiSection')}
-        </h2>
-        <div className="ui-card" role="radiogroup" aria-labelledby="settings-chat-agent-ui">
-          {AGENT_UI_MODE_ROWS.map((row) => {
-            const selected = agentUiMode === row.id;
-            return (
-              <button
-                key={row.id}
-                type="button"
-                role="radio"
-                aria-checked={selected}
-                data-testid={`agent-ui-mode-${row.id}`}
-                className={`ui-card__row settings-row settings-choice-row${selected ? ' is-selected' : ''}`}
-                onClick={() => {
-                  setAgentUiModeState(row.id);
-                  void setAgentUiMode(row.id);
-                }}
-              >
-                <div className="settings-row__copy">
-                  <h3 className="settings-row__title">{tSurfaces(row.titleKey)}</h3>
-                  <p>{tSurfaces(row.detailKey)}</p>
-                </div>
-                <div className="settings-row__control">
-                  <span
-                    className={`settings-radio-dot${selected ? ' is-selected' : ''}`}
-                    aria-hidden="true"
-                  />
-                </div>
-              </button>
-            );
-          })}
+          <div className="ui-card__row settings-row" data-testid="chat-agent-ui-row">
+            <div className="settings-row__copy">
+              <h3 className="settings-row__title">{tSurfaces('agentUiSection')}</h3>
+              <p>{tSurfaces(activeAgentUi.detailKey)}</p>
+            </div>
+            <div className="settings-row__control">
+              <fieldset aria-label={tSurfaces('agentUiSection')} className="ui-segmented">
+                {AGENT_UI_MODE_ROWS.map((row) => {
+                  const selected = agentUiMode === row.id;
+                  return (
+                    <button
+                      key={row.id}
+                      type="button"
+                      aria-pressed={selected}
+                      data-testid={`agent-ui-mode-${row.id}`}
+                      className="ui-segmented__item"
+                      onClick={() => {
+                        setAgentUiModeState(row.id);
+                        void setAgentUiMode(row.id);
+                      }}
+                    >
+                      {selected && <SegmentedIndicator group="settings-chat-agent-ui" />}
+                      <span>{tSurfaces(row.titleKey)}</span>
+                    </button>
+                  );
+                })}
+              </fieldset>
+            </div>
+          </div>
         </div>
       </section>
 

@@ -1,0 +1,437 @@
+/* Native Mobile Emulator panel — responsive across RightDock, Bottom Drawer, and Workbench splits. */
+
+.mobile-emulator {
+  container-type: inline-size;
+  container-name: mobile-pane;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--glass-island-bg, var(--pane));
+  color: var(--text-primary);
+}
+
+.mobile-emulator__toolbar {
+  container-type: inline-size;
+  container-name: mobile-toolbar;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--vl-control-md, 32px);
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--shell-seam);
+  background: var(--surface-subtle, var(--pane));
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.mobile-emulator__device-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 0;
+  overflow: hidden;
+}
+
+.mobile-emulator__device-wrap > .select-menu,
+.mobile-emulator__device-wrap > .ui-select-menu {
+  min-width: 0;
+  max-width: 100%;
+  flex: 0 1 auto;
+  overflow: hidden;
+}
+
+.mobile-emulator__device-wrap button {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.mobile-emulator__device-select {
+  height: var(--vl-control-sm, 26px);
+  max-width: 210px;
+  min-width: 96px;
+  padding: 0 8px;
+  border-radius: var(--control-radius);
+  border: 1px solid var(--border-subtle, var(--shell-seam));
+  background: var(--surface-input, var(--pane));
+  color: var(--text-primary);
+  font-size: var(--text-meta, 12px);
+  font-weight: 500;
+  outline: none;
+  text-overflow: ellipsis;
+}
+
+.mobile-emulator__device-select:focus-visible {
+  border-color: var(--accent);
+}
+
+.mobile-emulator__status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.mobile-emulator__status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--pill-radius, 9999px);
+  background: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.mobile-emulator__status-dot--live {
+  background: var(--success, var(--status-success, green));
+}
+
+.mobile-emulator__status-dot--busy {
+  background: var(--warning, var(--status-warning, orange));
+}
+
+.mobile-emulator__status-dot--error {
+  background: var(--danger, var(--status-danger, red));
+}
+
+.mobile-emulator__actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.mobile-emulator__icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: var(--vl-control-sm, 26px);
+  height: var(--vl-control-sm, 26px);
+  padding: 0 6px;
+  border-radius: var(--control-radius);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.mobile-emulator__icon-btn:hover:not(:disabled) {
+  background: var(--hover-bg, rgba(255, 255, 255, 0.06));
+  color: var(--text-primary);
+}
+
+.mobile-emulator__icon-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.mobile-emulator__icon-btn--active {
+  background: var(--hover-bg, rgba(255, 255, 255, 0.09));
+  border-color: var(--border-subtle, var(--shell-seam));
+  color: var(--text-primary);
+}
+
+.mobile-emulator__icon-btn--danger:hover:not(:disabled) {
+  color: var(--danger, var(--status-danger, red));
+  background: color-mix(in srgb, var(--danger, var(--status-danger, red)) 12%, transparent);
+}
+
+.mobile-emulator__connect-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 10px;
+  border-radius: var(--control-radius);
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--accent-fg, var(--text-on-accent, white));
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.mobile-emulator__connect-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.mobile-emulator__more-wrap {
+  position: relative;
+}
+
+.mobile-emulator__popover {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 40;
+  min-width: 204px;
+  padding: 4px;
+  border-radius: var(--card-radius);
+  border: 1px solid var(--border-subtle, var(--shell-seam));
+  background: var(--surface-elevated, var(--pane));
+  box-shadow: var(--shadow-lg, 0 12px 28px rgba(0, 0, 0, 0.28));
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mobile-emulator__menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: var(--vl-control-sm, 28px);
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--control-radius);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mobile-emulator__menu-item:hover:not(:disabled) {
+  background: var(--hover-bg, rgba(255, 255, 255, 0.06));
+}
+
+.mobile-emulator__menu-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.mobile-emulator__menu-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--shell-seam);
+}
+
+.mobile-emulator__url-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--shell-seam);
+  background: var(--surface-subtle, var(--pane));
+  flex-shrink: 0;
+}
+
+.mobile-emulator__url-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 8px;
+  border-radius: var(--control-radius);
+  border: 1px solid var(--border-subtle, var(--shell-seam));
+  background: var(--surface-input, var(--pane));
+  color: var(--text-primary);
+  font-size: 12px;
+  font-family: var(--font-mono);
+}
+
+.mobile-emulator__banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--shell-seam);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.mobile-emulator__banner--error {
+  background: color-mix(in srgb, var(--danger, var(--status-danger, red)) 10%, transparent);
+  color: var(--danger, var(--status-danger, red));
+}
+
+.mobile-emulator__banner--info {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--text-primary);
+}
+
+.mobile-emulator__banner--warn {
+  background: color-mix(in srgb, var(--warning, var(--status-warning, orange)) 12%, transparent);
+  color: var(--text-primary);
+}
+
+.mobile-emulator__banner-text {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mobile-emulator__stage {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  overflow: hidden;
+  background: var(--surface-canvas, var(--bg-base, var(--pane)));
+}
+
+.mobile-emulator__stage--frameless {
+  padding: 4px;
+}
+
+.mobile-emulator__device-outer {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: width 160ms ease, height 160ms ease;
+}
+
+.mobile-emulator__chassis {
+  position: relative;
+  overflow: hidden;
+  background: var(--surface-device-chassis, black);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.32), inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+}
+
+.mobile-emulator__chassis--frameless {
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2), inset 0 0 0 1px var(--shell-seam);
+}
+
+.mobile-emulator__hw-btn {
+  position: absolute;
+  border-radius: var(--vl-radius-xs);
+  background: var(--border-strong, var(--border-subtle, gray));
+  pointer-events: none;
+}
+
+.mobile-emulator__screen {
+  position: absolute;
+  overflow: hidden;
+  background: black;
+  touch-action: none;
+  user-select: none;
+  outline: none;
+  cursor: pointer;
+}
+
+.mobile-emulator__screen:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.mobile-emulator__canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.mobile-emulator__ime-proxy {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+  left: 0;
+  top: 0;
+  border: 0;
+  padding: 0;
+  resize: none;
+}
+
+.mobile-emulator__empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 10px;
+  max-width: 300px;
+  padding: 20px;
+  color: var(--text-secondary);
+}
+
+.mobile-emulator__empty-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.mobile-emulator__empty-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.mobile-emulator__drop-overlay {
+  position: absolute;
+  inset: 8px;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: var(--card-radius);
+  border: 2px solid var(--accent);
+  background: color-mix(in srgb, var(--pane) 88%, var(--accent) 12%);
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  pointer-events: none;
+}
+
+.mobile-emulator__btn-label {
+  display: inline;
+}
+
+/* Narrow split adaptation: preserve full control ergonomics with zero overlap down to 160px splits. */
+@container mobile-toolbar (max-width: 460px) {
+  .mobile-emulator__btn-label {
+    display: none;
+  }
+  .mobile-emulator__status-text {
+    display: none;
+  }
+}
+
+@container mobile-toolbar (max-width: 390px) {
+  .mobile-emulator__nav-secondary,
+  .mobile-emulator__refresh-btn,
+  .mobile-emulator__status-pill {
+    display: none;
+  }
+}
+
+@container mobile-toolbar (max-width: 280px) {
+  .mobile-emulator__nav-tertiary {
+    display: none;
+  }
+}
+
+@container mobile-pane (max-width: 320px) {
+  .mobile-emulator__stage {
+    padding: 6px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mobile-emulator__device-outer,
+  .mobile-emulator__icon-btn {
+    transition: none;
+  }
+}

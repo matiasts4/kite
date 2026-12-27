@@ -24,6 +24,14 @@ import {
   remoteSyncPolicyGet,
   type RemoteSyncPolicy,
 } from '../../../lib/ipc/remoteSyncPolicy';
+import {
+  getMobileEmulatorAvailability,
+  getMobileEmulatorSettings,
+  listMobileEmulatorDevices,
+  type MobileAvailability,
+  type MobileDeviceInfo,
+  type MobileEmulatorSettings,
+} from '../../../lib/ipc/mobileEmulator';
 import type {
   ConnectionSummary,
   CredentialStatusItem,
@@ -383,7 +391,83 @@ export async function loadRemoteSyncPolicySnapshot(options?: {
 }
 
 // ---------------------------------------------------------------------------
-// 5. Global Settings Prewarm Coordinator & Test Reset
+// 5. Mobile Emulator Settings & Diagnostics Cache
+// ---------------------------------------------------------------------------
+
+export interface MobileEmulatorHydrationSnapshot {
+  availability: MobileAvailability;
+  devices: MobileDeviceInfo[];
+  settings: MobileEmulatorSettings;
+}
+
+let mobileEmulatorEntry: CacheEntry<MobileEmulatorHydrationSnapshot> | null = null;
+let mobileEmulatorInFlight: Promise<MobileEmulatorHydrationSnapshot> | null = null;
+let mobileEmulatorEpoch = 0;
+
+export function getMobileEmulatorHydrationCache(): MobileEmulatorHydrationSnapshot | null {
+  return mobileEmulatorEntry?.data ?? null;
+}
+
+export function setMobileEmulatorHydrationCache(snapshot: MobileEmulatorHydrationSnapshot): void {
+  mobileEmulatorEntry = { data: snapshot, fetchedAtMs: Date.now() };
+}
+
+export function getMobileEmulatorEpoch(): number {
+  return mobileEmulatorEpoch;
+}
+
+export function bumpMobileEmulatorEpoch(): number {
+  mobileEmulatorEpoch += 1;
+  return mobileEmulatorEpoch;
+}
+
+export async function loadMobileEmulatorSnapshot(options?: {
+  force?: boolean;
+  fetchAvailability?: () => Promise<MobileAvailability>;
+  fetchDevices?: () => Promise<MobileDeviceInfo[]>;
+  fetchSettings?: () => Promise<MobileEmulatorSettings>;
+}): Promise<{ snapshot: MobileEmulatorHydrationSnapshot; epoch: number }> {
+  const force = Boolean(options?.force);
+  if (!force && mobileEmulatorEntry && isFresh(mobileEmulatorEntry)) {
+    return { snapshot: mobileEmulatorEntry.data, epoch: mobileEmulatorEpoch };
+  }
+  if (!force && mobileEmulatorInFlight) {
+    const snapshot = await mobileEmulatorInFlight;
+    return { snapshot, epoch: mobileEmulatorEpoch };
+  }
+
+  const fetchAvailability = options?.fetchAvailability ?? getMobileEmulatorAvailability;
+  const fetchDevices = options?.fetchDevices ?? listMobileEmulatorDevices;
+  const fetchSettings = options?.fetchSettings ?? getMobileEmulatorSettings;
+
+  const task = (async (): Promise<MobileEmulatorHydrationSnapshot> => {
+    const [availability, devices, settings] = await Promise.all([
+      fetchAvailability(),
+      fetchDevices(),
+      fetchSettings(),
+    ]);
+    const snapshot: MobileEmulatorHydrationSnapshot = {
+      availability,
+      devices,
+      settings,
+    };
+    setMobileEmulatorHydrationCache(snapshot);
+    return snapshot;
+  })();
+
+  mobileEmulatorInFlight = task;
+  try {
+    const snapshot = await task;
+    return { snapshot, epoch: mobileEmulatorEpoch };
+  } finally {
+    if (mobileEmulatorInFlight === task) {
+      mobileEmulatorInFlight = null;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 6. Global Settings Prewarm Coordinator & Test Reset
 // ---------------------------------------------------------------------------
 
 const externalPrewarmers = new Set<() => Promise<unknown>>();
@@ -421,6 +505,7 @@ export function prewarmSettingsData(options?: { force?: boolean }): Promise<void
     loadBackgroundLifecycleSnapshot({ force }),
     loadRemoteTabSnapshot({ force }),
     loadRemoteSyncPolicySnapshot({ force }),
+    loadMobileEmulatorSnapshot({ force }),
     import('./ModelPricingSection').then((m) => m.prewarmModelPricingCache()),
     import('./ContextEconomySection').then((m) => m.prewarmContextEconomyCache()),
     import('./BrowserTab').then((m) => m.prewarmBrowserPolicyCache()),
@@ -456,6 +541,10 @@ export function resetAllSettingsHydrationCachesForTest(): void {
   remoteSyncPolicyEntries.clear();
   remoteSyncPolicyInFlight.clear();
   remoteSyncPolicyEpochs.clear();
+
+  mobileEmulatorEntry = null;
+  mobileEmulatorInFlight = null;
+  mobileEmulatorEpoch = 0;
 
   lastPrewarmAtMs = 0;
   prewarmInFlight = null;

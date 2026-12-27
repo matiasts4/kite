@@ -161,7 +161,7 @@ describe('PlanDagSurface (S4)', () => {
     });
   });
 
-  it('builds a layered DAG layout with dependency edges and tones', () => {
+  it('builds horizontal (top) and vertical rail (side) DAG layouts with dependency edges and tones', () => {
     const graph = buildPlanDagLayout(SAMPLE_SPECS);
     expect(graph.nodes).toHaveLength(3);
     expect(graph.edges).toHaveLength(2);
@@ -172,6 +172,12 @@ describe('PlanDagSurface (S4)', () => {
     expect(bySlug.get('phase-3-polish')?.tone).toBe('planned');
     expect(bySlug.get('phase-1-core')!.x).toBeLessThan(bySlug.get('phase-2-layouts')!.x);
     expect(bySlug.get('phase-2-layouts')!.x).toBeLessThan(bySlug.get('phase-3-polish')!.x);
+
+    const sideGraph = buildPlanDagLayout(SAMPLE_SPECS, 'side');
+    const sideBySlug = new Map(sideGraph.nodes.map((n) => [n.slug, n]));
+    expect(sideBySlug.get('phase-1-core')!.x).toBe(sideBySlug.get('phase-2-layouts')!.x);
+    expect(sideBySlug.get('phase-1-core')!.y).toBeLessThan(sideBySlug.get('phase-2-layouts')!.y);
+    expect(sideBySlug.get('phase-2-layouts')!.y).toBeLessThan(sideBySlug.get('phase-3-polish')!.y);
   });
 
   it('renders SVG DAG nodes, supports zoom controls, and renders formatted Markdown + Mermaid', async () => {
@@ -205,12 +211,15 @@ describe('PlanDagSurface (S4)', () => {
     fireEvent.click(screen.getByTestId('plan-dag-zoom-reset'));
     expect(screen.getByTestId('plan-dag-zoom-level')).toHaveTextContent('100%');
 
-    // Markdown renders formatted bold/code/mermaid instead of raw **S4**
+    // Markdown renders formatted bold/code/mermaid and pass/next status tags
     const mdPane = await screen.findByTestId('plan-dag-markdown');
     expect(mdPane.textContent).not.toContain('**S4**');
     expect(mdPane.querySelector('strong')?.textContent).toBe('S4');
     expect(mdPane.querySelector('code')?.textContent).toBe('PlanDagSurface');
     expect(screen.getByTestId('plan-dag-mermaid')).toBeInTheDocument();
+    expect(mdPane.querySelectorAll('.pds-status-tag--pass')).toHaveLength(1);
+    expect(mdPane.querySelectorAll('.pds-status-tag')).toHaveLength(2);
+    expect(screen.getByTestId('plan-dag-canvas').querySelectorAll('[data-edge-style="dashed"]').length).toBeGreaterThanOrEqual(1);
   });
 
   it('supports inline Edit + Save and dispatches kite:insert-prompt for the selected plan', async () => {
@@ -304,12 +313,16 @@ describe('PlanDagSurface (S4)', () => {
       fs.readFileSync(path.resolve('template-packs', 'packs', 'plans', 'template.json'), 'utf8')
     ) as {
       schemaVersion: number;
+      version: string;
       name: string;
+      themeDefaults: { darkThemeId: string };
       layout: { surfaceTree: unknown };
       options: Array<{ choices?: Array<{ patch?: { surfaceTree?: unknown } }> }>;
     };
 
     expect(raw.schemaVersion).toBe(3);
+    expect(raw.version).toBe('3.3.0');
+    expect(raw.themeDefaults.darkThemeId).toBe('kite-dark');
     expect(raw.name).toBe('Architecture & Plans');
     expect(validateSurfaceTree(raw.layout.surfaceTree).ok).toBe(true);
     for (const opt of raw.options) {

@@ -1,14 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
+  Circle,
   Edit3,
   GitBranch,
   LayoutGrid,
+  Maximize2,
   Minus,
   Play,
   Plus,
   RefreshCw,
-  RotateCcw,
   Save,
   Sparkles,
   X,
@@ -79,14 +80,23 @@ type MarkdownBlock =
   | { kind: 'list'; items: string[] }
   | { kind: 'code'; lang: string; code: string };
 
-const NODE_W = 188;
-const NODE_H = 66;
+const NODE_W_TOP = 196;
+const NODE_W_SIDE = 228;
+const NODE_H = 68;
 const COL_GAP = 56;
-const ROW_GAP = 22;
-const PAD = 24;
+const ROW_GAP_TOP = 22;
+const ROW_GAP_SIDE = 30;
+const PAD_TOP = 24;
+const PAD_SIDE = 20;
 const MIN_ZOOM = 0.5;
 const MAX_ZOOM = 2.0;
 const ZOOM_STEP = 0.2;
+
+const TONE_STATE_LABEL: Record<PlanDagNodeTone, string> = {
+  completed: 'done',
+  in_progress: 'active',
+  planned: 'next',
+};
 
 export function mapSpecTone(spec: OddSpecItemDto): PlanDagNodeTone {
   if (spec.status === 'completed' || (spec.totalTasks > 0 && spec.completedTasks >= spec.totalTasks)) {
@@ -101,9 +111,14 @@ function truncateText(text: string, maxChars: number): string {
   return trimmed.length <= maxChars ? trimmed : `${trimmed.slice(0, Math.max(1, maxChars - 1))}…`;
 }
 
-/** Parses ODD spec dependencies and builds a layered DAG layout for the SVG canvas. */
-export function buildPlanDagLayout(specs: readonly OddSpecItemDto[]): PlanDagGraph {
-  if (specs.length === 0) return { nodes: [], edges: [], width: 420, height: 180 };
+/** Builds a layered horizontal (top) or vertical rail (side) DAG layout from ODD specs. */
+export function buildPlanDagLayout(
+  specs: readonly OddSpecItemDto[],
+  orientation: 'top' | 'side' = 'top'
+): PlanDagGraph {
+  if (specs.length === 0) {
+    return { nodes: [], edges: [], width: orientation === 'side' ? 268 : 420, height: 180 };
+  }
 
   const bySlug = new Map(specs.map((s) => [s.slug, s]));
   const edges: PlanDagEdge[] = [];
@@ -150,13 +165,45 @@ export function buildPlanDagLayout(specs: readonly OddSpecItemDto[]): PlanDagGra
   const columns: OddSpecItemDto[][] = usedCols.map(() => []);
   for (const s of specs) columns[compactIdx.get(colBySlug.get(s.slug) ?? 0) ?? 0].push(s);
 
+  const nodes: PlanDagNode[] = [];
+  if (orientation === 'side') {
+    const ordered = columns.flat();
+    if (!hasExplicitDeps && ordered.length > 1) {
+      for (let i = 0; i < ordered.length - 1; i += 1) {
+        addEdge(ordered[i].slug, ordered[i + 1].slug, 'phase');
+      }
+    }
+    ordered.forEach((spec, idx) => {
+      nodes.push({
+        id: spec.slug,
+        slug: spec.slug,
+        title: spec.title,
+        relativePath: spec.relativePath,
+        tone: mapSpecTone(spec),
+        completedTasks: spec.completedTasks,
+        totalTasks: spec.totalTasks,
+        moduleLabel: spec.module ?? null,
+        x: PAD_SIDE,
+        y: PAD_SIDE + idx * (NODE_H + ROW_GAP_SIDE),
+        width: NODE_W_SIDE,
+        height: NODE_H,
+        spec,
+      });
+    });
+    const width = Math.max(268, PAD_SIDE * 2 + NODE_W_SIDE);
+    const height = Math.max(
+      200,
+      PAD_SIDE * 2 + ordered.length * NODE_H + Math.max(0, ordered.length - 1) * ROW_GAP_SIDE
+    );
+    return { nodes, edges, width, height };
+  }
+
   if (!hasExplicitDeps && columns.length > 1) {
     for (let c = 0; c < columns.length - 1; c += 1) {
       if (columns[c][0] && columns[c + 1][0]) addEdge(columns[c][0].slug, columns[c + 1][0].slug, 'phase');
     }
   }
 
-  const nodes: PlanDagNode[] = [];
   let maxRows = 1;
   columns.forEach((colSpecs, colIdx) => {
     maxRows = Math.max(maxRows, colSpecs.length);
@@ -170,23 +217,45 @@ export function buildPlanDagLayout(specs: readonly OddSpecItemDto[]): PlanDagGra
         completedTasks: spec.completedTasks,
         totalTasks: spec.totalTasks,
         moduleLabel: spec.module ?? null,
-        x: PAD + colIdx * (NODE_W + COL_GAP),
-        y: PAD + rowIdx * (NODE_H + ROW_GAP),
-        width: NODE_W,
+        x: PAD_TOP + colIdx * (NODE_W_TOP + COL_GAP),
+        y: PAD_TOP + rowIdx * (NODE_H + ROW_GAP_TOP),
+        width: NODE_W_TOP,
         height: NODE_H,
         spec,
       });
     });
   });
 
-  const width = Math.max(420, PAD * 2 + columns.length * NODE_W + Math.max(0, columns.length - 1) * COL_GAP);
-  const height = Math.max(180, PAD * 2 + maxRows * NODE_H + Math.max(0, maxRows - 1) * ROW_GAP);
+  const width = Math.max(420, PAD_TOP * 2 + columns.length * NODE_W_TOP + Math.max(0, columns.length - 1) * COL_GAP);
+  const height = Math.max(180, PAD_TOP * 2 + maxRows * NODE_H + Math.max(0, maxRows - 1) * ROW_GAP_TOP);
   return { nodes, edges, width, height };
+}
+
+function buildEdgePath(from: PlanDagNode, to: PlanDagNode, orientation: 'top' | 'side'): string {
+  if (orientation === 'side') {
+    const x1 = from.x + from.width / 2;
+    const y1 = from.y + from.height;
+    const x2 = to.x + to.width / 2;
+    const y2 = to.y;
+    const dist = Math.abs(y2 - y1);
+    if (dist > NODE_H + ROW_GAP_SIDE * 1.5) {
+      const arcX = Math.max(x1, x2) + from.width / 2 + 18;
+      return `M ${x1} ${y1} C ${arcX} ${y1 + 16}, ${arcX} ${y2 - 16}, ${x2} ${y2}`;
+    }
+    const ctrl = Math.max(18, dist * 0.48);
+    return `M ${x1} ${y1} C ${x1} ${y1 + ctrl}, ${x2} ${y2 - ctrl}, ${x2} ${y2}`;
+  }
+  const x1 = from.x + from.width;
+  const y1 = from.y + from.height / 2;
+  const x2 = to.x;
+  const y2 = to.y + to.height / 2;
+  const ctrl = Math.max(24, Math.abs(x2 - x1) * 0.46);
+  return `M ${x1} ${y1} C ${x1 + ctrl} ${y1}, ${x2 - ctrl} ${y2}, ${x2} ${y2}`;
 }
 
 function synthesizeSpecMarkdown(spec: OddSpecItemDto): string {
   const lines = [`# ${spec.title}`, ''];
-  if (spec.objective) lines.push(`Objective: ${spec.objective}`, '');
+  if (spec.objective) lines.push(spec.objective, '');
   lines.push(`Status: \`${spec.status}\` · Progress: **${spec.completedTasks}/${spec.totalTasks}**`, '');
   if (spec.tasks.length > 0) {
     lines.push('## Tasks', '');
@@ -249,10 +318,7 @@ function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
   while (i < lines.length) {
     const line = lines[i];
     const trimmed = line.trim();
-    if (!trimmed) {
-      i += 1;
-      continue;
-    }
+    if (!trimmed) { i += 1; continue; }
     if (trimmed.startsWith('```')) {
       const lang = trimmed.slice(3).trim().toLowerCase();
       const codeLines: string[] = [];
@@ -337,8 +403,13 @@ const FormattedMarkdownView: React.FC<{ markdown: string }> = ({ markdown }) => 
         if (block.kind === 'check') {
           return (
             <div key={idx} className={`pds-md__check${block.done ? ' pds-md__check--done' : ''}`}>
-              <span className="pds-md__check-box" aria-hidden="true">{block.done ? <Check size={10} /> : null}</span>
-              <span>{renderInlineMarkdown(block.text)}</span>
+              <span className="pds-md__check-icon" aria-hidden="true">
+                {block.done ? <Check size={14} strokeWidth={1.5} /> : <Circle size={14} strokeWidth={1.5} />}
+              </span>
+              <span className="pds-md__check-text">{renderInlineMarkdown(block.text)}</span>
+              <span className={`pds-status-tag${block.done ? ' pds-status-tag--pass' : ''}`}>
+                {block.done ? 'pass' : 'next'}
+              </span>
             </div>
           );
         }
@@ -355,7 +426,7 @@ const FormattedMarkdownView: React.FC<{ markdown: string }> = ({ markdown }) => 
             return (
               <div key={idx} className="pds-mermaid" data-testid="plan-dag-mermaid">
                 <div className="pds-mermaid__head">
-                  <span>Mermaid Diagram</span>
+                  <span>Mermaid diagram</span>
                   <span>{tokens.length} nodes</span>
                 </div>
                 {tokens.length > 0 && (
@@ -448,7 +519,7 @@ export const PlanDagSurface: React.FC<PlanDagSurfaceProps> = ({
     });
   }, [scannedSpecs, liveOddSpecs]);
 
-  const graph = useMemo(() => buildPlanDagLayout(specs), [specs]);
+  const graph = useMemo(() => buildPlanDagLayout(specs, orientation), [specs, orientation]);
 
   useEffect(() => {
     if (specs.length === 0) { setSelectedSlug(null); return; }
@@ -581,8 +652,8 @@ export const PlanDagSurface: React.FC<PlanDagSurfaceProps> = ({
     >
       <header className="pds-header">
         <div className="pds-header__left">
-          <GitBranch size={13} className="pds-header__icon" aria-hidden="true" />
-          <span className="pds-header__title">Architecture &amp; Plans</span>
+          <GitBranch size={14} strokeWidth={1.5} className="pds-header__icon" aria-hidden="true" />
+          <span className="pds-header__title">Plan DAG</span>
           <span className="pds-header__badge" data-testid="plan-dag-count">
             {specs.length} {specs.length === 1 ? 'plan' : 'plans'}
           </span>
@@ -591,21 +662,23 @@ export const PlanDagSurface: React.FC<PlanDagSurfaceProps> = ({
         <div className="pds-header__right">
           <div className="pds-zoom-group" role="group" aria-label="DAG canvas zoom controls">
             <button aria-label="Zoom out" className="pds-icon-btn" data-testid="plan-dag-zoom-out" disabled={zoom <= MIN_ZOOM} onClick={() => handleZoom(-ZOOM_STEP)} title="Zoom out" type="button">
-              <Minus size={12} aria-hidden="true" />
+              <Minus size={14} strokeWidth={1.5} aria-hidden="true" />
             </button>
             <span className="pds-zoom-readout" data-testid="plan-dag-zoom-level">{Math.round(zoom * 100)}%</span>
             <button aria-label="Zoom in" className="pds-icon-btn" data-testid="plan-dag-zoom-in" disabled={zoom >= MAX_ZOOM} onClick={() => handleZoom(ZOOM_STEP)} title="Zoom in" type="button">
-              <Plus size={12} aria-hidden="true" />
+              <Plus size={14} strokeWidth={1.5} aria-hidden="true" />
             </button>
-            <button aria-label="Reset zoom and pan" className="pds-icon-btn" data-testid="plan-dag-zoom-reset" onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); }} title="Reset view" type="button">
-              <RotateCcw size={11} aria-hidden="true" />
+            <span className="pds-zoom-divider" aria-hidden="true" />
+            <button aria-label="Reset zoom and pan" className="pds-fit-btn" data-testid="plan-dag-zoom-reset" onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); }} title="Fit view" type="button">
+              <Maximize2 size={14} strokeWidth={1.5} aria-hidden="true" />
+              {orientation === 'top' && <span>Fit</span>}
             </button>
           </div>
           <button aria-label="Refresh plans" className="pds-icon-btn" disabled={loadingSpecs} onClick={() => void loadSpecs()} title="Refresh ODD plans" type="button">
-            <RefreshCw size={12} aria-hidden="true" />
+            <RefreshCw size={14} strokeWidth={1.5} aria-hidden="true" />
           </button>
           <button aria-label="Layouts & Mods" className="pds-icon-btn" data-testid="layout-open-settings-btn" onClick={openLayoutsSettings} title="Switch layout or open Layouts & Mods" type="button">
-            <LayoutGrid size={12} aria-hidden="true" />
+            <LayoutGrid size={14} strokeWidth={1.5} aria-hidden="true" />
           </button>
         </div>
       </header>
@@ -621,14 +694,17 @@ export const PlanDagSurface: React.FC<PlanDagSurfaceProps> = ({
         >
           {specs.length === 0 ? (
             <div className="pds-empty" data-testid="plan-dag-empty">
-              <Sparkles size={16} aria-hidden="true" />
+              <Sparkles size={14} strokeWidth={1.5} aria-hidden="true" />
               <span>No ODD plans found in this workspace yet.</span>
             </div>
           ) : (
             <svg aria-label="Plan dependency graph" className="pds-svg" role="img" viewBox={`0 0 ${graph.width} ${graph.height}`}>
               <defs>
                 <marker id="pds-arrowhead" markerHeight="6" markerWidth="6" orient="auto" refX="5" refY="3">
-                  <path d="M 0 0 L 6 3 L 0 6 z" fill="currentColor" />
+                  <path className="pds-arrow-head" d="M 0 0 L 6 3 L 0 6 z" />
+                </marker>
+                <marker id="pds-arrowhead-active" markerHeight="6" markerWidth="6" orient="auto" refX="5" refY="3">
+                  <path className="pds-arrow-head--active" d="M 0 0 L 6 3 L 0 6 z" />
                 </marker>
               </defs>
               <g data-testid="plan-dag-viewport" transform={`translate(${pan.x} ${pan.y}) scale(${zoom})`}>
@@ -636,25 +712,24 @@ export const PlanDagSurface: React.FC<PlanDagSurfaceProps> = ({
                   const from = nodeMap.get(edge.fromId);
                   const to = nodeMap.get(edge.toId);
                   if (!from || !to) return null;
-                  const x1 = from.x + from.width;
-                  const y1 = from.y + from.height / 2;
-                  const x2 = to.x;
-                  const y2 = to.y + to.height / 2;
-                  const ctrl = Math.max(24, Math.abs(x2 - x1) * 0.45);
                   const isActive = selectedSlug === from.slug || selectedSlug === to.slug;
+                  const isDashed = isActive || to.tone === 'planned';
                   return (
                     <path
                       key={edge.id}
-                      className={`pds-edge${isActive ? ' pds-edge--active' : ''}`}
-                      d={`M ${x1} ${y1} C ${x1 + ctrl} ${y1}, ${x2 - ctrl} ${y2}, ${x2} ${y2}`}
-                      markerEnd="url(#pds-arrowhead)"
+                      className={`pds-edge${isDashed ? ' pds-edge--dashed' : ''}${isActive ? ' pds-edge--active' : ''}`}
+                      data-edge-style={isDashed ? 'dashed' : 'solid'}
+                      d={buildEdgePath(from, to, orientation)}
+                      markerEnd={isActive ? 'url(#pds-arrowhead-active)' : 'url(#pds-arrowhead)'}
                     />
                   );
                 })}
                 {graph.nodes.map((node) => {
                   const isSelected = node.slug === selectedSlug;
                   const pct = node.totalTasks > 0 ? Math.min(1, node.completedTasks / node.totalTasks) : node.tone === 'completed' ? 1 : 0;
-                  const barW = node.width - 24;
+                  const barW = node.width - 28;
+                  const pillW = node.tone === 'in_progress' ? 42 : 34;
+                  const titleMax = orientation === 'side' ? 20 : 17;
                   return (
                     <g
                       key={node.id}
@@ -669,14 +744,17 @@ export const PlanDagSurface: React.FC<PlanDagSurfaceProps> = ({
                       tabIndex={0}
                       transform={`translate(${node.x} ${node.y})`}
                     >
-                      <rect className="pds-node__card" height={node.height} rx="8" width={node.width} x="0" y="0" />
-                      <rect className="pds-node__status-bar" height={node.height - 16} rx="2" width="3" x="6" y="8" />
-                      <circle className="pds-node__dot" cx="20" cy="20" r="3.5" />
-                      <text className="pds-node__title" x="30" y="24">{truncateText(node.title, 20)}</text>
-                      <text className="pds-node__meta" x="16" y="42">{truncateText(node.moduleLabel || node.slug, 16)}</text>
-                      <text className="pds-node__meta" textAnchor="end" x={node.width - 12} y="42">{node.completedTasks}/{node.totalTasks}</text>
-                      <rect className="pds-node__progress-track" height="4" rx="2" width={barW} x="12" y="52" />
-                      <rect className="pds-node__progress-fill" height="4" rx="2" width={Math.round(barW * pct)} x="12" y="52" />
+                      <rect className="pds-node__card" height={node.height} rx="12" width={node.width} x="0" y="0" />
+                      <circle className="pds-node__dot" cx="16" cy="22" r="3.5" />
+                      <text className="pds-node__title" x="26" y="26">{truncateText(node.title, titleMax)}</text>
+                      <rect className="pds-node__state-pill" height="16" rx="4" width={pillW} x={node.width - pillW - 12} y="14" />
+                      <text className="pds-node__state-label" textAnchor="middle" x={node.width - pillW / 2 - 12} y="25">
+                        {TONE_STATE_LABEL[node.tone]}
+                      </text>
+                      <text className="pds-node__meta" x="14" y="45">{truncateText(node.moduleLabel || node.slug, 18)}</text>
+                      <text className="pds-node__meta" textAnchor="end" x={node.width - 14} y="45">{node.completedTasks}/{node.totalTasks}</text>
+                      <rect className="pds-node__progress-track" height="2" rx="1" width={barW} x="14" y="55" />
+                      <rect className="pds-node__progress-fill" height="2" rx="1" width={Math.round(barW * pct)} x="14" y="55" />
                     </g>
                   );
                 })}
@@ -694,32 +772,38 @@ export const PlanDagSurface: React.FC<PlanDagSurfaceProps> = ({
           <header className="pds-spec__head">
             <div className="pds-spec__identity">
               <span className="pds-spec__title" title={selectedSpec?.title ?? 'Select a plan'}>{selectedSpec?.title ?? 'Select a plan'}</span>
-              {selectedSpec?.relativePath && <span className="pds-spec__path">{selectedSpec.relativePath}</span>}
             </div>
             {selectedSpec && (
               <div className="pds-spec__actions">
                 {isEditing ? (
                   <>
                     <button className="pds-btn pds-btn--primary" data-testid="plan-dag-save-btn" disabled={savingDoc} onClick={() => void handleSaveEdit()} type="button">
-                      <Save size={12} aria-hidden="true" /><span>{savingDoc ? 'Saving…' : 'Save'}</span>
+                      <Save size={14} strokeWidth={1.5} aria-hidden="true" /><span>{savingDoc ? 'Saving…' : 'Save'}</span>
                     </button>
                     <button aria-label="Cancel edit" className="pds-icon-btn" data-testid="plan-dag-cancel-btn" onClick={() => { setDraftMarkdown(markdown); setIsEditing(false); }} type="button">
-                      <X size={12} aria-hidden="true" />
+                      <X size={14} strokeWidth={1.5} aria-hidden="true" />
                     </button>
                   </>
                 ) : (
                   <>
                     <button className="pds-btn" data-testid="plan-dag-edit-btn" onClick={() => { setDraftMarkdown(markdown); setIsEditing(true); }} type="button">
-                      <Edit3 size={12} aria-hidden="true" /><span>Edit</span>
+                      <Edit3 size={14} strokeWidth={1.5} aria-hidden="true" /><span>Edit</span>
                     </button>
                     <button className="pds-btn pds-btn--primary" data-testid="plan-dag-dispatch-btn" onClick={handleDispatchNextTask} type="button">
-                      <Play size={11} aria-hidden="true" /><span>Implement next</span>
+                      <Play size={14} strokeWidth={1.5} aria-hidden="true" /><span>Implement next</span>
                     </button>
                   </>
                 )}
               </div>
             )}
           </header>
+
+          {selectedSpec?.relativePath && (
+            <div className="pds-spec__subbar">
+              <span className="pds-spec__path">{selectedSpec.relativePath}</span>
+              <span className="pds-spec__ratio">{selectedSpec.completedTasks}/{selectedSpec.totalTasks}</span>
+            </div>
+          )}
 
           {statusNotice && <div className="pds-spec__notice" role="status">{statusNotice}</div>}
 

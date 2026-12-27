@@ -66,7 +66,7 @@ const THREADS: ChatThreadSummary[] = [
   },
 ];
 
-describe('Zen Canvas v3 (S5)', () => {
+describe('Zen Canvas v3.3 (S5)', () => {
   beforeEach(() => {
     resetExtensionSharedBusForTests();
   });
@@ -131,16 +131,27 @@ describe('Zen Canvas v3 (S5)', () => {
     const rail = screen.getByTestId('layout-companion-zen-rail');
     expect(rail).toHaveAttribute('data-hover-reveal', 'true');
     expect(rail).toHaveAttribute('data-revealed', 'false');
+    expect(screen.queryByTestId('zen-rail-tooltip')).toBeNull();
 
     fireEvent.mouseEnter(rail);
     expect(rail).toHaveAttribute('data-revealed', 'true');
 
+    const firstDot = screen.getByTestId('zen-rail-dot-thread-blocked');
+    fireEvent.mouseEnter(firstDot);
+    expect(screen.getByTestId('zen-rail-tooltip')).toHaveTextContent('Migration Approval Needed');
+
+    fireEvent.mouseLeave(firstDot);
+    expect(screen.queryByTestId('zen-rail-tooltip')).toBeNull();
+
     fireEvent.mouseLeave(rail);
     expect(rail).toHaveAttribute('data-revealed', 'false');
 
-    const firstDot = screen.getByTestId('zen-rail-dot-thread-blocked');
     fireEvent.focus(firstDot);
     expect(rail).toHaveAttribute('data-revealed', 'true');
+    expect(screen.getByTestId('zen-rail-tooltip')).toHaveTextContent('Migration Approval Needed');
+
+    fireEvent.blur(firstDot);
+    expect(screen.queryByTestId('zen-rail-tooltip')).toBeNull();
   });
 
   it('shows a single understated rescue pill when another agent is blocked and jumps on click', () => {
@@ -159,6 +170,7 @@ describe('Zen Canvas v3 (S5)', () => {
 
     const rescuePill = screen.getByTestId('zen-rescue-pill');
     expect(rescuePill).toHaveTextContent('1 agent needs you · Jump');
+    expect(rescuePill).toHaveTextContent('⌘K');
 
     fireEvent.click(rescuePill);
     expect(onSelectThread).toHaveBeenCalledWith('thread-blocked');
@@ -197,9 +209,15 @@ describe('Zen Canvas v3 (S5)', () => {
     fireEvent.click(rescuePill);
     expect(onSelectThread).toHaveBeenCalledWith('thread-blocked');
 
+    expect(screen.getByTestId('zen-dots-counter')).toHaveTextContent('2 / 2');
+
     const dot = screen.getByTestId('zen-dot-thread-active');
     fireEvent.mouseEnter(dot);
     expect(screen.getByText(/Active Focus Thread/)).toBeInTheDocument();
+
+    const blockedDot = screen.getByTestId('zen-dot-thread-blocked');
+    fireEvent.mouseEnter(blockedDot);
+    expect(screen.getByText(/Migration Approval Needed/)).toBeInTheDocument();
   });
 
   it('zen/template.json v3 surfaceTree and option patches pass validateSurfaceTree', async () => {
@@ -216,7 +234,10 @@ describe('Zen Canvas v3 (S5)', () => {
       fs.readFileSync(path.resolve('template-packs', 'packs', 'zen', 'template.json'), 'utf8')
     ) as {
       schemaVersion: number;
+      version: string;
       name: string;
+      preview: { wireframe: { surface: string; muted: string; accent: string; ink: string } };
+      themeDefaults: { darkThemeId: string };
       layout: {
         readingMeasure: string;
         sidebarVisibility: string;
@@ -227,7 +248,13 @@ describe('Zen Canvas v3 (S5)', () => {
     };
 
     expect(raw.schemaVersion).toBe(3);
+    expect(raw.version).toBe('3.3.0');
     expect(raw.name).toBe('Zen Canvas');
+    expect(raw.themeDefaults.darkThemeId).toBe('kite-dark');
+    expect(raw.preview.wireframe.surface).toBe('#111318');
+    expect(raw.preview.wireframe.muted).toBe('#171a21');
+    expect(raw.preview.wireframe.accent).toBe('#a78bfa');
+    expect(raw.preview.wireframe.ink).toBe('#f3f4f6');
     expect(raw.layout.readingMeasure).toBe('focused');
     expect(raw.layout.sidebarVisibility).toBe('hidden');
     expect(raw.layout.dockVisibility).toBe('hidden');

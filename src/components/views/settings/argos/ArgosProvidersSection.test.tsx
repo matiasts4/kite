@@ -129,4 +129,26 @@ describe('ArgosProvidersSection selector + single panel', () => {
     expect(screen.getByRole('group', { name: 'Proveedores del asistente' })).toBeInTheDocument();
     expect(screen.getByText(/no usa red ni credenciales/i)).toBeInTheDocument();
   });
+
+  it('uses a canonical ui-switch instead of a native checkbox for the Grok CLI subscription toggle', async () => {
+    const user = userEvent.setup();
+    const props = buildProps({
+      ...DEFAULT_OPERATOR_CONFIG,
+      activeProvider: 'grok',
+      grokApiKey: '',
+      grokUseCliSubscription: false,
+    });
+    const { container } = render(<ArgosProvidersSection {...props} />);
+    await waitFor(() => expect(listZedChatConnections).toHaveBeenCalled());
+
+    expect(container.querySelectorAll('input[type="checkbox"]')).toHaveLength(0);
+    const cliSwitch = screen.getByTestId('argos-grok-cli-switch');
+    expect(cliSwitch).toHaveAttribute('role', 'switch');
+    expect(cliSwitch).toHaveClass('ui-switch');
+    expect(cliSwitch.querySelector('.ui-switch__knob')).not.toBeNull();
+    expect(cliSwitch).toHaveAttribute('aria-checked', 'false');
+
+    await user.click(cliSwitch);
+    expect(props.onFieldChange).toHaveBeenCalledWith('grokUseCliSubscription', true);
+  });
 });

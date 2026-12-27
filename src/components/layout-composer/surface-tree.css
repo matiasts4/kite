@@ -271,3 +271,207 @@
 .st-drag-overlay--ns {
   cursor: ns-resize;
 }
+
+/* Code Studio 36px quiet editorial hairline top bar */
+.cs-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 10px 0 14px;
+  border-bottom: 1px solid var(--shell-seam, var(--separator));
+  background: var(--bg);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+.cs-header__left,
+.cs-header__right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.cs-header__left {
+  flex: 1 1 auto;
+  height: 100%;
+}
+
+.cs-header__right {
+  flex: 0 1 auto;
+  justify-content: flex-end;
+}
+
+.cs-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 100%;
+  flex: 0 0 auto;
+}
+
+.cs-tabs__btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--vl-radius-sm, 6px);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: var(--text-caption, 12px);
+  font-weight: var(--weight-medium, 500);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.cs-tabs__btn:hover {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+.cs-tabs__btn[aria-selected='true'] {
+  background: var(--selected-fill);
+  color: var(--text-primary);
+  font-weight: var(--weight-medium, 500);
+}
+
+.cs-tabs__count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: var(--pill-radius, 9999px);
+  background: color-mix(in srgb, var(--text-primary) 9%, transparent);
+  color: var(--text-secondary);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: var(--text-badge, 10.5px);
+  font-weight: 500;
+  line-height: 1;
+}
+
+.cs-header__divider {
+  width: 1px;
+  height: 14px;
+  background: var(--shell-seam, var(--separator));
+  flex: 0 0 auto;
+}
+
+.cs-breadcrumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: var(--text-caption, 12px);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.cs-breadcrumb__parent {
+  color: var(--text-muted);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cs-breadcrumb__sep {
+  color: var(--text-faint, var(--text-muted));
+  flex: 0 0 auto;
+}
+
+.cs-breadcrumb__file {
+  color: var(--text-primary);
+  font-weight: 500;
+  flex: 0 0 auto;
+}
+
+.cs-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-muted);
+  font-size: var(--text-meta, 11.5px);
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.cs-meta--branch {
+  max-width: 210px;
+  overflow: hidden;
+}
+
+.cs-meta__mono {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cs-meta__sync {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  color: var(--text-secondary);
+  font-weight: 500;
+  flex: 0 0 auto;
+}
+
+.cs-header__port {
+  display: inline-flex;
+  align-items: center;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--control-radius, 8px);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: var(--text-meta, 11.5px);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  flex: 0 0 auto;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.cs-header__port:hover {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+.cs-header__icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--vl-control-sm, 26px);
+  height: var(--vl-control-sm, 26px);
+  padding: 0;
+  border: 0;
+  border-radius: var(--control-radius, 8px);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex: 0 0 auto;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.cs-header__icon-btn:hover {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+.cs-tabs__btn:focus-visible,
+.cs-header__port:focus-visible,
+.cs-header__icon-btn:focus-visible {
+  outline: 2px solid var(--vl-focus, var(--accent));
+  outline-offset: -2px;
+}

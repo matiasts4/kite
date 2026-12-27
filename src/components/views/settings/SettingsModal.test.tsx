@@ -270,37 +270,37 @@ describe('SettingsModal / SettingsView as Modal', () => {
     ).toHaveLength(1);
   });
 
-  it('renders Chat tab with standard settings card radio group and updates tool visibility preference', async () => {
+  it('renders Chat tab with standard SelectMenu for tool visibility and updates preference', async () => {
     const user = userEvent.setup();
     render(<SettingsModal isOpen={true} onClose={vi.fn()} initialTab="chat" />);
 
-    const radioGroup = await screen.findByRole('radiogroup', { name: /Visibilidad de herramientas/i });
-    expect(radioGroup).toHaveClass('ui-card');
+    const visibilityRow = await screen.findByTestId('chat-tool-visibility-row');
+    expect(visibilityRow).toHaveClass('ui-card__row', 'settings-row');
+    expect(visibilityRow.closest('.ui-card')).not.toBeNull();
 
-    const zenRadio = screen.getByRole('radio', { name: /Modo Zen/i });
-    expect(zenRadio).toHaveClass('ui-card__row', 'settings-row', 'settings-choice-row');
-    expect(zenRadio).toHaveAttribute('aria-checked', 'false');
+    const trigger = visibilityRow.querySelector('button.select-menu-trigger') as HTMLButtonElement;
+    expect(trigger).not.toBeNull();
+    await user.click(trigger);
 
-    await user.click(zenRadio);
-    expect(zenRadio).toHaveAttribute('aria-checked', 'true');
+    const zenOption = await screen.findByRole('option', { name: /Modo Zen/i });
+    await user.click(zenOption);
+    expect(trigger).toHaveTextContent(/Modo Zen/i);
   });
 
-  it('renders follow-up action preference radio group in Chat tab and persists Queue vs Steer', async () => {
+  it('renders follow-up action segmented control in Chat tab and persists Queue vs Steer', async () => {
     const user = userEvent.setup();
     render(<SettingsModal isOpen={true} onClose={vi.fn()} initialTab="chat" />);
 
-    const followUpGroup = await screen.findByRole('radiogroup', {
-      name: /Acción al enviar con turno activo/i,
-    });
-    expect(followUpGroup).toHaveClass('ui-card');
+    const followUpRow = await screen.findByTestId('chat-followup-row');
+    expect(followUpRow.closest('.ui-card')).not.toBeNull();
 
-    const queueRadio = screen.getByRole('radio', { name: /Encolar mensaje/i });
-    const steerRadio = screen.getByRole('radio', { name: /Redirigir turno/i });
-    expect(queueRadio).toHaveAttribute('aria-checked', 'true');
-    expect(steerRadio).toHaveAttribute('aria-checked', 'false');
+    const queueBtn = screen.getByTestId('chat-followup-queue');
+    const steerBtn = screen.getByTestId('chat-followup-steer');
+    expect(queueBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(steerBtn).toHaveAttribute('aria-pressed', 'false');
 
-    await user.click(steerRadio);
-    expect(steerRadio).toHaveAttribute('aria-checked', 'true');
+    await user.click(steerBtn);
+    expect(steerBtn).toHaveAttribute('aria-pressed', 'true');
     expect(localStorage.getItem('kite_default_follow_up')).toBe('steer');
   });
 

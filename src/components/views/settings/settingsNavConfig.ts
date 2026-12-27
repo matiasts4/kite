@@ -56,6 +56,7 @@ export const SETTINGS_NAV_GROUPS: SettingsNavGroupDef[] = [
     tabs: [
       { id: 'terminal', labelKey: 'tabTerminalLabel', blurbKey: 'tabTerminalBlurb', icon: SquareTerminalIcon },
       { id: 'browser', labelKey: 'tabBrowserLabel', blurbKey: 'tabBrowserBlurb', icon: GlobeIcon },
+      { id: 'mobile-emulator', labelKey: 'tabMobileEmulatorLabel', blurbKey: 'tabMobileEmulatorBlurb', icon: SmartphoneIcon },
       {
         id: 'notifications',
         labelKey: 'tabNotificationsLabel',

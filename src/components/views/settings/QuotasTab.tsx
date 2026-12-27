@@ -3,6 +3,7 @@ import './quotas-tab.css';
 import { SettingsMasterDetail } from './SettingsMasterDetail';
 import { AccountVault, MULTI_ACCOUNT_PROVIDERS } from './AccountVault';
 import { BrandLogo } from '../../ui/BrandLogo';
+import { SegmentedIndicator } from '../../ui/SegmentedIndicator';
 import { AddProviderModal } from '../../quota/AddProviderModal';
 import { AccountSwitcherModal } from '../../quota/AccountSwitcherModal';
 import { useSettingsNavigation } from './settingsNavigation';
@@ -1018,21 +1019,24 @@ export const QuotasTab: React.FC = () => {
               <p>{t('quotasFormatDesc')}</p>
             </div>
             <div className="settings-row__control">
-              <div className="qt-segment qt-segment--compact" role="radiogroup" aria-label={t('quotasFormatTitle')}>
-                {displayModes.map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={prefs.displayMode === m.id}
-                    className="qt-segment__item"
-                    data-active={prefs.displayMode === m.id ? '' : undefined}
-                    onClick={() => saveQuotaPreferences({ displayMode: m.id })}
-                  >
-                    {m.label}
-                  </button>
-                ))}
-              </div>
+              <fieldset aria-label={t('quotasFormatTitle')} className="ui-segmented">
+                {displayModes.map((m) => {
+                  const selected = prefs.displayMode === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      aria-pressed={selected}
+                      data-testid={`quotas-display-mode-${m.id}`}
+                      className="ui-segmented__item"
+                      onClick={() => saveQuotaPreferences({ displayMode: m.id })}
+                    >
+                      {selected && <SegmentedIndicator group="settings-quotas-display-mode" />}
+                      <span>{m.label}</span>
+                    </button>
+                  );
+                })}
+              </fieldset>
             </div>
           </div>
         </div>

@@ -137,7 +137,7 @@ function getCuratedPreviewSpec(modId: string, locale: AppLocale): PreviewSpec | 
             tone: 'ok',
             dockRows: [['GitHub MCP · 14 tools', 'Connected', 'ok'], ['Stripe MCP · HTTP', 'Setup', 'warn']],
             sidebarLine: 'MCP 4/5 · 38 tools',
-            sidebarPill: 'TitleBar',
+            sidebarPill: 'Status',
             statusText: 'MCP 4/5 ready',
           },
           es: {
@@ -145,7 +145,7 @@ function getCuratedPreviewSpec(modId: string, locale: AppLocale): PreviewSpec | 
             tone: 'ok',
             dockRows: [['GitHub MCP · 14 herr.', 'Conectado', 'ok'], ['Stripe MCP · HTTP', 'Config.', 'warn']],
             sidebarLine: 'MCP 4/5 · 38 herr.',
-            sidebarPill: 'Barra sup.',
+            sidebarPill: 'Estado',
             statusText: 'MCP 4/5 listos',
           },
         },
@@ -159,7 +159,7 @@ function getCuratedPreviewSpec(modId: string, locale: AppLocale): PreviewSpec | 
             tone: 'ok',
             dockRows: [['84k / 200k tokens', 'Healthy', 'ok'], ['kite ctx saved -31%', '/compact', 'accent']],
             sidebarLine: 'CTX 42% · -31% saved',
-            sidebarPill: 'TitleBar',
+            sidebarPill: 'Status',
             statusText: 'CTX 42% · -31%',
           },
           es: {
@@ -167,8 +167,76 @@ function getCuratedPreviewSpec(modId: string, locale: AppLocale): PreviewSpec | 
             tone: 'ok',
             dockRows: [['84k / 200k tokens', 'Óptimo', 'ok'], ['kite ctx ahorró -31%', '/compact', 'accent']],
             sidebarLine: 'CTX 42% · -31% ahorro',
-            sidebarPill: 'Barra sup.',
+            sidebarPill: 'Estado',
             statusText: 'CTX 42% · -31%',
+          },
+        },
+        locale
+      );
+    case 'git-workbench':
+      return pickLocale(
+        {
+          en: {
+            badge: '3 dirty · #42',
+            tone: 'warn',
+            dockRows: [['Working tree · 3 files', 'Diffs', 'warn'], ['PR #42 · 2/3 CI checks', 'Inspect', 'accent']],
+            sidebarLine: 'feat/pilot · ↑2 ↓0 · 3M',
+            sidebarPill: 'PR #42',
+            statusText: 'feat/pilot ↑2 · 3M · #42',
+          },
+          es: {
+            badge: '3 cambios · #42',
+            tone: 'warn',
+            dockRows: [['Árbol de trabajo · 3 arch.', 'Diffs', 'warn'], ['PR #42 · 2/3 CI checks', 'Ver', 'accent']],
+            sidebarLine: 'feat/pilot · ↑2 ↓0 · 3M',
+            sidebarPill: 'PR #42',
+            statusText: 'feat/pilot ↑2 · 3M · #42',
+          },
+        },
+        locale
+      );
+    case 'decisions-inbox':
+      return pickLocale(
+        {
+          en: {
+            badge: '2 asks',
+            tone: 'warn',
+            dockRows: [['Approve verify:gate push', '1–9', 'warn'], ['PR #142 ready to review', 'Open', 'accent']],
+            sidebarLine: '2 asks · 3 finds · 1 PR',
+            sidebarPill: '1–9',
+            statusText: 'Decisions · 2 Asks',
+          },
+          es: {
+            badge: '2 pendientes',
+            tone: 'warn',
+            dockRows: [['Aprobar push verify:gate', '1–9', 'warn'], ['PR #142 lista', 'Abrir', 'accent']],
+            sidebarLine: '2 asks · 3 finds · 1 PR',
+            sidebarPill: '1–9',
+            statusText: 'Decisiones · 2',
+          },
+        },
+        locale
+      );
+    case 'usage-insights':
+      return pickLocale(
+        {
+          en: {
+            badge: '42% ctx',
+            tone: 'ok',
+            meterClass: 'mod-mini-bar__fill--78',
+            dockRows: [['Prompt cache · 91% hit', 'exp. 4m', 'ok'], ['53-week token heatmap', '64%', 'accent']],
+            sidebarLine: 'CTX 42% · cache 91%',
+            sidebarPill: 'exp 4m',
+            statusText: 'CTX 42% · exp. 4m',
+          },
+          es: {
+            badge: '42% ctx',
+            tone: 'ok',
+            meterClass: 'mod-mini-bar__fill--78',
+            dockRows: [['Caché · 91% acierto', 'exp. 4m', 'ok'], ['Mapa 53 semanas', '64%', 'accent']],
+            sidebarLine: 'CTX 42% · caché 91%',
+            sidebarPill: 'exp 4m',
+            statusText: 'CTX 42% · exp. 4m',
           },
         },
         locale

@@ -268,3 +268,42 @@
   flex: 1 1 200px;
   min-width: 180px;
 }
+
+/* Anchor SelectMenu chevron cleanly to the trailing edge of Settings field triggers */
+.select-menu-trigger--field.settings-select {
+  justify-content: space-between;
+}
+
+/* Shared Settings dismissible banner & inline monospace path chip */
+.settings-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: var(--card-radius, 12px);
+  border: 1px solid var(--panel-stroke);
+  background: var(--chip-fill);
+  color: var(--text-primary);
+  font-size: var(--text-row, 12px);
+}
+
+.settings-banner--error {
+  border-color: color-mix(in srgb, var(--status-failed) 45%, transparent);
+  background: color-mix(in srgb, var(--status-failed) 12%, transparent);
+}
+
+.settings-code-value {
+  display: inline-block;
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-caption, 12px);
+  color: var(--text-primary);
+  background: var(--chip-fill);
+  border: 1px solid var(--block-stroke);
+  border-radius: var(--vl-radius-sm, 6px);
+  padding: 2px 8px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

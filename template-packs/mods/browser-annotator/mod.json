@@ -2,7 +2,7 @@
   "schemaVersion": 3,
   "id": "browser-annotator",
   "name": "Browser DOM Annotator",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Inspect live browser elements, drop numbered DOM notes with intent and priority, track agent-inspected bounding boxes, and dispatch annotations directly to the active thread.",
   "author": "Kite Code",
   "minKiteVersion": "0.1.0",

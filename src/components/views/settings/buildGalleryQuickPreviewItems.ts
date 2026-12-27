@@ -216,10 +216,12 @@ export function buildGalleryQuickPreviewItems({
       const isOfficial = origin === 'built-in';
       const catalogEntry = modCatalogById.get(manifest.id);
       const locale = getAppLocale();
-      const modCopy =
-        locale === 'en'
-          ? getLocalizedModMeta(manifest.id, manifest.name, manifest.description, locale)
-          : { name: manifest.name, description: manifest.description };
+      const modCopy = getLocalizedModMeta(
+        manifest.id,
+        manifest.name,
+        manifest.description,
+        locale
+      );
       out.push({
         kind: 'mod',
         id: manifest.id,
@@ -254,15 +256,50 @@ export function buildGalleryQuickPreviewItems({
     return out;
   }
 
+  const builtInById = new Map(availableMods.map((entry) => [entry.manifest.id, entry]));
   const out: GalleryQuickPreviewItem[] = [];
   for (const id of quickPreview.orderedIds) {
     const entry = modCatalogById.get(id);
-    if (!entry) continue;
+    if (!entry) {
+      const registered = builtInById.get(id);
+      if (!registered) continue;
+      const { manifest, origin } = registered;
+      const isOfficial = origin === 'built-in';
+      const locale = getAppLocale();
+      const modCopy = getLocalizedModMeta(manifest.id, manifest.name, manifest.description, locale);
+      out.push({
+        kind: 'mod',
+        id: manifest.id,
+        name: modCopy.name,
+        version: manifest.version,
+        description: modCopy.description,
+        category: manifest.category,
+        runtimeKind: manifest.runtimeKind,
+        iconName: manifest.iconName,
+        allowedRegions: manifest.allowedRegions,
+        allowedSlots: getManifestAllowedSlots(manifest),
+        defaultRegion: manifest.defaultRegion,
+        defaultSlots: manifest.defaultSlots,
+        dataSlices:
+          manifest.dataSlices && manifest.dataSlices.length > 0
+            ? manifest.dataSlices
+            : manifest.dataSources,
+        sizeLabel: isOfficial
+          ? '0 B extra'
+          : formatBytes(installedModSizeById.get(manifest.id) ?? 0),
+        isOfficial,
+        isInstalled: true,
+        isEnabled: isModEnabled(manifest.id),
+        hasUpdate: false,
+        previewImageUrl: manifest.previewImageUrl ?? null,
+        previewImages: manifest.previewImages ?? null,
+        previewImageSha256: manifest.previewImageSha256 ?? null,
+        widgets: manifest.widgets,
+      });
+      continue;
+    }
     const locale = getAppLocale();
-    const modCopy =
-      locale === 'en'
-        ? getLocalizedModMeta(entry.id, entry.name, entry.description, locale)
-        : { name: entry.name, description: entry.description };
+    const modCopy = getLocalizedModMeta(entry.id, entry.name, entry.description, locale);
     out.push({
       kind: 'mod',
       id: entry.id,

@@ -2,7 +2,7 @@
   "schemaVersion": 3,
   "id": "board",
   "name": "Orchestrator Deck",
-  "version": "3.2.0",
+  "version": "3.3.0",
   "description": "Coordinator-to-subagent Orchestrator Deck with rolled-up ask counts, workflow step badges, Focus (F) dim mode, and live context & prompt-cache telemetry beside your workspace.",
   "author": "Kite Code",
   "minKiteVersion": "0.1.0",
@@ -26,13 +26,13 @@
       "frameWorkspace": false,
       "recommendedMods": ["plan-blueprint-map", "decisions-inbox", "usage-insights"],
       "accent": "#818cf8",
-      "surface": "#0b1120",
+      "surface": "#111318",
       "ink": "#e2e8f0",
-      "muted": "#162033",
-      "palette": ["#0b1120", "#162033", "#818cf8", "#e2e8f0"],
+      "muted": "#171a21",
+      "palette": ["#111318", "#171a21", "#818cf8", "#e2e8f0"],
       "badge": "Deck"
     },
-    "swatches": ["#0b1120", "#162033", "#818cf8", "#38bdf8", "#e2e8f0"]
+    "swatches": ["#111318", "#171a21", "#262b36", "#818cf8", "#e2e8f0"]
   },
   "shapes": {
     "radiusPreset": "default",
@@ -68,7 +68,7 @@
     },
     "shellComposition": {
       "topBand": "agent-board",
-      "topBandHeightPx": 210,
+      "topBandHeightPx": 244,
       "bottomBand": "none",
       "workspaceCompanion": "none",
       "companionRatioPct": 44,
@@ -84,7 +84,7 @@
           "id": "orchestrator-deck-pane",
           "surface": "band:orchestrator-deck",
           "title": "Orchestrator Deck",
-          "size": { "px": 210 },
+          "size": { "px": 244 },
           "minPx": 140,
           "maxPx": 380,
           "resizable": true,
@@ -97,7 +97,7 @@
           "size": { "weight": 1 },
           "minPx": 320,
           "paneHeader": {
-            "visible": true,
+            "visible": false,
             "showContextPct": true,
             "showSubagentCount": true,
             "revealOnHover": false
@@ -121,7 +121,7 @@
           "patch": {
             "shellComposition": {
               "topBand": "agent-board",
-              "topBandHeightPx": 210,
+              "topBandHeightPx": 244,
               "workspaceCompanion": "none",
               "frameWorkspace": false
             },
@@ -135,7 +135,7 @@
                   "id": "orchestrator-deck-pane",
                   "surface": "band:orchestrator-deck",
                   "title": "Orchestrator Deck",
-                  "size": { "px": 210 },
+                  "size": { "px": 244 },
                   "minPx": 140,
                   "maxPx": 380,
                   "resizable": true,
@@ -148,7 +148,7 @@
                   "size": { "weight": 1 },
                   "minPx": 320,
                   "paneHeader": {
-                    "visible": true,
+                    "visible": false,
                     "showContextPct": true,
                     "showSubagentCount": true,
                     "revealOnHover": false
@@ -191,7 +191,7 @@
                   "size": { "weight": 1 },
                   "minPx": 360,
                   "paneHeader": {
-                    "visible": true,
+                    "visible": false,
                     "showContextPct": true,
                     "showSubagentCount": true,
                     "revealOnHover": false
@@ -234,7 +234,7 @@
                   "size": { "weight": 1 },
                   "minPx": 360,
                   "paneHeader": {
-                    "visible": true,
+                    "visible": false,
                     "showContextPct": true,
                     "showSubagentCount": true,
                     "revealOnHover": false
@@ -290,7 +290,7 @@
   ],
   "themeDefaults": {
     "appearanceMode": "dark",
-    "darkThemeId": "tokyo-night",
+    "darkThemeId": "kite-dark",
     "backdropPreset": "none",
     "accent": "#818cf8",
     "surfaceTranslucent": false,

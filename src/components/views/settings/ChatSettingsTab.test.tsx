@@ -129,59 +129,61 @@ describe('ChatSettingsTab', () => {
     cleanup();
   });
 
-  it('renders all three radiogroups with accessible radio rows and neutral selection state', () => {
-    render(<ChatSettingsTab />);
+  it('renders Chat behavior controls in a unified card using SelectMenu and standard segmented indicators (zero radio choice rows)', () => {
+    const { container } = render(<ChatSettingsTab />);
 
-    const groups = screen.getAllByRole('radiogroup');
-    expect(groups).toHaveLength(3);
+    // No legacy stacked radio-card choice rows remain.
+    expect(container.querySelectorAll('.settings-choice-row')).toHaveLength(0);
+    expect(container.querySelectorAll('.settings-radio-dot')).toHaveLength(0);
 
-    const radios = screen.getAllByRole('radio');
-    expect(radios).toHaveLength(9);
+    const visibilityRow = screen.getByTestId('chat-tool-visibility-row');
+    expect(visibilityRow).toHaveClass('ui-card__row', 'settings-row');
+    expect(visibilityRow).toHaveTextContent(/All actions remain visible/i);
+    expect(visibilityRow.querySelector('button.select-menu-trigger')).not.toBeNull();
 
-    expect(radios[0].getAttribute('aria-checked')).toBe('true');
-    expect(radios[0].classList.contains('settings-choice-row')).toBe(true);
-    expect(radios[0].classList.contains('is-selected')).toBe(true);
-    expect(radios[0].querySelector('.settings-radio-dot')?.classList.contains('is-selected')).toBe(true);
+    const queueBtn = screen.getByTestId('chat-followup-queue');
+    const steerBtn = screen.getByTestId('chat-followup-steer');
+    expect(queueBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(queueBtn.querySelector('.ui-segmented__indicator')).not.toBeNull();
+    expect(steerBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByTestId('chat-followup-row')).toHaveTextContent(/FIFO queue/i);
 
-    expect(radios[1].getAttribute('aria-checked')).toBe('false');
-    expect(radios[1].classList.contains('is-selected')).toBe(false);
-    expect(radios[1].querySelector('.settings-radio-dot')?.classList.contains('is-selected')).toBe(false);
-
-    expect(radios[4].getAttribute('aria-checked')).toBe('true');
-    expect(radios[4].classList.contains('is-selected')).toBe(true);
-    expect(radios[5].getAttribute('aria-checked')).toBe('false');
-
-    expect(screen.getByTestId('agent-ui-mode-proactive').getAttribute('aria-checked')).toBe('true');
-    expect(screen.getByTestId('agent-ui-mode-asked').getAttribute('aria-checked')).toBe('false');
-    expect(screen.getByTestId('agent-ui-mode-off').getAttribute('aria-checked')).toBe('false');
+    const proactiveBtn = screen.getByTestId('agent-ui-mode-proactive');
+    const askedBtn = screen.getByTestId('agent-ui-mode-asked');
+    const offBtn = screen.getByTestId('agent-ui-mode-off');
+    expect(proactiveBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(proactiveBtn.querySelector('.ui-segmented__indicator')).not.toBeNull();
+    expect(askedBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(offBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByTestId('chat-agent-ui-row')).toHaveTextContent(/interactive diagrams/i);
   });
 
-  it('switches tool visibility, follow-up mode, and Agent UI mode when radio rows are clicked', () => {
+  it('switches tool visibility via SelectMenu, and follow-up / Agent UI mode via segmented controls with live descriptions', () => {
     render(<ChatSettingsTab />);
 
-    const radios = screen.getAllByRole('radio');
-    fireEvent.click(radios[3]);
+    const visibilityRow = screen.getByTestId('chat-tool-visibility-row');
+    fireEvent.click(visibilityRow.querySelector('button.select-menu-trigger')!);
+    fireEvent.click(screen.getByRole('option', { name: /Zen Mode/i }));
 
     expect(mockWriteToolVisibility).toHaveBeenCalledWith('zen');
-    expect(radios[3].getAttribute('aria-checked')).toBe('true');
-    expect(radios[3].classList.contains('is-selected')).toBe(true);
-    expect(radios[3].querySelector('.settings-radio-dot')?.classList.contains('is-selected')).toBe(true);
-    expect(radios[0].getAttribute('aria-checked')).toBe('false');
-    expect(radios[0].classList.contains('is-selected')).toBe(false);
+    expect(visibilityRow).toHaveTextContent(/Intermediate assistant messages stay hidden/i);
 
-    fireEvent.click(radios[5]);
+    const steerBtn = screen.getByTestId('chat-followup-steer');
+    fireEvent.click(steerBtn);
 
     expect(mockWriteDefaultFollowUp).toHaveBeenCalledWith('steer');
-    expect(radios[5].getAttribute('aria-checked')).toBe('true');
-    expect(radios[5].classList.contains('is-selected')).toBe(true);
-    expect(radios[4].getAttribute('aria-checked')).toBe('false');
-    expect(radios[4].classList.contains('is-selected')).toBe(false);
+    expect(steerBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(steerBtn.querySelector('.ui-segmented__indicator')).not.toBeNull();
+    expect(screen.getByTestId('chat-followup-queue').getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByTestId('chat-followup-row')).toHaveTextContent(/Interrupts the active turn/i);
 
-    const askedRadio = screen.getByTestId('agent-ui-mode-asked');
-    fireEvent.click(askedRadio);
+    const askedBtn = screen.getByTestId('agent-ui-mode-asked');
+    fireEvent.click(askedBtn);
     expect(mockSetAgentUiMode).toHaveBeenCalledWith('asked');
-    expect(askedRadio.getAttribute('aria-checked')).toBe('true');
-    expect(screen.getByTestId('agent-ui-mode-proactive').getAttribute('aria-checked')).toBe('false');
+    expect(askedBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(askedBtn.querySelector('.ui-segmented__indicator')).not.toBeNull();
+    expect(screen.getByTestId('agent-ui-mode-proactive').getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByTestId('chat-agent-ui-row')).toHaveTextContent(/explicitly ask/i);
   });
 
   it('hydrates and persists idle and background compaction switches with multi-provider TTL copy', async () => {

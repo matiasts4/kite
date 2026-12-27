@@ -20,6 +20,7 @@ import type {
   ShowLogBlock as ShowLogBlockType,
   ShowLogOutput,
 } from '../../../lib/show/types';
+import { isWindowVisiblyActive, subscribeWindowResume } from '../../app/windowVisibility';
 import './show-blocks-data.css';
 import './show-panel.css';
 
@@ -257,10 +258,16 @@ export const ShowLogBlockView: React.FC<{
 
   useEffect(() => {
     if (readOnly || !approved || paused || refreshEverySec <= 0) return undefined;
-    const id = window.setInterval(() => {
+    const poll = () => {
+      if (!isWindowVisiblyActive()) return;
       void executeCommand();
-    }, refreshEverySec * 1000);
-    return () => window.clearInterval(id);
+    };
+    const id = window.setInterval(poll, refreshEverySec * 1000);
+    const unsubResume = subscribeWindowResume(poll);
+    return () => {
+      window.clearInterval(id);
+      unsubResume();
+    };
   }, [approved, executeCommand, paused, readOnly, refreshEverySec]);
 
   const streamText = output

@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { isWindowVisiblyActive, subscribeWindowResume } from '../../app/windowVisibility';
 
 export type FocusTimerMode = 'pomodoro' | 'sprint' | 'stopwatch';
 export type PomodoroPhase = 'work' | 'shortBreak' | 'longBreak';
@@ -476,18 +477,32 @@ function reconcileRunningState(nowMs: number = Date.now()): boolean {
 }
 
 function tickOnce(): void {
+  if (!isWindowVisiblyActive()) return;
   if (reconcileRunningState(Date.now())) {
     emit();
   }
 }
+
+let unsubResume: (() => void) | null = null;
 
 function syncInterval(): void {
   if (currentState.isRunning) {
     if (intervalId === null && typeof window !== 'undefined') {
       intervalId = window.setInterval(tickOnce, 1000);
     }
+    if (!unsubResume && typeof window !== 'undefined') {
+      unsubResume = subscribeWindowResume(() => {
+        if (currentState.isRunning && reconcileRunningState(Date.now())) {
+          emit();
+        }
+      });
+    }
   } else {
     stopInterval();
+    if (unsubResume) {
+      unsubResume();
+      unsubResume = null;
+    }
   }
 }
 

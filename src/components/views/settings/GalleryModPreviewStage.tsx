@@ -453,12 +453,20 @@ const ModDockBody: React.FC<{ item: ModQuickPreviewItem }> = ({ item }) => {
         </div>
       );
 
+    case 'git-workbench':
     case 'git-timeline':
       return (
         <div className="gqp-mod-list">
           <div className="gqp-mod-row">
-            <span className="gqp-mod-row__title">feat/agents-platform-v4 · ↑2 ↓0</span>
-            <span className="gqp-meta-chip gqp-meta-chip--accent">2 worktrees</span>
+            <span className="gqp-mod-row__title">feat/pilot-redesign · ↑2 ↓0</span>
+            <span className="gqp-meta-chip gqp-meta-chip--accent">PR #42 · 3 dirty</span>
+          </div>
+          <div className="gqp-mod-row">
+            <div className="gqp-mod-row__copy">
+              <span className="gqp-mod-row__title">Working Tree · 3 uncommitted files</span>
+              <span className="gqp-mod-row__sub">Diffs · Stash · Ask Agent</span>
+            </div>
+            <span className="gqp-meta-chip">Review</span>
           </div>
           <div className="gqp-mod-row">
             <div className="gqp-mod-row__copy">

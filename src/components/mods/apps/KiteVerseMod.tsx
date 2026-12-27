@@ -39,7 +39,7 @@ import {
 } from '../../pixelfx/PixelFxCharacterStage';
 import { usePackPixelPreset } from '../../ui/PackCharacterAvatar';
 import { Studio3DPackActor } from '../../ui/Studio3DPackActor';
-import { PanelCard, PanelHeader, PanelShell } from '../../ui/PanelPrimitives';
+import { PanelCard, PanelShell } from '../../ui/PanelPrimitives';
 import { KiteVerseAmbientStrip } from './KiteVerseAmbientStrip';
 import {
   AMBIENT_STRIP_BUS_KEY,
@@ -63,6 +63,8 @@ export interface InteractiveModProps {
   workspaceId?: string | null;
 }
 
+const ICON_PROPS = { size: 14, strokeWidth: 1.5, 'aria-hidden': true as const };
+
 function mapPodToPixelState(pod: StudioPod): KiteCharacterV2State {
   if (pod.escalation) return ESCALATION_META[pod.escalation].pixelState;
   if (pod.agentStatus === 'error') return 'issue';
@@ -81,7 +83,17 @@ const StudioCharacterSprite: React.FC<{
   budgetMode: ReturnType<typeof toPixelFxSpriteBudgetMode>;
   casting?: boolean;
   castKey?: number;
-}> = ({ label, isCoordinator, pixelState, toneClass, size = 42, preset, budgetMode, casting = false, castKey = 0 }) => {
+}> = ({
+  label,
+  isCoordinator,
+  pixelState,
+  toneClass,
+  size = 40,
+  preset,
+  budgetMode,
+  casting = false,
+  castKey = 0,
+}) => {
   const meta = resolvePackCharacter({ name: label, isCoordinator });
   const archetype = mapKiteArchetypeToPixel(meta.id, isCoordinator);
   const isStudio3D = isStudio3DCharacterPack(preset);
@@ -89,31 +101,53 @@ const StudioCharacterSprite: React.FC<{
   return (
     <span className={`kv-pod__pad ${toneClass}`} aria-hidden="true">
       {isStudio3D ? (
-        <Studio3DPackActor presetId={preset} archetype={archetype} pixelState={pixelState} size={size} mode="snapshot" triggerKey={castKey} />
+        <Studio3DPackActor
+          presetId={preset}
+          archetype={archetype}
+          pixelState={pixelState}
+          size={size}
+          mode="snapshot"
+          triggerKey={castKey}
+        />
       ) : (
-        <PixelCharacterV2Sprite archetype={archetype} state={pixelState} preset={pixelPreset} size={size} budgetMode={budgetMode} casting={casting} castKey={castKey} />
+        <PixelCharacterV2Sprite
+          archetype={archetype}
+          state={pixelState}
+          preset={pixelPreset}
+          size={size}
+          budgetMode={budgetMode}
+          casting={casting}
+          castKey={castKey}
+        />
       )}
     </span>
   );
 };
 
 function renderZoneIcon(zoneId: StudioZoneId): React.ReactNode {
-  if (zoneId === 'command') return <Cpu size={13} aria-hidden="true" />;
-  if (zoneId === 'lab') return <Activity size={13} aria-hidden="true" />;
-  if (zoneId === 'review') return <ShieldAlert size={13} aria-hidden="true" />;
-  return <Coffee size={13} aria-hidden="true" />;
+  if (zoneId === 'command') return <Cpu {...ICON_PROPS} />;
+  if (zoneId === 'lab') return <Activity {...ICON_PROPS} />;
+  if (zoneId === 'review') return <ShieldAlert {...ICON_PROPS} />;
+  return <Coffee {...ICON_PROPS} />;
 }
 
 function focusTarget(target: { agentId?: string; threadId?: string | null }): void {
   if (target.agentId) {
     dispatchModIntent(
-      { type: 'agent.focus', agentId: target.agentId, ...(target.threadId ? { threadId: target.threadId } : {}) },
+      {
+        type: 'agent.focus',
+        agentId: target.agentId,
+        ...(target.threadId ? { threadId: target.threadId } : {}),
+      },
       { explicitUserGesture: true, sourceModId: 'kite-verse' }
     );
     return;
   }
   if (target.threadId) {
-    dispatchModIntent({ type: 'thread.focus', threadId: target.threadId }, { explicitUserGesture: true, sourceModId: 'kite-verse' });
+    dispatchModIntent(
+      { type: 'thread.focus', threadId: target.threadId },
+      { explicitUserGesture: true, sourceModId: 'kite-verse' }
+    );
   }
 }
 
@@ -175,20 +209,47 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
   const studioModel = useMemo(
-    () => buildKiteVerseStudioModel({ agents: liveAgents, threads: liveThreads, asks: liveAsks, mcp: liveMcp, workspaceName: workspaceLabel, searchQuery, stateFilter }),
+    () =>
+      buildKiteVerseStudioModel({
+        agents: liveAgents,
+        threads: liveThreads,
+        asks: liveAsks,
+        mcp: liveMcp,
+        workspaceName: workspaceLabel,
+        searchQuery,
+        stateFilter,
+      }),
     [liveAgents, liveAsks, liveMcp, liveThreads, searchQuery, stateFilter, workspaceLabel]
   );
 
   const { runningCount, needsYouCount, waitingCount, threadsCount, isStandby, zones } = useMemo(
     () =>
       buildKiteVerseZones({
-        liveAgents, liveAsks, liveThreadsCount: liveThreads.length,
-        agentsRunningCount: data.agentsRunningCount, agentsNeedsYouCount: data.agentsNeedsYouCount,
-        agentsTotalCount: data.agentsTotalCount, threadsTotalCount: data.threadsTotalCount,
-        workspaceLabel, threadLabel, normalizedQuery,
+        liveAgents,
+        liveAsks,
+        liveThreadsCount: liveThreads.length,
+        agentsRunningCount: data.agentsRunningCount,
+        agentsNeedsYouCount: data.agentsNeedsYouCount,
+        agentsTotalCount: data.agentsTotalCount,
+        threadsTotalCount: data.threadsTotalCount,
+        workspaceLabel,
+        threadLabel,
+        normalizedQuery,
         t: t as (key: never, vars?: Record<string, string | number>) => string,
       }),
-    [data.agentsNeedsYouCount, data.agentsRunningCount, data.agentsTotalCount, data.threadsTotalCount, liveAgents, liveAsks, liveThreads.length, normalizedQuery, t, threadLabel, workspaceLabel]
+    [
+      data.agentsNeedsYouCount,
+      data.agentsRunningCount,
+      data.agentsTotalCount,
+      data.threadsTotalCount,
+      liveAgents,
+      liveAsks,
+      liveThreads.length,
+      normalizedQuery,
+      t,
+      threadLabel,
+      workspaceLabel,
+    ]
   );
 
   const activeZone = zones.find((z) => z.id === selectedZoneId) ?? zones[1];
@@ -197,26 +258,67 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
     : null;
 
   if (region === 'status-bar') {
+    const statusDotTone =
+      needsYouCount > 0 ? 'attention' : runningCount > 0 ? 'running' : 'idle';
     return (
-      <button type="button" className="kv-statusbar-pill" data-testid="mod-kite-verse-statusbar" data-attention={needsYouCount > 0 ? 'true' : 'false'} onClick={() => onOpenInDock?.()} title={t('kvStatusBarTitle', { running: runningCount, attention: needsYouCount })}>
-        <Radar size={12} className="kv-statusbar-pill__icon" aria-hidden="true" />
-        <span className="kv-statusbar-pill__text">{t('kvStatusBarText', { count: runningCount })}</span>
-        {needsYouCount > 0 && <span className="kv-statusbar-pill__alert" aria-label={t('kvNeedsAttentionCount', { count: needsYouCount })}>{needsYouCount}</span>}
+      <button
+        type="button"
+        className="kv-statusbar-pill"
+        data-testid="mod-kite-verse-statusbar"
+        data-attention={needsYouCount > 0 ? 'true' : 'false'}
+        onClick={() => onOpenInDock?.()}
+        title={t('kvStatusBarTitle', { running: runningCount, attention: needsYouCount })}
+      >
+        <span className={`kv-dot kv-dot--${statusDotTone}`} aria-hidden="true" />
+        <Radar {...ICON_PROPS} className="kv-statusbar-pill__icon" />
+        <span className="kv-statusbar-pill__text">
+          {t('kvStatusBarText', { count: runningCount })}
+        </span>
+        {needsYouCount > 0 && (
+          <span
+            className="kv-statusbar-pill__alert"
+            aria-label={t('kvNeedsAttentionCount', { count: needsYouCount })}
+          >
+            {needsYouCount}
+          </span>
+        )}
       </button>
     );
   }
 
   if (region === 'sidebar') {
     return (
-      <button type="button" className="kv-sidebar-card" data-testid="mod-kite-verse-sidebar" onClick={() => onOpenInDock?.()} title={t('kvOpenInPanelTitle')}>
+      <button
+        type="button"
+        className="kv-sidebar-card"
+        data-testid="mod-kite-verse-sidebar"
+        onClick={() => onOpenInDock?.()}
+        title={t('kvOpenInPanelTitle')}
+      >
         <div className="kv-sidebar-card__top">
-          <span className="kv-sidebar-card__title"><Radar size={12} className="kv-sidebar-card__icon" aria-hidden="true" /><span>KiteVerse</span></span>
-          <span className={`kv-sidebar-card__badge ${isStandby ? 'kv-sidebar-card__badge--idle' : ''}`}>{isStandby ? t('kvStandbyBadge') : t('kvActiveCount', { count: runningCount })}</span>
+          <span className="kv-sidebar-card__title">
+            <Radar {...ICON_PROPS} className="kv-sidebar-card__icon" />
+            <span>KiteVerse</span>
+          </span>
+          <span
+            className={`kv-sidebar-card__badge ${isStandby ? 'kv-sidebar-card__badge--idle' : ''}`}
+          >
+            {isStandby ? t('kvStandbyBadge') : t('kvActiveCount', { count: runningCount })}
+          </span>
         </div>
-        <div className="kv-sidebar-card__pods" aria-hidden="true">
-          <span className="kv-dot kv-dot--running" /><span>{runningCount}</span>
-          <span className="kv-dot kv-dot--attention" /><span>{needsYouCount}</span>
-          <span className="kv-dot kv-dot--idle" /><span>{waitingCount}</span>
+        <div className="kv-sidebar-card__metrics">
+          <span className="kv-sidebar-card__metric">
+            <span className="kv-dot kv-dot--running" aria-hidden="true" />
+            <span>{runningCount}</span>
+          </span>
+          <span className="kv-sidebar-card__metric">
+            <span className="kv-dot kv-dot--attention" aria-hidden="true" />
+            <span>{needsYouCount}</span>
+          </span>
+          <span className="kv-sidebar-card__metric">
+            <span className="kv-dot kv-dot--idle" aria-hidden="true" />
+            <span>{waitingCount}</span>
+          </span>
           <span className="kv-sidebar-card__ws">{workspaceLabel}</span>
         </div>
       </button>
@@ -254,115 +356,135 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
       data-testid="mod-kite-verse"
       data-workspace-id={workspaceId ?? undefined}
     >
-      <PanelHeader
-        compact
-        className="kv-mod__header"
-        icon={<span className="kv-mod__brand-icon" aria-hidden="true"><Cpu size={14} /></span>}
-        title="KiteVerse"
-        subtitle={t('kvHeaderSubtitle', { workspace: workspaceLabel })}
-        actions={
-          <div className="kv-header-actions">
-            <button
-              type="button"
-              className={`kv-strip-toggle ${ambientStripOpen ? 'kv-strip-toggle--active' : ''}`}
-              data-testid="kv-ambient-strip-toggle"
-              aria-pressed={ambientStripOpen}
-              title="Toggle 72px Ambient Companion Strip"
-              onClick={() => setAmbientStripOpen(!ambientStripOpen)}
-            >
-              <PanelBottom size={12} aria-hidden="true" />
-              <span>Strip</span>
-            </button>
-            <span className="kv-workspace-pill" title={t('kvChangedFilesTitle', { count: data.workspaceChangedCount })}>
-              <GitBranch size={11} aria-hidden="true" />
-              <span>{t('kvChangedCount', { count: data.workspaceChangedCount })}</span>
+      <header className="kv-top-bar">
+        <div className="kv-top-bar__identity">
+          <div className="kv-top-bar__title-row">
+            <span className="kv-mod__brand-icon" aria-hidden="true">
+              <Cpu {...ICON_PROPS} />
             </span>
+            <h2 className="kv-top-bar__title">KiteVerse Studio</h2>
           </div>
-        }
-      />
 
-      <div className="kv-mod__body">
-        <section className="kv-telemetry-strip" aria-label={t('kvTelemetryAria')}>
-          <div className="kv-telemetry-item">
-            <span className="kv-dot kv-dot--running" aria-hidden="true" />
-            <span className="kv-telemetry-item__label">{t('kvKpiActive')}</span>
-            <span className={`kv-telemetry-item__value ${runningCount > 0 ? 'kv-telemetry-item__value--ok' : ''}`} data-testid="kv-kpi-running">
-              {runningCount}
+          <section className="kv-telemetry-inline" aria-label={t('kvTelemetryAria')}>
+            <span className="kv-telemetry-item">
+              <span className="kv-dot kv-dot--running" aria-hidden="true" />
+              <span
+                className={`kv-telemetry-item__value ${runningCount > 0 ? 'kv-telemetry-item__value--ok' : ''}`}
+                data-testid="kv-kpi-running"
+              >
+                {runningCount}
+              </span>
+              <span className="kv-telemetry-item__label">{t('kvKpiActive')}</span>
             </span>
-          </div>
-          <span className="kv-telemetry-sep" aria-hidden="true">·</span>
-          <div className="kv-telemetry-item">
-            <span className="kv-dot kv-dot--attention" aria-hidden="true" />
-            <span className="kv-telemetry-item__label">{t('kvKpiAttention')}</span>
-            <span className={`kv-telemetry-item__value ${needsYouCount > 0 ? 'kv-telemetry-item__value--warn' : ''}`} data-testid="kv-kpi-attention">
-              {needsYouCount}
+            <span className="kv-telemetry-sep" aria-hidden="true">·</span>
+            <span className="kv-telemetry-item">
+              <span className="kv-dot kv-dot--attention" aria-hidden="true" />
+              <span
+                className={`kv-telemetry-item__value ${needsYouCount > 0 ? 'kv-telemetry-item__value--warn' : ''}`}
+                data-testid="kv-kpi-attention"
+              >
+                {needsYouCount}
+              </span>
+              <span className="kv-telemetry-item__label">{t('kvKpiAttention')}</span>
             </span>
-          </div>
-          <span className="kv-telemetry-sep" aria-hidden="true">·</span>
-          <div className="kv-telemetry-item">
-            <span className="kv-dot kv-dot--command" aria-hidden="true" />
-            <span className="kv-telemetry-item__label">{t('kvKpiThreads')}</span>
-            <span className="kv-telemetry-item__value kv-telemetry-item__value--accent" data-testid="kv-kpi-threads">
-              {threadsCount}
+            <span className="kv-telemetry-sep" aria-hidden="true">·</span>
+            <span className="kv-telemetry-item">
+              <span className="kv-dot kv-dot--command" aria-hidden="true" />
+              <span
+                className="kv-telemetry-item__value kv-telemetry-item__value--accent"
+                data-testid="kv-kpi-threads"
+              >
+                {threadsCount}
+              </span>
+              <span className="kv-telemetry-item__label">{t('kvKpiThreads')}</span>
             </span>
-          </div>
-        </section>
+          </section>
+        </div>
 
-        <div className="kv-studio-toolbar">
+        <div className="kv-top-bar__controls">
           <label className="kv-search-box" aria-label="Filter studio seats">
-            <Search size={12} className="kv-search-box__icon" aria-hidden="true" />
+            <Search {...ICON_PROPS} className="kv-search-box__icon" />
             <input
               type="text"
               className="kv-search-box__input"
               data-testid="kv-studio-search"
-              placeholder="Filter agents, tools, threads..."
+              placeholder="Filter agents..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
             />
             {searchQuery ? (
-              <button type="button" className="kv-search-box__clear" aria-label="Clear filter" onClick={() => setSearchQuery('')}>
-                <X size={11} aria-hidden="true" />
+              <button
+                type="button"
+                className="kv-search-box__clear"
+                aria-label="Clear filter"
+                onClick={() => setSearchQuery('')}
+              >
+                <X {...ICON_PROPS} />
               </button>
             ) : null}
           </label>
 
-          <div className="kv-legend-pills" role="group" aria-label="7-slot escalation states">
-            {ESCALATION_ORDER.map((stateKey) => {
-              const meta = ESCALATION_META[stateKey];
-              const count = studioModel.stateCounts[stateKey];
-              const active = stateFilter === stateKey;
-              return (
-                <button
-                  key={stateKey}
-                  type="button"
-                  className={`kv-legend-pill kv-legend-pill--${stateKey} ${active ? 'kv-legend-pill--active' : ''}`}
-                  data-testid={`kv-state-pill-${stateKey}`}
-                  aria-pressed={active}
-                  title={`${meta.label}: ${count}`}
-                  onClick={() => setStateFilter((curr) => (curr === stateKey ? 'all' : stateKey))}
-                >
-                  <span className={`kv-state-dot kv-state-dot--${stateKey}`} aria-hidden="true" />
-                  <span>{meta.shortLabel}</span>
-                  <span className="kv-legend-pill__count">{count}</span>
-                </button>
-              );
-            })}
-          </div>
+          <button
+            type="button"
+            className={`kv-strip-toggle ${ambientStripOpen ? 'kv-strip-toggle--active' : ''}`}
+            data-testid="kv-ambient-strip-toggle"
+            aria-pressed={ambientStripOpen}
+            title="Toggle 72px ambient companion strip"
+            onClick={() => setAmbientStripOpen(!ambientStripOpen)}
+          >
+            <span className="kv-strip-switch" aria-hidden="true">
+              <span className="kv-strip-switch__thumb" />
+            </span>
+            <PanelBottom {...ICON_PROPS} />
+            <span>Ambient strip</span>
+          </button>
         </div>
+      </header>
 
+      <div className="kv-mod__body">
         <section className="kv-observatory kv-studio-canvas" aria-label={t('kvObservatoryAria')}>
-          <div className="kv-rack-bar" data-testid="kv-server-rack">
-            <span className="kv-rack-bar__label">
-              <Server size={12} aria-hidden="true" />
-              <span>Studio Rack</span>
-            </span>
-            <span className="kv-rack-bar__meta">
-              MCP {studioModel.serverRack.readyServers}/{studioModel.serverRack.totalServers} · {runningCount} active
-            </span>
-            <div className="kv-rack-leds" aria-label="Server rack status LEDs">
-              {studioModel.serverRack.leds.map((led) => (
-                <span key={led.id} className={`kv-rack-led kv-rack-led--${led.tone} ${led.active ? 'kv-rack-led--pulse' : ''}`} title={led.label} />
-              ))}
+          <div className="kv-floor-toolbar">
+            <div className="kv-rack-bar" data-testid="kv-server-rack">
+              <span className="kv-rack-bar__label">
+                <Server {...ICON_PROPS} />
+                <span>Studio rack</span>
+              </span>
+              <span className="kv-rack-bar__meta">
+                MCP {studioModel.serverRack.readyServers}/{studioModel.serverRack.totalServers} ·{' '}
+                {runningCount} active
+              </span>
+              <div className="kv-rack-leds" aria-label="Server rack status indicators">
+                {studioModel.serverRack.leds.map((led) => (
+                  <span
+                    key={led.id}
+                    className={`kv-rack-led kv-rack-led--${led.tone} ${led.active ? 'kv-rack-led--pulse' : ''}`}
+                    title={led.label}
+                  />
+                ))}
+              </div>
+            </div>
+
+            <div className="kv-legend-pills" role="group" aria-label="Escalation states">
+              {ESCALATION_ORDER.map((stateKey) => {
+                const meta = ESCALATION_META[stateKey];
+                const count = studioModel.stateCounts[stateKey];
+                const active = stateFilter === stateKey;
+                return (
+                  <button
+                    key={stateKey}
+                    type="button"
+                    className={`kv-legend-pill kv-legend-pill--${stateKey} ${active ? 'kv-legend-pill--active' : ''}`}
+                    data-testid={`kv-state-pill-${stateKey}`}
+                    aria-pressed={active}
+                    title={`${meta.label}: ${count}`}
+                    onClick={() => setStateFilter((curr) => (curr === stateKey ? 'all' : stateKey))}
+                  >
+                    <span className={`kv-state-dot kv-state-dot--${stateKey}`} aria-hidden="true" />
+                    <span>{meta.shortLabel}</span>
+                    <span className="kv-legend-pill__count">{count}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -370,7 +492,8 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
             <div className="kv-desks-grid" data-testid="kv-desks-grid">
               {studioModel.desks.map((desk) => {
                 const deskMeta = ESCALATION_META[desk.state];
-                const isDeskSelected = selectedSeat?.kind === 'desk' && selectedSeat.desk?.id === desk.id;
+                const isDeskSelected =
+                  selectedSeat?.kind === 'desk' && selectedSeat.desk?.id === desk.id;
                 return (
                   <div
                     key={desk.id}
@@ -391,21 +514,44 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
                         focusTarget({ agentId: desk.agentId, threadId: desk.threadId });
                       }}
                     >
+                      <div className="kv-desk__header">
+                        <span className="kv-nameplate">
+                          <span
+                            className={`kv-state-dot kv-state-dot--${desk.state}`}
+                            aria-hidden="true"
+                          />
+                          <span className="kv-nameplate__text">{desk.name}</span>
+                        </span>
+                        <span className="kv-desk__state-tag">{deskMeta.shortLabel}</span>
+                      </div>
+
                       <div className="kv-desk__monitors" aria-hidden="true">
                         <span className={`kv-monitor kv-monitor--${desk.monitorGlow}`}>
-                          <Monitor size={10} />
-                          <span className="kv-monitor__code">{desk.activeFile || desk.activeTool || deskMeta.shortLabel}</span>
+                          <Monitor {...ICON_PROPS} />
+                          <span className="kv-monitor__code">
+                            {desk.activeFile || desk.activeTool || deskMeta.shortLabel}
+                          </span>
                         </span>
-                        <span className={`kv-monitor kv-monitor--secondary kv-monitor--${desk.monitorGlow}`} />
+                        <span
+                          className={`kv-monitor kv-monitor--secondary kv-monitor--${desk.monitorGlow}`}
+                        />
                       </div>
+
                       <div className="kv-desk__surface">
-                        <StudioCharacterSprite label={desk.name} isCoordinator pixelState={deskMeta.pixelState} toneClass={`kv-pod__pad--${desk.state}`} size={40} preset={activePreset} budgetMode={budgetMode} casting={castingPodId === desk.podId} castKey={castSeq} />
+                        <StudioCharacterSprite
+                          label={desk.name}
+                          isCoordinator
+                          pixelState={deskMeta.pixelState}
+                          toneClass={`kv-pod__pad--${desk.state}`}
+                          size={40}
+                          preset={activePreset}
+                          budgetMode={budgetMode}
+                          casting={castingPodId === desk.podId}
+                          castKey={castSeq}
+                        />
                         <div className="kv-desk__info">
-                          <span className="kv-desk__name">{desk.name}</span>
                           <span className="kv-desk__sub">
-                            <span className={`kv-state-dot kv-state-dot--${desk.state}`} aria-hidden="true" />
-                            <span>{deskMeta.shortLabel}</span>
-                            {desk.activeTool ? <span>· {desk.activeTool}</span> : null}
+                            {desk.activeTool || desk.threadTitle || deskMeta.label}
                           </span>
                         </div>
                       </div>
@@ -415,7 +561,8 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
                       <div className="kv-intern-row" data-testid={`kv-interns-${desk.id}`}>
                         {desk.interns.map((intern) => {
                           const internMeta = ESCALATION_META[intern.state];
-                          const isInternSelected = selectedSeat?.kind === 'intern' && selectedSeat.intern?.id === intern.id;
+                          const isInternSelected =
+                            selectedSeat?.kind === 'intern' && selectedSeat.intern?.id === intern.id;
                           return (
                             <button
                               key={intern.id}
@@ -433,15 +580,27 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
                                 focusTarget({ agentId: intern.agentId, threadId: intern.threadId });
                               }}
                             >
-                              <StudioCharacterSprite label={intern.name} isCoordinator={false} pixelState={internMeta.pixelState} toneClass={`kv-pod__pad--${intern.state}`} size={28} preset={activePreset} budgetMode={budgetMode} />
+                              <StudioCharacterSprite
+                                label={intern.name}
+                                isCoordinator={false}
+                                pixelState={internMeta.pixelState}
+                                toneClass={`kv-pod__pad--${intern.state}`}
+                                size={28}
+                                preset={activePreset}
+                                budgetMode={budgetMode}
+                              />
                               <span className="kv-intern-stool__meta">
                                 <span className="kv-intern-stool__name">{intern.name}</span>
                                 <span className="kv-intern-stool__role">{intern.role}</span>
                               </span>
                               {intern.graduating ? (
-                                <span className="kv-graduation-badge" data-testid={`kv-grad-badge-${intern.id}`} title="Graduated subagent">
-                                  <GraduationCap size={10} aria-hidden="true" />
-                                  <Sparkles size={9} aria-hidden="true" />
+                                <span
+                                  className="kv-graduation-badge"
+                                  data-testid={`kv-grad-badge-${intern.id}`}
+                                  title="Graduated subagent"
+                                >
+                                  <GraduationCap {...ICON_PROPS} />
+                                  <Sparkles {...ICON_PROPS} />
                                 </span>
                               ) : null}
                             </button>
@@ -459,7 +618,11 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
             {zones.map((zone) => {
               const isSelected = zone.id === activeZone.id;
               return (
-                <div key={zone.id} className={`kv-zone kv-zone--${zone.tone} ${isSelected ? 'kv-zone--selected' : ''}`} data-testid={`kv-zone-${zone.id}`}>
+                <div
+                  key={zone.id}
+                  className={`kv-zone kv-zone--${zone.tone} ${isSelected ? 'kv-zone--selected' : ''}`}
+                  data-testid={`kv-zone-${zone.id}`}
+                >
                   <button
                     type="button"
                     className="kv-zone__header"
@@ -500,11 +663,33 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
                               focusTarget({ agentId: pod.agentId, threadId: pod.threadId });
                             }}
                           >
-                            <StudioCharacterSprite label={pod.label} isCoordinator={pod.tone === 'command'} pixelState={mapPodToPixelState(pod)} toneClass={`kv-pod__pad--${pod.tone}`} size={42} preset={activePreset} budgetMode={budgetMode} casting={castingPodId === pod.id} castKey={castSeq} />
+                            <span className="kv-nameplate kv-nameplate--pod">
+                              <span
+                                className={`kv-dot kv-dot--${pod.tone}`}
+                                aria-hidden="true"
+                              />
+                              <span className="kv-nameplate__text">{pod.label}</span>
+                            </span>
+                            <StudioCharacterSprite
+                              label={pod.label}
+                              isCoordinator={pod.tone === 'command'}
+                              pixelState={mapPodToPixelState(pod)}
+                              toneClass={`kv-pod__pad--${pod.tone}`}
+                              size={38}
+                              preset={activePreset}
+                              budgetMode={budgetMode}
+                              casting={castingPodId === pod.id}
+                              castKey={castSeq}
+                            />
                           </button>
                         ))}
                         {zone.overflow > 0 && (
-                          <span className="kv-pod-overflow" title={t('kvMoreAgentsTitle', { count: zone.overflow })}>+{zone.overflow}</span>
+                          <span
+                            className="kv-pod-overflow"
+                            title={t('kvMoreAgentsTitle', { count: zone.overflow })}
+                          >
+                            +{zone.overflow}
+                          </span>
                         )}
                       </div>
                     )}
@@ -517,13 +702,20 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
           {isStandby && (
             <div className="kv-standby-banner" data-testid="kv-standby-banner">
               <div className="kv-standby-banner__info">
-                <Bot size={15} className="kv-standby-banner__icon" aria-hidden="true" />
+                <Bot {...ICON_PROPS} className="kv-standby-banner__icon" />
                 <div className="kv-standby-banner__copy">
                   <strong className="kv-standby-banner__title">{t('kvStandbyTitle')}</strong>
-                  <span className="kv-standby-banner__desc">{t('kvStandbyDesc', { workspace: workspaceLabel })}</span>
+                  <span className="kv-standby-banner__desc">
+                    {t('kvStandbyDesc', { workspace: workspaceLabel })}
+                  </span>
                 </div>
               </div>
-              <button type="button" className="kv-action-btn kv-action-btn--accent" onClick={() => onAction('panel.open:agents')} data-testid="kv-standby-open-agents">
+              <button
+                type="button"
+                className="kv-action-btn kv-action-btn--accent"
+                onClick={() => onAction('panel.open:agents')}
+                data-testid="kv-standby-open-agents"
+              >
                 <span>{t('kvOpenAgents')}</span>
               </button>
             </div>
@@ -533,12 +725,15 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
         <PanelCard surface="elevated" padding="sm" className="kv-inspector" data-testid="kv-inspector">
           <div className="kv-inspector__top">
             <div className="kv-inspector__title-group">
-              <span className={`kv-dot kv-dot--${activePod ? activePod.tone : activeZone.tone}`} aria-hidden="true" />
+              <span
+                className={`kv-dot kv-dot--${activePod ? activePod.tone : activeZone.tone}`}
+                aria-hidden="true"
+              />
               <strong className="kv-inspector__title">{activeSeatTitle}</strong>
             </div>
             {needsYouCount > 0 && (
               <span className="kv-attention-chip">
-                <AlertCircle size={11} aria-hidden="true" />
+                <AlertCircle {...ICON_PROPS} />
                 <span>{t('kvAttentionChip', { count: needsYouCount })}</span>
               </span>
             )}
@@ -546,12 +741,17 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
 
           <div className="kv-inspector__meta">
             <span className="kv-inspector__meta-item" title={threadLabel}>
-              <MessageSquare size={11} aria-hidden="true" />
+              <MessageSquare {...ICON_PROPS} />
               <span className="kv-inspector__truncate">{threadLabel}</span>
             </span>
-            <span className="kv-inspector__meta-item">
-              <GitBranch size={11} aria-hidden="true" />
-              <span>{workspaceLabel} · {t('kvChangedCount', { count: data.workspaceChangedCount })}</span>
+            <span
+              className="kv-inspector__meta-item"
+              title={t('kvChangedFilesTitle', { count: data.workspaceChangedCount })}
+            >
+              <GitBranch {...ICON_PROPS} />
+              <span>
+                {workspaceLabel} · {t('kvChangedCount', { count: data.workspaceChangedCount })}
+              </span>
             </span>
           </div>
 
@@ -569,33 +769,48 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
                       type: 'approval.resolve',
                       approvalId: activeSeatAskId,
                       decision: 'approve',
-                      ...(activeSeatFocusTarget?.threadId ? { threadId: activeSeatFocusTarget.threadId } : {}),
+                      ...(activeSeatFocusTarget?.threadId
+                        ? { threadId: activeSeatFocusTarget.threadId }
+                        : {}),
                     },
                     { explicitUserGesture: true, sourceModId: 'kite-verse' }
                   )
                 }
               >
-                <CheckCircle2 size={12} aria-hidden="true" />
+                <CheckCircle2 {...ICON_PROPS} />
                 <span>Approve</span>
               </button>
             ) : null}
-            {activeSeatFocusTarget && (activeSeatFocusTarget.agentId || activeSeatFocusTarget.threadId) && (
-              <button type="button" className="kv-action-btn kv-action-btn--accent" onClick={() => focusTarget(activeSeatFocusTarget)} data-testid="kv-focus-pod-btn">
-                <Bot size={12} aria-hidden="true" />
-                <span>{activeSeatFocusTarget.agentId ? t('kvFocusAgent') : t('kvGoToThread')}</span>
-              </button>
-            )}
+            {activeSeatFocusTarget &&
+              (activeSeatFocusTarget.agentId || activeSeatFocusTarget.threadId) && (
+                <button
+                  type="button"
+                  className="kv-action-btn kv-action-btn--accent"
+                  onClick={() => focusTarget(activeSeatFocusTarget)}
+                  data-testid="kv-focus-pod-btn"
+                >
+                  <Bot {...ICON_PROPS} />
+                  <span>
+                    {activeSeatFocusTarget.agentId ? t('kvFocusAgent') : t('kvGoToThread')}
+                  </span>
+                </button>
+              )}
             <button
               type="button"
               className={`kv-action-btn${activeSeatFocusTarget && (activeSeatFocusTarget.agentId || activeSeatFocusTarget.threadId) ? '' : ' kv-action-btn--accent'}`}
               onClick={() => onAction('panel.open:agents')}
               data-testid="kv-open-agents-btn"
             >
-              <Bot size={12} aria-hidden="true" />
+              <Bot {...ICON_PROPS} />
               <span>{t('kvOpenAgents')}</span>
             </button>
-            <button type="button" className="kv-action-btn" onClick={() => onAction('panel.open:diffs')} data-testid="kv-open-diffs-btn">
-              <GitCompareArrows size={12} aria-hidden="true" />
+            <button
+              type="button"
+              className="kv-action-btn"
+              onClick={() => onAction('panel.open:diffs')}
+              data-testid="kv-open-diffs-btn"
+            >
+              <GitCompareArrows {...ICON_PROPS} />
               <span>{t('kvViewDiffs')}</span>
             </button>
           </div>

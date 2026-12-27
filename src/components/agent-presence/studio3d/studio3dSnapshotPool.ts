@@ -11,6 +11,15 @@ import {
   type ThreeModule,
 } from './studio3dSceneBuilder';
 import {
+  buildPedestalSnapshotCacheKey,
+  buildStudio3DPedestalRig,
+  createPedestalCamera,
+  resolvePedestalHeightForWidth,
+  resolvePedestalWidthBucket,
+  STUDIO3D_PEDESTAL_ASPECT,
+  type Studio3DPedestalSpec,
+} from './studio3dPedestalBuilder';
+import {
   clearPersistedStudio3DSnapshots,
   loadPersistedStudio3DSnapshots,
   persistStudio3DSnapshot,
@@ -138,6 +147,7 @@ function resolveSupersampleFactor(sizeBucket: number): number {
 let poolRenderer: THREE_NS.WebGLRenderer | null = null;
 let poolScene: THREE_NS.Scene | null = null;
 let poolCamera: THREE_NS.PerspectiveCamera | null = null;
+let poolPedestalCamera: THREE_NS.PerspectiveCamera | null = null;
 let poolCanvas: HTMLCanvasElement | null = null;
 let downsampleCanvas: HTMLCanvasElement | null = null;
 let poolIdleTimer: number | null = null;
@@ -212,6 +222,7 @@ export function disposeSnapshotPool(): void {
   }
   poolScene = null;
   poolCamera = null;
+  poolPedestalCamera = null;
   poolCanvas = null;
   downsampleCanvas = null;
 }
@@ -259,8 +270,163 @@ function ensurePool(THREE: ThreeModule): {
   poolRenderer = renderer;
   poolScene = scene;
   poolCamera = camera;
+  poolPedestalCamera = createPedestalCamera(THREE, STUDIO3D_PEDESTAL_ASPECT);
   poolCanvas = canvas;
   return { renderer, scene, camera, canvas };
+}
+
+function renderOnePedestalInternal(
+  THREE: ThreeModule,
+  spec: Studio3DPedestalSpec,
+  widthBucket: number,
+): string | null {
+  const pool = ensurePool(THREE);
+  if (!pool) return null;
+
+  const { renderer, scene, canvas } = pool;
+  const pedestalCamera = poolPedestalCamera ?? createPedestalCamera(THREE, STUDIO3D_PEDESTAL_ASPECT);
+  poolPedestalCamera = pedestalCamera;
+
+  const heightBucket = resolvePedestalHeightForWidth(widthBucket);
+  const supersample = 1.5;
+  const renderW = Math.round(widthBucket * supersample);
+  const renderH = Math.round(heightBucket * supersample);
+
+  const prevShadows = renderer.shadowMap.enabled;
+  renderer.shadowMap.enabled = false;
+  renderer.setPixelRatio(1);
+  renderer.setSize(renderW, renderH, false);
+  pedestalCamera.aspect = renderW / renderH;
+  pedestalCamera.updateProjectionMatrix();
+
+  const rig = buildStudio3DPedestalRig(THREE, renderer, spec);
+  scene.add(rig.root);
+
+  renderer.clear();
+  renderer.render(scene, pedestalCamera);
+
+  let dataUrl: string | null = null;
+  try {
+    if (!downsampleCanvas && typeof document !== 'undefined') {
+      downsampleCanvas = document.createElement('canvas');
+    }
+    const dst = downsampleCanvas;
+    const ctx2d = dst ? dst.getContext('2d') : null;
+    if (dst && ctx2d) {
+      dst.width = widthBucket;
+      dst.height = heightBucket;
+      ctx2d.clearRect(0, 0, widthBucket, heightBucket);
+      ctx2d.imageSmoothingEnabled = true;
+      ctx2d.imageSmoothingQuality = 'high';
+      ctx2d.drawImage(canvas, 0, 0, renderW, renderH, 0, 0, widthBucket, heightBucket);
+      dataUrl = encodeSnapshotCanvas(dst);
+    } else {
+      dataUrl = encodeSnapshotCanvas(canvas);
+    }
+  } catch {
+    dataUrl = null;
+  } finally {
+    scene.remove(rig.root);
+    rig.dispose();
+    renderer.shadowMap.enabled = prevShadows;
+  }
+
+  schedulePoolIdleDispose();
+  return dataUrl;
+}
+
+export function getCachedStudio3DPedestalSnapshot(
+  spec: Studio3DPedestalSpec,
+  width: number,
+): string | null {
+  const bucket = resolvePedestalWidthBucket(width);
+  return getCachedStudio3DSnapshot(buildPedestalSnapshotCacheKey(spec, bucket));
+}
+
+export function requestStudio3DPedestalSnapshot(
+  spec: Studio3DPedestalSpec,
+  width: number,
+  options?: SnapshotRequestOptions,
+): Promise<string | null> {
+  if (options?.signal?.aborted) {
+    return Promise.resolve(null);
+  }
+  const bucket = resolvePedestalWidthBucket(width);
+  const key = buildPedestalSnapshotCacheKey(spec, bucket);
+  const cached = getCachedStudio3DSnapshot(key);
+  if (cached) {
+    return Promise.resolve(cached);
+  }
+  if (!isWebGLSupported()) {
+    return Promise.resolve(null);
+  }
+
+  let sharedPromise = inFlightRequests.get(key);
+  if (!sharedPromise) {
+    const waiters = new Set<AbortSignal>();
+    if (options?.signal) waiters.add(options.signal);
+
+    sharedPromise = new Promise<string | null>((resolve) => {
+      renderQueue = renderQueue
+        .then(async () => {
+          const allAborted =
+            waiters.size > 0 && Array.from(waiters).every((sig) => sig.aborted);
+          if (allAborted) {
+            resolve(null);
+            return;
+          }
+          await ensureStudio3DSnapshotCacheHydrated();
+          const hitAgain = getCachedStudio3DSnapshot(key);
+          if (hitAgain) {
+            resolve(hitAgain);
+            return;
+          }
+          const THREE = await loadThreeModule();
+          const allAbortedAfterLoad =
+            waiters.size > 0 && Array.from(waiters).every((sig) => sig.aborted);
+          if (allAbortedAfterLoad) {
+            resolve(null);
+            return;
+          }
+          const url = renderOnePedestalInternal(THREE, spec, bucket);
+          if (url) {
+            touchAndSetCache(key, url);
+          }
+          resolve(url);
+          await yieldSnapshotFrame();
+        })
+        .catch(() => {
+          resolve(null);
+        })
+        .finally(() => {
+          inFlightRequests.delete(key);
+        });
+    });
+
+    (sharedPromise as Promise<string | null> & { _waiters?: Set<AbortSignal> })._waiters = waiters;
+    inFlightRequests.set(key, sharedPromise);
+  } else if (options?.signal) {
+    const waiters = (sharedPromise as Promise<string | null> & { _waiters?: Set<AbortSignal> })
+      ._waiters;
+    waiters?.add(options.signal);
+  }
+
+  const signal = options?.signal;
+  if (!signal) {
+    return sharedPromise;
+  }
+  return new Promise<string | null>((resolve) => {
+    if (signal.aborted) {
+      resolve(null);
+      return;
+    }
+    const onAbort = () => resolve(null);
+    signal.addEventListener('abort', onAbort, { once: true });
+    void sharedPromise!.then((url) => {
+      signal.removeEventListener('abort', onAbort);
+      resolve(signal.aborted ? null : url);
+    });
+  });
 }
 
 function renderOneInternal(

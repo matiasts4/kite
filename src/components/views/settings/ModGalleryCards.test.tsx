@@ -6,8 +6,10 @@ import {
   CatalogModCard,
   InstalledModCard,
   ModInventoryWarningsBanner,
+  ModsPillarView,
   SideloadModControl,
 } from './ModGalleryCards';
+import { ModGlyph } from './modGalleryMeta';
 import {
   DefaultTemplateCard,
   InstalledTemplateCard,
@@ -631,5 +633,91 @@ describe('ModGalleryCards v2', () => {
     expect(installedCard).toHaveTextContent('Desactivado');
     expect(screen.getByTestId('mod-card-quality-gate-pulse')).toHaveTextContent('Instalar y activar');
     expect(screen.getByTestId('template-installed-card-default')).toHaveTextContent('Default (Integrado)');
+  });
+
+  it('renders distinct ModGlyph icons for v3 mod IDs, truthful Status bar pill labels, and externalFilters sections', () => {
+    const { container: glyphContainer } = render(
+      <>
+        <span data-testid="glyph-gw"><ModGlyph iconName="folder-git" modId="git-workbench" /></span>
+        <span data-testid="glyph-pb"><ModGlyph iconName="layers" modId="plan-blueprint-map" /></span>
+        <span data-testid="glyph-di"><ModGlyph iconName="list-todo" modId="decisions-inbox" /></span>
+      </>
+    );
+    const svgs = glyphContainer.querySelectorAll('svg');
+    expect(svgs).toHaveLength(3);
+    const paths = Array.from(svgs).map((svg) => svg.innerHTML);
+    expect(new Set(paths).size).toBe(3);
+
+    const statusPillManifest: KiteModManifest = {
+      ...CONFIGURABLE_MOD_MANIFEST,
+      id: 'git-workbench',
+      name: 'Git Graph & PR Workbench',
+      allowedSlots: ['right-dock', 'status-bar', 'titlebar.pill'],
+      defaultSlots: ['right-dock'],
+    };
+    const installedEntry: RegisteredModEntry = { manifest: statusPillManifest, origin: 'installed' };
+    const builtInEntry: RegisteredModEntry = {
+      manifest: { ...CONFIGURABLE_MOD_MANIFEST, id: 'odd-tracker', name: 'ODD Tracker', category: 'navigation' },
+      origin: 'built-in',
+    };
+
+    const { rerender } = render(
+      <ModsPillarView
+        availableMods={[installedEntry, builtInEntry]}
+        busyPackId={null}
+        externalFilters={{ query: '', regionFilter: 'all', categoryFilter: 'all', onReset: vi.fn() }}
+        getModRegion={() => 'right-dock'}
+        installedModSizeById={new Map()}
+        installedModsLoading={false}
+        isModEnabled={() => false}
+        modCatalog={null}
+        modCatalogById={new Map()}
+        modCatalogLoading={false}
+        onInstallMod={vi.fn()}
+        onSelectRegion={vi.fn()}
+        onSideloaded={vi.fn()}
+        onToggleMod={vi.fn()}
+        onUninstallMod={vi.fn()}
+        subTab="installed"
+        workspaceId={null}
+      />
+    );
+
+    // externalFilters hides duplicate toolbar and splits Installed Mods vs Built-in Panels
+    expect(screen.queryByTestId('mod-gallery-toolbar')).toBeNull();
+    expect(screen.getByTestId('mods-installed-packs-section')).toBeInTheDocument();
+    expect(screen.getByTestId('mods-builtin-panels-section')).toBeInTheDocument();
+
+    // ES truthful label (no ghost Barra superior / TitleBar)
+    const gwCard = screen.getByTestId('mod-card-git-workbench');
+    expect(within(gwCard).getByTestId('mod-slots-git-workbench')).toHaveTextContent('Píldora');
+    expect(gwCard.textContent).not.toMatch(/TitleBar|Barra superior/i);
+
+    act(() => {
+      setAppLocale('en');
+    });
+    rerender(
+      <ModsPillarView
+        availableMods={[installedEntry, builtInEntry]}
+        busyPackId={null}
+        externalFilters={{ query: '', regionFilter: 'all', categoryFilter: 'all', onReset: vi.fn() }}
+        getModRegion={() => 'right-dock'}
+        installedModSizeById={new Map()}
+        installedModsLoading={false}
+        isModEnabled={() => false}
+        modCatalog={null}
+        modCatalogById={new Map()}
+        modCatalogLoading={false}
+        onInstallMod={vi.fn()}
+        onSelectRegion={vi.fn()}
+        onSideloaded={vi.fn()}
+        onToggleMod={vi.fn()}
+        onUninstallMod={vi.fn()}
+        subTab="installed"
+        workspaceId={null}
+      />
+    );
+    expect(within(screen.getByTestId('mod-card-git-workbench')).getByTestId('mod-slots-git-workbench')).toHaveTextContent('Status Pill');
+    expect(screen.getByTestId('mod-card-git-workbench').textContent).not.toMatch(/TitleBar/i);
   });
 });

@@ -2,7 +2,7 @@
   "schemaVersion": 3,
   "id": "plans",
   "name": "Architecture & Plans",
-  "version": "3.2.0",
+  "version": "3.3.0",
   "description": "Architecture & Plans workspace: interactive pan/zoom Plan DAG canvas and formatted Markdown/Mermaid spec pane paired with the live workspace and right Specs & Roadmap stack.",
   "author": "Kite Code",
   "minKiteVersion": "0.1.0",
@@ -25,14 +25,14 @@
       "workspaceCompanion": "plans-split",
       "frameWorkspace": false,
       "recommendedMods": ["plan-blueprint-map", "interactive-docs", "decisions-inbox"],
-      "accent": "#e07a5f",
-      "surface": "#12100e",
-      "ink": "#f5efe6",
-      "muted": "#1d1916",
-      "palette": ["#12100e", "#1d1916", "#e07a5f", "#f5efe6"],
+      "accent": "#60a5fa",
+      "surface": "#111318",
+      "ink": "#e2e8f0",
+      "muted": "#171a21",
+      "palette": ["#111318", "#171a21", "#60a5fa", "#e2e8f0"],
       "badge": "Plans"
     },
-    "swatches": ["#12100e", "#1d1916", "#e07a5f", "#f2cc8f", "#f5efe6"]
+    "swatches": ["#111318", "#171a21", "#222731", "#60a5fa", "#e2e8f0"]
   },
   "shapes": {
     "radiusPreset": "soft",
@@ -322,9 +322,9 @@
   ],
   "themeDefaults": {
     "appearanceMode": "dark",
-    "darkThemeId": "ember-editorial",
+    "darkThemeId": "kite-dark",
     "backdropPreset": "none",
-    "accent": "#e07a5f",
+    "accent": "#60a5fa",
     "surfaceTranslucent": false,
     "surfaceOpacity": 94,
     "surfaceBlur": 0,

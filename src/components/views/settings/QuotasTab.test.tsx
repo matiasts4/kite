@@ -339,4 +339,20 @@ describe('QuotasTab Component', () => {
     expect(screen.getByRole('tab', { name: /api key in vault/i })).toBeInTheDocument();
     expect(document.querySelectorAll('.qt-usage-card')).toHaveLength(1);
   });
+
+  it('renders Top bar meter format using standard ui-segmented with SegmentedIndicator', async () => {
+    const user = userEvent.setup();
+    const { container } = render(<QuotasTab />);
+
+    const group = screen.getByRole('group', { name: /^Format$/i });
+    expect(group.tagName.toLowerCase()).toBe('fieldset');
+    expect(group).toHaveClass('ui-segmented');
+    expect(container.querySelector('.qt-segment--compact')).toBeNull();
+
+    const compactBtn = screen.getByTestId('quotas-display-mode-compact');
+    expect(compactBtn).toHaveAttribute('aria-pressed', 'false');
+    await user.click(compactBtn);
+    expect(compactBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(compactBtn.querySelector('.ui-segmented__indicator')).not.toBeNull();
+  });
 });

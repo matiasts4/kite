@@ -1,5 +1,4 @@
 import React, { useMemo, useState } from 'react';
-import { AlertTriangle } from 'lucide-react';
 import { useExtensionSharedState } from '../../lib/extensions/extensionSharedBus';
 import { useModHostSlice } from '../../lib/mods/useModHostSlice';
 import {
@@ -8,6 +7,7 @@ import {
   type LayoutBandBaseProps,
 } from './layoutComposerTypes';
 import { formatZenRescueLabel, ZEN_CHROME_HIDDEN_KEY } from './ZenBarBand';
+import './zen-canvas.css';
 
 export const ZenDotsBand: React.FC<LayoutBandBaseProps> = ({
   workspaces,
@@ -24,7 +24,6 @@ export const ZenDotsBand: React.FC<LayoutBandBaseProps> = ({
   const gitSlice = useModHostSlice('git');
 
   const [hoveredId, setHoveredId] = useState<string | null>(null);
-  const [isBandHovered, setIsBandHovered] = useState(false);
 
   const orderedCards = useMemo(
     () =>
@@ -62,70 +61,85 @@ export const ZenDotsBand: React.FC<LayoutBandBaseProps> = ({
     [orderedCards, selectedThreadId]
   );
 
-  const hoveredCard = useMemo(
-    () => orderedCards.find((c) => c.threadId === hoveredId) ?? null,
-    [orderedCards, hoveredId]
+  const activeIndex = orderedCards.findIndex((c) => c.threadId === selectedThreadId);
+  const currentPos = orderedCards.length === 0 ? 0 : activeIndex >= 0 ? activeIndex + 1 : 1;
+  const activeCard =
+    (activeIndex >= 0 ? orderedCards[activeIndex] : orderedCards[0]) ?? null;
+
+  const captionCard = useMemo(
+    () => (hoveredId ? orderedCards.find((c) => c.threadId === hoveredId) ?? activeCard : activeCard),
+    [orderedCards, hoveredId, activeCard]
   );
 
   return (
     <footer
       aria-label="All agents strip"
-      className="lsc-zen-dots"
+      className="zen-dots-band"
       data-chrome-hidden={chromeHidden ? 'true' : 'false'}
+      data-has-needs={otherBlocked.length > 0 ? 'true' : 'false'}
       data-testid="layout-band-zen-dots"
-      onMouseEnter={() => setIsBandHovered(true)}
-      onMouseLeave={() => setIsBandHovered(false)}
-      style={{
-        opacity: !chromeHidden || isBandHovered || otherBlocked.length > 0 ? 1 : 0.14,
-        transition: 'opacity 160ms ease',
-      }}
     >
-      <div className="lsc-zen-dots__row" role="tablist" aria-label="Switch agent thread">
-        {orderedCards.map((card) => {
-          const isSelected = card.threadId === selectedThreadId;
-          return (
-            <button
-              key={card.id}
-              aria-label={`${card.workspaceName} / ${card.title} (${card.statusLabel})`}
-              aria-selected={isSelected}
-              className={`lsc-zen-dot lsc-zen-dot--${card.lane}${
-                isSelected ? ' lsc-zen-dot--active' : ''
-              }`}
-              data-testid={`zen-dot-${card.threadId}`}
-              onClick={() => onSelectThread(card.threadId)}
-              onFocus={() => setHoveredId(card.threadId)}
-              onBlur={() => setHoveredId((prev) => (prev === card.threadId ? null : prev))}
-              onMouseEnter={() => setHoveredId(card.threadId)}
-              onMouseLeave={() => setHoveredId((prev) => (prev === card.threadId ? null : prev))}
-              role="tab"
-              title={`${card.workspaceName} / ${card.title} · ${card.statusLabel}`}
-              type="button"
-            >
-              <span className="lsc-zen-dot__pip" aria-hidden="true" />
-            </button>
-          );
-        })}
+      <div className="zen-dots__capsule">
+        <div className="zen-dots__row" role="tablist" aria-label="Switch agent thread">
+          {orderedCards.map((card) => {
+            const isSelected = card.threadId === selectedThreadId;
+            return (
+              <button
+                key={card.id}
+                aria-label={`${card.workspaceName} / ${card.title} (${card.statusLabel})`}
+                aria-selected={isSelected}
+                className="zen-dots__btn"
+                data-testid={`zen-dot-${card.threadId}`}
+                onBlur={() => setHoveredId((prev) => (prev === card.threadId ? null : prev))}
+                onClick={() => onSelectThread(card.threadId)}
+                onFocus={() => setHoveredId(card.threadId)}
+                onMouseEnter={() => setHoveredId(card.threadId)}
+                onMouseLeave={() => setHoveredId((prev) => (prev === card.threadId ? null : prev))}
+                role="tab"
+                title={`${card.workspaceName} / ${card.title} · ${card.statusLabel}`}
+                type="button"
+              >
+                <span
+                  className={`zen-pip zen-pip--${card.lane}${isSelected ? ' zen-pip--active' : ''}`}
+                  aria-hidden="true"
+                />
+              </button>
+            );
+          })}
+        </div>
+
+        {orderedCards.length > 0 && (
+          <>
+            <span className="zen-dots__divider" aria-hidden="true" />
+            <div className="zen-dots__meta">
+              <span className="zen-dots__counter" data-testid="zen-dots-counter">
+                {currentPos} / {orderedCards.length}
+              </span>
+              {captionCard && (
+                <span className="zen-dots__caption" aria-live="polite">
+                  {captionCard.title}
+                </span>
+              )}
+            </div>
+          </>
+        )}
+
+        {otherBlocked.length > 0 && (
+          <button
+            aria-label={`${formatZenRescueLabel(otherBlocked.length)} to ${otherBlocked[0].title}`}
+            className="zen-rescue-pill zen-dots__rescue"
+            data-testid="zen-rescue-pill"
+            onClick={() => onSelectThread(otherBlocked[0].threadId)}
+            title={`Jump to ${otherBlocked[0].title}`}
+            type="button"
+          >
+            <span className="zen-rescue-pill__dot" aria-hidden="true" />
+            <span className="zen-rescue-pill__label">
+              {formatZenRescueLabel(otherBlocked.length)}
+            </span>
+          </button>
+        )}
       </div>
-
-      {otherBlocked.length > 0 && (
-        <button
-          aria-label={`${formatZenRescueLabel(otherBlocked.length)} to ${otherBlocked[0].title}`}
-          className="lsc-zen-bar__needs-pill"
-          data-testid="zen-rescue-pill"
-          onClick={() => onSelectThread(otherBlocked[0].threadId)}
-          title={`Jump to ${otherBlocked[0].title}`}
-          type="button"
-        >
-          <AlertTriangle size={11} aria-hidden="true" />
-          <span>{formatZenRescueLabel(otherBlocked.length)}</span>
-        </button>
-      )}
-
-      {hoveredCard && (
-        <span className="lsc-zen-dots__caption" aria-live="polite">
-          {hoveredCard.workspaceName} / {hoveredCard.title} · {hoveredCard.statusLabel}
-        </span>
-      )}
     </footer>
   );
 };

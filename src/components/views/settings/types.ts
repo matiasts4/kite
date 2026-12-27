@@ -13,6 +13,7 @@ export type SettingsTabId =
   | 'changelog'
   | 'terminal'
   | 'browser'
+  | 'mobile-emulator'
   | 'notifications'
   | 'chat'
   | 'subagents'

@@ -156,18 +156,19 @@ describe('ServicesHubMod', () => {
     });
   });
 
-  it('validates template-packs/mods/services-hub/mod.json as a v3 manifest', () => {
+  it('validates template-packs/mods/services-hub/mod.json as a v3 manifest v1.1.0', () => {
     const result = validateModManifest(servicesHubManifestJson);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.manifest.schemaVersion).toBe(3);
+    expect(result.manifest.version).toBe('1.1.0');
     expect(result.manifest.overlay?.kind).toBe('dialog');
     expect(result.manifest.overlay?.widthPx).toBe(920);
     expect(result.manifest.overlay?.heightPx).toBe(600);
     expect(result.manifest.paletteCommands?.[0]?.id).toBe('services-hub-open');
   });
 
-  it('renders process list, port chips, exit codes, and inline streaming logs', async () => {
+  it('renders quiet header, process cards, port chips, exit codes, and inline streaming logs', async () => {
     render(
       <ServicesHubMod
         manifest={BASE_MANIFEST}
@@ -183,6 +184,8 @@ describe('ServicesHubMod', () => {
       expect(mockGetLogs).toHaveBeenCalledWith('/repo/kite', 'npm:dev', 300);
     });
 
+    expect(screen.getByText('Services & Ports')).toBeTruthy();
+    expect(screen.getByText('1 / 2 running')).toBeTruthy();
     expect(screen.getByText('exit 101')).toBeTruthy();
     expect(screen.getByTestId('sh-port-chip-5173')).toBeTruthy();
     expect(screen.getByText('VITE ready on http://localhost:5173')).toBeTruthy();
@@ -239,7 +242,43 @@ describe('ServicesHubMod', () => {
     window.removeEventListener(MOD_INSERT_PROMPT_EVENT, promptSpy);
   });
 
-  it('supports Clear view and Refresh logs in the inline log viewer', async () => {
+  it('supports Start all and Stop all bulk header controls', async () => {
+    render(
+      <ServicesHubMod
+        manifest={BASE_MANIFEST}
+        region="right-dock"
+        slot="right-dock"
+        data={BASE_DATA}
+        onAction={vi.fn()}
+      />
+    );
+
+    await waitFor(() => expect(screen.getByTestId('sh-start-all-btn')).toBeTruthy());
+
+    fireEvent.click(screen.getByTestId('sh-start-all-btn'));
+    await waitFor(() => {
+      expect(mockStartService).toHaveBeenCalledWith(
+        '/repo/kite',
+        'cargo:api',
+        'api',
+        'cargo run --bin api',
+        'cargo'
+      );
+    });
+
+    fireEvent.click(screen.getByTestId('sh-stop-all-btn'));
+    await waitFor(() => {
+      expect(mockStopService).toHaveBeenCalledWith('/repo/kite', 'npm:dev');
+    });
+  });
+
+  it('filters log lines and supports copy, clear view, and refresh', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+
     render(
       <ServicesHubMod
         manifest={BASE_MANIFEST}
@@ -251,6 +290,19 @@ describe('ServicesHubMod', () => {
     );
 
     await waitFor(() => expect(screen.getByText('VITE ready on http://localhost:5173')).toBeTruthy());
+
+    fireEvent.change(screen.getByTestId('sh-log-filter'), { target: { value: 'transform' } });
+    expect(screen.getByTestId('sh-log-count').textContent).toBe('1 / 2 lines');
+    expect(screen.queryByText('VITE ready on http://localhost:5173')).toBeNull();
+    expect(screen.getByText('Warning: slow transform')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('sh-copy-logs-btn'));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith('[stderr] Warning: slow transform');
+    });
+
+    fireEvent.click(screen.getByLabelText('Clear log filter'));
+    expect(screen.getByTestId('sh-log-count').textContent).toBe('2 lines');
 
     fireEvent.click(screen.getByTestId('sh-clear-logs-btn'));
     expect(screen.getByTestId('sh-log-count').textContent).toContain('0 lines');

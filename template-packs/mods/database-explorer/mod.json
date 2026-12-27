@@ -2,7 +2,7 @@
   "schemaVersion": 3,
   "id": "database-explorer",
   "name": "Database Explorer",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Auto-discovers local SQLite, DuckDB, and redacted Postgres config databases with schema inspection, safe read-only SQL queries, and a crisp monospace data grid.",
   "author": "Kite Code",
   "minKiteVersion": "0.1.0",

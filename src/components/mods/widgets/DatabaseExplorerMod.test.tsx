@@ -129,6 +129,7 @@ describe('DatabaseExplorerMod', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.manifest.schemaVersion).toBe(3);
+    expect(result.manifest.version).toBe('1.1.0');
     expect(result.manifest.overlay?.kind).toBe('dialog');
     expect(result.manifest.overlay?.widthPx).toBe(980);
     expect(result.manifest.overlay?.heightPx).toBe(640);
@@ -261,5 +262,56 @@ describe('DatabaseExplorerMod', () => {
 
     await waitFor(() => expect(screen.getByTestId('database-explorer-sidebar')).toBeTruthy());
     expect(screen.getByText('app.sqlite')).toBeTruthy();
+  });
+
+  it('switches databases via the header selector popover and filters tables', async () => {
+    render(
+      <DatabaseExplorerMod
+        manifest={BASE_MANIFEST}
+        region="right-dock"
+        slot="right-dock"
+        data={BASE_DATA}
+        onAction={vi.fn()}
+      />
+    );
+
+    await waitFor(() => expect(screen.getByText('users')).toBeTruthy());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Filter tables' }));
+    const filterInput = screen.getByTestId('dbe-table-filter');
+    fireEvent.change(filterInput, { target: { value: 'missing' } });
+    expect(screen.queryByText('users')).toBeNull();
+    expect(screen.getByText('No matching tables')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('dbe-db-selector'));
+    const duckOption = screen.getByRole('option', { name: /data\/analytics\.duckdb/ });
+    fireEvent.click(duckOption);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Detected duckdb file/i)).toBeTruthy();
+    });
+  });
+
+  it('formats the muted footer summary and highlights the clicked row', async () => {
+    render(
+      <DatabaseExplorerMod
+        manifest={BASE_MANIFEST}
+        region="right-dock"
+        slot="right-dock"
+        data={BASE_DATA}
+        onAction={vi.fn()}
+      />
+    );
+
+    await waitFor(() => expect(screen.getByText('users')).toBeTruthy());
+    fireEvent.click(screen.getByText('users'));
+
+    await waitFor(() => expect(screen.getByTestId('dbe-results-grid')).toBeTruthy());
+    const footer = screen.getByTestId('dbe-result-meta');
+    expect(footer.textContent).toContain('2 rows · 4 ms · read-only');
+
+    const cell = screen.getByText('ada@kite.dev');
+    fireEvent.click(cell);
+    expect(cell.closest('tr')?.getAttribute('data-selected')).toBe('true');
   });
 });

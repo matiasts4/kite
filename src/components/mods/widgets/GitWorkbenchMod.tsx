@@ -1,18 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Archive,
-  ArchiveRestore,
-  Check,
-  FileDiff,
-  FolderGit2,
+  ChevronDown,
   GitBranch,
   GitCommitHorizontal,
-  GitMerge,
   RefreshCw,
-  RotateCcw,
-  ShieldAlert,
+  Search,
   X,
-  type LucideIcon,
 } from 'lucide-react';
 import { setShared } from '../../../lib/extensions/extensionSharedBus';
 import {
@@ -32,106 +25,29 @@ import {
 import { dispatchModIntent } from '../../../lib/mods/modIntentDispatcher';
 import type { ModRendererProps } from '../../../lib/mods/modRendererRegistry';
 import { useModHostSlice } from '../../../lib/mods/useModHostSlice';
+import { InstrumentEmpty, InstrumentShell } from '../kit/InstrumentPrimitives';
+import { computeGitGraphLayout } from './gitGraphLayout';
 import {
-  InstrumentEmpty,
-  InstrumentHeader,
-  InstrumentShell,
-  InstrumentTabs,
-  InstrumentTelemetryStrip,
-  type InstrumentTabItem,
-  type InstrumentTelemetryItem,
-} from '../kit/InstrumentPrimitives';
-import {
-  computeGitGraphLayout,
-  type GitGraphCommitLayout,
-  type GitRefBadge,
-} from './gitGraphLayout';
+  GW_ACTION_LABELS,
+  GitActionConfirmCard,
+  GitGraphCanvas,
+  GitWorkbenchCompactView,
+  GitWorkbenchPopoverView,
+  pickDefaultTargetRef,
+  resolveWorkspacePath,
+  type PendingGitConfirmation,
+} from './GitWorkbenchCompactViews';
 import {
   GitCommitDetailPane,
-  GitWorkbenchCompactView,
   GitWorkbenchPrPane,
   classifyPrCheck,
-  type GitWorkbenchPrTab,
 } from './GitWorkbenchPrPane';
 import './git-workbench-mod.css';
 
-type WorkbenchTab = 'graph' | GitWorkbenchPrTab;
+type WorkbenchTab = 'history' | 'pr';
 type GuardedGitAction = GitWorkbenchAction;
 
-interface PendingGitConfirmation {
-  action: GuardedGitAction;
-  targetRef: string;
-  message: string;
-}
-
-const ROW_HEIGHT = 44;
-const LANE_WIDTH = 16;
-const GRAPH_PAD_X = 12;
-
 export const DIFFS_REQUESTED_PATCH_KEY = 'diffs.requested-patch';
-
-const GUARDED_ACTIONS: ReadonlyArray<{
-  action: GuardedGitAction;
-  label: string;
-  Icon: LucideIcon;
-}> = [
-  { action: 'checkout', label: 'Checkout', Icon: GitBranch },
-  { action: 'stash', label: 'Stash', Icon: Archive },
-  { action: 'stash-pop', label: 'Stash Pop', Icon: ArchiveRestore },
-  { action: 'merge', label: 'Merge', Icon: GitMerge },
-  { action: 'rebase', label: 'Rebase', Icon: RotateCcw },
-];
-
-function resolveWorkspacePath(
-  worktrees: ReadonlyArray<{ path: string; isMain?: boolean }>
-): string | null {
-  const main = worktrees.find((wt) => wt.isMain) ?? worktrees[0];
-  if (main?.path) return main.path;
-  try {
-    const raw = localStorage.getItem('kite.workspaces.v1');
-    const selectedId = localStorage.getItem('kite.selectedWorkspaceId');
-    if (raw) {
-      const list = JSON.parse(raw) as Array<{ id?: string; path?: string }>;
-      const match = (selectedId ? list.find((w) => w.id === selectedId) : list[0]) ?? list[0];
-      if (match?.path) return match.path;
-    }
-  } catch {
-    return null;
-  }
-  return null;
-}
-
-function pickDefaultTargetRef(
-  selectedCommit: GitCommitNode | null,
-  selectedLayout: GitGraphCommitLayout | null,
-  currentBranch: string
-): string {
-  if (selectedLayout) {
-    const branchBadge = selectedLayout.refBadges.find(
-      (b) => b.kind === 'branch' || b.kind === 'remote' || b.kind === 'tag'
-    );
-    if (branchBadge) return branchBadge.label;
-  }
-  if (selectedCommit) return selectedCommit.shortHash;
-  return currentBranch;
-}
-
-function buildEdgePath(
-  fromLane: number,
-  fromRow: number,
-  toLane: number,
-  toRow: number
-): string {
-  const x1 = GRAPH_PAD_X + fromLane * LANE_WIDTH;
-  const y1 = fromRow * ROW_HEIGHT + ROW_HEIGHT / 2;
-  const x2 = GRAPH_PAD_X + toLane * LANE_WIDTH;
-  const y2 = toRow * ROW_HEIGHT + ROW_HEIGHT / 2;
-  if (fromLane === toLane) {
-    return `M ${x1} ${y1} L ${x2} ${y2}`;
-  }
-  const midY = y1 + (y2 - y1) * 0.5;
-  return `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`;
-}
 
 export const GitWorkbenchMod: React.FC<ModRendererProps> = ({
   region,
@@ -144,7 +60,11 @@ export const GitWorkbenchMod: React.FC<ModRendererProps> = ({
   const workspacePath = useMemo(() => resolveWorkspacePath(git.worktrees), [git.worktrees]);
   const commitLimit = typeof config?.commitLimit === 'number' ? config.commitLimit : 24;
 
-  const [activeTab, setActiveTab] = useState<WorkbenchTab>('graph');
+  const [activeTab, setActiveTab] = useState<WorkbenchTab>('history');
+  const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
+  const actionsWrapRef = useRef<HTMLDivElement | null>(null);
+
+  const [commitQuery, setCommitQuery] = useState('');
   const [snapshot, setSnapshot] = useState<GitTimelineSnapshotDto | null>(null);
   const [loading, setLoading] = useState(false);
   const [snapshotError, setSnapshotError] = useState<string | null>(null);
@@ -170,6 +90,24 @@ export const GitWorkbenchMod: React.FC<ModRendererProps> = ({
     }),
     [onAction]
   );
+
+  useEffect(() => {
+    if (!actionsMenuOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (actionsWrapRef.current && !actionsWrapRef.current.contains(e.target as Node)) {
+        setActionsMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setActionsMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [actionsMenuOpen]);
 
   const loadSnapshot = useCallback(async () => {
     if (!workspacePath) {
@@ -219,8 +157,29 @@ export const GitWorkbenchMod: React.FC<ModRendererProps> = ({
   const behind = snapshot?.behind ?? git.behind ?? 0;
   const dirtyCount = snapshot?.dirtyCount ?? git.changedCount ?? 0;
   const commits = useMemo(() => snapshot?.commits ?? [], [snapshot]);
+  const normalizedQuery = commitQuery.trim().toLowerCase();
 
-  const graphLayout = useMemo(() => computeGitGraphLayout(commits), [commits]);
+  const workingTreeStats = useMemo(() => {
+    let additions = 0;
+    let deletions = 0;
+    for (const file of git.modifiedFiles) {
+      additions += file.insertions ?? 0;
+      deletions += file.deletions ?? 0;
+    }
+    return { additions, deletions };
+  }, [git.modifiedFiles]);
+
+  const visibleCommits = useMemo(() => {
+    if (!normalizedQuery) return commits;
+    return commits.filter((c) => {
+      const refsText = (c.refs ?? []).join(' ');
+      return `${c.subject} ${c.shortHash} ${c.hash} ${c.author} ${refsText}`
+        .toLowerCase()
+        .includes(normalizedQuery);
+    });
+  }, [commits, normalizedQuery]);
+
+  const graphLayout = useMemo(() => computeGitGraphLayout(visibleCommits), [visibleCommits]);
   const layoutByHash = useMemo(
     () => new Map(graphLayout.rows.map((r) => [r.hash, r])),
     [graphLayout.rows]
@@ -253,6 +212,29 @@ export const GitWorkbenchMod: React.FC<ModRendererProps> = ({
     [workspacePath]
   );
 
+  const handleCommitListKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (visibleCommits.length === 0) return;
+      if (e.key === 'Escape' && selectedHash) {
+        e.preventDefault();
+        setSelectedHash(null);
+        setCommitDetail(null);
+        setDetailError(null);
+        return;
+      }
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      e.preventDefault();
+      const currentIdx = visibleCommits.findIndex((c) => c.hash === selectedHash);
+      const nextIdx =
+        e.key === 'ArrowDown'
+          ? Math.min(visibleCommits.length - 1, currentIdx < 0 ? 0 : currentIdx + 1)
+          : Math.max(0, currentIdx < 0 ? 0 : currentIdx - 1);
+      const target = visibleCommits[nextIdx];
+      if (target) void handleSelectCommit(target);
+    },
+    [handleSelectCommit, selectedHash, visibleCommits]
+  );
+
   const handlePublishPatchToDiffs = useCallback(
     (payload: { title: string; commitHash?: string; filePath?: string; patch: string }) => {
       setShared(DIFFS_REQUESTED_PATCH_KEY, payload);
@@ -261,8 +243,36 @@ export const GitWorkbenchMod: React.FC<ModRendererProps> = ({
     [intentOpts]
   );
 
+  const handleAskAgentWorkingTree = useCallback(() => {
+    dispatchModIntent(
+      {
+        type: 'prompt.insert',
+        text: `Review the ${dirtyCount} uncommitted change(s) on branch ${branch} and summarize any bugs, risks, or missing tests.`,
+      },
+      intentOpts
+    );
+  }, [branch, dirtyCount, intentOpts]);
+
+  const handleAskAgentCommit = useCallback(
+    (detail: GitCommitDetailDto) => {
+      const filesSummary = detail.files
+        .slice(0, 6)
+        .map((f) => `${f.path} (+${f.additions}/-${f.deletions})`)
+        .join(', ');
+      dispatchModIntent(
+        {
+          type: 'prompt.insert',
+          text: `Explain commit ${detail.shortHash} ("${detail.subject}") on ${branch}. Changed files: ${filesSummary || 'none'}. Highlight risks or follow-ups.`,
+        },
+        intentOpts
+      );
+    },
+    [branch, intentOpts]
+  );
+
   const handleRequestAction = useCallback(
     (action: GuardedGitAction) => {
+      setActionsMenuOpen(false);
       setActionFeedback(null);
       const selectedLayout = selectedCommit ? layoutByHash.get(selectedCommit.hash) ?? null : null;
       const defaultRef =
@@ -299,9 +309,7 @@ export const GitWorkbenchMod: React.FC<ModRendererProps> = ({
         targetRef,
         message
       );
-      const actionLabel =
-        GUARDED_ACTIONS.find((a) => a.action === pendingConfirm.action)?.label ??
-        pendingConfirm.action;
+      const actionLabel = GW_ACTION_LABELS[pendingConfirm.action];
       setActionFeedback({
         ok: result.ok,
         text: result.summary || result.stdout || result.stderr || `${actionLabel} completed.`,
@@ -374,15 +382,50 @@ export const GitWorkbenchMod: React.FC<ModRendererProps> = ({
   );
 
   const unresolvedCount = prSummary?.unresolvedThreadCount ?? 0;
-  const failingCheckCount = useMemo(
-    () => (prSummary?.checks ?? []).filter((c) => classifyPrCheck(c) === 'fail').length,
+  const failingChecks = useMemo(
+    () => (prSummary?.checks ?? []).filter((c) => classifyPrCheck(c) === 'fail'),
     [prSummary]
   );
+  const failingCheckCount = failingChecks.length;
+
+  const prDotTone: 'danger' | 'warn' | 'ok' | null =
+    failingCheckCount > 0
+      ? 'danger'
+      : unresolvedCount > 0
+        ? 'warn'
+        : prSummary?.available
+          ? 'ok'
+          : null;
 
   const handleOpenDock = () =>
     onOpenInDock
       ? onOpenInDock()
       : dispatchModIntent({ type: 'mod.openDock', modId: 'git-workbench' }, intentOpts);
+
+  const handleOpenDiffs = () => {
+    setActionsMenuOpen(false);
+    dispatchModIntent('panel.open:diffs', intentOpts);
+  };
+
+  if (slot === 'titlebar.pill') {
+    return (
+      <GitWorkbenchPopoverView
+        branch={branch}
+        ahead={ahead}
+        behind={behind}
+        dirtyCount={dirtyCount}
+        prSummary={prSummary}
+        failingChecks={failingChecks}
+        commits={commits}
+        onOpenDock={handleOpenDock}
+        onOpenDiffs={handleOpenDiffs}
+        onRequestStash={handleOpenDock}
+        onAskAgentWorkingTree={handleAskAgentWorkingTree}
+        onFixFailingChecks={handleFixFailingChecks}
+        onSendUnresolvedComments={handleSendUnresolvedComments}
+      />
+    );
+  }
 
   if (region === 'status-bar' || region === 'sidebar' || slot === 'sidebar.mod-dock') {
     return (
@@ -397,205 +440,158 @@ export const GitWorkbenchMod: React.FC<ModRendererProps> = ({
         failingCheckCount={failingCheckCount}
         commits={commits}
         onOpenDock={handleOpenDock}
+        onOpenDiffs={handleOpenDiffs}
       />
     );
   }
 
-  const tabs: InstrumentTabItem[] = [
-    { id: 'graph', label: 'Graph', count: commits.length || undefined },
-    {
-      id: 'pr-overview',
-      label: 'PR Overview',
-      count: prSummary?.available && prSummary.number != null ? `#${prSummary.number}` : undefined,
-    },
-    {
-      id: 'pr-comments',
-      label: 'PR Comments',
-      count: unresolvedCount > 0 ? unresolvedCount : undefined,
-    },
-    {
-      id: 'pr-checks',
-      label: 'PR Checks',
-      count: prSummary?.checks.length || undefined,
-    },
-    {
-      id: 'pr-files',
-      label: 'PR Files',
-      count: prSummary?.files.length || undefined,
-    },
-  ];
-
-  const telemetryItems: InstrumentTelemetryItem[] = [
-    { id: 'branch', label: 'Branch', value: branch, tone: 'accent' },
-    {
-      id: 'sync',
-      label: 'Sync',
-      value: `↑${ahead} ↓${behind}`,
-      tone: ahead > 0 || behind > 0 ? 'accent' : 'neutral',
-    },
-    {
-      id: 'dirty',
-      label: 'Tree',
-      value: dirtyCount > 0 ? `${dirtyCount} dirty` : 'clean',
-      tone: dirtyCount > 0 ? 'warn' : 'ok',
-    },
-    {
-      id: 'pr',
-      label: 'PR',
-      value: prSummary?.available && prSummary.number != null ? `#${prSummary.number}` : 'none',
-      tone: failingCheckCount > 0 ? 'danger' : prSummary?.available ? 'ok' : 'neutral',
-    },
-  ];
-
-  const graphSvgWidth = Math.max(
-    GRAPH_PAD_X * 2 + Math.max(graphLayout.laneCount - 1, 0) * LANE_WIDTH + 8,
-    28
-  );
-  const graphSvgHeight = commits.length * ROW_HEIGHT;
-
-  const renderRefBadge = (badge: GitRefBadge) => (
-    <span
-      key={`${badge.kind}:${badge.label}`}
-      className={`gw-ref-chip gw-ref-chip--${badge.kind}`}
-      title={badge.label}
-    >
-      {badge.label}
-    </span>
-  );
+  const showWorkingTree = dirtyCount > 0 && !normalizedQuery;
 
   return (
     <InstrumentShell className="gw-shell" data-testid="git-workbench-dock">
-      <InstrumentHeader
-        icon={<FolderGit2 size={14} />}
-        title="Git Workbench"
-        subtitle={branch}
-        badge={prSummary?.available && prSummary.number != null ? `PR #${prSummary.number}` : undefined}
-        tone={failingCheckCount > 0 ? 'danger' : prSummary?.available ? 'accent' : 'neutral'}
-        actions={
-          <div className="gw-header-actions">
+      <header className="gw-studio-head">
+        <div className="gw-studio-head__left">
+          <GitBranch size={13} strokeWidth={1.6} className="gw-studio-head__icon" aria-hidden="true" />
+          <span className="gw-mono gw-studio-head__branch" title={branch}>
+            {branch}
+          </span>
+          <span className="gw-mono gw-studio-head__sync">
+            ↑{ahead} ↓{behind}
+          </span>
+          <span className="gw-studio-head__sep" aria-hidden="true" />
+          <nav className="gw-nav-tabs" role="tablist" aria-label="Git workbench views">
             <button
               type="button"
-              className="gw-btn"
-              onClick={() => dispatchModIntent('panel.open:diffs', intentOpts)}
+              role="tab"
+              aria-selected={activeTab === 'history'}
+              data-testid="gw-tab-history"
+              className="gw-nav-tab"
+              onClick={() => setActiveTab('history')}
             >
-              <FileDiff size={12} aria-hidden="true" />
-              <span>Diffs</span>
+              History
             </button>
             <button
               type="button"
-              className="gw-btn gw-btn--icon"
-              aria-label="Refresh git workbench"
-              disabled={loading || prLoading}
-              onClick={() => {
-                void loadSnapshot();
-                void loadPrSummary();
-              }}
+              role="tab"
+              aria-selected={activeTab === 'pr'}
+              data-testid="gw-tab-pr"
+              className="gw-nav-tab"
+              onClick={() => setActiveTab('pr')}
             >
-              <RefreshCw size={12} aria-hidden="true" />
+              <span>{prSummary?.available && prSummary.number != null ? `PR #${prSummary.number}` : 'PR'}</span>
+              {prDotTone ? (
+                <span className={`gw-tab-dot gw-tab-dot--${prDotTone}`} aria-hidden="true" />
+              ) : null}
             </button>
-          </div>
-        }
-      />
+          </nav>
+        </div>
 
-      <InstrumentTelemetryStrip items={telemetryItems} ariaLabel="Git workbench telemetry" />
-
-      <InstrumentTabs
-        tabs={tabs}
-        activeId={activeTab}
-        onChange={(id) => setActiveTab(id as WorkbenchTab)}
-        ariaLabel="Git workbench views"
-      />
-
-      {activeTab === 'graph' ? (
-        <div className="gw-graph-view" data-testid="gw-graph-tab">
-          <div className="gw-action-bar" role="toolbar" aria-label="Guarded git actions">
-            {GUARDED_ACTIONS.map(({ action, label, Icon }) => (
-              <button
-                key={action}
-                type="button"
-                className="gw-btn"
-                onClick={() => handleRequestAction(action)}
-                data-testid={`gw-action-${action}`}
-              >
-                <Icon size={11} aria-hidden />
-                <span>{label}</span>
-              </button>
-            ))}
-          </div>
-
-          {pendingConfirm ? (() => {
-            const confirmLabel =
-              GUARDED_ACTIONS.find((a) => a.action === pendingConfirm.action)?.label ??
-              pendingConfirm.action;
-            const needsRef =
-              pendingConfirm.action !== 'stash' && pendingConfirm.action !== 'stash-pop';
-            return (
-              <div
-                className="gw-confirm-card"
-                role="alertdialog"
-                aria-label={`Confirm ${confirmLabel}`}
-                data-testid="gw-action-confirm-card"
-              >
-                <div className="gw-confirm-card__head">
-                  <ShieldAlert size={14} aria-hidden="true" className="gw-confirm-card__icon" />
-                  <span className="gw-confirm-card__title">
-                    Confirm {confirmLabel}
-                    {needsRef ? ` (${pendingConfirm.targetRef || branch})` : ` on ${branch}`}
-                  </span>
-                </div>
-                {needsRef ? (
-                  <label className="gw-confirm-field">
-                    <span className="gw-confirm-field__label">Target ref</span>
-                    <input
-                      type="text"
-                      className="gw-input"
-                      value={pendingConfirm.targetRef}
-                      onChange={(e) =>
-                        setPendingConfirm({ ...pendingConfirm, targetRef: e.target.value })
-                      }
-                      data-testid="gw-action-ref-input"
-                    />
-                  </label>
-                ) : pendingConfirm.action === 'stash' ? (
-                  <label className="gw-confirm-field">
-                    <span className="gw-confirm-field__label">Stash message (optional)</span>
-                    <input
-                      type="text"
-                      className="gw-input"
-                      placeholder="WIP checkpoint"
-                      value={pendingConfirm.message}
-                      onChange={(e) =>
-                        setPendingConfirm({ ...pendingConfirm, message: e.target.value })
-                      }
-                      data-testid="gw-action-msg-input"
-                    />
-                  </label>
-                ) : null}
-                <div className="gw-confirm-card__actions">
-                  <button
-                    type="button"
-                    className="gw-btn gw-btn--accent"
-                    disabled={actionBusy}
-                    onClick={() => void handleConfirmAction()}
-                    data-testid="gw-action-confirm-btn"
-                  >
-                    <Check size={11} aria-hidden="true" />
-                    <span>Confirm {confirmLabel}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="gw-btn"
-                    disabled={actionBusy}
-                    onClick={() => setPendingConfirm(null)}
-                    data-testid="gw-action-cancel-btn"
-                  >
-                    <X size={11} aria-hidden="true" />
-                    <span>Cancel</span>
-                  </button>
-                </div>
+        <div className="gw-header-actions">
+          <div className="gw-actions-wrap" ref={actionsWrapRef}>
+            <button
+              type="button"
+              className="gw-btn gw-btn--ghost"
+              aria-haspopup="menu"
+              aria-expanded={actionsMenuOpen}
+              data-testid="gw-actions-menu-btn"
+              onClick={() => setActionsMenuOpen((open) => !open)}
+            >
+              <span>Actions</span>
+              <ChevronDown size={11} aria-hidden="true" />
+            </button>
+            {actionsMenuOpen ? (
+              <div className="gw-actions-menu" role="menu" aria-label="Workspace git actions">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="gw-actions-menu__item"
+                  data-testid="gw-action-stash"
+                  onClick={() => handleRequestAction('stash')}
+                >
+                  Stash working tree
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="gw-actions-menu__item"
+                  data-testid="gw-action-stash-pop"
+                  onClick={() => handleRequestAction('stash-pop')}
+                >
+                  Stash Pop
+                </button>
+                <div className="gw-actions-menu__sep" role="separator" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="gw-actions-menu__item"
+                  onClick={handleOpenDiffs}
+                >
+                  Open Diffs
+                </button>
               </div>
-            );
-          })() : null}
+            ) : null}
+          </div>
+          <button
+            type="button"
+            className="gw-btn gw-btn--icon gw-btn--borderless"
+            aria-label="Refresh git workbench"
+            disabled={loading || prLoading}
+            onClick={() => {
+              void loadSnapshot();
+              void loadPrSummary();
+            }}
+          >
+            <RefreshCw size={12} aria-hidden="true" />
+          </button>
+        </div>
+      </header>
+
+      {activeTab === 'history' ? (
+        <div className="gw-graph-view" data-testid="gw-graph-tab">
+          <div className="gw-filter-bar">
+            <label className="gw-search">
+              <Search size={12} aria-hidden="true" className="gw-search__icon" />
+              <input
+                type="search"
+                className="gw-search__input"
+                aria-label="Filter commits"
+                placeholder="Filter commits, branch, or SHA..."
+                data-testid="gw-commit-filter-input"
+                value={commitQuery}
+                onChange={(e) => setCommitQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape' && commitQuery) {
+                    e.preventDefault();
+                    setCommitQuery('');
+                  }
+                }}
+              />
+              {commitQuery ? (
+                <button
+                  type="button"
+                  className="gw-search__clear"
+                  aria-label="Clear commit filter"
+                  onClick={() => setCommitQuery('')}
+                >
+                  <X size={11} aria-hidden="true" />
+                </button>
+              ) : null}
+            </label>
+            <span className="gw-mono gw-filter-bar__count">
+              {visibleCommits.length} {visibleCommits.length === 1 ? 'commit' : 'commits'}
+            </span>
+          </div>
+
+          {pendingConfirm ? (
+            <GitActionConfirmCard
+              pendingConfirm={pendingConfirm}
+              branch={branch}
+              busy={actionBusy}
+              onChange={setPendingConfirm}
+              onConfirm={() => void handleConfirmAction()}
+              onCancel={() => setPendingConfirm(null)}
+            />
+          ) : null}
 
           {actionFeedback ? (
             <div
@@ -605,7 +601,7 @@ export const GitWorkbenchMod: React.FC<ModRendererProps> = ({
               <span>{actionFeedback.text}</span>
               <button
                 type="button"
-                className="gw-btn gw-btn--icon"
+                className="gw-btn gw-btn--icon gw-btn--borderless"
                 aria-label="Dismiss message"
                 onClick={() => setActionFeedback(null)}
               >
@@ -616,99 +612,49 @@ export const GitWorkbenchMod: React.FC<ModRendererProps> = ({
 
           <div className={`gw-split${selectedHash ? ' gw-split--with-detail' : ''}`}>
             <div className="gw-graph-scroll">
-              {commits.length === 0 ? (
+              {visibleCommits.length === 0 && !showWorkingTree ? (
                 <InstrumentEmpty
                   icon={<GitCommitHorizontal size={16} />}
-                  title={snapshotError ? 'Unable to load Git graph' : 'No commits yet'}
+                  title={
+                    snapshotError
+                      ? 'Unable to load Git graph'
+                      : normalizedQuery
+                        ? 'No matching commits'
+                        : 'No commits yet'
+                  }
                   hint={
                     snapshotError ||
-                    'Commits and branch lanes for this workspace will appear here.'
+                    (normalizedQuery
+                      ? `No commits match "${commitQuery}".`
+                      : 'Commits and branch lanes for this workspace will appear here.')
+                  }
+                  action={
+                    normalizedQuery ? (
+                      <button
+                        type="button"
+                        className="gw-btn"
+                        onClick={() => setCommitQuery('')}
+                      >
+                        Clear filter
+                      </button>
+                    ) : undefined
                   }
                 />
               ) : (
-                <div className="gw-graph-canvas" style={{ minHeight: `${graphSvgHeight}px` }}>
-                  <svg
-                    className="gw-graph-svg"
-                    width={graphSvgWidth}
-                    height={graphSvgHeight}
-                    aria-hidden="true"
-                    data-testid="gw-graph-svg"
-                  >
-                    {graphLayout.rows.map((row) =>
-                      row.edges.map((edge, idx) => (
-                        <path
-                          key={`${row.hash}-e-${idx}`}
-                          d={buildEdgePath(
-                            edge.fromLane,
-                            edge.fromRow,
-                            edge.toLane,
-                            edge.toRow
-                          )}
-                          className={`gw-edge gw-lane-${edge.colorTokenIndex}${
-                            edge.kind === 'merge' ? ' gw-edge--merge' : ''
-                          }`}
-                        />
-                      ))
-                    )}
-                    {graphLayout.rows.map((row) => {
-                      const cx = GRAPH_PAD_X + row.lane * LANE_WIDTH;
-                      const cy = row.row * ROW_HEIGHT + ROW_HEIGHT / 2;
-                      const commit = commits[row.row];
-                      const isMerge = (commit?.parents.length ?? 0) > 1;
-                      const isHead = row.refBadges.some((b) => b.kind === 'head');
-                      const isSelected = row.hash === selectedHash;
-                      return (
-                        <g key={row.hash} className={`gw-lane-${row.colorTokenIndex}`}>
-                          {(isHead || isSelected) && (
-                            <circle cx={cx} cy={cy} r={7} className="gw-node-halo" />
-                          )}
-                          <circle
-                            cx={cx}
-                            cy={cy}
-                            r={isMerge ? 5 : 4}
-                            className={`gw-node${isMerge ? ' gw-node--merge' : ''}${
-                              isHead ? ' gw-node--head' : ''
-                            }`}
-                          />
-                          {isMerge && <circle cx={cx} cy={cy} r={2} className="gw-node-core" />}
-                        </g>
-                      );
-                    })}
-                  </svg>
-
-                  <div
-                    className="gw-commit-list"
-                    style={{ paddingLeft: `${graphSvgWidth + 4}px` }}
-                    data-testid="gw-commit-list"
-                  >
-                    {commits.map((commit) => {
-                      const rowLayout = layoutByHash.get(commit.hash);
-                      const isSelected = commit.hash === selectedHash;
-                      return (
-                        <button
-                          key={commit.hash}
-                          type="button"
-                          className={`gw-commit-row${isSelected ? ' gw-commit-row--selected' : ''}`}
-                          style={{ height: `${ROW_HEIGHT}px` }}
-                          onClick={() => void handleSelectCommit(commit)}
-                          data-testid={`gw-commit-row-${commit.shortHash}`}
-                        >
-                          <div className="gw-commit-row__top">
-                            <span className="gw-commit-row__subject" title={commit.subject}>
-                              {commit.subject}
-                            </span>
-                            <span className="gw-commit-row__time">{commit.relativeTime}</span>
-                          </div>
-                          <div className="gw-commit-row__meta">
-                            <span className="gw-hash-pill">{commit.shortHash}</span>
-                            <span className="gw-commit-row__author">{commit.author}</span>
-                            {rowLayout?.refBadges.map(renderRefBadge)}
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
+                <GitGraphCanvas
+                  showWorkingTree={showWorkingTree}
+                  dirtyCount={dirtyCount}
+                  workingTreeStats={workingTreeStats}
+                  visibleCommits={visibleCommits}
+                  graphLayout={graphLayout}
+                  layoutByHash={layoutByHash}
+                  selectedHash={selectedHash}
+                  onSelectCommit={(commit) => void handleSelectCommit(commit)}
+                  onListKeyDown={handleCommitListKeyDown}
+                  onOpenDiffs={handleOpenDiffs}
+                  onRequestStash={() => handleRequestAction('stash')}
+                  onReviewWorkingTree={handleAskAgentWorkingTree}
+                />
               )}
             </div>
 
@@ -717,6 +663,7 @@ export const GitWorkbenchMod: React.FC<ModRendererProps> = ({
                 selectedHash={selectedHash}
                 fallbackShortHash={selectedCommit?.shortHash}
                 fallbackSubject={selectedCommit?.subject}
+                fallbackRelativeTime={selectedCommit?.relativeTime}
                 detail={commitDetail}
                 loading={detailLoading}
                 error={detailError}
@@ -725,6 +672,8 @@ export const GitWorkbenchMod: React.FC<ModRendererProps> = ({
                   setCommitDetail(null);
                   setDetailError(null);
                 }}
+                onRequestAction={(action) => handleRequestAction(action)}
+                onAskAgent={handleAskAgentCommit}
                 onPublishPatchToDiffs={handlePublishPatchToDiffs}
               />
             ) : null}
@@ -733,7 +682,6 @@ export const GitWorkbenchMod: React.FC<ModRendererProps> = ({
       ) : (
         <div className="gw-pr-scroll">
           <GitWorkbenchPrPane
-            activeTab={activeTab}
             prSummary={prSummary}
             prLoading={prLoading}
             prError={prError}

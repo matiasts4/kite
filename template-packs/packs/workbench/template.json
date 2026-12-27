@@ -2,8 +2,8 @@
   "schemaVersion": 3,
   "id": "workbench",
   "name": "Code Studio",
-  "version": "3.2.0",
-  "description": "Unified IDE & review studio: real FilesView, CodeEditorPane, and DiffsView with in-place Code | Review stack switching, inline diff line-commenting batched to the active agent, and a live 26px status strip.",
+  "version": "3.3.0",
+  "description": "Unified IDE & review studio with single sidebar explorer, integrated 36px Code | Review header, live branch/worktree/port bar, inline diff line-commenting, and zero duplicate chrome.",
   "author": "Kite Code",
   "minKiteVersion": "0.1.0",
   "tags": ["workbench", "code-studio", "ide", "review", "files-first", "inline-comments"],
@@ -21,7 +21,7 @@
       "sideDockSplit": false,
       "bottomDrawerVisibility": "closed",
       "topBand": "none",
-      "bottomBand": "ide-status-strip",
+      "bottomBand": "none",
       "workspaceCompanion": "code-editor-left",
       "frameWorkspace": false,
       "recommendedMods": ["git-workbench", "services-hub", "database-explorer"],
@@ -68,34 +68,41 @@
     },
     "shellComposition": {
       "topBand": "none",
-      "bottomBand": "ide-status-strip",
-      "bottomBandHeightPx": 26,
+      "bottomBand": "none",
       "workspaceCompanion": "code-editor-left",
       "companionRatioPct": 52,
       "frameWorkspace": false
     },
     "surfaceTree": {
-      "kind": "column",
+      "kind": "row",
       "id": "code-studio-root",
       "children": [
         {
-          "kind": "row",
-          "id": "code-studio-main",
-          "size": { "weight": 1 },
+          "kind": "column",
+          "id": "code-studio-studio-col",
+          "size": { "weight": 1.18 },
+          "minPx": 320,
           "children": [
+            {
+              "kind": "surface",
+              "id": "code-studio-header-pane",
+              "surface": "band:code-studio-header",
+              "size": { "px": 36 }
+            },
             {
               "kind": "stack",
               "id": "code-studio-stack",
               "activeId": "code-studio-files",
               "stateKey": "code-studio.active-surface",
-              "size": { "weight": 1.15 },
-              "minPx": 320,
+              "size": { "weight": 1 },
+              "minPx": 280,
               "children": [
                 {
                   "kind": "surface",
                   "id": "code-studio-files",
                   "surface": "files",
-                  "title": "Code"
+                  "title": "Code",
+                  "props": { "hideTreeByDefault": true, "hideToolbar": true }
                 },
                 {
                   "kind": "surface",
@@ -104,27 +111,22 @@
                   "title": "Review"
                 }
               ]
-            },
-            {
-              "kind": "surface",
-              "id": "code-studio-workspace",
-              "surface": "workspace",
-              "size": { "weight": 1 },
-              "minPx": 360,
-              "paneHeader": {
-                "visible": true,
-                "showContextPct": true,
-                "showSubagentCount": true,
-                "revealOnHover": true
-              }
             }
           ]
         },
         {
           "kind": "surface",
-          "id": "code-studio-status",
-          "surface": "band:ide-status-strip",
-          "size": { "px": 26 }
+          "id": "code-studio-workspace",
+          "surface": "workspace",
+          "title": "Agent Thread",
+          "size": { "weight": 1 },
+          "minPx": 360,
+          "paneHeader": {
+            "visible": true,
+            "showContextPct": true,
+            "showSubagentCount": true,
+            "revealOnHover": true
+          }
         }
       ]
     },
@@ -144,27 +146,35 @@
           "patch": {
             "shellComposition": { "workspaceCompanion": "code-editor-left" },
             "surfaceTree": {
-              "kind": "column",
+              "kind": "row",
               "id": "code-studio-root",
               "children": [
                 {
-                  "kind": "row",
-                  "id": "code-studio-main",
-                  "size": { "weight": 1 },
+                  "kind": "column",
+                  "id": "code-studio-studio-col",
+                  "size": { "weight": 1.18 },
+                  "minPx": 320,
                   "children": [
+                    {
+                      "kind": "surface",
+                      "id": "code-studio-header-pane",
+                      "surface": "band:code-studio-header",
+                      "size": { "px": 36 }
+                    },
                     {
                       "kind": "stack",
                       "id": "code-studio-stack",
                       "activeId": "code-studio-files",
                       "stateKey": "code-studio.active-surface",
-                      "size": { "weight": 1.15 },
-                      "minPx": 320,
+                      "size": { "weight": 1 },
+                      "minPx": 280,
                       "children": [
                         {
                           "kind": "surface",
                           "id": "code-studio-files",
                           "surface": "files",
-                          "title": "Code"
+                          "title": "Code",
+                          "props": { "hideTreeByDefault": true, "hideToolbar": true }
                         },
                         {
                           "kind": "surface",
@@ -173,27 +183,22 @@
                           "title": "Review"
                         }
                       ]
-                    },
-                    {
-                      "kind": "surface",
-                      "id": "code-studio-workspace",
-                      "surface": "workspace",
-                      "size": { "weight": 1 },
-                      "minPx": 360,
-                      "paneHeader": {
-                        "visible": true,
-                        "showContextPct": true,
-                        "showSubagentCount": true,
-                        "revealOnHover": true
-                      }
                     }
                   ]
                 },
                 {
                   "kind": "surface",
-                  "id": "code-studio-status",
-                  "surface": "band:ide-status-strip",
-                  "size": { "px": 26 }
+                  "id": "code-studio-workspace",
+                  "surface": "workspace",
+                  "title": "Agent Thread",
+                  "size": { "weight": 1 },
+                  "minPx": 360,
+                  "paneHeader": {
+                    "visible": true,
+                    "showContextPct": true,
+                    "showSubagentCount": true,
+                    "revealOnHover": true
+                  }
                 }
               ]
             }
@@ -210,22 +215,30 @@
               "children": [
                 {
                   "kind": "column",
-                  "id": "code-studio-main",
+                  "id": "code-studio-studio-col",
                   "size": { "weight": 1 },
+                  "minPx": 240,
                   "children": [
+                    {
+                      "kind": "surface",
+                      "id": "code-studio-header-pane",
+                      "surface": "band:code-studio-header",
+                      "size": { "px": 36 }
+                    },
                     {
                       "kind": "stack",
                       "id": "code-studio-stack",
                       "activeId": "code-studio-files",
                       "stateKey": "code-studio.active-surface",
                       "size": { "weight": 1 },
-                      "minPx": 220,
+                      "minPx": 180,
                       "children": [
                         {
                           "kind": "surface",
                           "id": "code-studio-files",
                           "surface": "files",
-                          "title": "Code"
+                          "title": "Code",
+                          "props": { "hideTreeByDefault": true, "hideToolbar": true }
                         },
                         {
                           "kind": "surface",
@@ -234,27 +247,22 @@
                           "title": "Review"
                         }
                       ]
-                    },
-                    {
-                      "kind": "surface",
-                      "id": "code-studio-workspace",
-                      "surface": "workspace",
-                      "size": { "weight": 1.15 },
-                      "minPx": 260,
-                      "paneHeader": {
-                        "visible": true,
-                        "showContextPct": true,
-                        "showSubagentCount": true,
-                        "revealOnHover": true
-                      }
                     }
                   ]
                 },
                 {
                   "kind": "surface",
-                  "id": "code-studio-status",
-                  "surface": "band:ide-status-strip",
-                  "size": { "px": 26 }
+                  "id": "code-studio-workspace",
+                  "surface": "workspace",
+                  "title": "Agent Thread",
+                  "size": { "weight": 1.12 },
+                  "minPx": 260,
+                  "paneHeader": {
+                    "visible": true,
+                    "showContextPct": true,
+                    "showSubagentCount": true,
+                    "revealOnHover": true
+                  }
                 }
               ]
             }
@@ -273,27 +281,35 @@
           "label": "Code",
           "patch": {
             "surfaceTree": {
-              "kind": "column",
+              "kind": "row",
               "id": "code-studio-root",
               "children": [
                 {
-                  "kind": "row",
-                  "id": "code-studio-main",
-                  "size": { "weight": 1 },
+                  "kind": "column",
+                  "id": "code-studio-studio-col",
+                  "size": { "weight": 1.18 },
+                  "minPx": 320,
                   "children": [
+                    {
+                      "kind": "surface",
+                      "id": "code-studio-header-pane",
+                      "surface": "band:code-studio-header",
+                      "size": { "px": 36 }
+                    },
                     {
                       "kind": "stack",
                       "id": "code-studio-stack",
                       "activeId": "code-studio-files",
                       "stateKey": "code-studio.active-surface",
-                      "size": { "weight": 1.15 },
-                      "minPx": 320,
+                      "size": { "weight": 1 },
+                      "minPx": 280,
                       "children": [
                         {
                           "kind": "surface",
                           "id": "code-studio-files",
                           "surface": "files",
-                          "title": "Code"
+                          "title": "Code",
+                          "props": { "hideTreeByDefault": true, "hideToolbar": true }
                         },
                         {
                           "kind": "surface",
@@ -302,27 +318,22 @@
                           "title": "Review"
                         }
                       ]
-                    },
-                    {
-                      "kind": "surface",
-                      "id": "code-studio-workspace",
-                      "surface": "workspace",
-                      "size": { "weight": 1 },
-                      "minPx": 360,
-                      "paneHeader": {
-                        "visible": true,
-                        "showContextPct": true,
-                        "showSubagentCount": true,
-                        "revealOnHover": true
-                      }
                     }
                   ]
                 },
                 {
                   "kind": "surface",
-                  "id": "code-studio-status",
-                  "surface": "band:ide-status-strip",
-                  "size": { "px": 26 }
+                  "id": "code-studio-workspace",
+                  "surface": "workspace",
+                  "title": "Agent Thread",
+                  "size": { "weight": 1 },
+                  "minPx": 360,
+                  "paneHeader": {
+                    "visible": true,
+                    "showContextPct": true,
+                    "showSubagentCount": true,
+                    "revealOnHover": true
+                  }
                 }
               ]
             }
@@ -333,27 +344,35 @@
           "label": "Review",
           "patch": {
             "surfaceTree": {
-              "kind": "column",
+              "kind": "row",
               "id": "code-studio-root",
               "children": [
                 {
-                  "kind": "row",
-                  "id": "code-studio-main",
-                  "size": { "weight": 1 },
+                  "kind": "column",
+                  "id": "code-studio-studio-col",
+                  "size": { "weight": 1.18 },
+                  "minPx": 320,
                   "children": [
+                    {
+                      "kind": "surface",
+                      "id": "code-studio-header-pane",
+                      "surface": "band:code-studio-header",
+                      "size": { "px": 36 }
+                    },
                     {
                       "kind": "stack",
                       "id": "code-studio-stack",
                       "activeId": "code-studio-diffs",
                       "stateKey": "code-studio.active-surface",
-                      "size": { "weight": 1.15 },
-                      "minPx": 320,
+                      "size": { "weight": 1 },
+                      "minPx": 280,
                       "children": [
                         {
                           "kind": "surface",
                           "id": "code-studio-files",
                           "surface": "files",
-                          "title": "Code"
+                          "title": "Code",
+                          "props": { "hideTreeByDefault": true, "hideToolbar": true }
                         },
                         {
                           "kind": "surface",
@@ -362,27 +381,22 @@
                           "title": "Review"
                         }
                       ]
-                    },
-                    {
-                      "kind": "surface",
-                      "id": "code-studio-workspace",
-                      "surface": "workspace",
-                      "size": { "weight": 1 },
-                      "minPx": 360,
-                      "paneHeader": {
-                        "visible": true,
-                        "showContextPct": true,
-                        "showSubagentCount": true,
-                        "revealOnHover": true
-                      }
                     }
                   ]
                 },
                 {
                   "kind": "surface",
-                  "id": "code-studio-status",
-                  "surface": "band:ide-status-strip",
-                  "size": { "px": 26 }
+                  "id": "code-studio-workspace",
+                  "surface": "workspace",
+                  "title": "Agent Thread",
+                  "size": { "weight": 1 },
+                  "minPx": 360,
+                  "paneHeader": {
+                    "visible": true,
+                    "showContextPct": true,
+                    "showSubagentCount": true,
+                    "revealOnHover": true
+                  }
                 }
               ]
             }
@@ -403,9 +417,9 @@
   ],
   "themeDefaults": {
     "appearanceMode": "dark",
-    "darkThemeId": "catppuccin-mocha",
+    "darkThemeId": "kite-dark",
     "backdropPreset": "none",
-    "accent": "#2dd4bf",
+    "accent": null,
     "surfaceTranslucent": false,
     "surfaceOpacity": 94,
     "surfaceBlur": 0,

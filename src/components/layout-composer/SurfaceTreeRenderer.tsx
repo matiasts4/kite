@@ -24,17 +24,17 @@ interface LiveResizeState {
   axis: 'row' | 'column';
 }
 
-function containsWorkspaceSurface(node: LayoutSurfaceTreeNode): boolean {
+function containsSurfaceTarget(node: LayoutSurfaceTreeNode, target: string): boolean {
   if (node.kind === 'surface') {
-    return node.surface === 'workspace';
+    return node.surface === target;
   }
-  return node.children.some(containsWorkspaceSurface);
+  return node.children.some((child) => containsSurfaceTarget(child, target));
 }
 
 function isNodeVisible(node: LayoutSurfaceTreeNode): boolean {
   if (!node.hidden) return true;
   // Never hide a subtree containing the live workspace slot.
-  return containsWorkspaceSurface(node);
+  return containsSurfaceTarget(node, 'workspace');
 }
 
 function isResizableNode(node: LayoutSurfaceTreeNode | undefined): boolean {
@@ -133,8 +133,9 @@ const SurfaceStackNode: React.FC<{
   activeLayoutId: string;
   node: LayoutSurfaceTreeStackNode;
   style: React.CSSProperties;
+  hideTabs?: boolean;
   renderChild: (child: LayoutSurfaceTreeNode, parentAxis: 'row' | 'column' | null) => React.ReactNode;
-}> = ({ activeLayoutId, node, style, renderChild }) => {
+}> = ({ activeLayoutId, node, style, hideTabs = false, renderChild }) => {
   const visibleChildren = useMemo(() => node.children.filter(isNodeVisible), [node.children]);
   const [localActiveId, setLocalActiveId] = useState<string>(node.activeId);
   useEffect(() => {
@@ -161,7 +162,7 @@ const SurfaceStackNode: React.FC<{
       data-testid={`surface-stack-${node.id}`}
       style={style}
     >
-      {visibleChildren.length > 1 && (
+      {!hideTabs && visibleChildren.length > 1 && (
         <div className="st-stack__tabs" role="tablist" aria-label={`Switch ${node.id} view`}>
           {visibleChildren.map((child) => {
             const isSelected = child.id === activeChild.id;
@@ -272,6 +273,11 @@ export const SurfaceTreeRenderer: React.FC<SurfaceTreeRendererProps> = ({
     [activeLayoutId, onDragStateChange, surfaceNodeSizes]
   );
 
+  const hasCodeStudioHeader = useMemo(
+    () => containsSurfaceTarget(tree, 'band:code-studio-header'),
+    [tree]
+  );
+
   const effectiveRenderContext = useMemo<SurfaceRenderContext>(
     () => ({
       ...renderContext,
@@ -315,10 +321,13 @@ export const SurfaceTreeRenderer: React.FC<SurfaceTreeRendererProps> = ({
       }
 
       if (node.kind === 'stack') {
+        const hideTabs =
+          hasCodeStudioHeader && node.stateKey === 'code-studio.active-surface';
         return (
           <SurfaceStackNode
             key={node.id}
             activeLayoutId={activeLayoutId}
+            hideTabs={hideTabs}
             node={node}
             style={style}
             renderChild={renderNode}
@@ -378,6 +387,7 @@ export const SurfaceTreeRenderer: React.FC<SurfaceTreeRendererProps> = ({
     [
       activeLayoutId,
       effectiveRenderContext,
+      hasCodeStudioHeader,
       liveResize,
       registerNodeRef,
       startResizeDrag,

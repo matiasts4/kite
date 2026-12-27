@@ -3,18 +3,22 @@ import {
   areSettingsSnapshotsEqual,
   bumpBackgroundLifecycleEpoch,
   bumpHarnessMutationEpoch,
+  bumpMobileEmulatorEpoch,
   bumpRemoteSyncPolicyEpoch,
   bumpRemoteTabEpoch,
   getBackgroundLifecycleCache,
   getBackgroundLifecycleEpoch,
   getHarnessHydrationCache,
   getHarnessMutationEpoch,
+  getMobileEmulatorEpoch,
+  getMobileEmulatorHydrationCache,
   getRemoteSyncPolicyCache,
   getRemoteSyncPolicyEpoch,
   getRemoteTabEpoch,
   getRemoteTabHydrationCache,
   loadBackgroundLifecycleSnapshot,
   loadHarnessHydrationSnapshot,
+  loadMobileEmulatorSnapshot,
   loadRemoteSyncPolicySnapshot,
   loadRemoteTabSnapshot,
   prewarmSettingsData,
@@ -208,6 +212,31 @@ describe('settingsHydrationCache', () => {
       fetchDevices: async () => [],
     });
     expect(getRemoteTabHydrationCache()?.status.port).toBe(17420);
+
+    const mEpoch = getMobileEmulatorEpoch();
+    expect(bumpMobileEmulatorEpoch()).toBe(mEpoch + 1);
+    await loadMobileEmulatorSnapshot({
+      fetchAvailability: async () => ({
+        androidSdkFound: true,
+        adbFound: true,
+        emulatorFound: true,
+        scrcpyCached: true,
+        sdkRoot: 'C:\\Android\\Sdk',
+        iosSupported: false,
+      }),
+      fetchDevices: async () => [],
+      fetchSettings: async () => ({
+        openingMode: 'last-used',
+        defaultDeviceId: null,
+        lastUsedDeviceId: null,
+        frameMode: 'bezel',
+        performancePreset: 'balanced',
+        clipboardAutosync: true,
+        shutdownOwnedAvdsOnQuit: true,
+        allowMultipleEmulators: false,
+      }),
+    });
+    expect(getMobileEmulatorHydrationCache()?.availability.sdkRoot).toBe('C:\\Android\\Sdk');
   });
 
   it('prewarms registered prewarmers only in Tauri environments and throttles repeats', async () => {

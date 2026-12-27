@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { FileText, MessageSquarePlus, X } from 'lucide-react';
+import { Check, Circle, FileText, MessageSquarePlus, X } from 'lucide-react';
 import { useModHostSlice } from '../../lib/mods/useModHostSlice';
 import {
   SELECT_LAYOUT_SPEC_EVENT,
   type SelectLayoutSpecDetail,
 } from './layoutComposerTypes';
 import { readWorkspaceRelativeFile } from './readWorkspaceRelativeFile';
+import './plan-dag-surface.css';
 
 export interface SpecPreviewCompanionProps {
   workspaceId: string | null;
@@ -85,14 +86,14 @@ export const SpecPreviewCompanion: React.FC<SpecPreviewCompanionProps> = ({
   return (
     <aside
       aria-label="Specification preview"
-      className="lsc-spec"
+      className="lsc-spec lsc-spec--editorial"
       data-testid="layout-companion-spec-preview"
     >
       <header className="lsc-spec__head">
         <div className="lsc-spec__titles">
-          <FileText size={13} aria-hidden="true" />
-          <span className="lsc-spec__title" title={effectiveSpec?.title || 'Spec Preview'}>
-            {effectiveSpec?.title || 'Spec Preview'}
+          <FileText size={14} strokeWidth={1.5} aria-hidden="true" />
+          <span className="lsc-spec__title" title={effectiveSpec?.title || 'Spec preview'}>
+            {effectiveSpec?.title || 'Spec preview'}
           </span>
         </div>
         <div className="lsc-spec__actions">
@@ -102,7 +103,7 @@ export const SpecPreviewCompanion: React.FC<SpecPreviewCompanionProps> = ({
               onClick={handleContinueInThread}
               type="button"
             >
-              <MessageSquarePlus size={12} aria-hidden="true" />
+              <MessageSquarePlus size={14} strokeWidth={1.5} aria-hidden="true" />
               <span>Continue</span>
             </button>
           )}
@@ -113,7 +114,7 @@ export const SpecPreviewCompanion: React.FC<SpecPreviewCompanionProps> = ({
               onClick={onCollapse}
               type="button"
             >
-              <X size={12} />
+              <X size={14} strokeWidth={1.5} aria-hidden="true" />
             </button>
           )}
         </div>
@@ -123,7 +124,7 @@ export const SpecPreviewCompanion: React.FC<SpecPreviewCompanionProps> = ({
         <div className="lsc-spec__meta">
           <span className="lsc-spec__path">{effectiveSpec.path}</span>
           {typeof effectiveSpec.totalChecks === 'number' && effectiveSpec.totalChecks > 0 && (
-            <span className="lsc-chip">
+            <span className="pds-spec__ratio">
               {effectiveSpec.completedChecks ?? 0}/{effectiveSpec.totalChecks} done
             </span>
           )}
@@ -170,7 +171,7 @@ export const SpecPreviewCompanion: React.FC<SpecPreviewCompanionProps> = ({
               onClick={handleContinueInThread}
               type="button"
             >
-              <MessageSquarePlus size={12} aria-hidden="true" />
+              <MessageSquarePlus size={14} strokeWidth={1.5} aria-hidden="true" />
               <span>Send to live thread</span>
             </button>
           </div>
@@ -194,16 +195,26 @@ export const SpecPreviewCompanion: React.FC<SpecPreviewCompanionProps> = ({
               if (/^\s*-\s*\[[xX]\]\s*/.test(line)) {
                 return (
                   <div key={idx} className="lsc-spec__check lsc-spec__check--done">
-                    <span aria-hidden="true">✓</span>
-                    <span>{line.replace(/^\s*-\s*\[[xX]\]\s*/, '')}</span>
+                    <span className="lsc-spec__check-icon" aria-hidden="true">
+                      <Check size={14} strokeWidth={1.5} />
+                    </span>
+                    <span className="lsc-spec__check-text">
+                      {line.replace(/^\s*-\s*\[[xX]\]\s*/, '')}
+                    </span>
+                    <span className="pds-status-tag pds-status-tag--pass">pass</span>
                   </div>
                 );
               }
               if (/^\s*-\s*\[\s\]\s*/.test(line)) {
                 return (
                   <div key={idx} className="lsc-spec__check">
-                    <span aria-hidden="true">○</span>
-                    <span>{line.replace(/^\s*-\s*\[\s\]\s*/, '')}</span>
+                    <span className="lsc-spec__check-icon" aria-hidden="true">
+                      <Circle size={14} strokeWidth={1.5} />
+                    </span>
+                    <span className="lsc-spec__check-text">
+                      {line.replace(/^\s*-\s*\[\s\]\s*/, '')}
+                    </span>
+                    <span className="pds-status-tag">next</span>
                   </div>
                 );
               }

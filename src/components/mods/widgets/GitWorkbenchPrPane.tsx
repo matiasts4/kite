@@ -1,16 +1,10 @@
 import React, { useMemo } from 'react';
 import {
-  AlertCircle,
   CheckCircle2,
   Clock,
   ExternalLink,
-  FileDiff,
-  GitBranch,
   GitPullRequest,
-  MessageSquare,
   RefreshCw,
-  Send,
-  Wrench,
   X,
 } from 'lucide-react';
 import type {
@@ -18,17 +12,20 @@ import type {
   GitPrCheckDto,
   GitPrSummaryDto,
 } from '../../../lib/ipc/gitWorkbench';
-import type { GitCommitNode } from '../../../lib/ipc/workspaceMods';
-import {
-  InstrumentEmpty,
-  InstrumentRow,
-  InstrumentSection,
-} from '../kit/InstrumentPrimitives';
+import { InstrumentEmpty } from '../kit/InstrumentPrimitives';
+import { ProportionalDiffBar } from './GitWorkbenchCompactViews';
 
-export type GitWorkbenchPrTab = 'pr-overview' | 'pr-comments' | 'pr-checks' | 'pr-files';
+export {
+  GitWorkbenchCompactView,
+  GitWorkbenchPopoverView,
+  formatCompactRelativeTime,
+} from './GitWorkbenchCompactViews';
+export type {
+  GitWorkbenchCompactProps,
+  GitWorkbenchPopoverProps,
+} from './GitWorkbenchCompactViews';
 
 export interface GitWorkbenchPrPaneProps {
-  activeTab: GitWorkbenchPrTab;
   prSummary: GitPrSummaryDto | null;
   prLoading: boolean;
   prError: string | null;
@@ -76,8 +73,13 @@ function getPrStateTone(state?: string | null): 'ok' | 'accent' | 'warn' | 'dang
   return 'neutral';
 }
 
+function formatPrStateLabel(state?: string | null): string {
+  if (!state) return '';
+  const lower = state.toLowerCase();
+  return lower.charAt(0).toUpperCase() + lower.slice(1);
+}
+
 export const GitWorkbenchPrPane: React.FC<GitWorkbenchPrPaneProps> = ({
-  activeTab,
   prSummary,
   prLoading,
   prError,
@@ -92,6 +94,25 @@ export const GitWorkbenchPrPane: React.FC<GitWorkbenchPrPaneProps> = ({
     () => (prSummary?.checks ?? []).filter((c) => classifyPrCheck(c) === 'fail'),
     [prSummary]
   );
+
+  const passingCount = useMemo(
+    () => (prSummary?.checks ?? []).filter((c) => classifyPrCheck(c) === 'pass').length,
+    [prSummary]
+  );
+
+  const firstFailingIndex = useMemo(
+    () => (prSummary?.checks ?? []).findIndex((c) => classifyPrCheck(c) === 'fail'),
+    [prSummary]
+  );
+
+  const maxChangedLines = useMemo(() => {
+    if (!prSummary) return 1;
+    let max = 1;
+    for (const file of prSummary.files) {
+      max = Math.max(max, file.additions + file.deletions);
+    }
+    return max;
+  }, [prSummary]);
 
   if (prLoading && !prSummary) {
     return (
@@ -129,231 +150,180 @@ export const GitWorkbenchPrPane: React.FC<GitWorkbenchPrPaneProps> = ({
     );
   }
 
-  if (activeTab === 'pr-overview') {
-    const stateTone = getPrStateTone(prSummary.state);
-    return (
-      <div className="gw-pr-pane" data-testid="gw-pr-overview">
-        <InstrumentSection
-          title={`PR #${prSummary.number ?? '—'}`}
-          actions={
-            prSummary.url ? (
+  const stateTone = getPrStateTone(prSummary.state);
+  const unresolvedCount = prSummary.unresolvedThreadCount;
+  const resolvedCount = Math.max(0, prSummary.reviewThreadCount - unresolvedCount);
+  const hasReviewActivity = unresolvedCount > 0 || prSummary.reviewThreadCount > 0 || prSummary.commentCount > 0;
+
+  return (
+    <div className="gw-pr-board" data-testid="gw-pr-board">
+      <section className="gw-pr-hero">
+        <div className="gw-pr-hero__top">
+          <h3 className="gw-pr-hero__title">{prSummary.title || 'Untitled Pull Request'}</h3>
+          <div className="gw-pr-hero__badges">
+            {prSummary.state ? (
+              <span className="gw-state-pill" data-tone={stateTone}>
+                {formatPrStateLabel(prSummary.state)}
+              </span>
+            ) : null}
+            {prSummary.url ? (
+              <button
+                type="button"
+                className="gw-btn gw-btn--icon gw-btn--borderless"
+                aria-label="Open pull request in browser"
+                title="Open pull request in browser"
+                onClick={() => onOpenExternalUrl(prSummary.url!)}
+              >
+                <ExternalLink size={12} aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
+        </div>
+        {prSummary.headRefName || prSummary.baseRefName ? (
+          <div className="gw-mono gw-pr-hero__flow">
+            <span>{prSummary.headRefName || branch}</span>
+            <span aria-hidden="true">→</span>
+            <span>{prSummary.baseRefName || 'main'}</span>
+          </div>
+        ) : null}
+        <div className="gw-pr-hero__meta">
+          {prSummary.authorLogin ? <span>{prSummary.authorLogin}</span> : null}
+          {prSummary.authorLogin && prSummary.number != null ? (
+            <span aria-hidden="true">·</span>
+          ) : null}
+          {prSummary.number != null ? <span>PR #{prSummary.number}</span> : null}
+        </div>
+      </section>
+
+      <section className="gw-board-section" aria-label="CI Checks">
+        <div className="gw-board-section__head">
+          <span className="gw-board-section__title">
+            CI Checks · {passingCount}/{prSummary.checks.length} passing
+          </span>
+        </div>
+        {prSummary.checks.length === 0 ? (
+          <p className="gw-board-empty">No CI checks reported.</p>
+        ) : (
+          <div className="gw-board-list">
+            {prSummary.checks.map((check, idx) => {
+              const verdict = classifyPrCheck(check);
+              const isPrimaryFail = idx === firstFailingIndex && failingChecks.length > 0;
+              return (
+                <div
+                  key={check.name}
+                  className="gw-check-row"
+                  data-verdict={verdict}
+                >
+                  <span className={`gw-check-row__icon gw-check-row__icon--${verdict}`} aria-hidden="true">
+                    {verdict === 'pass' ? (
+                      <CheckCircle2 size={13} strokeWidth={1.9} />
+                    ) : verdict === 'fail' ? (
+                      <X size={13} strokeWidth={2.2} />
+                    ) : (
+                      <Clock size={13} strokeWidth={1.9} />
+                    )}
+                  </span>
+                  <span className="gw-check-row__name" title={check.name}>
+                    {check.name}
+                  </span>
+                  <span className="gw-mono gw-check-row__status">
+                    {check.conclusion || check.status}
+                  </span>
+                  {isPrimaryFail ? (
+                    <button
+                      type="button"
+                      className="gw-btn gw-btn--primary"
+                      data-testid="gw-fix-ci-btn"
+                      onClick={() => onFixFailingChecks(failingChecks)}
+                    >
+                      Fix with agent
+                    </button>
+                  ) : null}
+                  {check.detailsUrl ? (
+                    <button
+                      type="button"
+                      className="gw-btn gw-btn--icon gw-btn--borderless"
+                      aria-label={`Open details for ${check.name}`}
+                      onClick={() => onOpenExternalUrl(check.detailsUrl!)}
+                    >
+                      <ExternalLink size={11} aria-hidden="true" />
+                    </button>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {hasReviewActivity ? (
+        <section className="gw-board-section" aria-label="Unresolved review">
+          <div className="gw-board-section__head">
+            <span className="gw-board-section__title">
+              Unresolved review · {unresolvedCount}
+            </span>
+          </div>
+          {unresolvedCount > 0 ? (
+            <div className="gw-review-card">
+              <div className="gw-review-card__copy">
+                <p className="gw-review-card__primary">
+                  {unresolvedCount} unresolved review {unresolvedCount === 1 ? 'thread' : 'threads'} awaiting action
+                </p>
+                <p className="gw-review-card__meta">
+                  {resolvedCount} resolved · {prSummary.commentCount} conversation {prSummary.commentCount === 1 ? 'comment' : 'comments'}
+                </p>
+              </div>
               <button
                 type="button"
                 className="gw-btn"
-                onClick={() => onOpenExternalUrl(prSummary.url!)}
+                data-testid="gw-send-unresolved-btn"
+                onClick={() => onSendUnresolvedComments(unresolvedCount)}
               >
-                <ExternalLink size={11} aria-hidden="true" />
-                <span>Open PR</span>
+                Address in thread
               </button>
-            ) : null
-          }
-        >
-          <div className="gw-pr-hero">
-            <div className="gw-pr-hero__top">
-              <h4 className="gw-pr-hero__title">{prSummary.title || 'Untitled Pull Request'}</h4>
-              {prSummary.state ? (
-                <span className="gw-state-pill" data-tone={stateTone}>
-                  {prSummary.state}
-                </span>
-              ) : null}
             </div>
-            <div className="gw-pr-hero__meta">
-              {prSummary.baseRefName || prSummary.headRefName ? (
-                <span className="gw-branch-flow">
-                  <span className="gw-mono">{prSummary.baseRefName || 'main'}</span>
-                  <span aria-hidden="true">&larr;</span>
-                  <span className="gw-mono">{prSummary.headRefName || branch}</span>
-                </span>
-              ) : null}
-              {prSummary.authorLogin ? (
-                <span className="gw-pr-author">by {prSummary.authorLogin}</span>
-              ) : null}
-            </div>
-          </div>
-          {prSummary.body ? (
-            <div className="gw-pr-body">{prSummary.body}</div>
           ) : (
-            <p className="gw-muted-note">No pull request description provided.</p>
+            <p className="gw-board-empty">
+              All review threads resolved · {prSummary.commentCount} conversation {prSummary.commentCount === 1 ? 'comment' : 'comments'}.
+            </p>
           )}
-        </InstrumentSection>
-      </div>
-    );
-  }
+        </section>
+      ) : null}
 
-  if (activeTab === 'pr-comments') {
-    const unresolvedCount = prSummary.unresolvedThreadCount;
-    const resolvedCount = Math.max(0, prSummary.reviewThreadCount - unresolvedCount);
-    const totalActivity = prSummary.commentCount + prSummary.reviewThreadCount;
-    return (
-      <div className="gw-pr-pane" data-testid="gw-pr-comments">
-        <InstrumentSection
-          title={`Review comments (${unresolvedCount} unresolved · ${resolvedCount} resolved)`}
-          actions={
-            <button
-              type="button"
-              className="gw-btn gw-btn--accent"
-              disabled={unresolvedCount === 0}
-              onClick={() => onSendUnresolvedComments(unresolvedCount)}
-              data-testid="gw-send-unresolved-btn"
-            >
-              <Send size={11} aria-hidden="true" />
-              <span>
-                Send {unresolvedCount} unresolved to agent
-              </span>
-            </button>
-          }
-        >
-          {totalActivity === 0 ? (
-            <InstrumentEmpty
-              icon={<MessageSquare size={16} />}
-              title="No review comments"
-              hint="Review feedback for this pull request will appear here."
-            />
-          ) : (
-            <div className="gw-comment-list">
-              <InstrumentRow
-                tone={unresolvedCount > 0 ? 'warn' : 'ok'}
-                leading={<MessageSquare size={13} aria-hidden="true" />}
-                primary="Unresolved review threads"
-                secondary={
-                  unresolvedCount > 0
-                    ? 'Pending author action before merge'
-                    : 'All review threads resolved'
-                }
-                trailing={
-                  <span className="gw-state-pill" data-tone={unresolvedCount > 0 ? 'warn' : 'ok'}>
-                    {unresolvedCount}
-                  </span>
-                }
-              />
-              <InstrumentRow
-                tone="neutral"
-                leading={<CheckCircle2 size={13} aria-hidden="true" />}
-                primary="Resolved review threads"
-                trailing={<span className="gw-state-pill">{resolvedCount}</span>}
-              />
-              <InstrumentRow
-                tone="neutral"
-                leading={<MessageSquare size={13} aria-hidden="true" />}
-                primary="PR conversation comments"
-                trailing={<span className="gw-state-pill">{prSummary.commentCount}</span>}
-              />
-            </div>
-          )}
-        </InstrumentSection>
-      </div>
-    );
-  }
-
-  if (activeTab === 'pr-checks') {
-    return (
-      <div className="gw-pr-pane" data-testid="gw-pr-checks">
-        <InstrumentSection
-          title={`CI Checks (${prSummary.checks.length})`}
-          actions={
-            failingChecks.length > 0 ? (
-              <button
-                type="button"
-                className="gw-btn gw-btn--danger"
-                onClick={() => onFixFailingChecks(failingChecks)}
-                data-testid="gw-fix-ci-btn"
-              >
-                <Wrench size={11} aria-hidden="true" />
-                <span>Fix failing CI with agent</span>
-              </button>
-            ) : null
-          }
-        >
-          {prSummary.checks.length === 0 ? (
-            <InstrumentEmpty
-              icon={<CheckCircle2 size={16} />}
-              title="No CI checks reported"
-              hint="Status checks for this pull request will appear once triggered."
-            />
-          ) : (
-            prSummary.checks.map((check) => {
-              const verdict = classifyPrCheck(check);
-              const tone = verdict === 'pass' ? 'ok' : verdict === 'fail' ? 'danger' : 'warn';
-              const icon =
-                verdict === 'pass' ? (
-                  <CheckCircle2 size={13} aria-hidden="true" />
-                ) : verdict === 'fail' ? (
-                  <AlertCircle size={13} aria-hidden="true" />
-                ) : (
-                  <Clock size={13} aria-hidden="true" />
-                );
-              return (
-                <InstrumentRow
-                  key={check.name}
-                  tone={tone}
-                  leading={icon}
-                  primary={check.name}
-                  secondary={check.status}
-                  trailing={
-                    <span className="gw-state-pill" data-tone={tone}>
-                      {check.conclusion || check.status}
-                    </span>
-                  }
-                  actions={
-                    check.detailsUrl ? (
-                      <button
-                        type="button"
-                        className="gw-btn gw-btn--icon"
-                        aria-label={`Open details for ${check.name}`}
-                        onClick={() => onOpenExternalUrl(check.detailsUrl!)}
-                      >
-                        <ExternalLink size={11} aria-hidden="true" />
-                      </button>
-                    ) : null
-                  }
-                />
-              );
-            })
-          )}
-        </InstrumentSection>
-      </div>
-    );
-  }
-
-  // pr-files
-  return (
-    <div className="gw-pr-pane" data-testid="gw-pr-files">
-      <InstrumentSection title={`Changed files (${prSummary.files.length})`}>
+      <section className="gw-board-section" aria-label="Changed files">
+        <div className="gw-board-section__head">
+          <span className="gw-board-section__title">
+            Changed files · {prSummary.files.length}
+          </span>
+        </div>
         {prSummary.files.length === 0 ? (
-          <InstrumentEmpty
-            icon={<FileDiff size={16} />}
-            title="No changed files"
-            hint="Files modified in this pull request will appear here."
-          />
+          <p className="gw-board-empty">No changed files.</p>
         ) : (
-          prSummary.files.map((file) => (
-            <InstrumentRow
-              key={file.path}
-              leading={<FileDiff size={13} aria-hidden="true" />}
-              primary={<span className="gw-mono">{file.path}</span>}
-              trailing={
+          <div className="gw-board-list">
+            {prSummary.files.map((file) => (
+              <button
+                key={file.path}
+                type="button"
+                className="gw-file-row"
+                onClick={() => onOpenFileInDiffs(file.path)}
+              >
+                <span className="gw-mono gw-file-row__path" title={file.path}>
+                  {file.path}
+                </span>
                 <span className="gw-diff-stats">
                   <span className="gw-diff-add">+{file.additions}</span>
                   <span className="gw-diff-del">-{file.deletions}</span>
+                  <ProportionalDiffBar
+                    additions={file.additions}
+                    deletions={file.deletions}
+                    maxChanged={maxChangedLines}
+                  />
                 </span>
-              }
-              onClick={() => onOpenFileInDiffs(file.path)}
-              actions={
-                <button
-                  type="button"
-                  className="gw-btn"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onOpenFileInDiffs(file.path);
-                  }}
-                >
-                  <span>DiffsView</span>
-                </button>
-              }
-            />
-          ))
+              </button>
+            ))}
+          </div>
         )}
-      </InstrumentSection>
+      </section>
     </div>
   );
 };
@@ -362,10 +332,13 @@ export interface GitCommitDetailPaneProps {
   selectedHash: string;
   fallbackShortHash?: string;
   fallbackSubject?: string;
+  fallbackRelativeTime?: string;
   detail: GitCommitDetailDto | null;
   loading: boolean;
   error: string | null;
   onClose: () => void;
+  onRequestAction: (action: 'checkout' | 'merge' | 'rebase') => void;
+  onAskAgent?: (detail: GitCommitDetailDto) => void;
   onPublishPatchToDiffs: (payload: {
     title: string;
     commitHash?: string;
@@ -378,195 +351,175 @@ export const GitCommitDetailPane: React.FC<GitCommitDetailPaneProps> = ({
   selectedHash,
   fallbackShortHash,
   fallbackSubject,
+  fallbackRelativeTime,
   detail,
   loading,
   error,
   onClose,
+  onRequestAction,
+  onAskAgent,
   onPublishPatchToDiffs,
-}) => (
-  <aside className="gw-detail-pane" data-testid="gw-commit-detail-pane">
-    <div className="gw-detail-pane__head">
-      <div className="gw-detail-pane__titles">
-        <span className="gw-hash-pill">
-          {detail?.shortHash || fallbackShortHash || selectedHash.slice(0, 7)}
-        </span>
-        <h3 className="gw-detail-pane__subject">
-          {detail?.subject || fallbackSubject || 'Commit details'}
-        </h3>
-      </div>
-      <div className="gw-detail-pane__actions">
-        {detail ? (
-          <button
-            type="button"
-            className="gw-btn gw-btn--accent"
-            data-testid="gw-open-in-diffs-btn"
-            onClick={() =>
-              onPublishPatchToDiffs({
-                title: `${detail.shortHash}: ${detail.subject}`,
-                commitHash: detail.hash,
-                filePath: detail.files[0]?.path,
-                patch: detail.patch,
-              })
-            }
-          >
-            <FileDiff size={11} aria-hidden="true" />
-            <span>Open in DiffsView</span>
-          </button>
-        ) : null}
-        <button
-          type="button"
-          className="gw-btn gw-btn--icon"
-          aria-label="Close commit inspector"
-          onClick={onClose}
-        >
-          <X size={12} aria-hidden="true" />
-        </button>
-      </div>
-    </div>
-
-    {loading ? (
-      <p className="gw-muted-note">Loading commit details...</p>
-    ) : error ? (
-      <p className="gw-error-note">{error}</p>
-    ) : detail ? (
-      <div className="gw-detail-pane__body">
-        <div className="gw-detail-meta">
-          <span>{detail.authorName}</span>
-          <span aria-hidden="true">·</span>
-          <span className="gw-mono">{detail.authoredIso}</span>
-        </div>
-        {detail.body ? <pre className="gw-detail-message">{detail.body}</pre> : null}
-        <div className="gw-detail-files" data-testid="gw-commit-detail-files">
-          <span className="gw-detail-files__title">Changed files ({detail.files.length})</span>
-          {detail.files.map((file) => {
-            const fileStatus = file.isBinary
-              ? 'binary'
-              : file.additions > 0 && file.deletions === 0
-                ? 'added'
-                : file.deletions > 0 && file.additions === 0
-                  ? 'deleted'
-                  : 'modified';
-            return (
-              <InstrumentRow
-                key={file.path}
-                leading={
-                  <span className="gw-file-status" data-status={fileStatus}>
-                    {fileStatus.slice(0, 1).toUpperCase()}
-                  </span>
-                }
-                primary={<span className="gw-mono">{file.path}</span>}
-                trailing={
-                  <span className="gw-diff-stats">
-                    <span className="gw-diff-add">+{file.additions}</span>
-                    <span className="gw-diff-del">-{file.deletions}</span>
-                  </span>
-                }
-                onClick={() =>
-                  onPublishPatchToDiffs({
-                    title: `${detail.shortHash}: ${file.path}`,
-                    commitHash: detail.hash,
-                    filePath: file.path,
-                    patch: detail.patch,
-                  })
-                }
-              />
-            );
-          })}
-        </div>
-      </div>
-    ) : null}
-  </aside>
-);
-
-export interface GitWorkbenchCompactProps {
-  mode: 'status-bar' | 'sidebar';
-  branch: string;
-  ahead: number;
-  behind: number;
-  dirtyCount: number;
-  prNumber?: number | null;
-  prAvailable: boolean;
-  failingCheckCount: number;
-  commits: ReadonlyArray<GitCommitNode>;
-  onOpenDock: () => void;
-}
-
-export const GitWorkbenchCompactView: React.FC<GitWorkbenchCompactProps> = ({
-  mode,
-  branch,
-  ahead,
-  behind,
-  dirtyCount,
-  prNumber,
-  prAvailable,
-  failingCheckCount,
-  commits,
-  onOpenDock,
 }) => {
-  if (mode === 'status-bar') {
-    return (
-      <button
-        type="button"
-        className="gw-status-chip"
-        data-testid="git-workbench-statusbar"
-        onClick={onOpenDock}
-        title={`Git Workbench · ${branch}`}
-      >
-        <GitBranch size={11} aria-hidden="true" />
-        <span>{branch}</span>
-        {(ahead > 0 || behind > 0) && (
-          <span className="gw-status-chip__sync">
-            {ahead > 0 ? `↑${ahead}` : ''}
-            {behind > 0 ? `↓${behind}` : ''}
-          </span>
-        )}
-        {dirtyCount > 0 && <span className="gw-status-chip__dirty">{dirtyCount}M</span>}
-        {prAvailable && prNumber != null && (
-          <span
-            className={`gw-status-chip__pr${failingCheckCount > 0 ? ' gw-status-chip__pr--fail' : ''}`}
-          >
-            #{prNumber}
-          </span>
-        )}
-      </button>
-    );
-  }
+  const maxChangedLines = useMemo(() => {
+    if (!detail) return 1;
+    let max = 1;
+    for (const file of detail.files) {
+      max = Math.max(max, file.additions + file.deletions);
+    }
+    return max;
+  }, [detail]);
+
+  const parentsSummary = detail?.parents.length
+    ? `parents ${detail.parents.map((p) => p.slice(0, 7)).join(', ')}`
+    : '';
+  const displayRelTime = detail?.relativeTime || fallbackRelativeTime || detail?.authoredIso || '';
 
   return (
-    <div className="gw-sidebar-card" data-testid="git-workbench-sidebar">
-      <div className="gw-sidebar-card__head">
-        <span className="gw-sidebar-card__branch">
-          <GitBranch size={12} aria-hidden="true" />
-          <span className="gw-mono">{branch}</span>
-        </span>
-        <button type="button" className="gw-link-btn" onClick={onOpenDock}>
-          Workbench
-        </button>
-      </div>
-      <div className="gw-sidebar-card__meta">
-        <span>↑{ahead} ↓{behind}</span>
-        <span aria-hidden="true">·</span>
-        <span>{dirtyCount > 0 ? `${dirtyCount} dirty` : 'clean'}</span>
-        {prAvailable && prNumber != null ? (
-          <>
-            <span aria-hidden="true">·</span>
-            <span>PR #{prNumber}</span>
-          </>
-        ) : null}
-      </div>
-      {commits.length > 0 && (
-        <div className="gw-sidebar-commits">
-          {commits.slice(0, 3).map((commit) => (
-            <div key={commit.hash} className="gw-sidebar-commit-row">
-              <span className="gw-sidebar-dot" aria-hidden="true" />
-              <span className="gw-sidebar-subject" title={commit.subject}>
-                {commit.subject}
-              </span>
-              <span className="gw-mono gw-sidebar-hash">{commit.shortHash}</span>
-            </div>
-          ))}
+    <aside className="gw-detail-pane" data-testid="gw-commit-detail-pane">
+      <div className="gw-detail-pane__head">
+        <div className="gw-detail-pane__titles">
+          <span className="gw-mono gw-detail-pane__sha">
+            {detail?.shortHash || fallbackShortHash || selectedHash.slice(0, 7)}
+          </span>
+          <h3 className="gw-detail-pane__subject" title={detail?.subject || fallbackSubject}>
+            {detail?.subject || fallbackSubject || 'Commit details'}
+          </h3>
         </div>
-      )}
-    </div>
+        <div className="gw-detail-pane__actions">
+          <button
+            type="button"
+            className="gw-btn"
+            data-testid="gw-action-checkout"
+            onClick={() => onRequestAction('checkout')}
+          >
+            Checkout
+          </button>
+          <button
+            type="button"
+            className="gw-btn"
+            data-testid="gw-action-merge"
+            onClick={() => onRequestAction('merge')}
+          >
+            Merge
+          </button>
+          <button
+            type="button"
+            className="gw-btn"
+            data-testid="gw-action-rebase"
+            onClick={() => onRequestAction('rebase')}
+          >
+            Rebase
+          </button>
+          <button
+            type="button"
+            className="gw-btn gw-btn--icon gw-btn--borderless"
+            aria-label="Close commit inspector"
+            onClick={onClose}
+          >
+            <X size={12} aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+
+      {loading ? (
+        <p className="gw-muted-note">Loading commit details...</p>
+      ) : error ? (
+        <p className="gw-error-note">{error}</p>
+      ) : detail ? (
+        <>
+          <div className="gw-detail-pane__body">
+            <div className="gw-detail-meta">
+              <span>{detail.authorName}</span>
+              {displayRelTime ? (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>{displayRelTime}</span>
+                </>
+              ) : null}
+              {parentsSummary ? (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="gw-mono">{parentsSummary}</span>
+                </>
+              ) : null}
+            </div>
+            {detail.body ? <pre className="gw-detail-message">{detail.body}</pre> : null}
+            <div className="gw-detail-files" data-testid="gw-commit-detail-files">
+              {detail.files.map((file) => {
+                const fileStatus = file.isBinary
+                  ? 'binary'
+                  : file.additions > 0 && file.deletions === 0
+                    ? 'added'
+                    : file.deletions > 0 && file.additions === 0
+                      ? 'deleted'
+                      : 'modified';
+                const statusChar = fileStatus === 'binary' ? 'B' : fileStatus.slice(0, 1).toUpperCase();
+                return (
+                  <button
+                    key={file.path}
+                    type="button"
+                    className="gw-file-row"
+                    onClick={() =>
+                      onPublishPatchToDiffs({
+                        title: `${detail.shortHash}: ${file.path}`,
+                        commitHash: detail.hash,
+                        filePath: file.path,
+                        patch: detail.patch,
+                      })
+                    }
+                  >
+                    <span className="gw-mono gw-file-status" data-status={fileStatus}>
+                      {statusChar}
+                    </span>
+                    <span className="gw-mono gw-file-row__path" title={file.path}>
+                      {file.path}
+                    </span>
+                    <span className="gw-diff-stats">
+                      <span className="gw-diff-add">+{file.additions}</span>
+                      <span className="gw-diff-del">-{file.deletions}</span>
+                      {!file.isBinary ? (
+                        <ProportionalDiffBar
+                          additions={file.additions}
+                          deletions={file.deletions}
+                          maxChanged={maxChangedLines}
+                        />
+                      ) : null}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="gw-detail-pane__footer">
+            <button
+              type="button"
+              className="gw-btn gw-btn--primary"
+              data-testid="gw-open-in-diffs-btn"
+              onClick={() =>
+                onPublishPatchToDiffs({
+                  title: `${detail.shortHash}: ${detail.subject}`,
+                  commitHash: detail.hash,
+                  filePath: detail.files[0]?.path,
+                  patch: detail.patch,
+                })
+              }
+            >
+              Open in Diffs
+            </button>
+            {onAskAgent ? (
+              <button
+                type="button"
+                className="gw-btn"
+                data-testid="gw-commit-ask-agent-btn"
+                onClick={() => onAskAgent(detail)}
+              >
+                Explain commit
+              </button>
+            ) : null}
+          </div>
+        </>
+      ) : null}
+    </aside>
   );
 };

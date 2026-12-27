@@ -34,6 +34,7 @@ import {
   setKiteSpaceSpacesSnapshot,
   useKiteSpaceSpacesSnapshot,
 } from './kiteSpaceSpacesStore';
+import { isWindowVisiblyActive, subscribeWindowResume } from '../../app/windowVisibility';
 import './high-utility-mods.css';
 import '../titlebar-mod-pills.css';
 import './kite-space-spaces.css';
@@ -102,13 +103,19 @@ export const KiteSpaceSpacesMod: React.FC<ModRendererProps> = ({
   }, [workspacePath]);
 
   useEffect(() => {
-    void loadSpaces();
-    const timer = window.setInterval(() => {
-      if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
-        void loadSpaces();
-      }
-    }, IDLE_REFRESH_MS);
-    return () => window.clearInterval(timer);
+    if (isWindowVisiblyActive()) {
+      void loadSpaces();
+    }
+    const poll = () => {
+      if (!isWindowVisiblyActive()) return;
+      void loadSpaces();
+    };
+    const timer = window.setInterval(poll, IDLE_REFRESH_MS);
+    const unsubResume = subscribeWindowResume(poll);
+    return () => {
+      window.clearInterval(timer);
+      unsubResume();
+    };
   }, [loadSpaces]);
 
   const data = snapshot.data;

@@ -1,6 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
-  AlertTriangle,
   ChevronDown,
   ChevronUp,
   Columns2,
@@ -16,8 +16,16 @@ import {
   openLayoutsSettings,
   sortCardsForPriorityCycle,
   type LayoutBandBaseProps,
+  type LiveAgentCard,
 } from './layoutComposerTypes';
 import { formatZenRescueLabel, useZenChromeShortcut } from './ZenBarBand';
+import './zen-canvas.css';
+
+interface RailTooltipState {
+  card: LiveAgentCard;
+  left: number;
+  top: number;
+}
 
 export const ZenDotRail: React.FC<LayoutBandBaseProps> = ({
   workspaces,
@@ -35,6 +43,7 @@ export const ZenDotRail: React.FC<LayoutBandBaseProps> = ({
   const [chromeHidden] = useZenChromeShortcut();
   const [isHovered, setIsHovered] = useState(false);
   const [isFocused, setIsFocused] = useState(false);
+  const [tooltip, setTooltip] = useState<RailTooltipState | null>(null);
   const isRevealed = isHovered || isFocused;
 
   const liveAsks = useModHostSlice('asks');
@@ -83,6 +92,17 @@ export const ZenDotRail: React.FC<LayoutBandBaseProps> = ({
     orderedCards.findIndex((c) => c.threadId === selectedThreadId)
   );
 
+  useEffect(() => {
+    if (!tooltip) return;
+    const clear = () => setTooltip(null);
+    window.addEventListener('resize', clear);
+    window.addEventListener('scroll', clear, true);
+    return () => {
+      window.removeEventListener('resize', clear);
+      window.removeEventListener('scroll', clear, true);
+    };
+  }, [tooltip]);
+
   const stepAgent = (delta: -1 | 1) => {
     if (orderedCards.length <= 1) return;
     const nextIdx = (currentIdx + delta + orderedCards.length) % orderedCards.length;
@@ -93,12 +113,24 @@ export const ZenDotRail: React.FC<LayoutBandBaseProps> = ({
     setLayoutOption('zen', 'stage-view', isSplit ? 'single' : 'split-pair');
   };
 
-  const restingOpacity = chromeHidden ? 0.08 : 0.28;
+  const showTooltip = (target: HTMLElement, card: LiveAgentCard) => {
+    if (expandedLabels) return;
+    const rect = target.getBoundingClientRect();
+    setTooltip({
+      card,
+      left: rect.right + 10,
+      top: rect.top + rect.height / 2,
+    });
+  };
+
+  const hideTooltip = (cardId: string) => {
+    setTooltip((prev) => (prev && prev.card.id === cardId ? null : prev));
+  };
 
   return (
     <aside
       aria-label="Zen thread rail"
-      className={`lsc-zen-rail${expandedLabels ? ' lsc-zen-rail--expanded' : ''}`}
+      className={`zen-rail${expandedLabels ? ' zen-rail--expanded' : ''}`}
       data-chrome-hidden={chromeHidden ? 'true' : 'false'}
       data-hover-reveal="true"
       data-revealed={isRevealed ? 'true' : 'false'}
@@ -106,35 +138,35 @@ export const ZenDotRail: React.FC<LayoutBandBaseProps> = ({
       onBlur={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
           setIsFocused(false);
+          setTooltip(null);
         }
       }}
       onFocus={() => setIsFocused(true)}
       onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
-      style={{
-        opacity: isRevealed ? 1 : restingOpacity,
-        transition: 'opacity 160ms ease',
+      onMouseLeave={() => {
+        setIsHovered(false);
+        setTooltip(null);
       }}
     >
       {otherBlocked.length > 0 && (
-        <div className="lsc-zen-rail__alert-wrap">
+        <div className="zen-rail__alert-wrap">
           <button
             aria-label={`${formatZenRescueLabel(otherBlocked.length)} to ${otherBlocked[0].title}`}
-            className="lsc-zen-rail__needs"
+            className="zen-rail__needs"
             data-testid="zen-needs-you-pill"
             onClick={() => onSelectThread(otherBlocked[0].threadId)}
             title={`${formatZenRescueLabel(otherBlocked.length)} (${otherBlocked[0].title})`}
             type="button"
           >
-            <AlertTriangle size={12} aria-hidden="true" />
-            <span className="lsc-zen-rail__needs-count">
+            <span className="zen-rail__needs-dot" aria-hidden="true" />
+            <span>
               {expandedLabels ? formatZenRescueLabel(otherBlocked.length) : otherBlocked.length}
             </span>
           </button>
         </div>
       )}
 
-      <div className="lsc-zen-rail__dots" role="tablist" aria-label="Active threads">
+      <div className="zen-rail__dots" role="tablist" aria-label="Active threads">
         {orderedCards.map((card) => {
           const isActive = card.threadId === selectedThreadId;
           const label = `${card.workspaceName} / ${card.title} (${card.statusLabel})`;
@@ -143,81 +175,106 @@ export const ZenDotRail: React.FC<LayoutBandBaseProps> = ({
               key={card.id}
               aria-label={label}
               aria-selected={isActive}
-              className={`lsc-zen-rail__item lsc-zen-rail__item--${card.lane}${
-                isActive ? ' lsc-zen-rail__item--active' : ''
-              }`}
+              className={`zen-rail__item${isActive ? ' zen-rail__item--active' : ''}`}
               data-testid={`zen-rail-dot-${card.id}`}
+              onBlur={() => hideTooltip(card.id)}
               onClick={() => onSelectThread(card.threadId)}
+              onFocus={(e) => showTooltip(e.currentTarget, card)}
+              onMouseEnter={(e) => showTooltip(e.currentTarget, card)}
+              onMouseLeave={() => hideTooltip(card.id)}
               role="tab"
-              title={label}
               type="button"
             >
-              <span className="lsc-zen-rail__pip" aria-hidden="true" />
-              {expandedLabels && (
-                <span className="lsc-zen-rail__label">{card.title}</span>
-              )}
+              <span
+                className={`zen-pip zen-pip--${card.lane}${isActive ? ' zen-pip--active' : ''}`}
+                aria-hidden="true"
+              />
+              {expandedLabels && <span className="zen-rail__label">{card.title}</span>}
             </button>
           );
         })}
       </div>
 
-      <div className="lsc-zen-rail__footer">
+      <div className="zen-rail__footer">
         {onNewChat && (
           <button
             aria-label="New thread"
-            className="lsc-zen-rail__ctrl"
+            className="zen-rail__ctrl"
             onClick={onNewChat}
             title="New thread"
             type="button"
           >
-            <Plus size={14} aria-hidden="true" />
+            <Plus size={14} strokeWidth={1.5} aria-hidden="true" />
           </button>
         )}
         <button
           aria-label="Previous thread"
-          className="lsc-zen-rail__ctrl"
+          className="zen-rail__ctrl"
           disabled={orderedCards.length <= 1}
           onClick={() => stepAgent(-1)}
           title="Previous thread"
           type="button"
         >
-          <ChevronUp size={14} aria-hidden="true" />
+          <ChevronUp size={14} strokeWidth={1.5} aria-hidden="true" />
         </button>
         <button
           aria-label="Next thread"
-          className="lsc-zen-rail__ctrl"
+          className="zen-rail__ctrl"
           disabled={orderedCards.length <= 1}
           onClick={() => stepAgent(1)}
           title="Next thread"
           type="button"
         >
-          <ChevronDown size={14} aria-hidden="true" />
+          <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
         </button>
         <button
           aria-label={isSplit ? 'Single view' : 'Split pair'}
           aria-pressed={isSplit}
-          className={`lsc-zen-rail__ctrl${isSplit ? ' lsc-zen-rail__ctrl--active' : ''}`}
+          className={`zen-rail__ctrl${isSplit ? ' zen-rail__ctrl--active' : ''}`}
           onClick={handleToggleSplit}
           title={isSplit ? 'Switch to single focused view' : 'Split pair view'}
           type="button"
         >
           {isSplit ? (
-            <Square size={13} aria-hidden="true" />
+            <Square size={14} strokeWidth={1.5} aria-hidden="true" />
           ) : (
-            <Columns2 size={13} aria-hidden="true" />
+            <Columns2 size={14} strokeWidth={1.5} aria-hidden="true" />
           )}
         </button>
         <button
           aria-label="Layouts & Mods"
-          className="lsc-zen-rail__ctrl"
+          className="zen-rail__ctrl"
           data-testid="layout-open-settings-btn"
           onClick={openLayoutsSettings}
           title="Switch layout or open Layouts & Mods"
           type="button"
         >
-          <LayoutGrid size={13} aria-hidden="true" />
+          <LayoutGrid size={14} strokeWidth={1.5} aria-hidden="true" />
         </button>
       </div>
+
+      {tooltip &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="zen-rail-tooltip"
+            data-testid="zen-rail-tooltip"
+            role="tooltip"
+            style={{ left: tooltip.left, top: tooltip.top }}
+          >
+            <span className="zen-rail-tooltip__title">{tooltip.card.title}</span>
+            {tooltip.card.lane !== 'idle' && (
+              <span
+                className={`zen-rail-tooltip__status${
+                  tooltip.card.lane === 'needs-you' ? ' zen-rail-tooltip__status--needs-you' : ''
+                }`}
+              >
+                · {tooltip.card.statusLabel}
+              </span>
+            )}
+          </div>,
+          document.body
+        )}
     </aside>
   );
 };
@@ -266,14 +323,19 @@ export const ZenNeedsYouPill: React.FC<LayoutBandBaseProps> = ({
   return (
     <button
       aria-label={`${formatZenRescueLabel(otherBlocked.length)} to ${otherBlocked[0].title}`}
-      className="lsc-zen-floating-needs"
+      className="zen-rescue-pill zen-floating-needs"
       data-testid="zen-rescue-pill"
       onClick={() => onSelectThread(otherBlocked[0].threadId)}
       title={`Jump to ${otherBlocked[0].title}`}
       type="button"
     >
-      <AlertTriangle size={12} aria-hidden="true" />
-      <span>{formatZenRescueLabel(otherBlocked.length)}</span>
+      <span className="zen-rescue-pill__dot" aria-hidden="true" />
+      <span className="zen-rescue-pill__label">
+        {formatZenRescueLabel(otherBlocked.length)}
+      </span>
+      <span className="zen-rescue-pill__kbd" aria-hidden="true">
+        ⌘K
+      </span>
     </button>
   );
 };

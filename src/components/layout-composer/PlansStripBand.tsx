@@ -25,13 +25,14 @@ import {
   type LayoutBandBaseProps,
   type SelectLayoutSpecDetail,
 } from './layoutComposerTypes';
+import './plan-dag-surface.css';
 
 export interface PlansStripBandProps extends LayoutBandBaseProps {
   orientation?: 'side' | 'top';
 }
 
 const PLAN_COLUMNS: ReadonlyArray<{ id: PlanBoardColumnId; title: string; tone: string }> = [
-  { id: 'in-progress', title: 'In Progress', tone: 'accent' },
+  { id: 'in-progress', title: 'In progress', tone: 'accent' },
   { id: 'pending', title: 'Pending', tone: 'neutral' },
   { id: 'done', title: 'Done', tone: 'ok' },
 ];
@@ -141,14 +142,14 @@ export const PlansStripBand: React.FC<PlansStripBandProps> = ({
   return (
     <section
       aria-label="Plans and tasks navigator"
-      className={`lsc-plans${orientation === 'side' ? ' lsc-plans--side' : ''}`}
+      className={`lsc-plans lsc-plans--editorial${orientation === 'side' ? ' lsc-plans--side' : ''}`}
       data-orientation={orientation}
       data-testid="layout-band-plans-strip"
     >
       <header className="lsc-plans__bar">
         <div className="lsc-plans__identity">
-          <FolderKanban size={13} className="lsc-plans__icon" aria-hidden="true" />
-          <span className="lsc-plans__title">Plans &amp; Specs</span>
+          <FolderKanban size={14} strokeWidth={1.5} className="lsc-plans__icon" aria-hidden="true" />
+          <span className="lsc-plans__title">Plans &amp; specs</span>
           <span className="lsc-plans__count">{totalCount}</span>
           {orientation === 'top' && activeWorkspace && (
             <span className="lsc-chip">{activeWorkspace.displayName}</span>
@@ -173,7 +174,7 @@ export const PlansStripBand: React.FC<PlansStripBandProps> = ({
         <div className="lsc-plans__actions">
           {orientation === 'top' && (
             <label className="lsc-search">
-              <Search size={12} aria-hidden="true" />
+              <Search size={14} strokeWidth={1.5} aria-hidden="true" />
               <input
                 aria-label="Filter plans and tasks"
                 className="lsc-search__input"
@@ -191,7 +192,7 @@ export const PlansStripBand: React.FC<PlansStripBandProps> = ({
             onClick={() => void refresh()}
             type="button"
           >
-            <RefreshCw size={12} />
+            <RefreshCw size={14} strokeWidth={1.5} aria-hidden="true" />
           </button>
           <button
             aria-label="Layouts & Mods"
@@ -201,7 +202,7 @@ export const PlansStripBand: React.FC<PlansStripBandProps> = ({
             title="Switch layout or open Layouts & Mods"
             type="button"
           >
-            <LayoutGrid size={12} aria-hidden="true" />
+            <LayoutGrid size={14} strokeWidth={1.5} aria-hidden="true" />
           </button>
         </div>
       </header>
@@ -209,7 +210,7 @@ export const PlansStripBand: React.FC<PlansStripBandProps> = ({
       {orientation === 'side' && (
         <div className="lsc-plans__toolbar">
           <label className="lsc-search lsc-search--full">
-            <Search size={12} aria-hidden="true" />
+            <Search size={14} strokeWidth={1.5} aria-hidden="true" />
             <input
               aria-label="Filter plans and tasks"
               className="lsc-search__input"
@@ -252,16 +253,19 @@ export const PlansStripBand: React.FC<PlansStripBandProps> = ({
               <div className="lsc-plans__col-list">
                 {items.length === 0 ? (
                   <div className="lsc-board__empty">
-                    <Sparkles size={11} aria-hidden="true" />
+                    <Sparkles size={14} strokeWidth={1.5} aria-hidden="true" />
                     <span>Empty</span>
                   </div>
                 ) : (
                   items.map((item) => {
                     const isSelected = selectedItemId === item.id;
+                    const isDone = col.id === 'done';
                     const pct =
                       item.totalChecks > 0
                         ? Math.round((item.completedChecks / item.totalChecks) * 100)
-                        : 0;
+                        : isDone
+                          ? 100
+                          : 0;
                     return (
                       <button
                         key={item.id}
@@ -274,17 +278,19 @@ export const PlansStripBand: React.FC<PlansStripBandProps> = ({
                         <div className="lsc-plans__card-top">
                           <span className="lsc-plans__source">
                             {item.source === 'ticket' ? (
-                              <CheckSquare size={10} aria-hidden="true" />
+                              <CheckSquare size={14} strokeWidth={1.5} aria-hidden="true" />
                             ) : (
-                              <FileText size={10} aria-hidden="true" />
+                              <FileText size={14} strokeWidth={1.5} aria-hidden="true" />
                             )}
                             <span>{item.source === 'ticket' ? 'Task' : 'Spec'}</span>
                           </span>
-                          {item.totalChecks > 0 && (
-                            <span className="lsc-plans__checks">
-                              {item.completedChecks}/{item.totalChecks}
-                            </span>
-                          )}
+                          <span className={`pds-status-tag${isDone ? ' pds-status-tag--pass' : ''}`}>
+                            {item.totalChecks > 0
+                              ? `${item.completedChecks}/${item.totalChecks}`
+                              : isDone
+                                ? 'pass'
+                                : 'next'}
+                          </span>
                         </div>
                         <div className="lsc-plans__card-title" title={item.title}>
                           {item.title}

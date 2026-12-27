@@ -113,16 +113,80 @@ export function getCuratedSummary(
     case 'mcp-hub':
       return pickLocale(
         {
-          en: { sidebarLine: 'MCP 4/5 ready · 38 tools', sidebarPill: 'TitleBar', statusText: 'MCP 4/5 ready' },
-          es: { sidebarLine: 'MCP 4/5 listos · 38 herramientas', sidebarPill: 'Barra sup.', statusText: 'MCP 4/5 listos' },
+          en: { sidebarLine: 'MCP 4/5 ready · 38 tools', sidebarPill: 'Status', statusText: 'MCP 4/5 ready' },
+          es: { sidebarLine: 'MCP 4/5 listos · 38 herramientas', sidebarPill: 'Estado', statusText: 'MCP 4/5 listos' },
         },
         locale
       );
     case 'context-radar':
       return pickLocale(
         {
-          en: { sidebarLine: 'CTX 42% · -31% saved', sidebarPill: 'TitleBar', statusText: 'CTX 42% · /compact' },
-          es: { sidebarLine: 'CTX 42% · -31% ahorro', sidebarPill: 'Barra sup.', statusText: 'CTX 42% · /compact' },
+          en: { sidebarLine: 'CTX 42% · -31% saved', sidebarPill: 'Status', statusText: 'CTX 42% · /compact' },
+          es: { sidebarLine: 'CTX 42% · -31% ahorro', sidebarPill: 'Estado', statusText: 'CTX 42% · /compact' },
+        },
+        locale
+      );
+    case 'git-workbench':
+      return pickLocale(
+        {
+          en: { sidebarLine: 'feat/pilot · ↑2 ↓0 · 3 dirty', sidebarPill: 'PR #42', statusText: 'feat/pilot ↑2 · 3M · #42' },
+          es: { sidebarLine: 'feat/pilot · ↑2 ↓0 · 3 cambios', sidebarPill: 'PR #42', statusText: 'feat/pilot ↑2 · 3M · #42' },
+        },
+        locale
+      );
+    case 'decisions-inbox':
+      return pickLocale(
+        {
+          en: { sidebarLine: '2 asks · 3 finds · 1 PR', sidebarPill: '1–9', statusText: 'Decisions · 2 Asks' },
+          es: { sidebarLine: '2 preguntas · 3 hallazgos · 1 PR', sidebarPill: '1–9', statusText: 'Decisiones · 2' },
+        },
+        locale
+      );
+    case 'usage-insights':
+      return pickLocale(
+        {
+          en: { sidebarLine: 'CTX 42% · cache 91% · 53w', sidebarPill: 'exp 4m', statusText: 'CTX 42% · exp. 4m' },
+          es: { sidebarLine: 'CTX 42% · caché 91% · 53 sem.', sidebarPill: 'exp 4m', statusText: 'CTX 42% · exp. 4m' },
+        },
+        locale
+      );
+    case 'plan-blueprint-map':
+      return pickLocale(
+        {
+          en: { sidebarLine: 'ODD DAG · 4/6 done · 2 arcs', sidebarPill: 'DAG', statusText: 'Plan · 4/6 tasks' },
+          es: { sidebarLine: 'DAG ODD · 4/6 · 2 arcos vivos', sidebarPill: 'DAG', statusText: 'Plan · 4/6 tareas' },
+        },
+        locale
+      );
+    case 'browser-annotator':
+      return pickLocale(
+        {
+          en: { sidebarLine: 'Pick active · 3 DOM pins', sidebarPill: 'Pins', statusText: 'Annotator · 3 pins' },
+          es: { sidebarLine: 'Pick activo · 3 pines DOM', sidebarPill: 'Pines', statusText: 'Anotador · 3 pines' },
+        },
+        locale
+      );
+    case 'interactive-docs':
+      return pickLocale(
+        {
+          en: { sidebarLine: 'Tour stop 2/5 · Markdown', sidebarPill: 'Tour', statusText: 'Docs · Stop 2/5' },
+          es: { sidebarLine: 'Tour parada 2/5 · Markdown', sidebarPill: 'Tour', statusText: 'Docs · Parada 2/5' },
+        },
+        locale
+      );
+    case 'database-explorer':
+      return pickLocale(
+        {
+          en: { sidebarLine: 'sqlite · read-only · 4 tables', sidebarPill: 'SQL', statusText: 'SQLite · RO' },
+          es: { sidebarLine: 'sqlite · solo lectura · 4 tablas', sidebarPill: 'SQL', statusText: 'SQLite · RO' },
+        },
+        locale
+      );
+    case 'services-hub':
+      return pickLocale(
+        {
+          en: { sidebarLine: '3/3 running · :5173 :8787', sidebarPill: 'Up', statusText: 'Services 3/3 · :5173' },
+          es: { sidebarLine: '3/3 activos · :5173 :8787', sidebarPill: 'Up', statusText: 'Servicios 3/3 · :5173' },
         },
         locale
       );

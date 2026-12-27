@@ -72,7 +72,7 @@ describe('DecisionsInboxMod', () => {
     cleanup();
   });
 
-  it('self-collapses sidebar.top-bar and titlebar.pill to null when 0 urgent items exist', () => {
+  it('self-collapses sidebar.top-bar, titlebar.pill, and status-bar to null when 0 urgent items exist', () => {
     const topbar = render(
       <DecisionsInboxMod {...makeModProps('sidebar', 'sidebar.top-bar')} />
     );
@@ -83,9 +83,15 @@ describe('DecisionsInboxMod', () => {
       <DecisionsInboxMod {...makeModProps('status-bar', 'titlebar.pill')} />
     );
     expect(pill.container.innerHTML).toBe('');
+    pill.unmount();
+
+    const statusBar = render(
+      <DecisionsInboxMod {...makeModProps('status-bar', 'status-bar')} />
+    );
+    expect(statusBar.container.innerHTML).toBe('');
   });
 
-  it('renders sidebar.top-bar alert strip and titlebar.pill when asks exist and dispatches actions', () => {
+  it('renders sidebar.top-bar alert strip, titlebar.pill, and status-bar chip when asks exist and dispatches actions', () => {
     publishModHostSlice('asks', [SAMPLE_ASKS[0]]);
 
     const resolvedEvents: unknown[] = [];
@@ -115,13 +121,22 @@ describe('DecisionsInboxMod', () => {
       });
       topbar.unmount();
 
-      render(
+      const pillView = render(
         <DecisionsInboxMod {...makeModProps('status-bar', 'titlebar.pill')} />
       );
       const pill = screen.getByTestId('decisions-inbox-pill');
       expect(pill.textContent).toContain('1');
       fireEvent.click(pill);
       expect(overlayEvents).toHaveLength(2);
+      pillView.unmount();
+
+      render(
+        <DecisionsInboxMod {...makeModProps('status-bar', 'status-bar')} />
+      );
+      const statusChip = screen.getByTestId('decisions-inbox-statusbar');
+      expect(statusChip.textContent).toContain('1 decision');
+      fireEvent.click(statusChip);
+      expect(overlayEvents).toHaveLength(3);
     } finally {
       window.removeEventListener(MOD_RESOLVE_APPROVAL_EVENT, onResolve);
       window.removeEventListener(MOD_OVERLAY_OPEN_EVENT, onOverlay);
@@ -176,7 +191,7 @@ describe('DecisionsInboxMod', () => {
     }
   });
 
-  it('supports Finds tab (send to agent + dismiss) and PRs tab (open Git Workbench + send comments)', () => {
+  it('supports Findings tab (send to agent + dismiss) and PRs tab (open Git Workbench + send comments)', () => {
     setShared(DECISIONS_INBOX_FINDINGS_BUS_KEY, [
       {
         id: 'find-1',
@@ -211,8 +226,8 @@ describe('DecisionsInboxMod', () => {
         <DecisionsInboxMod {...makeModProps('right-dock', 'right-dock')} />
       );
 
-      // Switch to Finds tab
-      fireEvent.click(screen.getByRole('tab', { name: /Finds/i }));
+      // Switch to Findings tab
+      fireEvent.click(screen.getByRole('tab', { name: /Findings/i }));
       expect(screen.getByTestId('decisions-findings-list')).toBeTruthy();
       fireEvent.click(screen.getByTestId('decisions-find-send-find-1'));
       expect(promptEvents).toHaveLength(1);

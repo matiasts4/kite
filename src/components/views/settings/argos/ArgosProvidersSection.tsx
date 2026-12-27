@@ -640,15 +640,29 @@ export const ArgosProvidersSection: React.FC<ArgosProvidersSectionProps> = ({
               </div>
             </div>
 
-            <label className="settings-row__hint" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <input
-                type="checkbox"
-                checked={config.grokUseCliSubscription}
-                disabled={Boolean(config.grokApiKey?.trim())}
-                onChange={(e) => onFieldChange('grokUseCliSubscription', e.target.checked)}
-              />
-              {t('providersGrokCliCheckbox')}
-            </label>
+            <div className="ui-card">
+              <div className="ui-card__row settings-row">
+                <div className="settings-row__copy">
+                  <h3 className="settings-row__title">{t('providersGrokCliCheckbox')}</h3>
+                </div>
+                <div className="settings-row__control">
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={config.grokUseCliSubscription}
+                    aria-label={t('providersGrokCliCheckbox')}
+                    data-testid="argos-grok-cli-switch"
+                    className="ui-switch"
+                    disabled={Boolean(config.grokApiKey?.trim())}
+                    onClick={() =>
+                      onFieldChange('grokUseCliSubscription', !config.grokUseCliSubscription)
+                    }
+                  >
+                    <span aria-hidden="true" className="ui-switch__knob" />
+                  </button>
+                </div>
+              </div>
+            </div>
           </>
         );
 

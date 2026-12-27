@@ -2,8 +2,8 @@
   "schemaVersion": 3,
   "id": "threads",
   "name": "Calm Inbox",
-  "version": "3.2.0",
-  "description": "Attention-triage inbox with expanded Needs You decision cards, folded Working, Snoozed, and Settled shelves, a focused 760px reading column, and an on-demand Diffs and Files review stack.",
+  "version": "3.3.0",
+  "description": "Attention-triage inbox with calm Needs you decision cards, folded Working, Snoozed, and Settled shelves, a focused 760px reading column, and an on-demand Diffs and Files review stack.",
   "author": "Kite Code",
   "minKiteVersion": "0.1.0",
   "tags": ["threads", "inbox", "triage", "calm", "live-workspace"],
@@ -27,13 +27,13 @@
       "frameWorkspace": false,
       "recommendedMods": ["decisions-inbox", "usage-insights", "interactive-docs"],
       "accent": "#60a5fa",
-      "surface": "#0b0d12",
+      "surface": "#111318",
       "ink": "#f3f4f6",
-      "muted": "#141821",
-      "palette": ["#0b0d12", "#141821", "#60a5fa", "#f3f4f6"],
+      "muted": "#171a21",
+      "palette": ["#111318", "#171a21", "#60a5fa", "#f3f4f6"],
       "badge": "Inbox"
     },
-    "swatches": ["#0b0d12", "#141821", "#60a5fa", "#93c5fd", "#f3f4f6"]
+    "swatches": ["#111318", "#171a21", "#60a5fa", "#93c5fd", "#f3f4f6"]
   },
   "shapes": {
     "radiusPreset": "default",

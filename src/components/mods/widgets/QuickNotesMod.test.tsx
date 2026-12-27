@@ -23,7 +23,7 @@ const MANIFEST: KiteModManifest = {
   schemaVersion: 3,
   id: 'quick-notes',
   name: 'Quick Notes & Ideas',
-  version: '1.0.0',
+  version: '1.1.0',
   description: 'Fast idea inbox.',
   author: 'Kite Code',
   minKiteVersion: '0.1.0',
@@ -169,5 +169,97 @@ describe('QuickNotesMod', () => {
     await waitFor(() => {
       expect(mockUpdateQuickNote).toHaveBeenCalledWith({ id: 'qn-1', status: 'done' });
     });
+  });
+
+  it('toggles workspace scope chip and supports Enter-to-capture without Shift+Enter submit', async () => {
+    mockCreateQuickNote.mockResolvedValue({
+      note: makeNote({ id: 'qn-3', text: 'Global idea', workspaceId: null, targetAgent: null }),
+    });
+
+    render(
+      <QuickNotesMod
+        manifest={MANIFEST}
+        region="right-dock"
+        slot="right-dock"
+        data={EMPTY_DATA as never}
+        workspaceId="ws-kite"
+        onAction={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByTestId('quick-note-item-qn-1')).toBeTruthy();
+    const scopeChip = screen.getByTestId('quick-notes-scope-chip');
+    expect(scopeChip.textContent).toBe('kite');
+
+    fireEvent.click(scopeChip);
+    expect(scopeChip.textContent).toBe('All');
+
+    const input = screen.getByTestId('quick-notes-input');
+    fireEvent.change(input, { target: { value: 'Global idea' } });
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+    expect(mockCreateQuickNote).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: false });
+    await waitFor(() => {
+      expect(mockCreateQuickNote).toHaveBeenCalledWith({
+        text: 'Global idea',
+        workspaceId: null,
+        targetAgent: null,
+        source: 'desktop',
+      });
+    });
+  });
+
+  it('renders compact sidebar capture widget and submits a note', async () => {
+    mockCreateQuickNote.mockResolvedValue({
+      note: makeNote({ id: 'qn-4', text: 'Sidebar idea', targetAgent: null }),
+    });
+
+    render(
+      <QuickNotesMod
+        manifest={MANIFEST}
+        region="sidebar"
+        slot="sidebar.mod-dock"
+        data={EMPTY_DATA as never}
+        workspaceId="ws-kite"
+        onAction={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByTestId('mod-quick-notes-sidebar')).toBeTruthy();
+    const input = screen.getByTestId('quick-notes-sidebar-input');
+    fireEvent.change(input, { target: { value: 'Sidebar idea' } });
+    fireEvent.submit(input.closest('form')!);
+
+    await waitFor(() => {
+      expect(mockCreateQuickNote).toHaveBeenCalledWith({
+        text: 'Sidebar idea',
+        workspaceId: 'ws-kite',
+        targetAgent: null,
+        source: 'desktop',
+      });
+    });
+  });
+
+  it('renders compact status-bar pill and invokes onOpenInDock', async () => {
+    const onOpenInDock = vi.fn();
+
+    render(
+      <QuickNotesMod
+        manifest={MANIFEST}
+        region="status-bar"
+        slot="status-bar"
+        data={EMPTY_DATA as never}
+        workspaceId="ws-kite"
+        onAction={vi.fn()}
+        onOpenInDock={onOpenInDock}
+      />
+    );
+
+    const pill = await screen.findByTestId('mod-quick-notes-statusbar');
+    expect(pill.textContent).toContain('Notes');
+    expect(pill.textContent).toContain('1');
+    fireEvent.click(pill);
+    expect(onOpenInDock).toHaveBeenCalledTimes(1);
   });
 });

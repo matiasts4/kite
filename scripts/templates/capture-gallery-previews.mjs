@@ -6,6 +6,7 @@ import { assertNativeTauriShell, waitForBootCoverCleared } from '../e2e/assertio
 import {
   closeRightDockIfOpen,
   switchToSidebarThread,
+  switchWorkModeViaCommandPalette,
 } from '../e2e/helpers/thread-helpers.mjs';
 import {
   REPO_ROOT,
@@ -20,28 +21,17 @@ import {
   setupPreviewSandbox,
 } from './capture-gallery-helpers.mjs';
 
+import {
+  BUILTIN_MOD_SPECS,
+  CATALOG_MOD_IDS,
+  CATALOG_MOD_SPECS,
+  LAYOUT_PACK_IDS,
+  installGitWorkbenchPrMock,
+  installPreviewModMocks,
+  seedBrowserAnnotatorPreviewPins,
+} from './capture-gallery-specs.mjs';
+
 const __filename = fileURLToPath(import.meta.url);
-
-const LAYOUT_PACK_IDS = [
-  'board',
-  'plans',
-  'threads',
-  'workbench',
-  'zen',
-];
-
-const CATALOG_MOD_IDS = [
-  'browser-annotator',
-  'database-explorer',
-  'decisions-inbox',
-  'git-workbench',
-  'interactive-docs',
-  'kite-verse',
-  'mcp-hub',
-  'plan-blueprint-map',
-  'services-hub',
-  'usage-insights',
-];
 
 function parseArgs(argv) {
   let outDir = path.join(REPO_ROOT, 'template-packs', 'previews');
@@ -67,12 +57,9 @@ function shouldRun(only, id) {
 }
 
 async function switchWorkMode(page, modeLabel) {
-  const btn = page.locator(`fieldset[aria-label="Work mode"] button[data-label="${modeLabel}"]`);
-  await btn.waitFor({ state: 'visible', timeout: 10_000 });
-  if ((await btn.getAttribute('aria-pressed')) !== 'true') {
-    await btn.click();
-    await page.waitForTimeout(320);
-  }
+  const targetMode = modeLabel === 'Code' ? 'code' : 'chat';
+  await switchWorkModeViaCommandPalette(page, targetMode);
+  await page.waitForTimeout(320);
 }
 
 async function readRawPackThemeDefaults(layoutId) {
@@ -134,12 +121,14 @@ async function applyLayoutById(page, layoutId) {
       clearStoredActiveTemplate,
       writeStoredActiveTemplate,
     } = await import('/src/lib/templates/templateRuntime.ts');
+    const { setScopedLayoutBinding } = await import('/src/lib/templates/layoutPreferences.ts');
     const { loadInstalledTemplateForRuntime } = await import('/src/lib/ipc/templateCatalog.ts');
     const { applyLayoutThemeDefaults } = await import('/src/components/views/settings/TemplateWireframePreview.tsx');
 
     const manifest = id === 'default' ? DEFAULT_KITE_TEMPLATE : await loadInstalledTemplateForRuntime(id);
     if (!manifest) throw new Error(`Failed loading installed template manifest for '${id}'.`);
 
+    setScopedLayoutBinding('global', id);
     if (id === 'default') clearStoredActiveTemplate();
     else writeStoredActiveTemplate(manifest);
     applyTemplateToDocument(manifest);
@@ -284,8 +273,13 @@ async function ensureActiveCodePaneTab(page) {
 async function openInstalledModDock(page, modId) {
   const dock = page.locator('[data-testid="app-browser-sidebar"]').first();
   if (!(await dock.isVisible().catch(() => false))) {
-    await page.locator('[data-testid="side-panel-toggle"]:visible').first().click();
-    await dock.waitFor({ state: 'visible', timeout: 10_000 });
+    const toggle = page.locator('[data-testid="side-panel-toggle"]:visible').first();
+    await toggle.click().catch(() => {});
+    const opened = await dock.waitFor({ state: 'visible', timeout: 4_000 }).then(() => true).catch(() => false);
+    if (!opened) {
+      await toggle.click().catch(() => {});
+      await dock.waitFor({ state: 'visible', timeout: 12_000 });
+    }
     await page.waitForTimeout(240);
   }
   await closeClosableRightDockTabs(page);
@@ -421,45 +415,61 @@ async function captureAllLayouts(page, layoutsDir, only, results, workspaceDir) 
 
     if (layoutId === 'workbench') {
       await switchWorkMode(page, 'Thread');
+      await switchToSidebarThread(page, 'Daily quotas rollout analysis').catch(() => {});
       await fs.rm(path.join(workspaceDir, 'Microsoft'), { recursive: true, force: true }).catch(() => {});
+      await page.evaluate(() => {
+        try {
+          localStorage.setItem('kite.diffs.filetree.v1', 'false');
+        } catch {}
+      });
       await applyLayoutById(page, layoutId);
       await page
         .locator(`[data-testid="layout-shell-composer"][data-layout-composer-id="${layoutId}"]`)
         .waitFor({ state: 'visible', timeout: 10_000 });
       await page.locator('[data-testid="layout-live-workspace-slot"]').waitFor({ state: 'visible', timeout: 8_000 });
       await seedLiveModHostAndStores(page, workspaceDir);
-      await switchToSidebarThread(page, 'Daily quotas rollout analysis').catch(() => {});
       await page.locator('[data-testid="sidebar-files-explorer-band"]').first().waitFor({ state: 'visible', timeout: 8_000 });
-      await page.locator('[data-testid="layout-companion-workbench-editor"][data-orientation="side"]').first().waitFor({ state: 'visible', timeout: 8_000 });
-      await page.locator('[data-testid="layout-band-ide-status"]').first().waitFor({ state: 'visible', timeout: 8_000 });
-      const refreshBtn = page
-        .locator(
-          '[data-testid="sidebar-files-explorer-band"] button[aria-label*="Refresh"], [data-testid="sidebar-files-explorer-band"] button[title*="Refresh"], [data-testid="sidebar-files-explorer-band"] button[aria-label*="Actualizar"], [data-testid="sidebar-files-explorer-band"] button[title*="Actualizar"]'
-        )
-        .first();
-      if (await refreshBtn.isVisible().catch(() => false)) {
-        await refreshBtn.click().catch(() => {});
-        await page.waitForTimeout(260);
+      await page.locator('[data-testid="code-studio-header"]').first().waitFor({ state: 'visible', timeout: 8_000 });
+      await page.locator('[data-testid="side-files"]').first().waitFor({ state: 'visible', timeout: 8_000 });
+      // Wait for Changed list (already populated on load) or src/quota.ts, click to open live code + breadcrumb
+      const changedQuotaBtn = page.locator('[data-testid="sidebar-files-explorer-band"] .sfe-change-row', { hasText: 'quota.ts' }).first();
+      await changedQuotaBtn.waitFor({ state: 'visible', timeout: 6_000 }).catch(() => {});
+      if (await changedQuotaBtn.isVisible().catch(() => false)) {
+        await changedQuotaBtn.click().catch(() => {});
+      } else {
+        const quotaFileBtn = page.locator('[data-testid="sidebar-files-explorer-band"] button.sfe-row', { hasText: 'quota.ts' }).first();
+        if (await quotaFileBtn.isVisible().catch(() => false)) {
+          await quotaFileBtn.click().catch(() => {});
+        }
       }
-      const srcDirBtn = page.locator('[data-testid="sidebar-files-explorer-band"] button.sfe-row', { hasText: 'src' }).first();
-      if (await srcDirBtn.isVisible().catch(() => false)) {
-        await srcDirBtn.click().catch(() => {});
-        await page.waitForTimeout(260);
-      }
-      await page.locator('[data-testid="layout-companion-workbench-editor"] .lsc-code-line').first().waitFor({ state: 'visible', timeout: 6_000 }).catch(() => {});
-      await page.waitForTimeout(420);
-      results.push(await captureWebp(page, path.join(layoutsDir, `${layoutId}.webp`), { quality: 0.82 }));
+      await page.locator('[data-testid="code-studio-breadcrumb"]', { hasText: 'quota.ts' }).first().waitFor({ state: 'visible', timeout: 6_000 }).catch(() => {});
+      await page.locator('[data-testid="side-files"]', { hasText: 'evaluateDailyQuota' }).first().waitFor({ state: 'visible', timeout: 6_000 }).catch(() => {});
+      await page.waitForTimeout(450);
+      results.push(await captureWebp(page, path.join(layoutsDir, `${layoutId}.webp`), { quality: 0.84 }));
 
-      await switchWorkMode(page, 'Code');
-      await ensureActiveCodePaneTab(page);
-      await page.locator('[data-testid="layout-companion-workbench-editor"]').first().waitFor({ state: 'visible', timeout: 8_000 });
-      await page.waitForTimeout(480);
-      results.push(await captureWebp(page, path.join(layoutsDir, `${layoutId}--code.webp`), { quality: 0.82 }));
-      await switchWorkMode(page, 'Thread');
+      // Capture the Review tab state of Code Studio (wait for lazy DiffsView to finish loading)
+      const reviewToggle = page.locator('[data-testid="code-studio-toggle-review"]').first();
+      if (await reviewToggle.isVisible().catch(() => false)) {
+        await reviewToggle.click().catch(() => {});
+        await page.locator('[data-testid="surface-loading-fallback"]').first().waitFor({ state: 'hidden', timeout: 10_000 }).catch(() => {});
+        await page.locator('[data-testid="layout-shell-composer"]', { hasText: 'quota.ts' }).first().waitFor({ state: 'visible', timeout: 8_000 }).catch(() => {});
+        await page.waitForTimeout(700);
+      }
+      results.push(await captureWebp(page, path.join(layoutsDir, `${layoutId}--code.webp`), { quality: 0.84 }));
+      const codeToggle = page.locator('[data-testid="code-studio-toggle-code"]').first();
+      if (await codeToggle.isVisible().catch(() => false)) {
+        await codeToggle.click().catch(() => {});
+      }
+      await page.evaluate(() => {
+        try {
+          localStorage.removeItem('kite.diffs.filetree.v1');
+        } catch {}
+      });
       continue;
     }
 
     await switchWorkMode(page, 'Thread');
+    await switchToSidebarThread(page, 'Daily quotas rollout analysis').catch(() => {});
     await closeRightDockIfOpen(page).catch(() => {});
     await applyLayoutById(page, layoutId);
     await page
@@ -467,11 +477,12 @@ async function captureAllLayouts(page, layoutsDir, only, results, workspaceDir) 
       .waitFor({ state: 'visible', timeout: 10_000 });
     await page.locator('[data-testid="layout-live-workspace-slot"]').waitFor({ state: 'visible', timeout: 8_000 });
     await seedLiveModHostAndStores(page, workspaceDir);
-    await switchToSidebarThread(page, 'Daily quotas rollout analysis').catch(() => {});
 
     if (layoutId === 'board') {
-      await page.locator('[data-testid="layout-band-agent-board"][data-orientation="side"]').first().waitFor({ state: 'visible', timeout: 8_000 });
-      await page.locator('[data-testid="layout-board-col-needs-you"] .lsc-board__card').first().waitFor({ state: 'visible', timeout: 6_000 }).catch(() => {});
+      await page.locator('[data-testid="layout-band-orchestrator-deck"]').first().waitFor({ state: 'visible', timeout: 8_000 });
+      await page.locator('[data-testid="orchestrator-coordinator-grid"]').first().waitFor({ state: 'visible', timeout: 6_000 }).catch(() => {});
+      await page.locator('[data-testid="layout-live-workspace-slot"] textarea, [data-testid="layout-live-workspace-slot"] [contenteditable="true"]').first().waitFor({ state: 'visible', timeout: 8_000 }).catch(() => {});
+      await page.waitForTimeout(550);
     } else if (layoutId === 'mission') {
       await page.locator('[data-testid="layout-band-mission-header"]').first().waitFor({ state: 'visible', timeout: 8_000 });
       await page.locator('[data-testid="layout-band-mission-array"][data-orientation="side"]').first().waitFor({ state: 'visible', timeout: 8_000 });
@@ -483,10 +494,10 @@ async function captureAllLayouts(page, layoutsDir, only, results, workspaceDir) 
       });
       await page.locator('.lsc-mission-tile').first().waitFor({ state: 'visible', timeout: 6_000 }).catch(() => {});
     } else if (layoutId === 'threads') {
-      await page.locator('[data-sidebar-mode="triage-inbox"]').first().waitFor({ state: 'visible', timeout: 8_000 });
-      await page.locator('[data-testid="layout-band-threads-header"]').first().waitFor({ state: 'visible', timeout: 8_000 });
+      await page.locator('[data-testid="layout-band-calm-inbox"], [data-sidebar-mode="triage-inbox"]').first().waitFor({ state: 'visible', timeout: 8_000 });
+      await page.locator('[data-testid="layout-band-threads-header"], [data-testid="calm-inbox-needs-you-cards"]').first().waitFor({ state: 'visible', timeout: 8_000 }).catch(() => {});
     } else if (layoutId === 'zen') {
-      await page.locator('[data-testid="layout-companion-zen-rail"]').first().waitFor({ state: 'visible', timeout: 8_000 });
+      await page.locator('[data-testid="layout-band-zen-bar"], [data-testid="layout-companion-zen-rail"]').first().waitFor({ state: 'visible', timeout: 8_000 });
     } else if (layoutId === 'review') {
       await page.locator('[data-testid="layout-companion-review-diff"]').first().waitFor({ state: 'visible', timeout: 8_000 });
       const quotaBtn = page
@@ -498,27 +509,9 @@ async function captureAllLayouts(page, layoutsDir, only, results, workspaceDir) 
       }
       await page.locator('[data-testid="layout-companion-review-diff"] .lsc-diff-line, [data-testid="layout-companion-review-diff"] .lsc-diff-split__row').first().waitFor({ state: 'visible', timeout: 6_000 }).catch(() => {});
     } else if (layoutId === 'plans') {
-      await page.locator('[data-testid="layout-band-plans-strip"][data-orientation="side"]').first().waitFor({ state: 'visible', timeout: 8_000 });
-      await page.locator('[data-testid="layout-companion-spec-preview"]').first().waitFor({ state: 'visible', timeout: 8_000 });
-      const quotaSpecCard = page
-        .locator('[data-testid="layout-band-plans-strip"] .lsc-plans__card[data-plan-source="spec"]', {
-          hasText: /Quota Rollout Guard/i,
-        })
-        .first();
-      const anySpecCard = page
-        .locator('[data-testid="layout-band-plans-strip"] .lsc-plans__card[data-plan-source="spec"]')
-        .first();
-      const targetCard = (await quotaSpecCard.isVisible().catch(() => false))
-        ? quotaSpecCard
-        : (await anySpecCard.isVisible().catch(() => false))
-          ? anySpecCard
-          : page.locator('[data-testid="layout-band-plans-strip"] .lsc-plans__card').first();
-      await targetCard.waitFor({ state: 'visible', timeout: 6_000 }).catch(() => {});
-      if (await targetCard.isVisible().catch(() => false)) {
-        await targetCard.click().catch(() => {});
-        await page.waitForTimeout(360);
-      }
-      await page.locator('[data-testid="layout-companion-spec-preview"] .lsc-spec__md').first().waitFor({ state: 'visible', timeout: 6_000 }).catch(() => {});
+      await page.locator('[data-testid="plan-dag-surface"]').first().waitFor({ state: 'visible', timeout: 8_000 });
+      await page.locator('[data-testid="plan-dag-canvas"]').first().waitFor({ state: 'visible', timeout: 6_000 }).catch(() => {});
+      await page.waitForTimeout(360);
     }
 
     await page.waitForTimeout(440);
@@ -600,17 +593,12 @@ async function captureBuiltinMods(page, modsDir, only, results) {
     await resetCapturePanelWidths(page);
   }
 
-  const otherBuiltins = [
-    { id: 'odd-tracker', kind: 'odd-tracker', titleRe: /^ODD Tracker$/i, panelSel: '[data-testid="odd-tracker-summary"]', sideSel: '[data-testid="odd-tracker-sidebar-widget"]', hasStatusBar: true, hasComposer: false },
-    { id: 'quotas', kind: 'quotas', titleRe: /Quotas|Cuotas/i, panelSel: '[data-testid="quotas-mode-bars"]', sideSel: '[data-testid="sidebar-mod-strip"]', hasStatusBar: false, hasComposer: false },
-    { id: 'skills', kind: 'skills', titleRe: /^Skills$/i, panelSel: '[data-testid="skills-launcher-panel"]', sideSel: '[data-testid="sidebar-mod-strip"]', hasStatusBar: false, hasComposer: true },
-    { id: 'project-roadmap', kind: 'project-roadmap', titleRe: /Project Roadmap|Roadmap/i, panelSel: '[data-testid="project-roadmap-panel"], .prm-panel', sideSel: '[data-testid="project-roadmap-sidebar-widget"]', statusChipSel: '[data-testid="project-roadmap-statusbar-pill"]', hasStatusBar: true, hasComposer: false },
-  ];
-
-  for (const mod of otherBuiltins) {
+  for (const mod of BUILTIN_MOD_SPECS) {
     if (!shouldRun(only, mod.id)) continue;
     if (mod.id === 'quotas') {
       await installQuotaMockAndSeedScratchpad(page);
+    await installGitWorkbenchPrMock(page);
+    await installPreviewModMocks(page, sandbox.workspaceDir);
     }
     await resetModsAndEnable(page, [{ id: mod.id, slot: 'right-dock' }]);
     await openBuiltinDockTab(page, mod.kind, mod.titleRe);
@@ -694,115 +682,7 @@ async function captureBuiltinMods(page, modsDir, only, results) {
 }
 
 async function captureCatalogMods(page, modsDir, only, results, workspaceDir) {
-  const dockAndSidebarMods = [
-    {
-      id: 'agent-radar',
-      hasRightDock: true,
-      sidebarSlot: 'sidebar.mod-dock',
-      sidebarWidth: 320,
-      statusBarSlot: 'status-bar',
-      dockTestId: 'agent-radar-dock',
-      sideSel: '[data-testid="agent-radar-sidebar"], [data-testid="sidebar-mod-strip"]',
-      statusChipSel: '[data-testid="agent-radar-statusbar"]',
-    },
-    {
-      id: 'approvals-triage',
-      hasRightDock: true,
-      sidebarSlot: 'sidebar.top-bar',
-      statusBarSlot: 'status-bar',
-      titleBarSlot: 'titlebar.pill',
-      dockTestId: 'approvals-triage-dock',
-      sideSel: '[data-testid="sidebar-top-bar-strip-approvals-triage"], [data-testid="sidebar-top-bar-slot"]',
-    },
-    {
-      id: 'context-radar',
-      hasRightDock: false,
-      sidebarSlot: 'sidebar.mod-dock',
-      statusBarSlot: 'status-bar',
-      titleBarSlot: 'titlebar.pill',
-      sideSel: '[data-testid="sidebar-mod-strip"]',
-      primaryRegion: 'titlebar',
-    },
-    {
-      id: 'focus-timer',
-      hasRightDock: true,
-      sidebarSlot: 'sidebar.mod-dock',
-      statusBarSlot: 'status-bar',
-      titleBarSlot: 'titlebar.pill',
-      dockTestId: 'mod-focus-timer',
-      sideSel: '[data-testid="sidebar-mod-strip"]',
-      statusChipSel: '[data-testid="mod-focus-timer-statusbar"]',
-    },
-    {
-      id: 'git-timeline',
-      hasRightDock: true,
-      sidebarSlot: 'sidebar.mod-dock',
-      statusBarSlot: 'status-bar',
-      titleBarSlot: 'titlebar.pill',
-      dockTestId: 'git-timeline-dock',
-      sideSel: '[data-testid="sidebar-mod-strip"]',
-    },
-    {
-      id: 'kite-verse',
-      hasRightDock: true,
-      sidebarSlot: 'sidebar.mod-dock',
-      statusBarSlot: 'status-bar',
-      dockTestId: 'mod-kite-verse',
-      sideSel: '[data-testid="sidebar-mod-strip"]',
-      statusChipSel: '[data-testid="mod-kite-verse-statusbar"]',
-    },
-    {
-      id: 'local-ports-watcher',
-      hasRightDock: true,
-      sidebarSlot: 'sidebar.mod-dock',
-      statusBarSlot: null,
-      titleBarSlot: 'titlebar.pill',
-      dockTestId: 'local-ports-watcher-dock',
-      sideSel: '[data-testid="sidebar-mod-strip"]',
-    },
-    {
-      id: 'mcp-hub',
-      hasRightDock: true,
-      sidebarSlot: null,
-      statusBarSlot: 'status-bar',
-      titleBarSlot: 'titlebar.pill',
-      dockTestId: 'mcp-hub-dock',
-      primaryRegion: 'titlebar',
-    },
-    {
-      id: 'prompt-deck',
-      hasRightDock: true,
-      sidebarSlot: 'sidebar.mod-dock',
-      composerSlot: 'composer.toolbar',
-      statusBarSlot: null,
-      dockTestId: 'prompt-deck-dock',
-      sideSel: '[data-testid="sidebar-mod-strip"]',
-      composerSel: '[data-testid="composer-mod-toolbar"]',
-      primaryRegion: 'composer',
-    },
-    {
-      id: 'scratchpad',
-      hasRightDock: true,
-      sidebarSlot: 'sidebar.mod-dock',
-      composerSlot: 'composer.toolbar',
-      statusBarSlot: null,
-      dockTestId: 'mod-scratchpad',
-      sideSel: '[data-testid="sidebar-mod-strip"]',
-      composerSel: '[data-testid="composer-mod-toolbar"]',
-    },
-    {
-      id: 'scripts-runner',
-      hasRightDock: true,
-      sidebarSlot: 'sidebar.mod-dock',
-      composerSlot: 'composer.toolbar',
-      statusBarSlot: 'status-bar',
-      dockTestId: 'scripts-runner-dock',
-      sideSel: '[data-testid="sidebar-mod-strip"]',
-      composerSel: '[data-testid="composer-mod-toolbar"]',
-    },
-  ];
-
-  for (const spec of dockAndSidebarMods) {
+  for (const spec of CATALOG_MOD_SPECS) {
     if (!shouldRun(only, spec.id)) continue;
 
     if (spec.hasRightDock !== false) {
@@ -828,6 +708,29 @@ async function captureCatalogMods(page, modsDir, only, results, workspaceDir) {
       if (spec.id === 'git-timeline') {
         await page.locator('[data-testid="git-timeline-commits"] li').first().waitFor({ state: 'visible', timeout: 6_000 }).catch(() => {});
       }
+      if (spec.id === 'git-workbench') {
+        await page.locator('[data-testid="gw-graph-svg"]').first().waitFor({ state: 'visible', timeout: 8_000 }).catch(() => {});
+        await page.locator('[data-testid^="gw-commit-row-"]').first().waitFor({ state: 'visible', timeout: 6_000 }).catch(() => {});
+        await page.waitForTimeout(250);
+      }
+      if (spec.id === 'database-explorer') {
+        const obsRow = page.locator('[data-testid="database-explorer-dock"] .dbe-table-row', { hasText: 'observations' }).first();
+        await obsRow.waitFor({ state: 'visible', timeout: 6_000 }).catch(() => {});
+        if (await obsRow.isVisible().catch(() => false)) {
+          await obsRow.click().catch(() => {});
+          await page.waitForTimeout(260);
+        }
+        const runBtn = page.locator('[data-testid="dbe-run-btn"]').first();
+        if (await runBtn.isVisible().catch(() => false)) {
+          await runBtn.click().catch(() => {});
+          await page.locator('[data-testid="dbe-results-grid"]').first().waitFor({ state: 'visible', timeout: 6_000 }).catch(() => {});
+        }
+        await page.waitForTimeout(220);
+      }
+      if (spec.id === 'browser-annotator') {
+        await seedBrowserAnnotatorPreviewPins(page);
+        await page.waitForTimeout(260);
+      }
       if (spec.id === 'kite-verse') {
         await page.waitForFunction(() => {
           const root = document.querySelector('[data-testid="mod-kite-verse"]');
@@ -849,6 +752,15 @@ async function captureCatalogMods(page, modsDir, only, results, workspaceDir) {
         })
       );
       if (!spec.primaryRegion || spec.primaryRegion === 'right-dock') {
+        if (spec.id === 'git-workbench') {
+          const firstCommit = page.locator('[data-testid^="gw-commit-row-"]').first();
+          if (await firstCommit.isVisible().catch(() => false)) {
+            await firstCommit.click().catch(() => {});
+            await page.locator('[data-testid="gw-commit-detail-pane"]').first().waitFor({ state: 'visible', timeout: 6_000 }).catch(() => {});
+            await page.locator('[data-testid="gw-open-in-diffs-btn"]').first().waitFor({ state: 'visible', timeout: 6_000 }).catch(() => {});
+            await page.waitForTimeout(260);
+          }
+        }
         results.push(
           await captureWebp(page, path.join(modsDir, `${spec.id}--context.webp`), {
             clipMode: 'context',
@@ -880,7 +792,7 @@ async function captureCatalogMods(page, modsDir, only, results, workspaceDir) {
       const focusSels = [popoverSel, pillSel];
       results.push(
         await captureWebp(page, path.join(modsDir, `${spec.id}--titlebar.webp`), {
-          clipMode: 'titlebar',
+          clipMode: 'status-bar',
           clipSelector: focusSels.join(', '),
           focusSelectors: focusSels,
           quality: 0.86,
@@ -889,7 +801,7 @@ async function captureCatalogMods(page, modsDir, only, results, workspaceDir) {
       if (spec.primaryRegion === 'titlebar') {
         results.push(
           await captureWebp(page, path.join(modsDir, `${spec.id}.webp`), {
-            clipMode: 'titlebar',
+            clipMode: 'status-bar',
             clipSelector: focusSels.join(', '),
             focusSelectors: focusSels,
             quality: 0.86,
@@ -1044,8 +956,10 @@ async function main() {
     await page.waitForTimeout(300);
 
     await switchWorkMode(page, 'Thread');
-    await switchToSidebarThread(page, 'Daily quotas rollout analysis');
+    await switchToSidebarThread(page, 'Daily quotas rollout analysis').catch(() => {});
     await installQuotaMockAndSeedScratchpad(page);
+    await installGitWorkbenchPrMock(page);
+    await installPreviewModMocks(page, sandbox.workspaceDir);
     await applyCaptureLocaleAndAnonymize(page);
     await seedShowCanvasViews(page);
     await preinstallAllPacks(page, sandbox.cleanCatalogFileUrl);

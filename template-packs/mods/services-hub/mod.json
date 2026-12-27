@@ -2,7 +2,7 @@
   "schemaVersion": 3,
   "id": "services-hub",
   "name": "Services & Process Hub",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Unified workspace service runner and live port monitor with start/stop/restart controls, exit codes, 1-click Browser launch, and inline stdout/stderr log streaming.",
   "author": "Kite Code",
   "minKiteVersion": "0.1.0",

@@ -1,0 +1,380 @@
+{
+  "schemaVersion": "kite-h2h-v1",
+  "generatedAt": "2026-12-27T21:55:29.802Z",
+  "host": {
+    "platform": "win32/x64",
+    "osRelease": "10.0.26300",
+    "cpu": "13th Gen Intel(R) Core(TM) i5-13450HX",
+    "logicalCores": 16,
+    "ramGb": 31.69,
+    "nodeVersion": "v26.13.0"
+  },
+  "versions": {
+    "kiteCtx": "release (kite-ctx-cli 0.3.0)",
+    "rtk": "rtk 1.4.0",
+    "contextMode": "2.2.25",
+    "repomix": "1.19.0",
+    "cgc": "CodeGraphContext 0.6.16"
+  },
+  "protocol": {
+    "trials": 5,
+    "tokenEstimator": "ceil(utf8Bytes / 4) applied identically across every arm",
+    "limiterDisclosure": "CLI arms include Windows subprocess spawn (~20–90ms); context-mode & CodeGraphContext warm queries run over persistent stdio MCP servers; kite-ctx warm graph queries talk to resident kite-ctxd over Windows named pipe (CLI wrapper spawn included in explore/capsule wall time).",
+    "totalErrors": 0
+  },
+  "schemaTax": {
+    "kiteCtxHooks": {
+      "mode": "Native Hooks / Plugin (default)",
+      "toolCount": 0,
+      "schemaTokens": 212
+    },
+    "kiteCtxCoreMcp": {
+      "mode": "kite-ctx mcp --tools core",
+      "toolCount": 7,
+      "schemaBytes": 3374,
+      "schemaTokens": 844
+    },
+    "kiteCtxFullMcp": {
+      "mode": "kite-ctx mcp --tools full",
+      "toolCount": 13,
+      "schemaBytes": 5214,
+      "schemaTokens": 1304
+    },
+    "contextModeMcp": {
+      "mode": "context-mode 2.2.25 server",
+      "toolCount": 9,
+      "schemaBytes": 7485,
+      "schemaTokens": 1872
+    },
+    "cgcMcp": {
+      "mode": "CodeGraphContext 0.6.16 mcp",
+      "toolCount": 29,
+      "schemaBytes": 15560,
+      "schemaTokens": 3890
+    },
+    "rtkHooks": {
+      "mode": "rtk 1.4.0 CLI hook rewrite",
+      "toolCount": 0,
+      "schemaTokens": 0,
+      "note": "Zero MCP schema (uses shell hook rewrite only)"
+    }
+  },
+  "gitLogSuite": {
+    "workload": "git log -n 80 (real kite repo)",
+    "trials": 7,
+    "rawTokens": 4504,
+    "arms": {
+      "vanilla": {
+        "tokens": 4504,
+        "reductionPct": 0,
+        "latencyMs": {
+          "n": 7,
+          "median": 119.46,
+          "min": 113.41,
+          "max": 147.82
+        }
+      },
+      "kiteCtx": {
+        "tokens": 1944,
+        "reductionPct": 56.8,
+        "latencyMs": {
+          "n": 7,
+          "median": 207.83,
+          "min": 187.82,
+          "max": 237.96
+        }
+      },
+      "rtk": {
+        "tokens": 2192,
+        "reductionPct": 51.3,
+        "latencyMs": {
+          "n": 7,
+          "median": 202.53,
+          "min": 191.36,
+          "max": 244.79
+        }
+      },
+      "contextMode": {
+        "tokens": 1024,
+        "reductionPct": 77.3,
+        "latencyMs": {
+          "n": 7,
+          "median": 217.23,
+          "min": 187.99,
+          "max": 251.3
+        }
+      }
+    }
+  },
+  "log500Suite": {
+    "workload": "500-line runtime log (buried error line 347 + arbitrary line 250)",
+    "trials": 5,
+    "rawTokens": 15605,
+    "arms": {
+      "vanilla": {
+        "tokens": 15605,
+        "reductionPct": 0,
+        "latencyMs": {
+          "n": 5,
+          "median": 94.26,
+          "min": 87.2,
+          "max": 128.66
+        },
+        "errorNeedleOk": true,
+        "losslessLine250Ok": true
+      },
+      "kiteCtx": {
+        "tokens": 2091,
+        "reductionPct": 86.6,
+        "latencyMs": {
+          "n": 5,
+          "median": 172.71,
+          "min": 162.15,
+          "max": 194.02
+        },
+        "errorNeedleOk": true,
+        "losslessLine250Ok": true,
+        "ccrHash": "0d4d9baa221ac35d"
+      },
+      "rtk": {
+        "tokens": 55,
+        "reductionPct": 99.6,
+        "latencyMs": {
+          "n": 5,
+          "median": 65.77,
+          "min": 57.56,
+          "max": 87.9
+        },
+        "errorNeedleOk": true,
+        "losslessLine250Ok": false
+      },
+      "contextMode": {
+        "tokens": 1071,
+        "reductionPct": 93.1,
+        "latencyMs": {
+          "n": 5,
+          "median": 133.4,
+          "min": 118,
+          "max": 160.7
+        },
+        "errorNeedleOk": true,
+        "losslessLine250Ok": true
+      }
+    }
+  },
+  "jsonSuite": {
+    "workload": "140-item JSON API payload (buried ERROR_NEEDLE_JSON_9021 at item 97)",
+    "trials": 5,
+    "rawTokens": 9035,
+    "arms": {
+      "vanilla": {
+        "tokens": 9035,
+        "reductionPct": 0,
+        "latencyMs": {
+          "n": 5,
+          "median": 0.27,
+          "min": 0.21,
+          "max": 0.81
+        },
+        "anomalyPreserved": true
+      },
+      "kiteCtx": {
+        "tokens": 215,
+        "reductionPct": 97.6,
+        "latencyMs": {
+          "n": 5,
+          "median": 58.98,
+          "min": 44.97,
+          "max": 61.57
+        },
+        "anomalyPreserved": true
+      },
+      "rtk": {
+        "tokens": 72,
+        "reductionPct": 99.2,
+        "latencyMs": {
+          "n": 5,
+          "median": 61.6,
+          "min": 58.98,
+          "max": 93.8
+        },
+        "anomalyPreserved": false
+      },
+      "contextMode": {
+        "tokens": 225,
+        "reductionPct": 97.5,
+        "latencyMs": {
+          "n": 5,
+          "median": 37.13,
+          "min": 34.36,
+          "max": 52.01
+        },
+        "anomalyPreserved": true
+      }
+    }
+  },
+  "fileRereadSuite": {
+    "workload": "Turn-2 unchanged re-read of adapters.rs (~1,550 lines)",
+    "trials": 5,
+    "rawTokens": 15979,
+    "arms": {
+      "vanilla": {
+        "tokens": 15979,
+        "reductionPct": 0,
+        "latencyMs": {
+          "n": 5,
+          "median": 0.27,
+          "min": 0.25,
+          "max": 0.42
+        },
+        "sessionAware": false
+      },
+      "kiteCtxDedup": {
+        "tokens": 33,
+        "reductionPct": 99.8,
+        "latencyMs": {
+          "n": 5,
+          "median": 42.16,
+          "min": 40.84,
+          "max": 49.21
+        },
+        "sessionAware": true
+      },
+      "kiteCtxOutlineSlice": {
+        "tokens": 1428,
+        "reductionPct": 91.1,
+        "latencyMs": {
+          "n": 5,
+          "median": 50.75,
+          "min": 43.75,
+          "max": 53.53
+        },
+        "sessionAware": true
+      },
+      "rtkMinimal": {
+        "tokens": 15921,
+        "reductionPct": 0.4,
+        "latencyMs": {
+          "n": 5,
+          "median": 61.77,
+          "min": 57.84,
+          "max": 71.06
+        },
+        "sessionAware": false
+      },
+      "rtkAggressive": {
+        "tokens": 3682,
+        "reductionPct": 77,
+        "latencyMs": {
+          "n": 5,
+          "median": 58.1,
+          "min": 54.82,
+          "max": 64.8
+        },
+        "sessionAware": false,
+        "note": "Lossy body stripping on every turn (no session state)"
+      }
+    }
+  },
+  "codeGraphSuite": {
+    "workload": "200-file polyglot repo (Rust + TS + Python + Go, real call chains)",
+    "repoFiles": 200,
+    "rawRepoTokens": 7283,
+    "kiteGraph": {
+      "coldIndexMs": 513.64,
+      "diskMb": 0.092,
+      "warmPingRttMs": {
+        "n": 7,
+        "median": 2.49,
+        "min": 1.28,
+        "max": 4.92
+      },
+      "warmExploreDaemonMs": {
+        "n": 7,
+        "median": 121.07,
+        "min": 105.1,
+        "max": 194.81
+      },
+      "warmCapsuleDaemonMs": {
+        "n": 7,
+        "median": 110.29,
+        "min": 99.77,
+        "max": 134.56
+      },
+      "warmExploreCliMs": {
+        "n": 7,
+        "median": 147.75,
+        "min": 132.66,
+        "max": 218.89
+      },
+      "warmCapsuleCliMs": {
+        "n": 7,
+        "median": 137.75,
+        "min": 126.64,
+        "max": 159.71
+      },
+      "exploreTokens": 450,
+      "capsuleTokens": 819,
+      "capsuleReductionVsFullRepoPct": 88.8
+    },
+    "codeGraphContext": {
+      "backend": "relate (embedded native Windows)",
+      "coldIndexMs": 14758.32,
+      "diskMb": 0.069,
+      "warmMcpFindMs": {
+        "n": 7,
+        "median": 11.16,
+        "min": 9.91,
+        "max": 13.54
+      },
+      "warmMcpCallersMs": {
+        "n": 7,
+        "median": 5.77,
+        "min": 4.9,
+        "max": 8.42
+      },
+      "cliFindMs": {
+        "n": 5,
+        "median": 2906.2,
+        "min": 1614.31,
+        "max": 2990.64
+      },
+      "findTokens": 547,
+      "callersTokens": 206,
+      "cgcToolCount": 29
+    },
+    "subsystemPacking": {
+      "target": "src-tauri/crates/kite-ctx/src/harness/ (real Rust subsystem)",
+      "rawSubsystemTokens": 64834,
+      "kiteCapsuleTokens": 1197,
+      "kiteCapsuleReductionPct": 98.2,
+      "kiteCapsuleDaemonMs": {
+        "n": 5,
+        "median": 224.39,
+        "min": 213.69,
+        "max": 231.53
+      },
+      "repomixRawTokens": 65354,
+      "repomixRawLatencyMs": {
+        "n": 5,
+        "median": 1224.71,
+        "min": 1088.2,
+        "max": 1352.09
+      },
+      "repomixCompressTokens": 10078,
+      "repomixCompressReductionPct": 84.5,
+      "repomixCompressLatencyMs": {
+        "n": 5,
+        "median": 1355.99,
+        "min": 1283.26,
+        "max": 1575.89
+      }
+    }
+  },
+  "replaySummary": {
+    "totalEffectiveDeltaPct": -89.52,
+    "totalUsdDeltaPct": -89.52,
+    "totalUsdSaved": 78.37,
+    "allResidualsZero": true
+  }
+}

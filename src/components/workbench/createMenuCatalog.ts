@@ -90,6 +90,15 @@ export const DEFAULT_CREATE_MENU_ACTIONS: ReadonlyArray<CreateMenuAction> = [
     kind: 'browser',
     keywords: ['web', 'browser', 'url', 'preview', 'localhost', 'http'],
   },
+  {
+    id: 'create:mobile',
+    category: 'create',
+    label: 'Mobile Emulator',
+    description: 'Mirror and control Android devices or headless AVDs natively',
+    shortcut: 'Ctrl+Alt+M',
+    kind: 'mobile',
+    keywords: ['mobile', 'android', 'emulator', 'avd', 'phone', 'scrcpy', 'device'],
+  },
 ];
 
 export const DEFAULT_QUICK_COMMANDS: ReadonlyArray<CreateMenuAction> = [

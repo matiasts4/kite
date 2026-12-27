@@ -1754,7 +1754,13 @@ pub fn build_quota_consumption_report(
 }
 
 #[tauri::command]
-pub fn quota_consumption_report(request: Option<Value>) -> Value {
+pub async fn quota_consumption_report(request: Option<Value>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || quota_consumption_report_sync(request))
+        .await
+        .map_err(|e| format!("task join error: {e}"))
+}
+
+pub(crate) fn quota_consumption_report_sync(request: Option<Value>) -> Value {
     let req: QuotaConsumptionReportRequest = request
         .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default();

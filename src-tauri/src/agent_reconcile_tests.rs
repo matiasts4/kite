@@ -651,12 +651,12 @@ fn ipc_commands_parse_optional_wrapped_and_flat_requests_and_startup_hook_is_ide
     let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
     crate::persist::initial_state();
 
-    let dry_none = inspect_agent_reconciliation(None).expect("inspect None works");
+    let dry_none = inspect_agent_reconciliation_sync(None).expect("inspect None works");
     assert_eq!(dry_none["dryRun"], json!(true));
     assert_eq!(dry_none["contractVersion"], json!(AGENT_CONTRACT_VERSION));
     assert!(dry_none["backupPath"].is_null());
 
-    let dry_wrapped = inspect_agent_reconciliation(Some(json!({
+    let dry_wrapped = inspect_agent_reconciliation_sync(Some(json!({
         "request": {
             "agentId": crate::agents::ARGOS_PRIMARY_AGENT_ID,
             "cleanupOrphans": false
@@ -666,7 +666,7 @@ fn ipc_commands_parse_optional_wrapped_and_flat_requests_and_startup_hook_is_ide
     assert_eq!(dry_wrapped["dryRun"], json!(true));
     assert_eq!(dry_wrapped["agentsChecked"], json!(1));
 
-    let run_dry = run_agent_reconciliation(Some(json!({
+    let run_dry = run_agent_reconciliation_sync(Some(json!({
         "dryRun": true,
         "agentId": crate::agents::ARGOS_PRIMARY_AGENT_ID
     })))

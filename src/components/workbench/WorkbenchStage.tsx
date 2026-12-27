@@ -134,6 +134,12 @@ function buildDefaultTab(kind: WorkbenchTabKind, opts: CreateTabForKindOptions, 
       metadata: url ? { url } : undefined,
     };
   }
+  if (kind === 'mobile') {
+    return {
+      id: 'tab-mobile-emulator', kind, title: 'Mobile',
+      resourceKey: 'mobile:emulator', iconKey: kind,
+    };
+  }
   const key = opts.action?.id ?? (opts.query?.trim() || uid);
   return { id: `tab-panel-${uid}`, kind, title: opts.action?.label ?? (opts.query?.trim() || 'Panel'), resourceKey: `panel:${key}`, iconKey: kind };
 }

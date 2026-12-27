@@ -1,5 +1,6 @@
 mod antigravity;
 mod dedup;
+mod event_scheduler;
 mod events;
 mod lifecycle;
 mod placeholders;

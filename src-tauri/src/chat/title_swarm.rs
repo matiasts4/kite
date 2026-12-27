@@ -9,7 +9,7 @@ use crate::chat::title_gen::{
     bump_revision_preserving_timestamp, emit_title_updated_event,
     is_background_title_excluded_thread, sanitize_llm_title,
 };
-use crate::persist::{is_thread_stub, persist, threads};
+use crate::persist::{is_thread_stub, threads};
 
 #[cfg(test)]
 #[path = "title_swarm_tests.rs"]
@@ -142,7 +142,7 @@ pub(crate) fn apply_swarm_title_if_eligible(thread_id: &str, raw_title: &str) ->
         updated_at
     };
 
-    persist();
+    crate::persist::persist_thread_async(thread_id);
     emit_title_updated_event(thread_id, &clean, "generated", updated);
     true
 }

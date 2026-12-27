@@ -357,6 +357,7 @@ describe('ComposerVoiceGlow — Ambient Horizon WebGL Glow & Concentric Ring (S1
     // 500 - 380 = 120 < 140 => pushed down
     act(() => {
       window.dispatchEvent(new Event('resize'));
+      flushRaf(16);
     });
     expect(glow).toHaveAttribute('data-pushed-down', 'true');
 
@@ -364,6 +365,7 @@ describe('ComposerVoiceGlow — Ambient Horizon WebGL Glow & Concentric Ring (S1
     msgBottom = 340;
     act(() => {
       transcript.dispatchEvent(new Event('scroll'));
+      flushRaf(16);
     });
     expect(glow).toHaveAttribute('data-pushed-down', 'false');
 
@@ -372,8 +374,49 @@ describe('ComposerVoiceGlow — Ambient Horizon WebGL Glow & Concentric Ring (S1
     rerender(<Host withMsg={true} />);
     act(() => {
       window.dispatchEvent(new Event('resize'));
+      flushRaf(16);
     });
     expect(glow).toHaveAttribute('data-pushed-down', 'true');
+  });
+
+  it('does not trigger getBoundingClientRect() on streaming DOM mutations inside transcriptEl', () => {
+    const Host = () => {
+      const containerRef = React.useRef<HTMLDivElement>(null);
+      return (
+        <div ref={containerRef}>
+          <div data-testid="conversation-view">
+            <article data-testid="msg-latest">Hello</article>
+          </div>
+          <div className="kite-composer-main">
+            <ComposerVoiceGlow
+              active={true}
+              muted={false}
+              micLevel={0.2}
+              speakerLevel={0}
+              containerRef={containerRef}
+            />
+          </div>
+        </div>
+      );
+    };
+
+    render(<Host />);
+    const glow = screen.getByTestId('voice-speaking-glow');
+    const transcript = screen.getByTestId('conversation-view');
+    const rectSpy = vi.spyOn(glow, 'getBoundingClientRect');
+
+    act(() => {
+      for (let i = 0; i < 20; i += 1) {
+        const span = document.createElement('span');
+        span.textContent = `token-${i}`;
+        transcript.appendChild(span);
+      }
+      vi.advanceTimersByTime(300);
+      flushRaf(16);
+    });
+
+    expect(rectSpy).not.toHaveBeenCalled();
+    rectSpy.mockRestore();
   });
 
   it('throttles calm RAF >= 33ms, pauses RAF when settled or muted, and wakes on exponential poll or prop change', () => {

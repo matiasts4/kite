@@ -26,6 +26,9 @@ pub use queries::{
     is_work_item_stale_with_runner, list_agent_work_items, list_agent_work_items_at,
     resolve_work_item_decision_label,
 };
+pub(crate) use queries::{agent_cockpit_summary_sync, list_agent_work_items_sync};
+pub(crate) use work_links::list_agent_work_links_sync;
+#[cfg(test)]
 pub(crate) use store::emit_agent_items_changed;
 pub use store::{
     cancel_orphaned_approval_items, cancel_orphaned_approval_items_at, load_items_store_at,

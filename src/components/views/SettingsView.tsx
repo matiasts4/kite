@@ -75,6 +75,7 @@ const tabLoaders = {
   zed: () => import('./settings/ArgosTab').then((m) => ({ default: m.ArgosTab })),
   terminal: () => import('./settings/TerminalTab').then((m) => ({ default: m.TerminalTab })),
   browser: () => import('./settings/BrowserTab').then((m) => ({ default: m.BrowserTab })),
+  'mobile-emulator': () => import('./settings/MobileEmulatorTab').then((m) => ({ default: m.MobileEmulatorTab })),
   notifications: () => import('./settings/NotificationsTab').then((m) => ({ default: m.NotificationsTab })),
   remote: () => import('./settings/RemoteTab').then((m) => ({ default: m.RemoteTab })),
 } as const;
@@ -92,6 +93,7 @@ const QuotasTab = lazy(tabLoaders.quotas);
 const ZedTab = lazy(tabLoaders.zed);
 const TerminalTab = lazy(tabLoaders.terminal);
 const BrowserTab = lazy(tabLoaders.browser);
+const MobileEmulatorTab = lazy(tabLoaders['mobile-emulator']);
 const NotificationsTab = lazy(tabLoaders.notifications);
 const RemoteTab = lazy(tabLoaders.remote);
 
@@ -1121,6 +1123,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 )}
 
                 {activeTab === 'browser' && <BrowserTab />}
+
+                {activeTab === 'mobile-emulator' && <MobileEmulatorTab />}
 
                 {activeTab === 'subagents' && <SubagentsTab />}
 

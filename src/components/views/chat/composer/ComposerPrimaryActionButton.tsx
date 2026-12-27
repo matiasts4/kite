@@ -11,6 +11,7 @@ import { chatComposerToolsMessages } from '../../../../lib/i18n/messages/chatCom
 
 export interface ComposerPrimaryActionButtonProps {
   running: boolean;
+  compacting?: boolean;
   prompt: string;
   attachmentsCount: number;
   paused: boolean;
@@ -30,6 +31,7 @@ export interface ComposerPrimaryActionButtonProps {
 
 export const ComposerPrimaryActionButton: React.FC<ComposerPrimaryActionButtonProps> = ({
   running,
+  compacting = false,
   prompt,
   attachmentsCount,
   paused,
@@ -67,9 +69,10 @@ export const ComposerPrimaryActionButton: React.FC<ComposerPrimaryActionButtonPr
   }
   const action = resolvePrimaryAction({
     running,
+    compacting,
     draftEmpty: prompt.trim().length === 0 && attachmentsCount === 0,
     paused,
-    steerSupported: hasSteerHandler,
+    steerSupported: hasSteerHandler && !compacting,
     defaultFollowUp,
     flip: followUpFlip,
   });

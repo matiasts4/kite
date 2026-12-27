@@ -6,6 +6,7 @@ export type WorkbenchTabKind =
   | 'editor'
   | 'diff'
   | 'browser'
+  | 'mobile'
   | 'subagent'
   | 'panel';
 

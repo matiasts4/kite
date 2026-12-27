@@ -184,8 +184,10 @@ pub fn collect_runtime_transport_metrics() -> Value {
 
 /// Tauri IPC command returning [`collect_runtime_transport_metrics`].
 #[tauri::command]
-pub fn get_runtime_transport_metrics() -> Value {
-    collect_runtime_transport_metrics()
+pub async fn get_runtime_transport_metrics() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(collect_runtime_transport_metrics)
+        .await
+        .map_err(|e| format!("task join error: {e}"))
 }
 
 #[cfg(test)]

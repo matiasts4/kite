@@ -1,3 +1,5 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import { FEED_PORT } from './feed-server.mjs';
 
@@ -279,4 +281,79 @@ export function buildUpdaterManifest({
       },
     },
   };
+}
+
+/**
+ * Returns a deterministic temp path for a Tauri `--config` override JSON payload
+ * keyed by product and payload hash (avoiding `process.pid` cache churn across retries).
+ */
+export function resolveTauriOverrideConfigPath(baseDir, productKey, overrideConfig) {
+  const payload = JSON.stringify(overrideConfig ?? {}, null, 2);
+  const digest = crypto.createHash('sha256').update(payload).digest('hex').slice(0, 12);
+  const safeKey = String(productKey || 'studio').replace(/[^a-zA-Z0-9_-]/g, '_');
+  return path.join(baseDir, `kite-tauri-override-${safeKey}-${digest}.json`);
+}
+
+/**
+ * Mirrors `srcDir` into `dstDir` accurately: copies new/changed files and prunes
+ * any stale orphaned files or directories in `dstDir` that no longer exist in `srcDir`.
+ */
+export function syncDirectoryExact(srcDir, dstDir) {
+  const stats = { copied: 0, skipped: 0, pruned: 0 };
+  if (!fs.existsSync(srcDir)) return stats;
+  fs.mkdirSync(dstDir, { recursive: true });
+
+  const walk = (srcCurrent, dstCurrent) => {
+    const srcEntries = fs.readdirSync(srcCurrent, { withFileTypes: true });
+    const srcNames = new Set(srcEntries.map((e) => e.name));
+
+    if (fs.existsSync(dstCurrent)) {
+      for (const dstEntry of fs.readdirSync(dstCurrent, { withFileTypes: true })) {
+        if (!srcNames.has(dstEntry.name)) {
+          fs.rmSync(path.join(dstCurrent, dstEntry.name), { recursive: true, force: true });
+          stats.pruned += 1;
+        }
+      }
+    }
+
+    for (const entry of srcEntries) {
+      const srcPath = path.join(srcCurrent, entry.name);
+      const dstPath = path.join(dstCurrent, entry.name);
+      if (entry.isDirectory()) {
+        fs.mkdirSync(dstPath, { recursive: true });
+        walk(srcPath, dstPath);
+      } else if (entry.isFile()) {
+        const srcStat = fs.statSync(srcPath);
+        let unchanged = false;
+        if (fs.existsSync(dstPath)) {
+          try {
+            const dstStat = fs.statSync(dstPath);
+            if (dstStat.isFile() && dstStat.size === srcStat.size) {
+              if (srcStat.size <= 4 * 1024 * 1024) {
+                unchanged = fs.readFileSync(srcPath).equals(fs.readFileSync(dstPath));
+              } else {
+                unchanged = Math.abs(dstStat.mtimeMs - srcStat.mtimeMs) < 1000;
+              }
+            }
+          } catch {
+            unchanged = false;
+          }
+        }
+        if (unchanged) {
+          stats.skipped += 1;
+        } else {
+          fs.copyFileSync(srcPath, dstPath);
+          try {
+            fs.utimesSync(dstPath, srcStat.atime, srcStat.mtime);
+          } catch {
+            // Best-effort timestamp preservation
+          }
+          stats.copied += 1;
+        }
+      }
+    }
+  };
+
+  walk(srcDir, dstDir);
+  return stats;
 }

@@ -35,6 +35,7 @@ import { WorkbenchHost, type WorkbenchRecentThreadOption, type WorkbenchSurfaceR
 import { SnapDragOverlay } from '../workbench/SnapDragOverlay';
 import { FileActionMenuHost } from '../workbench/FileActionMenuHost';
 import { buildThreadDropAction, useCrossSurfaceSnapBridge } from './workbenchTabTransfer';
+import { useWorkbenchSubagentBridge } from './useWorkbenchSubagentBridge';
 import type { CreateTabForKindOptions } from '../workbench/WorkbenchStage';
 import { deriveBrowserTabTitle, useWorkbenchController, type UseWorkbenchControllerResult } from '../workbench/useWorkbenchController';
 import { STREAMABLE_MEDIA_RE } from '../views/files/filesResolution';
@@ -48,6 +49,7 @@ export const WORKBENCH_OPEN_FILE_COLON_EVENT = 'kite:workbench:open-file';
 export const WORKBENCH_OPEN_DIFF_COLON_EVENT = 'kite:workbench:open-diff';
 export const WORKBENCH_OPEN_TERMINAL_EVENT = 'kite:workbench:open-terminal';
 export const WORKBENCH_OPEN_BROWSER_EVENT = 'kite:workbench:open-browser';
+export const WORKBENCH_OPEN_MOBILE_EVENT = 'kite:workbench:open-mobile';
 
 export interface WorkbenchOpenTerminalRequest {
   terminalId?: string; title?: string; cwd?: string | null; shell?: string;
@@ -56,6 +58,9 @@ export interface WorkbenchOpenTerminalRequest {
 export interface WorkbenchOpenBrowserRequest {
   url?: string; title?: string; surfaceId?: string; workspaceId?: string | null; split?: WorkbenchSplitDirection;
   placement?: 'right-dock' | 'workbench'; focusOnNavigation?: boolean;
+}
+export interface WorkbenchOpenMobileRequest {
+  device?: string | null; title?: string; workspaceId?: string | null; split?: WorkbenchSplitDirection;
 }
 export interface WorkbenchOpenFileColonRequest extends WorkbenchOpenFileRequest { split?: WorkbenchSplitDirection; }
 export interface WorkbenchOpenDiffColonRequest extends WorkbenchOpenDiffRequest { split?: WorkbenchSplitDirection; }
@@ -69,8 +74,8 @@ const MediaPreviewPane = lazy(() => import('../views/files/MediaPreviewPane').th
 const DiffsView = lazy(() => import('../views/diffs/DiffsView').then((m) => ({ default: m.DiffsView })));
 const FilesView = lazy(() => import('../views/FilesView').then((m) => ({ default: m.FilesView })));
 const ChatView = lazy(() => import('../views/ChatView').then((m) => ({ default: m.ChatView })));
-const SubagentWorkbenchSurface = lazy(() =>
-  import('../views/chat/subagents/SubagentWorkbenchSurface').then((m) => ({ default: m.SubagentWorkbenchSurface })),
+const MobileEmulatorView = lazy(() =>
+  import('../views/mobile/MobileEmulatorView').then((m) => ({ default: m.MobileEmulatorView })),
 );
 
 const MARKDOWN_EXT_RE = /\.(?:md|mdx)$/i;
@@ -414,6 +419,21 @@ export function useAppWorkbenchActivation({
       });
       setActive(true);
     };
+  const onOpenMobile = (e: Event) => {
+      const d = (e as CustomEvent<WorkbenchOpenMobileRequest>).detail ?? {};
+      if (!matchesWs(d.workspaceId)) return;
+      e.preventDefault();
+      const existing = listAllTabs(layoutRef.current).find((t) => t.kind === 'mobile');
+      if (existing) {
+        const loc = findTabLocation(layoutRef.current, existing.id);
+        if (loc) dispatch({ type: 'FOCUS_TAB', groupId: loc.group.id, tabId: existing.id });
+        setActive(true);
+        return;
+      }
+      const tab: WorkbenchTab = { id: 'tab-mobile-emulator', kind: 'mobile', title: d.title?.trim() || 'Mobile', resourceKey: 'mobile:emulator', workspaceId: normWs(d.workspaceId) ?? ws, iconKey: 'mobile', metadata: d.device ? { device: d.device } : undefined };
+      if (d.split) splitTab(tab, d.split); else dispatch({ type: 'OPEN_TAB', tab });
+      setActive(true);
+    };
 
     window.addEventListener(WORKBENCH_OPEN_FILE_EVENT, onHyphenOpenFile);
     window.addEventListener(WORKBENCH_OPEN_DIFF_EVENT, onHyphenOpenDiff);
@@ -422,6 +442,7 @@ export function useAppWorkbenchActivation({
     window.addEventListener(WORKBENCH_OPEN_DIFF_COLON_EVENT, onColonOpenDiff);
     window.addEventListener(WORKBENCH_OPEN_TERMINAL_EVENT, onOpenTerminal);
     window.addEventListener(WORKBENCH_OPEN_BROWSER_EVENT, onOpenBrowser);
+    window.addEventListener(WORKBENCH_OPEN_MOBILE_EVENT, onOpenMobile);
     window.addEventListener(WORKBENCH_QUERY_BROWSER_EVENT, onQueryBrowser);
     return () => {
       window.removeEventListener(WORKBENCH_OPEN_FILE_EVENT, onHyphenOpenFile);
@@ -431,6 +452,7 @@ export function useAppWorkbenchActivation({
       window.removeEventListener(WORKBENCH_OPEN_DIFF_COLON_EVENT, onColonOpenDiff);
       window.removeEventListener(WORKBENCH_OPEN_TERMINAL_EVENT, onOpenTerminal);
       window.removeEventListener(WORKBENCH_OPEN_BROWSER_EVENT, onOpenBrowser);
+      window.removeEventListener(WORKBENCH_OPEN_MOBILE_EVENT, onOpenMobile);
       window.removeEventListener(WORKBENCH_QUERY_BROWSER_EVENT, onQueryBrowser);
     };
   }, [dispatch, openBrowserTab, openDiffTab, openEditorTab, openTerminalTab, selectedWorkspaceId]);
@@ -461,7 +483,7 @@ export interface AppWorkbenchAdapterProps {
   alwaysActive?: boolean;
 }
 
-export const AppWorkbenchAdapter: React.FC<AppWorkbenchAdapterProps> = ({
+const AppWorkbenchAdapterInner: React.FC<AppWorkbenchAdapterProps> = ({
   selectedWorkspaceId, spaceKey = null, worktreePath = null, selectedThreadId = null, threads = [], workspaces, agents,
   onThreadsChanged, onSelectThread, onNewThread,
   rightDockVisible = false, dockPosition = 'right', onToggleRightDock,
@@ -855,46 +877,18 @@ export const AppWorkbenchAdapter: React.FC<AppWorkbenchAdapterProps> = ({
     );
   }, [alwaysActive, isVisible, selectedWorkspaceId, workbenchViewScopeId]);
 
-  const renderSubagent = useCallback<WorkbenchSurfaceRenderer>((tab) => {
-    const tid = typeof tab.metadata?.threadId === 'string' ? tab.metadata.threadId : '';
-    const subId = typeof tab.metadata?.subagentId === 'string' ? tab.metadata.subagentId : '';
-    const childTid = typeof tab.metadata?.childThreadId === 'string' ? tab.metadata.childThreadId : null;
-    const role = typeof tab.metadata?.role === 'string' ? tab.metadata.role : tab.title;
-    const closeThisTab = () => {
-      const loc = findTabLocation(state.layout, tab.id);
-      if (loc) dispatch({ type: 'CLOSE_TAB', groupId: loc.group.id, tabId: tab.id });
-    };
-    return (
-      <ErrorBoundary name="WorkbenchSubagent">
-        <Suspense fallback={<WorkbenchSurfaceFallback />}>
-          <SubagentWorkbenchSurface
-            workspaceId={tab.workspaceId ?? selectedWorkspaceId}
-            threadId={tid}
-            subagentId={subId}
-            childThreadId={childTid}
-            initialRole={role}
-            onSelectSubagent={(nextId, nextRole, nextChildTid) => {
-              dispatch({
-                type: 'UPDATE_TAB',
-                tabId: tab.id,
-                patch: {
-                  title: nextRole?.trim() || 'Subagent',
-                  metadata: {
-                    ...(tab.metadata ?? {}),
-                    threadId: tid,
-                    subagentId: nextId,
-                    ...(nextChildTid ? { childThreadId: nextChildTid } : {}),
-                    ...(nextRole ? { role: nextRole } : {}),
-                  },
-                },
-              });
-            }}
-            onClose={closeThisTab}
-          />
-        </Suspense>
-      </ErrorBoundary>
-    );
-  }, [dispatch, selectedWorkspaceId, state.layout]);
+  const renderMobile = useCallback<WorkbenchSurfaceRenderer>((tab, isActive) => (
+    <ErrorBoundary name="WorkbenchMobile">
+      <Suspense fallback={<WorkbenchSurfaceFallback />}>
+        <MobileEmulatorView workspaceId={tab.workspaceId ?? selectedWorkspaceId} surfaceRole="workbench" isActive={isActive && isVisible} isOccluded={!isActive || !isVisible} requestedDevice={typeof tab.metadata?.device === 'string' ? tab.metadata.device : null} />
+      </Suspense>
+    </ErrorBoundary>
+  ), [isVisible, selectedWorkspaceId]);
+
+  const surfaceFallback = useMemo(() => <WorkbenchSurfaceFallback />, []);
+  const { renderSubagent } = useWorkbenchSubagentBridge({
+    dispatch, stateRef, selectedWorkspaceId, fallback: surfaceFallback,
+  });
 
   const primaryPortalTabId = useMemo(() => {
     if (!renderPrimaryChat) return null;
@@ -930,6 +924,10 @@ export const AppWorkbenchAdapter: React.FC<AppWorkbenchAdapterProps> = ({
       renderPrimaryChat && tab.id === primaryPortalTabId ? PRIMARY_CHAT_RETAINED_KEY : tab.resourceKey,
     [primaryPortalTabId, renderPrimaryChat],
   );
+  const prioritySurfaceKeys = useMemo(
+    () => (renderPrimaryChat ? [PRIMARY_CHAT_RETAINED_KEY] : undefined),
+    [renderPrimaryChat],
+  );
 
   if (!isRendered) return null;
 
@@ -943,8 +941,10 @@ export const AppWorkbenchAdapter: React.FC<AppWorkbenchAdapterProps> = ({
           createTabForKind={handleCreateTabForKind} onSelectThreadInGroup={handleSelectThreadInGroup}
           onDropThreadInGroup={handleDropThreadInGroup}
           onActiveTabChange={handleActiveTabChange} resolveRetainedKey={resolveRetainedKey}
+          prioritySurfaceKeys={prioritySurfaceKeys} deferSecondarySurfaces={alwaysActive}
           renderThread={renderThread} renderTerminal={renderTerminal} renderEditor={renderEditor}
-          renderDiff={renderDiff} renderBrowser={renderBrowser} renderSubagent={renderSubagent}
+          renderDiff={renderDiff} renderBrowser={renderBrowser} renderMobile={renderMobile}
+          renderSubagent={renderSubagent}
         />
         <FileActionMenuHost defaultWorkspaceId={selectedWorkspaceId} />
         {alwaysActive ? <SnapDragOverlay /> : null}
@@ -952,3 +952,5 @@ export const AppWorkbenchAdapter: React.FC<AppWorkbenchAdapterProps> = ({
     </div>
   );
 };
+export const AppWorkbenchAdapter = React.memo(AppWorkbenchAdapterInner);
+AppWorkbenchAdapter.displayName = 'AppWorkbenchAdapter';

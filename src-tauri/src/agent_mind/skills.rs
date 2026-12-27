@@ -2599,7 +2599,7 @@ pub fn run_agent_skill_curator_at(
 
     let mut referenced_ids: HashSet<String> = HashSet::new();
     if crate::persist::stores_initialized() {
-        if let Some(arr) = crate::routines::list_routines(Some(json!({ "agentId": agent_id }))).as_array() {
+        if let Some(arr) = crate::routines::list_routines_sync(Some(json!({ "agentId": agent_id }))).as_array() {
             for r in arr {
                 if let Some(refs) = r.get("linkedSkillRefs").and_then(Value::as_array) {
                     for raw in refs {

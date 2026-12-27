@@ -13,7 +13,6 @@ use serde_json::{json, Value};
 use crate::chat::drivers::{declaration, DriverDeclaration, DriverProbe, SystemDriverProbe};
 use crate::chat::runtime::bounded_notice;
 use crate::chat::session::{SessionTransport, TransportEvent, TransportSpec};
-use crate::chat::utils::resolve_bin;
 use crate::hidden_exec::{spawn_streaming_with_owned_env, HiddenChild};
 
 use super::controls::{

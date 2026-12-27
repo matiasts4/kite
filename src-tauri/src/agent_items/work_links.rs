@@ -297,9 +297,15 @@ pub fn complete_work_link_for_subagent(child_thread_id: &str) {
     }
 }
 
-#[tauri::command]
-pub fn list_agent_work_links(request: Option<Value>) -> Result<Value, String> {
+pub(crate) fn list_agent_work_links_sync(request: Option<Value>) -> Result<Value, String> {
     let req = body(&request).cloned().unwrap_or_else(|| json!({}));
     let root = crate::agent_mind::agents_root();
     list_agent_work_links_at(&root, &req)
+}
+
+#[tauri::command]
+pub async fn list_agent_work_links(request: Option<Value>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || list_agent_work_links_sync(request))
+        .await
+        .map_err(|e| format!("task join error: {e}"))?
 }

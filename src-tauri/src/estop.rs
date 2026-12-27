@@ -156,10 +156,16 @@ pub fn resume_estop_inner() -> EstopStatus {
     next
 }
 
-#[tauri::command]
-pub fn get_estop_status() -> Value {
+pub(crate) fn get_estop_status_sync() -> Value {
     let snap = get_estop_status_snapshot();
     serde_json::to_value(&snap).unwrap_or_else(|_| json!({ "active": snap.active }))
+}
+
+#[tauri::command]
+pub async fn get_estop_status() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(get_estop_status_sync)
+        .await
+        .map_err(|e| format!("task join error: {e}"))
 }
 
 #[tauri::command]
@@ -293,7 +299,7 @@ mod tests {
         assert_eq!(activated["reason"], json!("Quota circuit breaker"));
         assert_eq!(activated["activatedBy"], json!("mobile"));
 
-        let status = get_estop_status();
+        let status = get_estop_status_sync();
         assert_eq!(status["active"], json!(true));
         assert_eq!(status["reason"], json!("Quota circuit breaker"));
 

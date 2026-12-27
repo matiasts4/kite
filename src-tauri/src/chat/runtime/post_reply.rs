@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::chat::threads::chat_item;
-use crate::persist::{persist, threads};
+use crate::persist::threads;
 
 use super::state::emit_note_item;
 
@@ -135,7 +135,7 @@ pub fn absorb_connection_loss_after_reply(thread_id: &str, run_id: &str, error_t
         note
     };
     emit_note_item(thread_id, run_id, note_text);
-    persist();
+    crate::persist::persist_thread_async(thread_id);
     true
 }
 

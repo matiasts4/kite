@@ -12,41 +12,30 @@
 .all-threads-agents__list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 2px;
 }
 
 .all-threads-agents__card {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px 10px;
-  border: 1px solid var(--glass-card-border, var(--separator));
-  border-radius: var(--card-radius, 12px);
-  background: var(--glass-elevated-bg, color-mix(in srgb, var(--block-fill) 62%, transparent));
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  transition: background-color var(--duration-ink, 0.12s) var(--ease-out),
-    border-color var(--duration-ink, 0.12s) var(--ease-out);
+  gap: 4px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--control-radius, 8px);
+  background: transparent;
+  transition: background-color var(--duration-ink, 0.12s) var(--ease-out);
 }
 
 .all-threads-agents__card:hover {
-  border-color: var(--glass-card-border-hover, var(--control-stroke-hover));
+  background: var(--hover-fill);
 }
 
 .all-threads-agents__card--current {
-  border-color: color-mix(in srgb, var(--accent) 34%, var(--separator));
-}
-
-.all-threads-agents__card--running {
-  border-color: color-mix(in srgb, var(--accent) 44%, var(--block-stroke));
+  background: var(--selected-fill);
 }
 
 .all-threads-agents__card--waiting {
-  border-color: color-mix(in srgb, var(--warning, var(--brand-amber)) 48%, var(--block-stroke));
-}
-
-.all-threads-agents__card--unread {
-  border-color: color-mix(in srgb, var(--status-running) 36%, var(--block-stroke));
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--warning, var(--brand-amber)) 65%, transparent);
 }
 
 .all-threads-agents__row {
@@ -110,7 +99,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: var(--text-row, 12px);
-  font-weight: var(--weight-semibold, 600);
+  font-weight: var(--weight-medium, 500);
   color: var(--text-primary);
 }
 
@@ -348,6 +337,45 @@
   flex: none;
 }
 
+/* Calm flat/inline metadata for subagent & all-threads dock rows */
+.subagent-run-card .subagent-badge,
+.all-threads-agents__card .subagent-badge {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: var(--text-meta, 11px);
+  font-weight: var(--weight-regular, 400);
+}
+
+.subagent-run-card .subagent-badge::before,
+.all-threads-agents__card .subagent-badge:not(:first-child)::before {
+  content: '·';
+  margin-right: 4px;
+  color: var(--text-faint, var(--text-tertiary));
+}
+
+.subagent-run-card .subagent-badge--branch,
+.all-threads-agents__card .subagent-badge--branch {
+  color: var(--text-secondary);
+}
+
+.subagent-run-card .subagent-badge--waiting,
+.subagent-run-card .subagent-badge--stalled,
+.all-threads-agents__card .subagent-badge--waiting,
+.all-threads-agents__card .subagent-badge--stalled {
+  color: var(--warning, var(--brand-amber));
+  font-weight: var(--weight-medium, 500);
+}
+
+.subagent-run-card .subagent-badge--live,
+.all-threads-agents__card .subagent-badge--live,
+.all-threads-agents__card .all-threads-agents__badge--unread {
+  color: var(--status-running);
+  font-weight: var(--weight-medium, 500);
+}
+
 /* Stalled / silent subagent warning treatment */
 .subagent-badge--stalled {
   display: inline-flex;
@@ -360,12 +388,8 @@
 }
 
 .subagent-run-card--stalled {
-  background: color-mix(
-    in srgb,
-    var(--warning, var(--brand-amber)) 9%,
-    var(--glass-subagent-card-bg, var(--glass-elevated-bg, var(--block-fill)))
-  );
-  border-color: color-mix(in srgb, var(--warning, var(--brand-amber)) 52%, var(--block-stroke));
+  background: transparent;
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--warning, var(--brand-amber)) 70%, transparent);
 }
 
 .subagent-run-card__preview--stalled {

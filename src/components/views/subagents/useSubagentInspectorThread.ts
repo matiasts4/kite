@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  getThreadOrchestrationSnapshot,
   getThreadSubagentDetail,
   getThreadSwarmState,
-  loadChatThread,
 } from '../../../lib/ipc/chat';
 import {
   setActiveSubagentInspection,
@@ -28,6 +28,7 @@ interface UseSubagentInspectorThreadArgs {
   activeThreadId: string | null;
   selectedThreadId?: string | null;
   isInspectingThread?: boolean;
+  enabled?: boolean;
   requestedTarget: OpenRightDockSubagentDetail | null;
   mode: InspectorMode;
   selectedSubagentId: string | null;
@@ -39,16 +40,20 @@ export function useSubagentInspectorThread({
   activeThreadId,
   selectedThreadId = null,
   isInspectingThread = true,
+  enabled = true,
   requestedTarget,
   mode,
   selectedSubagentId,
   onAutoSwarmMode,
 }: UseSubagentInspectorThreadArgs) {
-  // Always probe the currently selected conversation so top-level Swarm visibility
-  // stays accurate in All Threads / Sub-agents without waiting to open This Thread.
+  // Always probe the currently selected conversation when enabled so top-level Swarm
+  // visibility stays accurate without waiting to open This Thread, while skipping
+  // hidden inspector probes.
   const probedThreadId =
-    activeThreadId ??
-    (selectedThreadId && !isEphemeralDraftId(selectedThreadId) ? selectedThreadId : null);
+    !enabled && !isInspectingThread
+      ? null
+      : activeThreadId ??
+        (selectedThreadId && !isEphemeralDraftId(selectedThreadId) ? selectedThreadId : null);
   const [thread, setThread] = useState<ExtendedChatThread | null>(null);
   const [fetching, setFetching] = useState(() => Boolean(probedThreadId));
   const [resolvedThreadId, setResolvedThreadId] = useState<string | null>(null);
@@ -80,12 +85,44 @@ export function useSubagentInspectorThread({
     setChildApproval(null);
     let cancelled = false;
     setFetching(true);
-    void loadChatThread(probedThreadId)
-      .then((loaded) => {
-        if (cancelled || !loaded) return;
+    void getThreadOrchestrationSnapshot(probedThreadId)
+      .then((snap) => {
+        if (cancelled || !snap) return;
         loadedThreadIdRef.current = probedThreadId;
-        setThread(loaded);
-        if (isInspectingThread && !requestedTarget && !loaded.subagentRuns?.length && loaded.swarmState) {
+        setThread((prev) => {
+          const base: ExtendedChatThread =
+            prev && prev.id === probedThreadId
+              ? prev
+              : {
+                  schemaVersion: 1,
+                  revision: '0',
+                  id: probedThreadId,
+                  profileId: null,
+                  provider: 'claude',
+                  title: '',
+                  items: [],
+                  subagentRuns: [],
+                  swarmState: null,
+                  mode: 'acceptEdits',
+                  plan: false,
+                  model: null,
+                  status: 'idle',
+                  usage: { inputTokens: 0, outputTokens: 0, costUsd: 0 },
+                  workspaceId: workspaceId ?? null,
+                  pinned: false,
+                  createdAtUnixMs: Date.now(),
+                  updatedAtUnixMs: Date.now(),
+                };
+          return {
+            ...base,
+            status: snap.status ?? base.status,
+            pendingApproval: snap.pendingApproval ?? base.pendingApproval ?? null,
+            subagentRuns:
+              snap.subagentRuns.length > 0 ? snap.subagentRuns : base.subagentRuns ?? [],
+            swarmState: snap.swarmState ?? base.swarmState ?? null,
+          };
+        });
+        if (isInspectingThread && !requestedTarget && !snap.subagentRuns.length && snap.swarmState) {
           onAutoSwarmMode();
         }
       })
@@ -344,10 +381,10 @@ export function useSubagentInspectorThread({
       return;
     }
     let cancelled = false;
-    void loadChatThread(childTid)
-      .then((loaded) => {
-        if (cancelled || !loaded) return;
-        setChildApproval(loaded.pendingApproval ?? null);
+    void getThreadOrchestrationSnapshot(childTid)
+      .then((snap) => {
+        if (cancelled || !snap) return;
+        setChildApproval(snap.pendingApproval ?? null);
       })
       .catch(() => {
         if (!cancelled) setChildApproval(null);

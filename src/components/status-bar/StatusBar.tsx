@@ -74,7 +74,7 @@ function resolveSidebarOffsetFromDom(root: HTMLElement | null): number {
   return Number.isFinite(inlineWidth) && inlineWidth > 0 ? Math.round(inlineWidth) : 252;
 }
 
-export const StatusBar: React.FC<StatusBarProps> = ({
+export const StatusBar: React.FC<StatusBarProps> = React.memo(({
   platform = 'windows',
   accountControls,
   operatorVisible = false,
@@ -104,10 +104,13 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   const [menuPosition, setMenuPosition] = useState<{ x: number; y: number } | null>(null);
   const footerRef = useRef<HTMLElement | null>(null);
   const [observedSidebarOffsetPx, setObservedSidebarOffsetPx] = useState<number>(0);
+  const lastAppliedOffsetRef = useRef<number>(-1);
 
   useEffect(() => {
     if (typeof sidebarOffsetPx === 'number') {
-      setObservedSidebarOffsetPx(Math.max(0, Math.round(sidebarOffsetPx)));
+      const clamped = Math.max(0, Math.round(sidebarOffsetPx));
+      lastAppliedOffsetRef.current = clamped;
+      setObservedSidebarOffsetPx(clamped);
       return undefined;
     }
     if (typeof document === 'undefined') return undefined;
@@ -118,45 +121,65 @@ export const StatusBar: React.FC<StatusBarProps> = ({
       document.querySelector('.workspace-shell');
 
     let resizeObserver: ResizeObserver | null = null;
+    let sidebarAttrObserver: MutationObserver | null = null;
     let observedSidebar: HTMLElement | null = null;
 
-    const syncSidebarOffset = () => {
-      const nextOffset = resolveSidebarOffsetFromDom(footerEl);
-      setObservedSidebarOffsetPx((prev) => (prev === nextOffset ? prev : nextOffset));
+    const applyOffset = (nextOffset: number) => {
+      if (lastAppliedOffsetRef.current === nextOffset) return;
+      lastAppliedOffsetRef.current = nextOffset;
+      setObservedSidebarOffsetPx(nextOffset);
+    };
 
+    const syncSidebarOffset = () => {
       const currentSidebar =
         (shellEl?.querySelector(':scope > .sidebar') as HTMLElement | null) ?? null;
       if (currentSidebar !== observedSidebar) {
         resizeObserver?.disconnect();
         resizeObserver = null;
+        sidebarAttrObserver?.disconnect();
+        sidebarAttrObserver = null;
         observedSidebar = currentSidebar;
-        if (observedSidebar && typeof ResizeObserver !== 'undefined') {
-          resizeObserver = new ResizeObserver(() => {
-            const width = resolveSidebarOffsetFromDom(footerEl);
-            setObservedSidebarOffsetPx((prev) => (prev === width ? prev : width));
-          });
-          resizeObserver.observe(observedSidebar);
+        if (observedSidebar) {
+          if (typeof ResizeObserver !== 'undefined') {
+            resizeObserver = new ResizeObserver(() => {
+              applyOffset(resolveSidebarOffsetFromDom(footerEl));
+            });
+            resizeObserver.observe(observedSidebar);
+          }
+          if (typeof MutationObserver !== 'undefined') {
+            sidebarAttrObserver = new MutationObserver(() => {
+              applyOffset(resolveSidebarOffsetFromDom(footerEl));
+            });
+            sidebarAttrObserver.observe(observedSidebar, {
+              subtree: false,
+              childList: false,
+              attributes: true,
+              attributeFilter: ['class', 'style', 'data-sidebar-position', 'data-sidebar-mode'],
+            });
+          }
         }
       }
+      applyOffset(resolveSidebarOffsetFromDom(footerEl));
     };
 
     syncSidebarOffset();
 
-    const mutationObserver =
+    const shellMutationObserver =
       shellEl && typeof MutationObserver !== 'undefined'
         ? new MutationObserver(syncSidebarOffset)
         : null;
-    if (shellEl && mutationObserver) {
-      mutationObserver.observe(shellEl, {
-        childList: true,
-        subtree: true,
+    if (shellEl && shellMutationObserver) {
+      shellMutationObserver.observe(shellEl, {
+        childList: false,
+        subtree: false,
         attributes: true,
-        attributeFilter: ['class', 'style', 'data-sidebar-position', 'data-sidebar-mode'],
+        attributeFilter: ['class'],
       });
     }
 
     return () => {
-      mutationObserver?.disconnect();
+      shellMutationObserver?.disconnect();
+      sidebarAttrObserver?.disconnect();
       resizeObserver?.disconnect();
     };
   }, [sidebarOffsetPx]);
@@ -426,4 +449,5 @@ export const StatusBar: React.FC<StatusBarProps> = ({
       />
     </footer>
   );
-};
+});
+StatusBar.displayName = 'StatusBar';

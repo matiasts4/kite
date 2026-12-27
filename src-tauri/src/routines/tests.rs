@@ -210,7 +210,7 @@
             return;
         }
         let antigravity = "c3333333-3333-4333-8333-333333333333";
-        let snapshot = list_routines(None);
+        let snapshot = list_routines_sync(None);
         assert_eq!(snapshot["schemaVersion"], 1);
         let revision = revision_of(&snapshot, antigravity);
 
@@ -640,7 +640,7 @@
             }));
         }
 
-        let snapshot = list_routines(None);
+        let snapshot = list_routines_sync(None);
         let rev = revision_of(&snapshot, &owner_agent_id);
         let paused = set_routine_enabled(Some(json!({
             "request": {
@@ -1780,7 +1780,7 @@
         }
 
         // 4. update_routine clears notifyTeammateId on null and empty string
-        let snap1 = list_routines(None);
+        let snap1 = list_routines_sync(None);
         let rev1 = revision_of(&snap1, &aid);
         let cleared_null = update_routine(Some(json!({
             "request": {

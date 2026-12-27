@@ -4,18 +4,15 @@ use crate::chat::threads::{
 };
 use crate::chat::utils::now_ms;
 use crate::chat::{
-    apply_launch_choices, archived_at_ms, cancel_turn, configure_thread, create_thread, history, live_turns,
-    load_thread, parse_attachments, provider_models_for, provider_ok, read_turn_updates, recover_thread,
-    release_staged_attachment, remove_thread, rename_thread, set_agent_model, set_agent_plan, set_pinned,
-    stage_blob_attachment, stage_dropped_path, stage_dropped_paths, start_turn_with_display_prompt_and_user_id,
-    SendBinding, ThreadEventLog,
+    apply_launch_choices, cancel_turn, live_turns,
+    load_thread, parse_attachments, provider_models_for, read_turn_updates, start_turn_with_display_prompt_and_user_id,
+    SendBinding,
 };
 use crate::persist::{agents, body, load_grid, persist, save_grid, threads};
 use std::path::Path;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use super::threads_cmd::request_thread_id;
 
 pub fn list_chat_provider_models(request: Option<Value>) -> Value {
     let req = body(&request);

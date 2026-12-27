@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/react';
-import { resetAppLocaleForTests } from '../../../lib/i18n/core';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n/core';
 import { QueuedRunsControl, type QueuedRunRow } from './QueuedRunsControl';
 import type { ChatAttachment } from './types';
 
@@ -168,5 +168,46 @@ describe('QueuedRunsControl', () => {
 
     // Legacy dashed rules must be removed from chat-core.css
     expect(chatCoreCss).not.toMatch(/\.queued-runs\b/);
+  });
+
+  it('switches subtitle and hides destructive Send now action while compaction is active (EN & ES)', () => {
+    const onSendNow = vi.fn();
+    const onEdit = vi.fn();
+    const onRemove = vi.fn();
+
+    const { rerender } = render(
+      <QueuedRunsControl
+        rows={fourRows.slice(0, 1)}
+        expanded={false}
+        isCompacting={true}
+        onToggle={vi.fn()}
+        onSendNow={onSendNow}
+        onEdit={onEdit}
+        onRemove={onRemove}
+      />,
+    );
+
+    const region = screen.getByRole('region', { name: 'Queued messages' });
+    expect(region).toHaveAttribute('data-compacting', 'true');
+    expect(within(region).getByText('Waiting for compaction to finish…')).toBeInTheDocument();
+    expect(within(region).queryByRole('button', { name: 'Send now' })).toBeNull();
+    expect(within(region).getByRole('button', { name: 'Edit' })).toBeInTheDocument();
+    expect(within(region).getByRole('button', { name: 'Remove' })).toBeInTheDocument();
+
+    setAppLocale('es');
+    rerender(
+      <QueuedRunsControl
+        rows={fourRows.slice(0, 1)}
+        expanded={false}
+        isCompacting={true}
+        onToggle={vi.fn()}
+        onSendNow={onSendNow}
+        onEdit={onEdit}
+        onRemove={onRemove}
+      />,
+    );
+    expect(screen.getByText('Esperando a que termine la compactación…')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Enviar ahora' })).toBeNull();
+    expect(onSendNow).not.toHaveBeenCalled();
   });
 });

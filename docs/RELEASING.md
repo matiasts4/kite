@@ -13,7 +13,8 @@ Si falla, restaura las versiones. No toca git en modo local.
 ## Verificación al buildear / publicar
 
 - Las pruebas Desktop CDP E2E y la revisión visual ocurren **una sola vez al cerrar el ODD** (Nivel 2 o Nivel 3 en [`.agents/skills/kite-delivery-loop/SKILL.md`](../.agents/skills/kite-delivery-loop/SKILL.md)), no al empaquetar una release.
-- Al buildear o publicar (`npm run release`, `npm run release:fast`, `npm run build:installer`), `release.mjs` ejecuta `verify:ipc` (~1 s) + tests unitarios (`npm test`, o `tsc --noEmit` + `vitest related` en `--fast`, o `--skip-tests` si ya pasaron sin ediciones posteriores) + `tauri build --features custom-protocol`, y en modo local sincroniza automáticamente el binario acompañante `kite.exe` (desactivable con `--no-kite-cli`).
+- Al buildear o publicar (`npm run release`, `npm run release:fast`, `npm run build:installer`), `release.mjs` ejecuta `verify:ipc` (~1 s) + tests unitarios (`npm test`, o `verify:ipc` + `tsc --noEmit` en paralelo + resolución estática de suites Vitest en `--fast`, o `--skip-tests` si ya pasaron sin ediciones posteriores) + `tauri build --features custom-protocol` (con `CARGO_PROFILE_RELEASE_INCREMENTAL=true` en `--channel local` salvo `--no-incremental`), sincroniza `feed/marketplace` podando huérfanos y compila el binario acompañante `kite.exe` desde el crate independiente `kite-cli` (`cargo build --release -p kite-cli --bin kite`, desactivable con `--no-kite-cli`).
+- Para actualizaciones locales rápidas sin re-ejecutar el instalador NSIS cuando solo cambiaron ejecutables, usar `npm run update:fast` (`update-and-launch.ps1 -Fast`).
 - `npm run verify:gate -- --profile full` queda reservado exclusivamente para auditorías manuales de hito o pre-major, nunca como paso de rutina en cada patch.
 
 ## Cómo se entera la app

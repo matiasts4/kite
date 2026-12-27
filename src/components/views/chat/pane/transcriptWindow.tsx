@@ -1,8 +1,8 @@
 import type { ChatComposerToolsKey } from '../../../../lib/i18n/messages/chatComposerTools';
 import type { groupTranscriptRows } from '../ChatItemRow';
 
-export const INITIAL_VISIBLE_TRANSCRIPT_ROWS = 48;
-export const INITIAL_VISIBLE_UNDERLYING_ITEMS = 260;
+export const INITIAL_VISIBLE_TRANSCRIPT_ROWS = 36;
+export const INITIAL_VISIBLE_UNDERLYING_ITEMS = 140;
 export const MIN_VISIBLE_USER_TURNS = 2;
 
 export function sliceTranscriptRowsByWindow(
@@ -10,14 +10,17 @@ export function sliceTranscriptRowsByWindow(
   visibleLimit: number
 ): ReturnType<typeof groupTranscriptRows> {
   const totalRows = transcriptRows.length;
-  if (totalRows === 0 || visibleLimit >= totalRows) {
-    if (visibleLimit > totalRows) return transcriptRows;
+  if (totalRows === 0 || visibleLimit > totalRows) {
+    return transcriptRows;
   }
   const scaledItemBudget = Math.max(
     INITIAL_VISIBLE_UNDERLYING_ITEMS,
     Math.round((visibleLimit / INITIAL_VISIBLE_TRANSCRIPT_ROWS) * INITIAL_VISIBLE_UNDERLYING_ITEMS)
   );
-  const hardItemCeiling = scaledItemBudget * 2;
+  const hardItemCeiling =
+    scaledItemBudget <= INITIAL_VISIBLE_UNDERLYING_ITEMS
+      ? 220
+      : Math.round((scaledItemBudget / INITIAL_VISIBLE_UNDERLYING_ITEMS) * 220);
   let rowCount = 0;
   let itemCount = 0;
   let userTurnsSeen = 0;

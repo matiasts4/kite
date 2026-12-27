@@ -1322,13 +1322,19 @@ pub fn reject_slice_with_repo(
     Ok(slice)
 }
 
-#[tauri::command]
-pub fn list_agent_campaigns(request: Option<Value>) -> Result<Value, String> {
+pub(crate) fn list_agent_campaigns_sync(request: Option<Value>) -> Result<Value, String> {
     let req = body(&request).cloned().unwrap_or_else(|| json!({}));
     let agent_id = req_str(&req, "agentId", "agent_id");
     let conn = db_connection().lock().map_err(|_| "DB lock poisoned".to_string())?;
     let campaigns = list_campaigns_in_conn(&conn, agent_id.as_deref())?;
     Ok(json!({ "campaigns": campaigns }))
+}
+
+#[tauri::command]
+pub async fn list_agent_campaigns(request: Option<Value>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || list_agent_campaigns_sync(request))
+        .await
+        .map_err(|e| format!("task join error: {e}"))?
 }
 
 #[tauri::command]
@@ -1626,14 +1632,20 @@ pub fn resume_agent_campaign(request: Option<Value>) -> Result<Value, String> {
     Ok(json!({ "campaign": campaign }))
 }
 
-#[tauri::command]
-pub fn list_campaign_slices(request: Option<Value>) -> Result<Value, String> {
+pub(crate) fn list_campaign_slices_sync(request: Option<Value>) -> Result<Value, String> {
     let req = body(&request).cloned().unwrap_or_else(|| json!({}));
     let cid = req_str(&req, "campaignId", "campaign_id");
     let status = req_str(&req, "status", "status");
     let conn = db_connection().lock().map_err(|_| "DB lock poisoned".to_string())?;
     let slices = list_slices_in_conn(&conn, cid.as_deref(), status.as_deref())?;
     Ok(json!({ "slices": slices }))
+}
+
+#[tauri::command]
+pub async fn list_campaign_slices(request: Option<Value>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || list_campaign_slices_sync(request))
+        .await
+        .map_err(|e| format!("task join error: {e}"))?
 }
 
 #[tauri::command]

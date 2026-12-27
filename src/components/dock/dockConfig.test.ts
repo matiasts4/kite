@@ -183,7 +183,7 @@ describe('dockConfig sidecar and mcp-app schema v5 persistence', () => {
     const { VALID_TAB_KINDS } = await import('./dockConfig');
     const { builtInPanelRegistry } = await import('../../lib/panels/builtInPanels');
 
-    expect(STANDARD_MENU_TABS.map((t) => t.kind)).toEqual(['files', 'diffs', 'terminal']);
+    expect(STANDARD_MENU_TABS.map((t) => t.kind)).toEqual(['files', 'diffs', 'terminal', 'mobile']);
     expect(STANDARD_MENU_TABS.map((t) => t.kind)).toEqual(
       builtInPanelRegistry.getStandardMenuPanels().map((p) => p.kind)
     );

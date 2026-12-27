@@ -21,7 +21,6 @@ pub mod workspace;
 pub use bench::*;
 pub use capture::*;
 pub use clipboard::*;
-pub use codec::*;
 pub use diagnostics::*;
 pub use launcher::*;
 pub use quiesce::*;

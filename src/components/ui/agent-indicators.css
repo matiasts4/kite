@@ -58,6 +58,7 @@
   border-radius: var(--pill-radius, 9999px);
   border: 1.4px solid currentColor;
   box-sizing: border-box;
+  will-change: transform, opacity;
   animation: kite-pulse-aura-ring 1.65s cubic-bezier(0.22, 1, 0.36, 1) infinite;
 }
 
@@ -67,6 +68,7 @@
   height: 34%;
   border-radius: var(--pill-radius, 9999px);
   background: currentColor;
+  will-change: transform, opacity;
   animation: kite-pulse-aura-core 1.65s ease-in-out infinite;
 }
 
@@ -111,6 +113,7 @@
   border-radius: var(--pill-radius, 9999px);
   background: currentColor;
   transform-origin: center;
+  will-change: transform, opacity;
   animation: kite-signal-bar 1.05s ease-in-out infinite;
 }
 
@@ -151,6 +154,7 @@
   border-radius: 25%;
   background: currentColor;
   transform-origin: center;
+  will-change: transform, opacity;
   animation: kite-matrix-cell 1.2s ease-in-out infinite;
 }
 
@@ -224,6 +228,7 @@
   border-radius: 24%;
   background: currentColor;
   transform-origin: center;
+  will-change: transform, opacity;
   animation: kite-matrix-3x3-cell 1.35s ease-in-out infinite;
 }
 
@@ -276,6 +281,7 @@
   border-radius: var(--pill-radius, 9999px);
   background: currentColor;
   transform-origin: center;
+  will-change: transform, opacity;
   animation: kite-wave-dot 1.25s ease-in-out infinite;
 }
 
@@ -345,6 +351,7 @@
   gap: 2px;
   padding-inline: 2px;
   opacity: 0.72;
+  contain: strict;
 }
 
 .agent-dot-bounce__dot {
@@ -352,6 +359,7 @@
   height: 3px;
   border-radius: var(--pill-radius, 9999px);
   background: currentColor;
+  will-change: transform, opacity;
   animation: kite-dot-bounce 1.6s ease-in-out infinite;
 }
 

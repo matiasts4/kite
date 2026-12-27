@@ -598,7 +598,7 @@ fn parse_session_update(
                 vec![TransportEvent::Activity(raw.to_string())]
             }
         }
-        "agent_thought_chunk" | "thought_delta" | "plan" | "plan_update" | "usage_update" => {
+        "agent_thought_chunk" | "thought_delta" | "plan" | "plan_update" | "plan_removed" | "usage_update" => {
             vec![TransportEvent::Activity(raw.to_string())]
         }
         "turn_completed" | "turn_complete" => {

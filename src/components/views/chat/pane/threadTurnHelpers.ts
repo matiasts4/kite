@@ -1,6 +1,10 @@
 import type { SubagentRun } from '../../../../types';
-import type { ExtendedChatThread } from '../types';
-import { isInternalDispatchItem } from '../chatItemHelpers';
+import type { EarlierTurnIndexEntry, ExtendedChatThread } from '../types';
+import {
+  isInternalCompactionItem,
+  isInternalDispatchItem,
+  visibleAssistantText,
+} from '../chatItemHelpers';
 import { dedupeSubagentRuns, matchSubagentRun } from '../subagentRunHelpers';
 import { openDiffsInRightDock, stripSubagentWorktreePrefix } from '../../../../lib/diffPreviewNav';
 import type { ChangedFile } from '../ChangedFilesCard';
@@ -286,19 +290,96 @@ export function normalizeChangedFilesSummary(
   return [];
 }
 
-/** Shared composer changed-files strip props opening RightDock Diffs scoped to the turn. */
+export interface ChangedFilesForThreadOptions {
+  subagentRuns?: SubagentRun[] | null;
+  workspaceName?: string | null;
+  earlierChangedFilesSummary?: ExtendedChatThread['changedFilesSummary'];
+  hasEarlierItems?: boolean;
+}
+
+/**
+ * Aggregates changed files and +/- line totals accumulated across the ENTIRE conversation:
+ * sliced-off earlier prefix (`earlierChangedFilesSummary` when `hasEarlierItems`),
+ * all loaded transcript `items`, and all deduplicated `subagentRuns`.
+ */
+export function changedFilesForThread(
+  items: ExtendedChatThread['items'],
+  options?: ChangedFilesForThreadOptions,
+): ChangedFile[] {
+  const workspaceName = options?.workspaceName ?? null;
+  const files = new Map<string, ChangedFile>();
+
+  if (options?.hasEarlierItems && options?.earlierChangedFilesSummary) {
+    for (const file of normalizeChangedFilesSummary(options.earlierChangedFilesSummary)) {
+      recordTurnFile(files, file.path, file.additions, file.deletions, workspaceName);
+    }
+  }
+
+  for (const file of collectFilesFromItems(items, workspaceName)) {
+    recordTurnFile(files, file.path, file.additions, file.deletions, workspaceName);
+  }
+
+  const dedupedRuns = dedupeSubagentRuns(options?.subagentRuns);
+  for (const run of dedupedRuns) {
+    for (const file of collectFilesForSubagentRun(run, workspaceName)) {
+      recordTurnFile(files, file.path, file.additions, file.deletions, workspaceName);
+    }
+  }
+
+  return [...files.values()];
+}
+
+export interface BuildComposerChangedFilesOptions {
+  hasEarlierItems?: boolean;
+  earlierChangedFilesSummary?: ExtendedChatThread['changedFilesSummary'];
+}
+
+/** Shared composer changed-files strip props opening RightDock Diffs scoped to the conversation. */
 export function buildComposerChangedFilesProps(
   items: ExtendedChatThread['items'],
   workspaceId?: string | null,
   workspaceName?: string | null,
   subagentRuns?: SubagentRun[] | null,
   changedFilesSummary?: ExtendedChatThread['changedFilesSummary'],
+  options?: BuildComposerChangedFilesOptions,
 ) {
-  const fromItems = changedFilesForTurn(items, { subagentRuns, workspaceName });
-  const changedFiles =
-    fromItems.length > 0
-      ? fromItems
-      : normalizeChangedFilesSummary(changedFilesSummary);
+  const hasEarlier = Boolean(options?.hasEarlierItems);
+  const hasAuthoritativeEarlierSummary =
+    hasEarlier && options?.earlierChangedFilesSummary !== undefined;
+
+  let changedFiles: ChangedFile[];
+  if (hasAuthoritativeEarlierSummary) {
+    changedFiles = changedFilesForThread(items, {
+      subagentRuns,
+      workspaceName,
+      hasEarlierItems: true,
+      earlierChangedFilesSummary: options?.earlierChangedFilesSummary,
+    });
+  } else if (hasEarlier) {
+    const fromSummary = normalizeChangedFilesSummary(changedFilesSummary);
+    const fromTail = changedFilesForThread(items, { subagentRuns, workspaceName });
+    if (fromSummary.length > 0) {
+      const merged = new Map<string, ChangedFile>();
+      for (const file of fromSummary) {
+        recordTurnFile(merged, file.path, file.additions, file.deletions, workspaceName);
+      }
+      for (const file of fromTail) {
+        const key = normalizeTurnFileKey(file.path, workspaceName);
+        if (key && !merged.has(key)) {
+          recordTurnFile(merged, file.path, file.additions, file.deletions, workspaceName);
+        }
+      }
+      changedFiles = [...merged.values()];
+    } else {
+      changedFiles = fromTail;
+    }
+  } else {
+    const fromThread = changedFilesForThread(items, { subagentRuns, workspaceName });
+    changedFiles =
+      fromThread.length > 0
+        ? fromThread
+        : normalizeChangedFilesSummary(changedFilesSummary);
+  }
   return {
     changedFiles,
     changedFilesWorkspaceName: workspaceName ?? null,
@@ -317,5 +398,115 @@ export function buildComposerChangedFilesProps(
         selectedPath: path,
       });
     },
+  };
+}
+
+const MAX_STUB_TURN_PROMPT_CHARS = 280;
+const MAX_STUB_TURN_ASSISTANT_CHARS = 320;
+const MAX_STUB_TURN_WORK_CHARS = 120;
+
+function clipPreview(raw: string, maxChars: number): string {
+  const collapsed = raw.trim().replace(/\s+/g, ' ');
+  return collapsed.length > maxChars ? collapsed.slice(0, maxChars) : collapsed;
+}
+
+/**
+ * Computes updated pagination metadata, `earlierTurnIndex`, and `earlierChangedFilesSummary`
+ * when `toLocalHydrationStub` trims the oldest `trimStart` items off a thread before writing
+ * a compact Frame-0 cache stub to `localStorage`.
+ */
+export function buildTrimmedStubIndices(
+  thread: ExtendedChatThread,
+  fullItems: ExtendedChatThread['items'],
+  trimStart: number,
+): Partial<ExtendedChatThread> {
+  if (trimStart <= 0 || trimStart >= fullItems.length) {
+    return {};
+  }
+  const userIndices: number[] = [];
+  for (let i = 0; i < fullItems.length; i += 1) {
+    const item = fullItems[i];
+    if (
+      item &&
+      item.kind === 'user' &&
+      !isInternalDispatchItem(item) &&
+      !isInternalCompactionItem(item)
+    ) {
+      userIndices.push(i);
+    }
+  }
+
+  const trimmedTurnEntries: EarlierTurnIndexEntry[] = [];
+  for (let tIdx = 0; tIdx < userIndices.length; tIdx += 1) {
+    const userIdx = userIndices[tIdx]!;
+    if (userIdx >= trimStart) break;
+    const userItem = fullItems[userIdx]!;
+    if (!userItem.id) continue;
+    const endIdx = tIdx + 1 < userIndices.length ? userIndices[tIdx + 1]! : fullItems.length;
+
+    let assistantPreview = '';
+    let workCount = 0;
+    let lastWorkLabel = '';
+    for (let j = userIdx + 1; j < endIdx; j += 1) {
+      const next = fullItems[j];
+      if (!next) continue;
+      if (next.kind === 'assistant' && next.text) {
+        const visible = visibleAssistantText(next.text).trim();
+        if (visible && assistantPreview.length < MAX_STUB_TURN_ASSISTANT_CHARS) {
+          assistantPreview = clipPreview(
+            assistantPreview ? `${assistantPreview} ${visible}` : visible,
+            MAX_STUB_TURN_ASSISTANT_CHARS,
+          );
+        }
+      } else if (next.kind === 'tool' || next.kind === 'command' || next.kind === 'reasoning') {
+        workCount += 1;
+        const label = (next.title || next.filePath || '').trim();
+        if (label) lastWorkLabel = label;
+      }
+    }
+
+    const entry: EarlierTurnIndexEntry = {
+      userItemId: userItem.id,
+      promptText: clipPreview(userItem.text || '', MAX_STUB_TURN_PROMPT_CHARS),
+    };
+    if (assistantPreview) entry.assistantPreview = assistantPreview;
+    if ((userItem.attachments?.length ?? 0) > 0) entry.hasAttachments = true;
+    if (!assistantPreview && workCount > 0) {
+      entry.hasWorkItems = true;
+      if (lastWorkLabel) entry.workPreview = clipPreview(lastWorkLabel, MAX_STUB_TURN_WORK_CHARS);
+    }
+    if (typeof userItem.createdAtUnixMs === 'number' && userItem.createdAtUnixMs > 0) {
+      entry.createdAtUnixMs = userItem.createdAtUnixMs;
+    }
+    trimmedTurnEntries.push(entry);
+  }
+
+  const seenIds = new Set<string>();
+  const mergedTurns: EarlierTurnIndexEntry[] = [];
+  for (const entry of [...(thread.earlierTurnIndex ?? []), ...trimmedTurnEntries]) {
+    if (!entry?.userItemId || seenIds.has(entry.userItemId)) continue;
+    seenIds.add(entry.userItemId);
+    mergedTurns.push(entry);
+  }
+
+  const filesMap = new Map<string, ChangedFile>();
+  if (thread.earlierChangedFilesSummary) {
+    for (const file of normalizeChangedFilesSummary(thread.earlierChangedFilesSummary)) {
+      recordTurnFile(filesMap, file.path, file.additions, file.deletions);
+    }
+  }
+  for (const file of collectFilesFromItems(fullItems.slice(0, trimStart))) {
+    recordTurnFile(filesMap, file.path, file.additions, file.deletions);
+  }
+
+  return {
+    loadedFromIndex: (thread.loadedFromIndex ?? 0) + trimStart,
+    hasEarlierItems: true,
+    totalItemsCount: Math.max(
+      thread.totalItemsCount ?? 0,
+      (thread.loadedFromIndex ?? 0) + fullItems.length,
+    ),
+    ...(mergedTurns.length > 0 ? { earlierTurnIndex: mergedTurns } : {}),
+    earlierChangedFilesSummary: [...filesMap.values()],
   };
 }

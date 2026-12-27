@@ -92,6 +92,13 @@ export const DEFAULT_SHORTCUTS: ShortcutItem[] = [
     description: 'Open or focus the Git diffs review panel in the right dock.',
     defaultKeys: ['Ctrl', 'Alt', 'D'],
   },
+  {
+    id: 'toggle-mobile',
+    category: 'Modes',
+    action: 'Toggle mobile emulator',
+    description: 'Open or focus the native Mobile Emulator panel in the right dock.',
+    defaultKeys: ['Ctrl', 'Alt', 'M'],
+  },
 
   // --- TERMINAL & CODE ---
   {

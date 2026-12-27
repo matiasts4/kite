@@ -6,19 +6,14 @@ use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::*;
-use crate::acp::{
-    build_acp_tool_call, extract_mentions, merge_subagent_meta, AcpStreamEvent, SubagentMeta,
-    SwarmMeta,
-};
-use crate::chat::models::default_mode;
+use crate::acp::build_acp_tool_call;
 use crate::chat::runtime::{live_cv, live_turns, push_event};
-use crate::chat::threads::{blank_thread, chat_item, sanitize_chat_text, touch, upsert_item};
+use crate::chat::threads::{chat_item, sanitize_chat_text, touch};
 use crate::chat::utils::now_ms;
-use crate::persist::{persist, threads, workspace_path};
+use crate::persist::{persist, threads};
 
 pub fn resolve_local_transcript_path(uri: &str) -> Option<PathBuf> {
     let trimmed = uri.trim();
@@ -447,7 +442,7 @@ pub fn sync_transcript_file(thread_id: &str, subagent_id: &str, uri: &str) -> Ve
     let items_changed = apply_parsed_transcript_items(thread_id, subagent_id, &parsed_items);
     let status_changed = settle_completed_subagent_from_transcript(thread_id, subagent_id, uri);
     if items_changed || status_changed {
-        persist();
+        crate::persist::persist_thread_async(thread_id);
     }
     parsed_items
 }
@@ -561,7 +556,7 @@ pub(super) fn spawn_transcript_tailer_if_needed(thread_id: &str, subagent_id: &s
             synced_since_persist = true;
         }
         if synced_since_persist {
-            persist();
+            crate::persist::persist_thread_async(&thread_id);
         }
         active_tailers().lock().unwrap().remove(&key);
     });

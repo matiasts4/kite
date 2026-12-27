@@ -2,7 +2,6 @@ use crate::quota::types::{ProviderQuotaStatus, QuotaWindow};
 use crate::quota::utils::{chrono_parse_rfc3339, now_ms, silent_command, user_home_dir};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::PathBuf;
 
 pub(crate) fn format_claude_plan(subscription_type: Option<&str>, rate_limit_tier: Option<&str>) -> Option<String> {
     let sub = subscription_type.map(str::trim).filter(|s| !s.is_empty());

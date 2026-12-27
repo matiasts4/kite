@@ -175,6 +175,8 @@ export function useChatSession({
   const switchRequestSeqRef = useRef(0);
   const activeSwitchTargetRef = useRef<string | null>(null);
   const pendingQueuedRunsRef = useRef<Record<string, QueuedRunItem[] | undefined>>({});
+  const backendDrainingCompactionQueueRef = useRef<Set<string>>(new Set());
+  const compactionSettledFallbackRef = useRef<Set<string>>(new Set());
   const hydratedLruRef = useRef<string[]>([]);
 
   const touchHydratedLru = useCallback((threadId: string | null | undefined) => {
@@ -360,6 +362,9 @@ export function useChatSession({
     activePollThreadsRef,
     inFlightSendsRef,
     sendSeqRef,
+    pendingQueuedRunsRef,
+    backendDrainingCompactionQueueRef,
+    compactionSettledFallbackRef,
     reconcileThread: (tid) => reconcileThreadRef.current(tid),
     getProtectedThreadIds,
     isThreadVisible,
@@ -466,6 +471,8 @@ export function useChatSession({
     activePollThreadsRef,
     activePollRunsRef,
     pendingQueuedRunsRef,
+    backendDrainingCompactionQueueRef,
+    compactionSettledFallbackRef,
     isRunning,
     isRunningRef,
     setIsRunning,

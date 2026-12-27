@@ -284,25 +284,100 @@
   font-variant-numeric: tabular-nums;
 }
 
-.chat-subagent-group--calm {
+.chat-subagent-group.chat-subagent-group--calm {
   margin: 2px 0;
   border: 0;
   border-radius: 0;
   background: transparent;
 }
 
-.chat-subagent-group__toggle--calm {
+.chat-subagent-group__toggle.chat-subagent-group__toggle--calm {
   min-height: calc(var(--vl-control-sm, 26px) + 4px);
   padding: 2px 6px;
   border: 0;
   border-radius: var(--control-radius, 8px);
 }
 
-.chat-subagent-group__items--calm {
+.chat-subagent-group__items.chat-subagent-group__items--calm {
   gap: 1px;
   margin: 2px 0 4px 13px;
   padding-left: 10px;
   border-left: 1px solid var(--separator);
+}
+
+/* Calm inline Swarm row blending seamlessly with chat timeline rows */
+.chat-subagent-card.chat-swarm-card--calm {
+  padding: 4px 6px;
+  border: 0;
+  border-radius: var(--control-radius, 8px);
+  background: transparent;
+  gap: 2px;
+}
+
+.chat-subagent-card.chat-swarm-card--calm:hover:not(.chat-subagent-card--static) {
+  background: var(--hover-fill);
+  border-color: transparent;
+}
+
+.chat-subagent-card.chat-swarm-card--calm.chat-subagent-card--running,
+.chat-subagent-card.chat-swarm-card--calm.chat-subagent-card--failed {
+  background: transparent;
+  border-color: transparent;
+}
+
+.chat-subagent-card.chat-swarm-card--calm.chat-subagent-card--active {
+  background: var(--selected-fill);
+  border-color: transparent;
+}
+
+.chat-swarm-card--calm .chat-subagent-card__header {
+  gap: 6px;
+  min-height: var(--vl-control-sm, 26px);
+}
+
+.chat-swarm-card--calm .chat-subagent-card__title {
+  font-weight: var(--weight-medium, 500);
+  color: var(--text-primary);
+}
+
+.chat-swarm-card--calm .chat-subagent-card__pill {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: var(--text-meta, 11px);
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-swarm-card--calm .chat-subagent-card__pill::before {
+  content: '·';
+  margin-right: 6px;
+  color: var(--text-faint, var(--text-tertiary));
+}
+
+.chat-swarm-card--calm .chat-subagent-card__body {
+  margin: 2px 0 1px 10px;
+  padding-left: 11px;
+  border-left: 1px solid var(--separator);
+  gap: 3px;
+}
+
+.chat-swarm-card--calm .chat-swarm-card__roster {
+  gap: 2px 10px;
+}
+
+.chat-swarm-card--calm .chat-swarm-member-chip {
+  padding: 1px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  gap: 4px;
+}
+
+.chat-swarm-card--calm .chat-subagent-card__preview {
+  color: var(--text-tertiary);
 }
 
 @media (prefers-reduced-motion: reduce) {

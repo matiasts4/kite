@@ -1,5 +1,5 @@
 import React, {
-  createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef,
+  createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState,
 } from 'react';
 import { createPortal } from 'react-dom';
 
@@ -47,6 +47,7 @@ export const RetainedSurfaceProvider: React.FC<RetainedSurfaceProviderProps> = (
   const parkingRef = useRef<HTMLDivElement | null>(null);
   const hostMapRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const ownerMapRef = useRef<Map<string, HTMLElement>>(new Map());
+  const attachRafIdsRef = useRef<Map<string, number>>(new Map());
 
   const getOrCreateHost = useCallback((resourceKey: string): HTMLDivElement => {
     const existing = hostMapRef.current.get(resourceKey);
@@ -59,13 +60,20 @@ export const RetainedSurfaceProvider: React.FC<RetainedSurfaceProviderProps> = (
   const emitSurfaceAttached = useCallback((resourceKey: string, isActive: boolean) => {
     if (!isActive || typeof window === 'undefined') return;
     const fire = () => {
+      attachRafIdsRef.current.delete(resourceKey);
       window.dispatchEvent(
         new CustomEvent('kite:retained-surface-attached', { detail: { resourceKey } }),
       );
     };
-    fire();
     if (typeof window.requestAnimationFrame === 'function') {
-      window.requestAnimationFrame(fire);
+      const pending = attachRafIdsRef.current.get(resourceKey);
+      if (pending !== undefined && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(pending);
+      }
+      const rafId = window.requestAnimationFrame(fire);
+      attachRafIdsRef.current.set(resourceKey, rafId);
+    } else {
+      fire();
     }
   }, []);
 
@@ -107,6 +115,13 @@ export const RetainedSurfaceProvider: React.FC<RetainedSurfaceProviderProps> = (
     const parking = parkingRef.current;
     for (const [key, host] of hostMapRef.current.entries()) {
       if (!activeKeys.has(key)) {
+        const pendingRaf = attachRafIdsRef.current.get(key);
+        if (pendingRaf !== undefined) {
+          if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+            window.cancelAnimationFrame(pendingRaf);
+          }
+          attachRafIdsRef.current.delete(key);
+        }
         ownerMapRef.current.delete(key);
         host.remove();
         hostMapRef.current.delete(key);
@@ -120,7 +135,12 @@ export const RetainedSurfaceProvider: React.FC<RetainedSurfaceProviderProps> = (
   useEffect(() => {
     const hosts = hostMapRef.current;
     const owners = ownerMapRef.current;
+    const rafIds = attachRafIdsRef.current;
     return () => {
+      if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+        for (const id of rafIds.values()) window.cancelAnimationFrame(id);
+      }
+      rafIds.clear();
       for (const host of hosts.values()) host.remove();
       hosts.clear();
       owners.clear();
@@ -192,17 +212,28 @@ export const RetainedSurfaceSlot: React.FC<RetainedSurfaceSlotProps> = ({
   );
 };
 
+const SECONDARY_MOUNT_IDLE_TIMEOUT_MS = 120;
+
 export interface RetainedSurfaceHostProps {
   resourceKeys: ReadonlyArray<string>;
   activeResourceKeys?: ReadonlySet<string> | ReadonlyArray<string>;
+  /** Keys that must mount immediately in frame 1 (e.g. primary chat surface). */
+  priorityKeys?: ReadonlyArray<string>;
+  /**
+   * When true, frame 1 mounts only `priorityKeys` (plus already-mounted retained surfaces);
+   * active companion panes mount post-paint via rAF + short idle timeout (<= 120ms),
+   * and inactive background tabs stay unmounted until focused.
+   */
+  deferSecondary?: boolean;
   renderSurface: (resourceKey: string, isActive: boolean) => React.ReactNode;
 }
 
 /** Renders one stable React portal per unique `resourceKey`; unmounts only on explicit close. */
 export const RetainedSurfaceHost: React.FC<RetainedSurfaceHostProps> = ({
-  resourceKeys, activeResourceKeys, renderSurface,
+  resourceKeys, activeResourceKeys, priorityKeys, deferSecondary = false, renderSurface,
 }) => {
   const { getOrCreateHost, syncMountedKeys } = useRetainedSurfaceContext();
+  const [revealedKeys, setRevealedKeys] = useState<ReadonlySet<string>>(() => new Set());
 
   const uniqueKeys = useMemo(() => {
     const seen = new Set<string>();
@@ -218,14 +249,125 @@ export const RetainedSurfaceHost: React.FC<RetainedSurfaceHostProps> = ({
     () => (activeResourceKeys ? (activeResourceKeys instanceof Set ? activeResourceKeys : new Set(activeResourceKeys)) : null),
     [activeResourceKeys],
   );
+  const prioritySet = useMemo(
+    () => (priorityKeys && priorityKeys.length > 0 ? new Set(priorityKeys) : null),
+    [priorityKeys],
+  );
+
+  const { keysToRender, pendingSecondaryKeys } = useMemo(() => {
+    if (!deferSecondary) {
+      return { keysToRender: uniqueKeys, pendingSecondaryKeys: [] as string[] };
+    }
+    const immediate: string[] = [];
+    const pending: string[] = [];
+    for (const key of uniqueKeys) {
+      const isAlreadyMounted = revealedKeys.has(key);
+      const isPriority = prioritySet ? prioritySet.has(key) : false;
+      const isActive = activeSet ? activeSet.has(key) : true;
+      if (isAlreadyMounted || isPriority) {
+        immediate.push(key);
+      } else if (isActive) {
+        pending.push(key);
+      }
+      // Inactive background tabs stay unmounted until focused.
+    }
+    return { keysToRender: immediate, pendingSecondaryKeys: pending };
+  }, [activeSet, deferSecondary, prioritySet, revealedKeys, uniqueKeys]);
+
+  const pendingSignature = pendingSecondaryKeys.join('\0');
+
+  useEffect(() => {
+    if (!deferSecondary || pendingSecondaryKeys.length === 0) return undefined;
+    if (typeof window === 'undefined') {
+      setRevealedKeys((prev) => {
+        const next = new Set(prev);
+        let changed = false;
+        for (const key of pendingSecondaryKeys) {
+          if (!next.has(key)) {
+            next.add(key);
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+      return undefined;
+    }
+
+    let cancelled = false;
+    let rafId: number | null = null;
+    let idleId: number | null = null;
+    let timeoutId: number | null = null;
+
+    const reveal = () => {
+      if (cancelled) return;
+      setRevealedKeys((prev) => {
+        const next = new Set(prev);
+        let changed = false;
+        for (const key of pendingSecondaryKeys) {
+          if (!next.has(key)) {
+            next.add(key);
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    };
+
+    const schedulePostPaint = () => {
+      if (cancelled) return;
+      if (typeof window.requestIdleCallback === 'function') {
+        idleId = window.requestIdleCallback(reveal, { timeout: SECONDARY_MOUNT_IDLE_TIMEOUT_MS });
+      } else {
+        timeoutId = window.setTimeout(reveal, 0);
+      }
+    };
+
+    if (typeof window.requestAnimationFrame === 'function') {
+      rafId = window.requestAnimationFrame(schedulePostPaint);
+    } else {
+      schedulePostPaint();
+    }
+
+    return () => {
+      cancelled = true;
+      if (rafId !== null && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(rafId);
+      }
+      if (idleId !== null && typeof window.cancelIdleCallback === 'function') {
+        window.cancelIdleCallback(idleId);
+      }
+      if (timeoutId !== null) {
+        window.clearTimeout(timeoutId);
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deferSecondary, pendingSignature]);
 
   useEffect(() => {
     syncMountedKeys(uniqueKeySet);
-  }, [syncMountedKeys, uniqueKeySet]);
+  }, [keysToRender, syncMountedKeys, uniqueKeySet]);
+
+  useEffect(() => {
+    setRevealedKeys((prev) => {
+      let changed = false;
+      for (const key of prev) {
+        if (!uniqueKeySet.has(key)) {
+          changed = true;
+          break;
+        }
+      }
+      if (!changed) return prev;
+      const next = new Set<string>();
+      for (const key of prev) {
+        if (uniqueKeySet.has(key)) next.add(key);
+      }
+      return next;
+    });
+  }, [uniqueKeySet]);
 
   return (
     <>
-      {uniqueKeys.map((resourceKey) =>
+      {keysToRender.map((resourceKey) =>
         createPortal(
           renderSurface(resourceKey, activeSet ? activeSet.has(resourceKey) : true),
           getOrCreateHost(resourceKey),

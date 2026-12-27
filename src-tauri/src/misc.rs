@@ -440,8 +440,10 @@ pub fn telemetry_identity() -> Value {
 
 
 #[tauri::command]
-pub fn task_execution_snapshot() -> Value {
-    crate::local_tasks::task_execution_snapshot()
+pub async fn task_execution_snapshot() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(crate::local_tasks::task_execution_snapshot)
+        .await
+        .map_err(|e| format!("task join error: {e}"))
 }
 
 #[tauri::command]
@@ -572,7 +574,13 @@ fn cancelled_transcript_searches() -> &'static Mutex<Vec<CancelledTranscriptSear
 }
 
 #[tauri::command]
-pub fn search_transcripts(request: Option<Value>) -> Value {
+pub async fn search_transcripts(request: Option<Value>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || search_transcripts_sync(request))
+        .await
+        .map_err(|e| format!("task join error: {e}"))
+}
+
+fn search_transcripts_sync(request: Option<Value>) -> Value {
     let req = crate::persist::body(&request);
     let request_id = req
         .and_then(|item| item.get("requestId"))

@@ -80,7 +80,7 @@ fn finish_run_marks_unread_on_successful_top_level_reply_and_excludes_subagents_
     assert_eq!(sum_stop["unread"], json!(false), "stopped turn must not mark unread");
     assert_eq!(sum_sub["unread"], json!(false), "subagent child thread must not mark unread");
 
-    let read_res = crate::chat_commands::mark_chat_thread_read_direct(Some(json!({ "threadId": tid_ok })));
+    let read_res = crate::chat_commands::threads_cmd::mark_chat_thread_read(Some(json!({ "threadId": tid_ok })));
     assert_eq!(read_res["ok"], json!(true));
     assert_eq!(read_res["changed"], json!(true));
     let sum_after_read = {
@@ -570,7 +570,7 @@ fn background_auto_and_idle_compaction_preserve_unread_flag_and_finished_sort_or
     let mid_cmp_run = mid_started["runId"].as_str().unwrap().to_string();
     assert_eq!(mid_started["thread"]["unread"], json!(true));
     let read_res =
-        crate::chat_commands::mark_chat_thread_read_direct(Some(json!({ "threadId": tid_read_mid })));
+        crate::chat_commands::threads_cmd::mark_chat_thread_read(Some(json!({ "threadId": tid_read_mid })));
     assert_eq!(read_res["changed"], json!(true));
     finish_run(&mid_cmp_run, true, false, "");
     let mid_after = {

@@ -1,5 +1,4 @@
 import React, { useRef, useEffect, useState, useCallback, useMemo } from 'react';
-import { ArrowDown } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { translate } from '../../../lib/i18n/core';
 import { useMessages } from '../../../lib/i18n/react';
@@ -61,18 +60,15 @@ import {
   type ScrollToThreadItemDetail,
 } from '../../../lib/ipc/chat';
 import {
-  ChatItemRow,
-  ChatWorkGroup,
   groupTranscriptRows,
   liveActivityRowIndex,
 } from './ChatItemRow';
-import { dedupeSubagentRuns, SubagentGroupRow } from './SubagentActivityCard';
-import { matchSubagentRun } from './subagentRunHelpers';
+import { isThreadCompacting } from './chatItemHelpers';
+import { dedupeSubagentRuns } from './SubagentActivityCard';
 import { filterTranscriptForVisibility, readToolVisibility, TOOL_VISIBILITY_EVENT, type ToolVisibilityMode } from './toolVisibility';
 import { BackgroundTasksPill } from './BackgroundTasksPill';
 import { QueuedRunsControl, type QueuedRunRow } from './QueuedRunsControl';
 import { SideChatPane } from './SideChatPane';
-import { TurnActivityStatus } from './TurnActivityStatus';
 import { ChatComposer } from './ChatComposer';
 import { ConsultativeDraftCard } from './ConsultativeDraftCard';
 import { ThemeHeroFigure } from '../../theme/ThemeHeroFigure';
@@ -87,23 +83,26 @@ import { formatModelDisplayName } from '../../../lib/modelDisplayName';
 import type { DriverDeclaration, SessionProjection } from '../../../lib/session/types';
 import { ChatPlanPanel, PlanActionPayload } from './ChatPlanPanel';
 import { useThreadFailureBanner } from './ThreadErrorBanner';
-import { HtmlRenderFrame } from './HtmlRenderFrame';
 import { ComposerPendingUserInputPanel } from './ComposerPendingUserInputPanel';
 import { ChatApprovalCard, type ApprovalDecision } from './ChatApprovalCard';
-import { useApprovalPlacement, type ApprovalPlacement } from './approvalPlacement';
+import { useApprovalPlacement } from './approvalPlacement';
 import { ThreadUsageCard } from './ThreadUsageCard';
 import { bringBackAllowed, childApprovals, childStopIds, directMessageNotice } from './childApprovals';
 import { fileRestoreAllowed, resolveCompactionCapability } from './threadInteraction';
 import { compactThreadContext } from '../../../lib/ipc/sessionContext';
-import { QuotaHandoffBanner } from '../../chat/QuotaHandoffBanner';
-import { AgentReflectionCard } from './AgentReflectionCard';
 import {
   buildTranscriptScrollKeys,
   useTranscriptLiveEdge,
   useTranscriptMotion,
 } from '../../../motion/useTranscriptMotion';
 import { DraftHeroMotion, useDraftAndTurnTransition } from './DraftTransitionMotion';
-import { ThreadTurnRail } from './ThreadTurnRail';
+import { ThreadHud } from './hud/ThreadHud';
+import { SingleThreadTranscript } from './pane/SingleThreadTranscript';
+import {
+  createTranscriptPauseChannel,
+  JumpToLatestButton,
+} from './pane/JumpToLatestButton';
+import { projectThreadTaskLists } from './taskList/taskListModel';
 import {
   buildComposerChangedFilesProps,
   composeRewoundPrompt,
@@ -112,8 +111,6 @@ import {
 import { useThreadBranches } from './pane/useThreadBranches';
 import { SingleThreadHeader } from './pane/SingleThreadHeader';
 import { useTranscriptFullHistory } from './hooks/useTranscriptFullHistory';
-import type { ShowViewSpec } from '../../../lib/show/types';
-import type { TranscriptSurfaceHome } from '../../../lib/surfaces/surfaceStore';
 import {
   ThreadInlineSurfaceChrome,
   useThreadInlineSurfaces,
@@ -218,273 +215,6 @@ export interface SingleThreadPaneProps {
   isTopLeftPane?: boolean;
   onPullBackRemoteThread?: () => Promise<void> | void; pullingBackRemoteThread?: boolean; onReconnectRemoteHost?: () => Promise<void> | void;
 }
-
-interface SingleThreadTranscriptProps {
-  threadId: string;
-  threadMode?: ExtendedChatThread['mode'];
-  activeWsId: string | null;
-  timelineItems: ExtendedChatThread['items'];
-  displayedRows: ReturnType<typeof groupTranscriptRows>;
-  totalRows: number;
-  hasEarlierItems?: boolean;
-  totalItemsCount?: number;
-  loadingEarlier?: boolean;
-  lastTurnAtUnixMs?: number | null;
-  isHydratingTail?: boolean;
-  liveWorkIdx: number;
-  running: boolean;
-  pendingApproval: ExtendedChatThread['pendingApproval'];
-  inlineApproval?: ExtendedChatThread['pendingApproval'];
-  inlineChildApprovals?: Array<{ threadId: string; title: string; approval: NonNullable<ExtendedChatThread['pendingApproval']> }>;
-  approvalPlacement?: ApprovalPlacement;
-  onChangeApprovalPlacement?: (next: ApprovalPlacement) => void;
-  onApprovalDecision?: (decision: ApprovalDecision, reqId: string) => void;
-  onChildApprovalDecision?: (childThreadId: string, decision: ApprovalDecision, reqId: string) => void;
-  quotaHandoffOffer: ExtendedChatThread['quotaHandoffOffer'];
-  reflectionCandidate: ExtendedChatThread['reflectionCandidate'];
-  dismissedReflectionNote: string | null;
-  stoppedByBuilder: boolean;
-  durationSeconds?: number | null;
-  subagentRuns: ExtendedChatThread['subagentRuns'];
-  swarmState: ExtendedChatThread['swarmState'];
-  isFileRestoreAllowed: boolean;
-  transcriptRef: React.RefObject<HTMLDivElement>;
-  onScroll: React.UIEventHandler<HTMLDivElement>;
-  onEnsureAllVisible: () => void;
-  onBeforeTurnNavigate: () => void;
-  onShowEarlier: () => void;
-  enterFor: (id: string) => boolean;
-  onRewindTranscript: (messageId: string) => Promise<void>;
-  onRestoreFiles: (messageId: string) => Promise<void>;
-  onEditUserMessage: (text: string) => void;
-  onDismissReflection: (note: string | null) => void;
-  voiceTranscriptCard?: React.ReactNode;
-  workspacePath?: string | null;
-  surfaceHomes?: ReadonlyMap<number, TranscriptSurfaceHome>;
-  liveShowViews?: readonly ShowViewSpec[];
-  onShowViewUpdated?: (view: ShowViewSpec) => void;
-}
-
-/** Memoized transcript and turn-rail subtree so composer typing never re-renders message rows. */
-const SingleThreadTranscript = React.memo(function SingleThreadTranscript({
-  threadId,
-  threadMode,
-  activeWsId,
-  timelineItems,
-  displayedRows,
-  totalRows,
-  hasEarlierItems = false,
-  totalItemsCount,
-  loadingEarlier = false,
-  lastTurnAtUnixMs = null,
-  isHydratingTail = false,
-  liveWorkIdx,
-  running,
-  pendingApproval,
-  inlineApproval,
-  inlineChildApprovals,
-  approvalPlacement,
-  onChangeApprovalPlacement,
-  onApprovalDecision,
-  onChildApprovalDecision,
-  quotaHandoffOffer,
-  reflectionCandidate,
-  dismissedReflectionNote,
-  stoppedByBuilder,
-  durationSeconds,
-  subagentRuns,
-  swarmState,
-  isFileRestoreAllowed,
-  transcriptRef,
-  onScroll,
-  onEnsureAllVisible,
-  onBeforeTurnNavigate,
-  onShowEarlier,
-  enterFor,
-  onRewindTranscript,
-  onRestoreFiles,
-  onEditUserMessage,
-  onDismissReflection,
-  voiceTranscriptCard,
-  workspacePath = null,
-  surfaceHomes,
-  liveShowViews,
-  onShowViewUpdated,
-}: SingleThreadTranscriptProps) {
-  const { t } = useMessages(chatComposerToolsMessages);
-  const dedupedSubagentRuns = React.useMemo(
-    () => dedupeSubagentRuns(subagentRuns),
-    [subagentRuns]
-  );
-  const timelineIndexById = React.useMemo(() => {
-    const map = new Map<string, number>();
-    timelineItems.forEach((it, idx) => map.set(it.id, idx));
-    return map;
-  }, [timelineItems]);
-  return (
-    <>
-      <ThreadTurnRail
-        items={timelineItems}
-        running={running}
-        transcriptRef={transcriptRef}
-        onEnsureAllVisible={onEnsureAllVisible}
-        onBeforeNavigate={onBeforeTurnNavigate}
-      />
-      <div
-        className="chat-transcript"
-        ref={transcriptRef}
-        onScroll={onScroll}
-      >
-        <div className="chat-transcript__column">
-          {(displayedRows.length < totalRows || hasEarlierItems) && (
-            <div className="chat-transcript__earlier" style={{ display: 'flex', justifyContent: 'center', padding: '12px 0' }}>
-              <button
-                type="button"
-                className="secondary-button chat-transcript__earlier-btn"
-                disabled={loadingEarlier}
-                onClick={onShowEarlier}
-                style={{ fontSize: '12px', padding: '6px 14px', borderRadius: 'var(--control-radius, 8px)' }}
-              >
-                {t('showEarlierMessages', { shown: displayedRows.length, total: hasEarlierItems ? (totalItemsCount ?? totalRows) : totalRows })}
-              </button>
-            </div>
-          )}
-          {isHydratingTail && displayedRows.length === 0 ? (
-            <div className="chat-transcript__skeleton" data-testid="thread-tail-skeleton" role="status" aria-busy="true" aria-label="Loading conversation">
-              <div className="chat-transcript__skeleton-line chat-transcript__skeleton-line--short" />
-              <div className="chat-transcript__skeleton-line chat-transcript__skeleton-line--card" />
-              <div className="chat-transcript__skeleton-line chat-transcript__skeleton-line--mid" />
-            </div>
-          ) : null}
-
-          {displayedRows.map((row, rowIdx) => {
-            const rowKey =
-              row.kind === 'work' || row.kind === 'subagentGroup'
-                ? row.id
-                : row.item.id;
-            return (
-              <React.Fragment key={rowKey}>
-                {row.kind === 'item' && row.item.kind === 'assistant' && /<html[\s\S]*<\/html>/i.test(row.item.text) ? (
-                  <HtmlRenderFrame html={row.item.text.match(/<html[\s\S]*<\/html>/i)?.[0] ?? row.item.text} />
-                ) : null}
-                {row.kind === 'work' ? (
-                  <ChatWorkGroup
-                    items={row.items}
-                    workspaceId={activeWsId}
-                    running={running && rowIdx === liveWorkIdx}
-                    enterFor={enterFor}
-                    interrupted={stoppedByBuilder && rowIdx === displayedRows.length - 1}
-                  />
-                ) : row.kind === 'subagentGroup' ? (
-                  <SubagentGroupRow
-                    items={row.items}
-                    threadId={threadId}
-                    workspaceId={activeWsId}
-                    subagentRuns={dedupedSubagentRuns}
-                    enterFor={enterFor}
-                  />
-                ) : (
-                  <ChatItemRow
-                    item={row.item}
-                    threadId={threadId}
-                    workspaceId={activeWsId}
-                    workspacePath={workspacePath}
-                    surfaceHomeMeta={
-                      surfaceHomes && timelineIndexById.has(row.item.id)
-                        ? surfaceHomes.get(timelineIndexById.get(row.item.id)!) ?? null
-                        : null
-                    }
-                    liveShowViews={liveShowViews}
-                    onShowViewUpdated={onShowViewUpdated}
-                    matchedSubagentRun={
-                      (row.item.kind === 'tool' || row.item.kind === 'command') &&
-                      (row.item.toolKind === 'subagent' || Boolean(row.item.subagentMeta))
-                        ? matchSubagentRun(row.item, dedupedSubagentRuns)
-                        : null
-                    }
-                    swarmState={swarmState ?? null}
-                    enter={enterFor(row.item.id)}
-                    fileRestoreEnabled={isFileRestoreAllowed}
-                    onRewindTranscript={onRewindTranscript}
-                    onRestoreFiles={onRestoreFiles}
-                    onEditUserMessage={onEditUserMessage}
-                  />
-                )}
-              </React.Fragment>
-            );
-          })}
-
-          {voiceTranscriptCard}
-
-          <TurnActivityStatus
-            running={running}
-            pendingApproval={pendingApproval}
-            items={timelineItems}
-            fallbackStartUnixMs={lastTurnAtUnixMs}
-            swarmState={swarmState ?? null}
-            interrupted={stoppedByBuilder && !running}
-            durationSeconds={durationSeconds}
-          />
-
-          {/* Inline Approval Card(s) in Thread Scroll (Option B — zero thread obstruction) */}
-          {inlineApproval && onApprovalDecision ? (
-            <div className="chat-inline-approval-slot" data-testid="thread-inline-approval-slot">
-              <ChatApprovalCard
-                approval={inlineApproval}
-                threadMode={threadMode}
-                variant="inline"
-                placement={approvalPlacement}
-                onChangePlacement={onChangeApprovalPlacement}
-                onDecision={onApprovalDecision}
-              />
-            </div>
-          ) : null}
-
-          {inlineChildApprovals && inlineChildApprovals.length > 0 && onApprovalDecision ? (
-            <div className="chat-inline-approval-slot" data-testid="thread-inline-child-approvals">
-              {inlineChildApprovals.map((child) => (
-                <div
-                  key={child.threadId}
-                  className="child-thread-approval"
-                  aria-label={child.title}
-                >
-                  <span className="child-thread-approval__label">{child.title}</span>
-                  <ChatApprovalCard
-                    approval={child.approval}
-                    variant="inline"
-                    placement={approvalPlacement}
-                    onChangePlacement={onChangeApprovalPlacement}
-                    onDecision={(decision, reqId) =>
-                      onChildApprovalDecision
-                        ? onChildApprovalDecision(child.threadId, decision, reqId)
-                        : onApprovalDecision(decision, reqId)
-                    }
-                  />
-                </div>
-              ))}
-            </div>
-          ) : null}
-
-          {/* Quota Handoff Banner */}
-          {quotaHandoffOffer && (
-            <QuotaHandoffBanner
-              offer={quotaHandoffOffer}
-              threadId={threadId}
-            />
-          )}
-
-          {/* Memory Reflection Confirmation Card */}
-          {reflectionCandidate && dismissedReflectionNote !== reflectionCandidate.note && (
-            <AgentReflectionCard
-              candidate={reflectionCandidate}
-              onDismiss={() => onDismissReflection(reflectionCandidate?.note ?? null)}
-            />
-          )}
-        </div>
-      </div>
-    </>
-  );
-});
 
 const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
   thread,
@@ -599,8 +329,11 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
   const [hiddenFromId, setHiddenFromId] = useState<string | null>(null);
   const [visibleLimit, setVisibleLimit] = useState<number>(INITIAL_VISIBLE_TRANSCRIPT_ROWS);
   const [dismissedReflectionNote, setDismissedReflectionNote] = useState<string | null>(null);
-  const [autoScrollPaused, setAutoScrollPaused] = useState(false);
+  const pauseChannel = useMemo(() => createTranscriptPauseChannel(), []);
+  const [inlineApprovalAutoScrollPaused, setInlineApprovalAutoScrollPaused] = useState(false);
+  const inlineApprovalNeedsPauseRef = useRef(false);
   const [pendingScrollItem, setPendingScrollItem] = useState<{ itemId: string; nonce: number } | null>(null);
+  const scrollToVirtualItemRef = useRef<((itemId: string, align?: 'start' | 'center') => boolean) | null>(null);
   const scrollNonceRef = useRef(0);
   const searchHighlightTimerRef = useRef<number | null>(null);
   const highlightedElRef = useRef<HTMLElement | null>(null);
@@ -623,10 +356,11 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
   useEffect(() => {
     setHiddenFromId(null);
     setVisibleLimit(INITIAL_VISIBLE_TRANSCRIPT_ROWS);
-    setAutoScrollPaused(false);
+    pauseChannel.setPaused(false);
+    setInlineApprovalAutoScrollPaused(false);
     const pending = consumePendingScrollToThreadItem(thread.id);
     setPendingScrollItem(pending ? { itemId: pending.itemId, nonce: ++scrollNonceRef.current } : null);
-  }, [thread.id]);
+  }, [thread.id, pauseChannel]);
 
   useEffect(() => {
     const onScrollToThreadItem = (event: Event) => {
@@ -761,6 +495,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
   const syncedVoiceTurnIdsRef = useRef<Map<string, string>>(new Map());
   const transcriptItemsRef = useRef(transcriptItems);
   transcriptItemsRef.current = transcriptItems;
+  const isCompacting = React.useMemo(() => isThreadCompacting(transcriptItems), [transcriptItems]);
 
   const seededTextMessages = React.useMemo(
     () => extractSeededThreadMessages(transcriptItems),
@@ -1187,6 +922,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
 
   const handleSendNowQueued = useCallback(
     (id: string) => {
+      if (isCompacting) return;
       if (editingQueuedId === id) {
         handleCancelQueueEdit();
       }
@@ -1201,7 +937,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
         onChangePrompt(row.text);
       }
     },
-    [commitQueuedRuns, editingQueuedId, handleCancelQueueEdit, onChangePrompt, onSendNowQueuedRun, queuedRuns]
+    [commitQueuedRuns, editingQueuedId, handleCancelQueueEdit, isCompacting, onChangePrompt, onSendNowQueuedRun, queuedRuns]
   );
 
   const handleQueueFromComposer = useCallback(
@@ -1252,9 +988,19 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
     window.addEventListener(TOOL_VISIBILITY_EVENT, onVisibility);
     return () => window.removeEventListener(TOOL_VISIBILITY_EVENT, onVisibility);
   }, []);
+  const taskListProjection = React.useMemo(
+    () => projectThreadTaskLists(timelineItems),
+    [timelineItems]
+  );
   const transcriptRows = React.useMemo(
-    () => groupTranscriptRows(filterTranscriptForVisibility(timelineItems, toolVisibility)),
-    [timelineItems, toolVisibility]
+    () =>
+      groupTranscriptRows(
+        filterTranscriptForVisibility(timelineItems, toolVisibility).filter(
+          (item) => !taskListProjection.hiddenItemIds.has(item.id)
+        ),
+        thread.id,
+      ),
+    [timelineItems, toolVisibility, taskListProjection.hiddenItemIds, thread.id]
   );
   const totalRows = transcriptRows.length;
   const displayedRows = React.useMemo(
@@ -1267,6 +1013,25 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
   );
   const [approvalPlacement, setApprovalPlacement] = useApprovalPlacement();
   const effectivePendingApproval = session?.pendingApprovals[0] ?? thread.pendingApproval ?? null;
+  const inlineApprovalNeedsPause =
+    approvalPlacement === 'inline' && !isDraft && Boolean(effectivePendingApproval);
+  inlineApprovalNeedsPauseRef.current = inlineApprovalNeedsPause;
+  useEffect(() => {
+    setInlineApprovalAutoScrollPaused(
+      inlineApprovalNeedsPause ? pauseChannel.getSnapshot() : false,
+    );
+  }, [inlineApprovalNeedsPause, pauseChannel]);
+
+  const handlePauseChange = useCallback(
+    (paused: boolean) => {
+      pauseChannel.setPaused(paused);
+      if (inlineApprovalNeedsPauseRef.current) {
+        setInlineApprovalAutoScrollPaused(paused);
+      }
+    },
+    [pauseChannel],
+  );
+
   const activeChildApprovals = React.useMemo(
     () => childApprovals(thread.id, knownThreadsList),
     [thread.id, knownThreadsList],
@@ -1290,7 +1055,6 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
     ],
   );
   const {
-    handleScroll: handleTranscriptScroll,
     scrollToBottom,
     pauseLiveEdge,
     syncLiveEdge,
@@ -1303,8 +1067,16 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
       followTrigger: `${transcriptScrollKeys.followTrigger}:${voiceTurns.length}:${liveVoiceTurn?.turnId ?? ''}`,
       overflowPauseMinPx: 48,
       hydrating: Boolean(thread.isHydratingTail),
-      onPauseChange: setAutoScrollPaused,
+      passiveScroll: true,
+      onPauseChange: handlePauseChange,
     },
+  );
+  const voiceTranscriptCardNode = useMemo(
+    () =>
+      !isVoiceActiveHere && latestThreadReceipt ? (
+        <VoiceTranscriptCard receipt={latestThreadReceipt} />
+      ) : null,
+    [isVoiceActiveHere, latestThreadReceipt],
   );
   const composerRegionRef = useRef<HTMLDivElement>(null);
   const userItemIds = useMemo(
@@ -1360,6 +1132,8 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
       } else if (thread.hasEarlierItems && onEnsureFullHydrated) {
         setVisibleLimit(Number.POSITIVE_INFINITY);
         void onEnsureFullHydrated();
+      } else {
+        scrollToVirtualItemRef.current?.(pendingScrollItem.itemId, 'center');
       }
       return;
     }
@@ -1390,6 +1164,8 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
     setPendingScrollItem(null);
   }, [pendingScrollItem, thread.id, thread.hasEarlierItems, onEnsureFullHydrated, timelineItems.length, displayedRows.length, totalRows, pauseLiveEdge]);
   const [isClearingContext, setIsClearingContext] = useState(false);
+  const [hudOpen, setHudOpen] = useState(false);
+  const hasActiveHud = !isDraft && Boolean(taskListProjection.activeList);
   const clearFadeTimerRef = useRef<number | null>(null);
   useEffect(() => () => {
     if (clearFadeTimerRef.current !== null) {
@@ -1408,8 +1184,20 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
         effectiveWorkspaceName,
         thread.subagentRuns,
         thread.changedFilesSummary,
+        {
+          hasEarlierItems: Boolean(thread.hasEarlierItems),
+          earlierChangedFilesSummary: thread.earlierChangedFilesSummary,
+        },
       ),
-    [timelineItems, activeWsId, effectiveWorkspaceName, thread.subagentRuns, thread.changedFilesSummary]
+    [
+      timelineItems,
+      activeWsId,
+      effectiveWorkspaceName,
+      thread.subagentRuns,
+      thread.changedFilesSummary,
+      thread.hasEarlierItems,
+      thread.earlierChangedFilesSummary,
+    ]
   );
   const workspaceOptions = React.useMemo(
     () => workspaces?.map((w) => ({ id: w.id, name: w.displayName || w.name || t('workspaceFallback') })),
@@ -1482,94 +1270,107 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
           <div
             className={`chat-thread-layout${isDraft ? ' chat-thread-layout--draft' : ''}${
               isDraft && isVoiceActiveHere ? ' chat-thread-layout--voice-draft' : ''
+            }${hasActiveHud ? ' chat-thread-layout--with-hud' : ''}${
+              hasActiveHud && hudOpen ? ' chat-thread-layout--hud-open' : ''
             }`}
+            data-has-hud={hasActiveHud ? 'true' : undefined}
+            data-hud-open={hasActiveHud ? (hudOpen ? 'true' : 'false') : undefined}
           >
             {/* Layout body: renders null when isDraft to prevent empty transcript pushing hero up */}
-            <div className="chat-thread-layout__body">
-              <AnimatePresence initial={false}>
-                {isDraft ? null : (
-                  <motion.div
-                    key="thread-transcript"
-                    initial={reduceMotion || enteredFromDraft ? false : { opacity: 0, y: shift.handoff }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={
-                      reduceMotion
-                        ? { opacity: 0, transition: tweens.instant }
-                        : { opacity: 0, transition: tweens.swap }
-                    }
-                    transition={reduceMotion ? tweens.instant : tweens.fade}
-                    style={{
-                      display: 'flex',
-                      flex: '1 1 0',
-                      minWidth: 0,
-                      minHeight: 0,
-                      flexDirection: 'column',
-                    }}
-                  >
-                    <ContextClearFade clearing={isClearingContext}>
-                      <SingleThreadTranscript
-                      threadId={thread.id}
-                      activeWsId={activeWsId ?? null}
-                      timelineItems={timelineItems}
-                      displayedRows={displayedRows}
-                      totalRows={totalRows}
-                      hasEarlierItems={Boolean(thread.hasEarlierItems)}
-                      totalItemsCount={thread.totalItemsCount}
-                      loadingEarlier={loadingEarlier}
-                      lastTurnAtUnixMs={thread.lastTurnAtUnixMs ?? null}
-                      isHydratingTail={Boolean(thread.isHydratingTail)}
-                      liveWorkIdx={liveWorkIdx}
-                      running={running}
-                      pendingApproval={effectivePendingApproval}
-                      inlineApproval={approvalPlacement === 'inline' ? effectivePendingApproval : null}
-                      threadMode={thread.mode}
-                      inlineChildApprovals={approvalPlacement === 'inline' ? activeChildApprovals : undefined}
-                      approvalPlacement={approvalPlacement}
-                      onChangeApprovalPlacement={setApprovalPlacement}
-                      onApprovalDecision={onApprovalDecision}
-                      onChildApprovalDecision={onChildApprovalDecision}
-                      quotaHandoffOffer={thread.quotaHandoffOffer}
-                      reflectionCandidate={thread.reflectionCandidate}
-                      dismissedReflectionNote={dismissedReflectionNote}
-                      stoppedByBuilder={Boolean(thread.stoppedByBuilder)}
-                      durationSeconds={thread.usage?.durationSeconds}
-                      subagentRuns={thread.subagentRuns}
-                      swarmState={thread.swarmState ?? null}
-                      isFileRestoreAllowed={isFileRestoreAllowed}
-                      transcriptRef={transcriptRef}
-                      onScroll={handleTranscriptScroll}
-                      onEnsureAllVisible={handleEnsureAllVisible}
-                      onBeforeTurnNavigate={pauseLiveEdge}
-                      onShowEarlier={handleShowEarlier}
-                      enterFor={enterFor}
-                      onRewindTranscript={rewindFromMessage}
-                      onRestoreFiles={handleRestoreFiles}
-                      onEditUserMessage={handleEditUserMessage}
-                      onDismissReflection={handleDismissReflection}
-                      voiceTranscriptCard={
-                        !isVoiceActiveHere && latestThreadReceipt ? (
-                          <VoiceTranscriptCard receipt={latestThreadReceipt} />
-                        ) : null
+            <div
+              className={`chat-thread-layout__body${hasActiveHud ? ' chat-thread-layout__body--with-hud' : ''}`}
+              data-has-hud={hasActiveHud ? 'true' : undefined}
+            >
+              <div className="chat-thread-layout__transcript-stage">
+                <AnimatePresence initial={false}>
+                  {isDraft ? null : (
+                    <motion.div
+                      key="thread-transcript"
+                      initial={reduceMotion || enteredFromDraft ? false : { opacity: 0, y: shift.handoff }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={
+                        reduceMotion
+                          ? { opacity: 0, transition: tweens.instant }
+                          : { opacity: 0, transition: tweens.swap }
                       }
-                      workspacePath={workspacePath}
-                      surfaceHomes={inlineSurfaces.surfaceHomes}
-                      liveShowViews={inlineSurfaces.liveShowViews}
-                      onShowViewUpdated={inlineSurfaces.onShowViewUpdated}
-                      />
-                    </ContextClearFade>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-              {!isDraft && autoScrollPaused ? (
-                <button
-                  type="button"
-                  className="chat-transcript__jump-latest"
-                  data-testid="thread-jump-latest"
-                  onClick={scrollToBottom}
-                >
-                  <ArrowDown size={13} strokeWidth={2} aria-hidden="true" />
-                  <span>{t('jumpToLatest')}</span>
-                </button>
+                      transition={reduceMotion ? tweens.instant : tweens.fade}
+                      style={{
+                        display: 'flex',
+                        flex: '1 1 0',
+                        minWidth: 0,
+                        minHeight: 0,
+                        flexDirection: 'column',
+                      }}
+                    >
+                      <ContextClearFade clearing={isClearingContext}>
+                        <SingleThreadTranscript
+                        threadId={thread.id}
+                        activeWsId={activeWsId ?? null}
+                        timelineItems={timelineItems}
+                        displayedRows={displayedRows}
+                        totalRows={totalRows}
+                        hasEarlierItems={Boolean(thread.hasEarlierItems)}
+                        earlierTurnIndex={thread.earlierTurnIndex}
+                        totalItemsCount={thread.totalItemsCount}
+                        loadingEarlier={loadingEarlier}
+                        lastTurnAtUnixMs={thread.lastTurnAtUnixMs ?? null}
+                        isHydratingTail={Boolean(thread.isHydratingTail)}
+                        liveWorkIdx={liveWorkIdx}
+                        running={running}
+                        isCompacting={isCompacting}
+                        pendingApproval={effectivePendingApproval}
+                        inlineApproval={approvalPlacement === 'inline' ? effectivePendingApproval : null}
+                        threadMode={thread.mode}
+                        inlineChildApprovals={approvalPlacement === 'inline' ? activeChildApprovals : undefined}
+                        approvalPlacement={approvalPlacement}
+                        onChangeApprovalPlacement={setApprovalPlacement}
+                        onApprovalDecision={onApprovalDecision}
+                        onChildApprovalDecision={onChildApprovalDecision}
+                        quotaHandoffOffer={thread.quotaHandoffOffer}
+                        reflectionCandidate={thread.reflectionCandidate}
+                        dismissedReflectionNote={dismissedReflectionNote}
+                        stoppedByBuilder={Boolean(thread.stoppedByBuilder)}
+                        durationSeconds={thread.usage?.durationSeconds}
+                        subagentRuns={thread.subagentRuns}
+                        swarmState={thread.swarmState ?? null}
+                        isFileRestoreAllowed={isFileRestoreAllowed}
+                        transcriptRef={transcriptRef}
+                        pinnedItemId={pendingScrollItem?.itemId ?? null}
+                        scrollToItemRef={scrollToVirtualItemRef}
+                        onEnsureAllVisible={handleEnsureAllVisible}
+                        onBeforeTurnNavigate={pauseLiveEdge}
+                        onShowEarlier={handleShowEarlier}
+                        enterFor={enterFor}
+                        onRewindTranscript={rewindFromMessage}
+                        onRestoreFiles={handleRestoreFiles}
+                        onEditUserMessage={handleEditUserMessage}
+                        onDismissReflection={handleDismissReflection}
+                        voiceTranscriptCard={voiceTranscriptCardNode}
+                        workspacePath={workspacePath}
+                        surfaceHomes={inlineSurfaces.surfaceHomes}
+                        liveShowViews={inlineSurfaces.liveShowViews}
+                        onShowViewUpdated={inlineSurfaces.onShowViewUpdated}
+                        taskListEntries={taskListProjection.byItemId}
+                        />
+                      </ContextClearFade>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+                {!isDraft ? (
+                  <JumpToLatestButton
+                    channel={pauseChannel}
+                    label={t('jumpToLatest')}
+                    onClick={scrollToBottom}
+                  />
+                ) : null}
+              </div>
+              {!isDraft ? (
+                <ThreadHud
+                  threadId={thread.id}
+                  activeTaskList={taskListProjection.activeList}
+                  running={running}
+                  onOpenChange={setHudOpen}
+                />
               ) : null}
             </div>
 
@@ -1869,6 +1670,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
                     rows={queuedRuns}
                     expanded={queueExpanded}
                     editingId={editingQueuedId}
+                    isCompacting={isCompacting}
                     onToggle={() => setQueueExpanded((v) => !v)}
                     onSendNow={handleSendNowQueued}
                     onEdit={handleStartQueueEdit}
@@ -1893,7 +1695,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
               catalogState={catalogState}
               onQueue={directNotice ? undefined : handleQueueFromComposer}
               onSteer={
-                directNotice || !onSteerPrompt
+                directNotice || !onSteerPrompt || isCompacting
                   ? undefined
                   : (text, atts) => {
                       capturePreSendGeometry();
@@ -1924,6 +1726,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
               onSwitchBranch={branchState.handleSwitchBranch}
               onCreateBranch={branchState.handleCreateBranch}
               running={running}
+              compacting={isCompacting}
               prompt={prompt}
               attachments={attachments}
               totalTokens={totalTokens}
@@ -2007,7 +1810,7 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
               pendingApproval={effectivePendingApproval}
               approvalDisplay={
                 approvalPlacement === 'inline' && !isDraft
-                  ? autoScrollPaused
+                  ? inlineApprovalAutoScrollPaused
                     ? 'slim'
                     : 'none'
                   : 'docked'

@@ -1087,6 +1087,22 @@ pub fn record_acp_tool_update(thread_id: &str, run_id: &str, tool: crate::acp::A
                 item["swarmMeta"] = v;
             }
         }
+        if let Some(ex_tasks) = ex
+            .get("taskList")
+            .and_then(|v| serde_json::from_value::<crate::acp::TaskListMeta>(v.clone()).ok())
+        {
+            let merged = match tool.task_list.clone() {
+                Some(m) => crate::acp::merge_task_list_meta(Some(&ex_tasks), m),
+                None => crate::acp::enrich_task_list_from_output(
+                    &ex_tasks,
+                    tool.output.as_deref(),
+                ),
+            };
+            item["toolKind"] = json!("taskList");
+            if let Ok(v) = serde_json::to_value(merged) {
+                item["taskList"] = v;
+            }
+        }
     }
 
     let item_tool_name = item
@@ -1457,6 +1473,7 @@ mod tests {
             removed_lines: None,
             subagent_meta: None,
             swarm_meta: None,
+            task_list: None,
             parent_tool_use_id: None,
         };
         let edit_item = json!({ "toolName": "edit_file", "filePath": "src/lib.rs", "text": "ok" });
@@ -1478,6 +1495,7 @@ mod tests {
             removed_lines: None,
             subagent_meta: None,
             swarm_meta: None,
+            task_list: None,
             parent_tool_use_id: None,
         };
         let fail_item = json!({

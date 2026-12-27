@@ -257,8 +257,10 @@ export interface ExtendedChatThread extends Omit<ChatThread, 'provider'> {
   totalItemsCount?: number;
   loadedFromIndex?: number;
   hasEarlierItems?: boolean;
+  earlierTurnIndex?: EarlierTurnIndexEntry[];
   lastTurnAtUnixMs?: number | null;
   changedFilesSummary?: SubagentChangedFilesSummary | Array<{ path: string; additions: number; deletions: number }> | null;
+  earlierChangedFilesSummary?: SubagentChangedFilesSummary | Array<{ path: string; additions: number; deletions: number }> | null;
   isHydratingTail?: boolean;
   pendingUserInput?: {
     requestId?: string;
@@ -279,6 +281,16 @@ export function getActivePlan(thread: ExtendedChatThread): ProposedPlan | null {
     return thread.plans.find((p) => p.id === thread.activePlanId) ?? null;
   }
   return null;
+}
+
+export interface EarlierTurnIndexEntry {
+  userItemId: string;
+  promptText: string;
+  assistantPreview?: string | null;
+  hasAttachments?: boolean;
+  hasWorkItems?: boolean;
+  workPreview?: string | null;
+  createdAtUnixMs?: number;
 }
 
 export interface ChatAttachment {

@@ -1,5 +1,5 @@
 use super::commands::{
-    create_agent_group, delete_agent_group, list_agent_groups, load_agent_group_messages,
+    create_agent_group, delete_agent_group, list_agent_groups_sync, load_agent_group_messages_sync,
     post_agent_group_message, stop_agent_group_cascade, update_agent_group,
 };
 use super::delivery::{build_group_room_turn_prompt, should_dispatch_group_turn};
@@ -523,7 +523,7 @@ fn tauri_commands_roundtrip_group_lifecycle() {
     }))
     .expect("create_agent_group command should succeed");
 
-    let listed = list_agent_groups(None).expect("list_agent_groups should succeed");
+    let listed = list_agent_groups_sync(None).expect("list_agent_groups should succeed");
     assert!(listed.iter().any(|r| r.id == created.id));
 
     let posted = post_agent_group_message(json!({
@@ -535,7 +535,7 @@ fn tauri_commands_roundtrip_group_lifecycle() {
     .expect("post_agent_group_message should succeed");
     assert_eq!(posted.routed_agent_ids, vec![a2.clone()]);
 
-    let messages = load_agent_group_messages(json!({
+    let messages = load_agent_group_messages_sync(json!({
         "request": { "groupId": created.id }
     }))
     .expect("load_agent_group_messages should succeed");

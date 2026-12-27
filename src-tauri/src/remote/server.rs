@@ -479,7 +479,7 @@ async fn handle_ws_connection(
     preview_sessions: Arc<PreviewSessionStore>,
     rate_limiter: Arc<IpRateLimiter>,
     peer_ip: Option<IpAddr>,
-    mut shutdown_rx: watch::Receiver<bool>,
+    shutdown_rx: watch::Receiver<bool>,
     _mobile_feed_dir: Option<PathBuf>,
 ) {
     let authed_slot: Arc<
@@ -548,7 +548,7 @@ async fn handle_ws_connection(
         let _ = tokio::task::spawn_blocking(move || auth_p.flush_config_to_disk());
     }
 
-    let (conn_id, mut kill_rx) = events.register_connection(&device.id);
+    let (conn_id, kill_rx) = events.register_connection(&device.id);
     let subscribed_threads = Arc::new(Mutex::new(HashSet::new()));
     let _guard = WsConnectionGuard {
         device_id: device.id.clone(),

@@ -1,6 +1,5 @@
 use super::permissions::{
-    default_kite_sqlite_paths, load_agent_metadata_from_sqlite, load_thread_context_from_sqlite,
-    open_kite_sqlite_readonly, push_unique_root, McpCallContext, ToolPermissions,
+    default_kite_sqlite_paths, load_thread_context_from_sqlite, McpCallContext, ToolPermissions,
 };
 use serde_json::Value;
 

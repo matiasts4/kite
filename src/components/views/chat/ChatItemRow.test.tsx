@@ -828,8 +828,8 @@ describe('ChatItemRow Actions and Protocol Filtering', () => {
     openDiffSpy.mockRestore();
   });
 
-  it('renders standalone per-action terminal execution rows with exit badge and expandable command output', () => {
-    const { container } = render(
+  it('renders standalone per-action terminal execution rows without colored status pills while keeping expandable command output', () => {
+    const { container, rerender } = render(
       <ChatItemRow
         workspaceId="ws-1"
         item={mockItem({
@@ -847,7 +847,9 @@ describe('ChatItemRow Actions and Protocol Filtering', () => {
 
     const row = container.querySelector('.chat-work-entry--standalone[data-action-kind="command"]');
     expect(row).not.toBeNull();
-    expect(screen.getByText('exit 1')).toBeInTheDocument();
+    expect(container.querySelector('.chat-work-entry__exit-badge')).toBeNull();
+    expect(container.querySelector('.chat-work-entry__status')).toBeNull();
+    expect(screen.queryByText('exit 1')).not.toBeInTheDocument();
     expect(screen.getByText('2.4s')).toBeInTheDocument();
     expect(screen.queryByText(/AssertionError/)).not.toBeInTheDocument();
 
@@ -855,6 +857,52 @@ describe('ChatItemRow Actions and Protocol Filtering', () => {
     fireEvent.click(trigger);
     expect(screen.getByText(/npx vitest run src\/foo\.test\.ts/)).toBeInTheDocument();
     expect(screen.getByText(/AssertionError: expected 1 to be 2/)).toBeInTheDocument();
+
+    // Running and completed standalone terminal rows also omit colored status pills
+    rerender(
+      <ChatItemRow
+        workspaceId="ws-1"
+        item={mockItem({
+          id: 'cmd-run-1',
+          kind: 'command',
+          command: 'node scripts/build.mjs',
+          title: 'node scripts/build.mjs',
+          text: '',
+          status: 'running',
+          streaming: true,
+        })}
+      />
+    );
+    expect(container.querySelector('.chat-work-entry__exit-badge')).toBeNull();
+
+    rerender(
+      <ChatItemRow
+        workspaceId="ws-1"
+        item={mockItem({
+          id: 'cmd-ok-1',
+          kind: 'command',
+          command: 'node scripts/build.mjs',
+          title: 'node scripts/build.mjs',
+          text: 'Build succeeded',
+          status: 'completed',
+          exitCode: 0,
+        })}
+      />
+    );
+    expect(container.querySelector('.chat-work-entry__exit-badge')).toBeNull();
+  });
+
+  it('keeps standalone tool and file-edit rows flat without card container border or background in chat-work.css', async () => {
+    const fsSpecifier = ['node', 'fs'].join(':');
+    const fs = (await import(/* @vite-ignore */ fsSpecifier)) as {
+      readFileSync: (filePath: string, encoding: 'utf8') => string;
+    };
+    const css = fs.readFileSync('src/components/views/chat/styles/chat-work.css', 'utf8');
+    const standaloneBlock =
+      css.match(/\.chat-work-entry--standalone\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(standaloneBlock).not.toMatch(/border:\s*1px\s+solid/);
+    expect(standaloneBlock).not.toMatch(/background:\s*var\(--glass-elevated-bg/);
+    expect(standaloneBlock).not.toMatch(/background:\s*var\(--block-fill/);
   });
 });
 
@@ -1127,6 +1175,7 @@ describe('ChatItemRow Diff Rendering', () => {
       readFileSync: (filePath: string, encoding: 'utf8') => string;
     };
     const mdCss = fs.readFileSync('src/components/views/chat/styles/chat-markdown-actions.css', 'utf8');
+    const chatCoreCss = fs.readFileSync('src/components/views/chat/styles/chat-core.css', 'utf8');
 
     expect(mdCss).toMatch(/\.md-body th,\s*\.md-body td\s*\{[^}]*overflow-wrap:\s*break-word;/);
     expect(mdCss).toMatch(/\.md-body th,\s*\.md-body td\s*\{[^}]*word-break:\s*normal;/);
@@ -1134,7 +1183,11 @@ describe('ChatItemRow Diff Rendering', () => {
     expect(mdCss).toMatch(/\.md-body th\s*\{[^}]*overflow-wrap:\s*normal;/);
     expect(mdCss).toMatch(/\.md-body table \.md-inline-code[\s\S]*overflow-wrap:\s*break-word;/);
     expect(mdCss).toContain('container-name: chat-transcript;');
-    expect(mdCss).toMatch(/\.chat-transcript__column\s*>\s*:has\(\.md-table-anchor\)\s*\{[^}]*content-visibility:\s*visible;[^}]*contain-intrinsic-size:\s*none;/);
+    // Blanket visibility on all transcript rows avoids clipping tables without expensive :has() invalidation.
+    expect(chatCoreCss).toContain(
+      '.chat-transcript__column>*{content-visibility:visible;contain-intrinsic-size:none}',
+    );
+    expect(mdCss).not.toContain('.chat-transcript__column > :has(.md-table-anchor)');
     expect(mdCss).toMatch(/@container chat-transcript \(width > 720px\)/);
     expect(mdCss).toContain('var(--md-table-inset');
     expect(mdCss).toMatch(/@container chat-transcript \(width <= 640px\)/);
@@ -1460,7 +1513,7 @@ describe('ChatItemRow smooth streaming reveal', () => {
         item={mockItem({ id: 'u-legacy-swarm', kind: 'user', text: legacyWall })}
       />,
     );
-    expect(screen.getByTestId('chat-user-swarm-badge')).toHaveTextContent('KiteSwarm · La Manada');
+    expect(screen.getByTestId('chat-user-swarm-badge')).toHaveTextContent('Swarm');
     expect(screen.getByText('Ship clean pack unification')).toBeInTheDocument();
     expect(screen.queryByText(/Kite Cross-Provider Swarm Mode/)).toBeNull();
     expect(screen.queryByText(/Show less|Show more/)).toBeNull();
@@ -1475,7 +1528,7 @@ describe('ChatItemRow smooth streaming reveal', () => {
         item={mockItem({ id: 'u-clean-swarm', kind: 'user', text: '/swarm Check API endpoints' })}
       />,
     );
-    expect(screen.getByTestId('chat-user-swarm-badge')).toHaveTextContent('KiteSwarm · La Manada');
+    expect(screen.getByTestId('chat-user-swarm-badge')).toHaveTextContent('Swarm');
     expect(screen.getByText('Check API endpoints')).toBeInTheDocument();
     expect(screen.queryByText('/swarm Check API endpoints')).toBeNull();
   });

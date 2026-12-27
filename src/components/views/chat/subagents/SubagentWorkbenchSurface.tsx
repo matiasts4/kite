@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import type { SubagentRun } from '../../../../types';
 import {
+  getThreadOrchestrationSnapshot,
   getThreadSubagentDetail,
-  loadChatThread,
   respondChatApproval,
   stopSubagentRun,
 } from '../../../../lib/ipc/chat';
@@ -57,10 +57,30 @@ export const SubagentWorkbenchSurface: React.FC<SubagentWorkbenchSurfaceProps> =
   useEffect(() => {
     if (!threadId || !isTauriEnvironment()) return undefined;
     let cancelled = false;
-    loadChatThread(threadId)
-      .then((loaded) => {
-        if (!cancelled && loaded) {
-          setThread(loaded);
+    getThreadOrchestrationSnapshot(threadId)
+      .then((snap) => {
+        if (!cancelled && snap) {
+          setThread({
+            schemaVersion: 1,
+            revision: '0',
+            id: snap.threadId || threadId,
+            profileId: null,
+            provider: 'claude',
+            title: '',
+            items: [],
+            subagentRuns: snap.subagentRuns,
+            swarmState: snap.swarmState ?? null,
+            pendingApproval: snap.pendingApproval ?? null,
+            mode: 'acceptEdits',
+            plan: false,
+            model: null,
+            status: snap.status,
+            usage: { inputTokens: 0, outputTokens: 0, costUsd: 0 },
+            workspaceId: workspaceId ?? null,
+            pinned: false,
+            createdAtUnixMs: 0,
+            updatedAtUnixMs: 0,
+          });
         }
       })
       .catch(() => undefined);

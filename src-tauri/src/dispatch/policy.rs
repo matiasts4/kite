@@ -7,7 +7,6 @@ pub mod types;
 #[cfg(test)]
 mod tests;
 
-pub use ops::*;
 pub use service::*;
 pub use types::*;
 

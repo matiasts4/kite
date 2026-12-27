@@ -1,6 +1,6 @@
 import React, { useEffect, useReducer, useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import {
   createWorkbenchState,
   listAllGroups,
@@ -598,5 +598,94 @@ describe('legacyMigration', () => {
     expect(migratedState.activeGroupId).toBe('p1');
     expect(migratedState.maximizedGroupId).toBe('p2');
     expect(selectAllMountedResourceKeys(migratedState)).toEqual(['terminal:s1', 'thread:thr-9']);
+  });
+});
+
+describe('RetainedSurfaceHost lazy cold-restore & single rAF notify (S4)', () => {
+  it('dispatches kite:retained-surface-attached once via requestAnimationFrame (no duplicate sync fire)', () => {
+    const rafCallbacks: FrameRequestCallback[] = [];
+    const origRaf = window.requestAnimationFrame;
+    const origCancelRaf = window.cancelAnimationFrame;
+    window.requestAnimationFrame = vi.fn((cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    });
+    window.cancelAnimationFrame = vi.fn();
+
+    const attached: string[] = [];
+    const onAttached = (e: Event) => {
+      attached.push((e as CustomEvent<{ resourceKey: string }>).detail.resourceKey);
+    };
+    window.addEventListener('kite:retained-surface-attached', onAttached);
+
+    try {
+      render(
+        <RetainedSurfaceProvider>
+          <RetainedSurfaceSlot resourceKey="terminal:once" isActive />
+          <RetainedSurfaceHost
+            resourceKeys={['terminal:once']}
+            activeResourceKeys={['terminal:once']}
+            renderSurface={(key) => <div data-testid={`once-${key}`}>{key}</div>}
+          />
+        </RetainedSurfaceProvider>,
+      );
+
+      // Zero synchronous fire before rAF ticks.
+      expect(attached).toEqual([]);
+      act(() => {
+        for (const cb of rafCallbacks.splice(0)) cb(16);
+      });
+      expect(attached).toEqual(['terminal:once']);
+    } finally {
+      window.removeEventListener('kite:retained-surface-attached', onAttached);
+      window.requestAnimationFrame = origRaf;
+      window.cancelAnimationFrame = origCancelRaf;
+    }
+  });
+
+  it('mounts only priorityKeys in frame 1, defers active companions post-paint, and skips inactive tabs until focused', async () => {
+    const mounted: string[] = [];
+    const onMount = (key: string) => { mounted.push(key); };
+
+    const { rerender } = render(
+      <RetainedSurfaceProvider>
+        <RetainedSurfaceHost
+          resourceKeys={['primary-chat-singleton', 'browser:active', 'terminal:bg']}
+          activeResourceKeys={['primary-chat-singleton', 'browser:active']}
+          priorityKeys={['primary-chat-singleton']}
+          deferSecondary
+          renderSurface={(key) => <TrackedSurface resourceKey={key} onMount={onMount} />}
+        />
+      </RetainedSurfaceProvider>,
+    );
+
+    // Frame 1: ONLY priority primary chat mounts.
+    expect(mounted).toEqual(['primary-chat-singleton']);
+    expect(screen.queryByTestId('surface-browser:active')).toBeNull();
+    expect(screen.queryByTestId('surface-terminal:bg')).toBeNull();
+
+    // Post-paint rAF + idle/timeout mounts active companion pane, NOT inactive background tab.
+    await waitFor(() => {
+      expect(mounted).toContain('browser:active');
+    });
+    expect(screen.queryByTestId('surface-terminal:bg')).toBeNull();
+
+    // Focusing background tab mounts it lazily and retains already-mounted surfaces.
+    rerender(
+      <RetainedSurfaceProvider>
+        <RetainedSurfaceHost
+          resourceKeys={['primary-chat-singleton', 'browser:active', 'terminal:bg']}
+          activeResourceKeys={['primary-chat-singleton', 'terminal:bg']}
+          priorityKeys={['primary-chat-singleton']}
+          deferSecondary
+          renderSurface={(key) => <TrackedSurface resourceKey={key} onMount={onMount} />}
+        />
+      </RetainedSurfaceProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('surface-terminal:bg')).toBeTruthy();
+    }, { timeout: 2000 });
+    expect(screen.getByTestId('surface-browser:active')).toBeTruthy();
+    expect(mounted.filter((k) => k === 'primary-chat-singleton')).toHaveLength(1);
   });
 });

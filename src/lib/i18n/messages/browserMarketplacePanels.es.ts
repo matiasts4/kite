@@ -195,7 +195,7 @@ export const browserMarketplacePanelsEs: { readonly [K in keyof typeof browserMa
     mktFilterModRegionSidebar: 'Barra lateral',
     mktFilterModRegionStatusBar: 'Barra de estado',
     mktFilterModRegionComposer: 'Compositor',
-    mktFilterModRegionTitlebar: 'Barra superior',
+    mktFilterModRegionTitlebar: 'Píldora',
     mktGalleryAria: 'Galería de Layouts y Mods',
     mktBackToWorkspace: 'Volver al espacio',
     mktFootprintOnDisk: '{size} en disco',
@@ -209,7 +209,7 @@ export const browserMarketplacePanelsEs: { readonly [K in keyof typeof browserMa
     mktHeroCopyLayouts:
       'Cada layout reorganiza paneles, escenario y flujo de trabajo. Inspecciona la captura real o pruébalo en vivo sin perder tu configuración.',
     mktHeroCopyMods:
-      'Cada mod suma herramientas reales en tu dock, barra lateral, barra de título, barra de estado o compositor bajo el sandbox seguro de Kite.',
+      'Cada mod suma herramientas reales en tu dock, barra lateral, barra de estado, compositor o superposición bajo el sandbox seguro de Kite.',
     mktExtensionTypeAria: 'Tipo de extensión',
     mktTabPlugins: 'Plugins y MCPs',
     mktTabLayouts: 'Layouts',

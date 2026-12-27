@@ -887,4 +887,88 @@ describe('useChatTurnActions', () => {
     expect(optimisticCompactUser?.internalCompaction).toBe(true);
     unmount();
   });
+
+  it('reconciles queuedBehindCompaction by removing premature optimistic bubble and adopting server queuedRuns', async () => {
+    const runningDivider: ChatItem = {
+      id: 'cmp-race-1',
+      kind: 'compaction',
+      text: 'Compacting context…',
+      title: null,
+      detail: null,
+      status: null,
+      streaming: true,
+      exitCode: null,
+      createdAtUnixMs: 100,
+      attachments: [],
+      compaction: { state: 'running', mode: 'native', auto: true },
+    };
+    const thread: ExtendedChatThread = {
+      id: 't-compact-race',
+      provider: 'antigravity',
+      mode: 'agent',
+      status: 'idle',
+      workspaceId: 'ws-1',
+      items: [],
+      queuedRuns: [],
+    } as unknown as ExtendedChatThread;
+
+    let threadsMap: Record<string, ExtendedChatThread> = { 't-compact-race': thread };
+    const threadsMapRef = { current: threadsMap };
+    const setThreadsMap = vi.fn((updater: any) => {
+      threadsMap = typeof updater === 'function' ? updater(threadsMap) : updater;
+      threadsMapRef.current = threadsMap;
+    });
+    const pendingQueuedRunsRef = { current: {} as Record<string, any> };
+
+    (invokeCommand as any).mockImplementation(async (cmd: string) => {
+      if (cmd === 'start_chat_turn') {
+        return {
+          schemaVersion: 1,
+          runId: 'run-active-cmp-1',
+          queuedBehindCompaction: true,
+          queuedRunId: 'q-race-1',
+          thread: {
+            ...thread,
+            status: 'running',
+            items: [runningDivider],
+            queuedRuns: [{ id: 'q-race-1', text: 'Send during 350ms race', createdAtUnixMs: 120 }],
+          },
+        };
+      }
+      return undefined;
+    });
+
+    const { result, unmount } = renderHook(() =>
+      useChatTurnActions({
+        agentId: null,
+        threadsMap,
+        threadsMapRef,
+        setThreadsMap,
+        promptMap: { 't-compact-race': 'Send during 350ms race' },
+        setPromptMap: vi.fn(),
+        attachmentsMap: {},
+        writeAttachments: vi.fn(),
+        threadWithResolvedBinding: (t) => t,
+        notifyThreadsChanged: vi.fn(),
+        isMountedRef: { current: true },
+        activePollRunsRef: { current: new Set<string>() },
+        activePollThreadsRef: { current: new Map<string, string>() },
+        inFlightSendsRef: { current: new Map() },
+        sendSeqRef: { current: {} },
+        pendingQueuedRunsRef,
+      }),
+    );
+
+    await act(async () => {
+      await result.current.handleSendPrompt('t-compact-race', 'Send during 350ms race');
+    });
+
+    const reconciled = threadsMap['t-compact-race'];
+    expect(reconciled.items.map((it) => it.id)).toEqual(['cmp-race-1']);
+    expect(reconciled.queuedRuns).toEqual([
+      { id: 'q-race-1', text: 'Send during 350ms race', createdAtUnixMs: 120 },
+    ]);
+    expect(pendingQueuedRunsRef.current['t-compact-race']).toEqual(reconciled.queuedRuns);
+    unmount();
+  });
 });

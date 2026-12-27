@@ -37,6 +37,8 @@ export const settingsCoreMessages = defineMessages({
     tabTerminalBlurb: 'Appearance, typography, renderer engine, shell, and web links.',
     tabBrowserLabel: 'Browser',
     tabBrowserBlurb: 'Domain rules, JS execution, downloads, web links, and session data.',
+    tabMobileEmulatorLabel: 'Mobile Emulator',
+    tabMobileEmulatorBlurb: 'Android SDK, headless AVD launch, stream quality, frame mode, and clipboard sync.',
     tabNotificationsLabel: 'Notifications',
     tabNotificationsBlurb: 'Alerts and sound cues from agents.',
     tabChatLabel: 'Chat',
@@ -140,6 +142,7 @@ export const settingsCoreMessages = defineMessages({
     notifOpenSettingsButton: 'Open settings…',
 
     // ChatSettingsTab
+    chatBehaviorSection: 'Chat behavior',
     chatVisibilitySection: 'Tool visibility',
     chatShowAllTitle: 'Show all',
     chatShowAllDetail: 'All actions remain visible in the thread.',
@@ -150,6 +153,8 @@ export const settingsCoreMessages = defineMessages({
     chatZenTitle: 'Zen Mode',
     chatZenDetail: 'Intermediate assistant messages stay hidden until the final response.',
     chatFollowUpSection: 'Action when sending during an active turn',
+    chatQueueShort: 'Queue',
+    chatSteerShort: 'Steer',
     chatQueueTitle: 'Queue message (Queue)',
     chatQueueDetail:
       'Adds the follow-up to the FIFO queue and sends it automatically when the current turn ends.',
@@ -327,6 +332,8 @@ export const settingsCoreMessages = defineMessages({
     tabTerminalBlurb: 'Apariencia, tipografía, motor de renderizado, shell y enlaces web.',
     tabBrowserLabel: 'Navegador',
     tabBrowserBlurb: 'Reglas de dominios, ejecución JS, descargas, enlaces web y datos de sesión.',
+    tabMobileEmulatorLabel: 'Emulador móvil',
+    tabMobileEmulatorBlurb: 'Android SDK, inicio headless de AVD, calidad de stream, marco y portapapeles.',
     tabNotificationsLabel: 'Notificaciones',
     tabNotificationsBlurb: 'Avisos y alertas sonoras de agentes.',
     tabChatLabel: 'Chat',
@@ -430,6 +437,7 @@ export const settingsCoreMessages = defineMessages({
     notifOpenSettingsButton: 'Abrir configuración…',
 
     // ChatSettingsTab
+    chatBehaviorSection: 'Comportamiento del chat',
     chatVisibilitySection: 'Visibilidad de herramientas',
     chatShowAllTitle: 'Mostrar todo',
     chatShowAllDetail: 'Todas las acciones permanecen visibles en el hilo.',
@@ -441,6 +449,8 @@ export const settingsCoreMessages = defineMessages({
     chatZenTitle: 'Modo Zen',
     chatZenDetail: 'Los mensajes intermedios del asistente permanecen ocultos hasta la respuesta final.',
     chatFollowUpSection: 'Acción al enviar con turno activo',
+    chatQueueShort: 'Encolar',
+    chatSteerShort: 'Redirigir',
     chatQueueTitle: 'Encolar mensaje (Queue)',
     chatQueueDetail:
       'Agrega el seguimiento a la cola FIFO y lo envía automáticamente al terminar el turno actual.',

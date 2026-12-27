@@ -1,21 +1,18 @@
 use super::autonomy::{
-    load_agent_autonomy_config, load_agent_autonomy_config_from_conn, merge_autonomy_into_json,
-    normalize_proactive_posture, sanitize_autonomy_config_patch, save_agent_autonomy_config,
-    save_agent_autonomy_config_to_conn, sync_autonomy_knowledge_packs_to_mind,
+    load_agent_autonomy_config, merge_autonomy_into_json,
+    normalize_proactive_posture, sanitize_autonomy_config_patch, save_agent_autonomy_config, sync_autonomy_knowledge_packs_to_mind,
 };
-use super::availability::{now_ms, teammate_engine};
+use super::availability::teammate_engine;
 use super::crud::{
     agent_profile_json, filter_valid_linked_skill_refs, parse_optional_bool,
-    parse_string_list, plain_text, request_body, resolve_agent_default_workspace_id,
+    parse_string_list, resolve_agent_default_workspace_id,
     sync_agent_workspace_dependents,
 };
 use super::paths::plain_display_path;
 use super::types::*;
-use crate::chat::live_turns;
-use crate::persist::{agents, db_connection, persist, threads, AgentProfile};
+use crate::persist::{agents, persist, threads, AgentProfile};
 use serde_json::{json, Value};
 use std::path::Path;
-use uuid::Uuid;
 
 #[tauri::command]
 pub async fn pick_agent_place_folder(

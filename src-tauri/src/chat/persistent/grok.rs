@@ -221,13 +221,8 @@ fn parse_grok_update(raw: &str, value: &Value) -> ParsedLine {
         }
         "agent_message_chunk" => Vec::new(),
         // These frames are actions. A notice is not drawn in the transcript.
-        "agent_thought_chunk"
-        | "tool_call"
-        | "tool_call_update"
-        | "tool_call_content_chunk"
-        | "plan"
-        | "plan_update"
-        | "usage_update" => {
+        "agent_thought_chunk" | "tool_call" | "tool_call_update" | "tool_call_content_chunk"
+        | "plan" | "plan_update" | "plan_removed" | "usage_update" => {
             vec![TransportEvent::Activity(raw.to_string())]
         }
         "turn_completed" | "turn_complete" => {

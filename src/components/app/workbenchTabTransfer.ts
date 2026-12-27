@@ -29,12 +29,12 @@ export function emitCrossSurfaceTransfer(detail: CrossSurfaceTransferDetail): vo
   window.dispatchEvent(new CustomEvent<CrossSurfaceTransferDetail>(KITE_SNAP_TRANSFER_EVENT, { detail }));
 }
 
-export function isTransferableDockKind(kind: string): kind is 'terminal' | 'diffs' {
-  return kind === 'terminal' || kind === 'diffs';
+export function isTransferableDockKind(kind: string): kind is 'terminal' | 'diffs' | 'mobile' {
+  return kind === 'terminal' || kind === 'diffs' || kind === 'mobile';
 }
 
-export function isTransferableWorkbenchKind(kind: string): kind is 'terminal' | 'diffs' {
-  return kind === 'terminal' || kind === 'diffs';
+export function isTransferableWorkbenchKind(kind: string): kind is 'terminal' | 'diffs' | 'mobile' {
+  return kind === 'terminal' || kind === 'diffs' || kind === 'mobile';
 }
 
 /**
@@ -93,6 +93,16 @@ function buildWorkbenchTabFromSnapPayload(
       metadata: { path, staged },
     };
   }
+  if (payload.kind === 'mobile') {
+    return {
+      id: 'tab-mobile-emulator',
+      kind: 'mobile',
+      title: payload.title?.trim() || 'Mobile',
+      resourceKey: 'mobile:emulator',
+      workspaceId: wsId,
+      iconKey: 'mobile',
+    };
+  }
   return null;
 }
 
@@ -144,6 +154,15 @@ export function transferWorkbenchTabToRightDock(params: {
     );
     if (shouldSplitBottom) {
       setSideDockSecondaryTab(targetScope, 'diffs', { enableSplit: true });
+    }
+  } else if (payload.kind === 'mobile') {
+    ensureDockScopeTab(
+      targetScope,
+      { id: 'mobile', kind: 'mobile' },
+      { activate: !shouldSplitBottom, openDock: true },
+    );
+    if (shouldSplitBottom) {
+      setSideDockSecondaryTab(targetScope, 'mobile', { enableSplit: true });
     }
   }
 

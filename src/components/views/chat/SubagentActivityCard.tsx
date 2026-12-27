@@ -58,7 +58,7 @@ function handleGlobalInspectionChange(ev: Event) {
   }
 }
 
-function subscribeInspectionStore(sub: InspectionSubscriber): () => void {
+export function subscribeInspectionStore(sub: InspectionSubscriber): () => void {
   inspectionSubscribers.add(sub);
   if (!globalInspectionListenerAttached && typeof window !== 'undefined') {
     window.addEventListener(SUBAGENT_INSPECTION_CHANGE_EVENT, handleGlobalInspectionChange);

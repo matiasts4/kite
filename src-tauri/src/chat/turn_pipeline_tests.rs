@@ -1831,3 +1831,136 @@ fn full_access_risky_commands_opt_in_bypasses_only_risky_commands_and_fails_clos
             .any(|k| k.as_str() == tid)
     });
 }
+
+#[test]
+fn task_list_frames_and_tools_project_distinct_history_and_clears() {
+    let mut tracker = ToolCallTracker::default();
+
+    // 1. update_steps tool call normalizes to taskList kind with structured metadata.
+    let tool_events = tracker.ingest(&json!({
+        "params": {
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call_steps_1",
+                "name": "update_steps",
+                "status": "completed",
+                "rawInput": {
+                    "steps": [
+                        { "title": "Inspect schema", "status": "done" },
+                        { "title": "Build HUD", "status": "in_progress" }
+                    ]
+                }
+            }
+        }
+    }));
+    let Some(ProviderTurnEvent::ToolCallUpdated { tool }) = tool_events.first() else {
+        panic!("expected ToolCallUpdated for update_steps, got {tool_events:?}");
+    };
+    assert_eq!(tool.kind, "taskList");
+    let tl = tool.task_list.as_ref().expect("structured task_list");
+    assert_eq!(tl.tasks.len(), 2);
+    assert_eq!(tl.tasks[0].status, "completed");
+    assert_eq!(tl.tasks[1].status, "in_progress");
+
+    // 2. ACP plan_removed emits a removed task_list PlanUpdated (never unknownFrame).
+    let removed_events = tracker.ingest(&json!({
+        "params": {
+            "update": {
+                "sessionUpdate": "plan_removed",
+                "planId": "main"
+            }
+        }
+    }));
+    assert!(matches!(
+        removed_events.first(),
+        Some(ProviderTurnEvent::PlanUpdated {
+            task_list: Some(meta),
+            ..
+        }) if meta.removed && meta.plan_id.as_deref() == Some("acp-plan:main")
+    ));
+
+    // 3. project_plan stores sequential task-list items and deduplicates identical back-to-back updates.
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let tid = format!("t-tasklist-{suffix}");
+    let rid = format!("r-tasklist-{suffix}");
+    {
+        let mut list = crate::persist::threads().lock().unwrap();
+        list.push(json!({
+            "id": tid,
+            "provider": "codex",
+            "status": "running",
+            "items": []
+        }));
+    }
+
+    let first_meta = crate::acp::TaskListMeta {
+        tasks: vec![crate::acp::TaskListEntry {
+            content: "Step A".into(),
+            status: "in_progress".into(),
+            active_form: None,
+            task_id: None,
+        }],
+        explanation: Some("Phase 1".into()),
+        plan_id: None,
+        removed: false,
+        source_tool: Some("update_plan".into()),
+        op: None,
+    };
+    crate::chat::runtime::pipeline::project_plan(
+        &tid,
+        &rid,
+        "Phase 1",
+        "completed",
+        "- [in_progress] Step A",
+        Some(&first_meta),
+    );
+    // Identical back-to-back snapshot must deduplicate.
+    crate::chat::runtime::pipeline::project_plan(
+        &tid,
+        &rid,
+        "Phase 1",
+        "completed",
+        "- [in_progress] Step A",
+        Some(&first_meta),
+    );
+    let second_meta = crate::acp::TaskListMeta {
+        tasks: vec![crate::acp::TaskListEntry {
+            content: "Step A".into(),
+            status: "completed".into(),
+            active_form: None,
+            task_id: None,
+        }],
+        explanation: Some("Phase 1".into()),
+        plan_id: None,
+        removed: false,
+        source_tool: Some("update_plan".into()),
+        op: None,
+    };
+    crate::chat::runtime::pipeline::project_plan(
+        &tid,
+        &rid,
+        "Phase 1",
+        "completed",
+        "- [completed] Step A",
+        Some(&second_meta),
+    );
+
+    let stored_items = {
+        let list = crate::persist::threads().lock().unwrap();
+        list.iter()
+            .find(|t| t["id"] == tid.as_str())
+            .and_then(|t| t.get("items"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    assert_eq!(stored_items.len(), 2, "expected 2 distinct task-list snapshots: {stored_items:?}");
+    assert_eq!(stored_items[0]["toolKind"], json!("taskList"));
+    assert_eq!(stored_items[0]["taskList"]["tasks"][0]["status"], json!("in_progress"));
+    assert_eq!(stored_items[1]["taskList"]["tasks"][0]["status"], json!("completed"));
+
+    crate::persist::threads()
+        .lock()
+        .unwrap()
+        .retain(|t| t.get("id").and_then(Value::as_str) != Some(tid.as_str()));
+}

@@ -3,7 +3,6 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use crate::chat::normalize::catalog_cache_key;
 use crate::chat::utils::{binary_exists, resolve_bin};
 use super::*;
 

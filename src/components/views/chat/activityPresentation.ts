@@ -176,7 +176,7 @@ export function activityIconKind(item: ActivityItem): ActivityIconKind {
   ) {
     return 'mcp';
   }
-  if (item.toolKind === 'planUpdate') return 'plan';
+  if (item.toolKind === 'planUpdate' || item.toolKind === 'taskList') return 'plan';
   if (
     item.toolKind === 'subagent' ||
     item.toolKind === 'swarm' ||

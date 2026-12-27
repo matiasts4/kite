@@ -960,17 +960,15 @@
 .subagent-global__group {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px 10px;
-  border: 1px solid var(--glass-card-border, var(--separator));
-  border-radius: var(--card-radius, 12px);
-  background: var(--glass-elevated-bg, color-mix(in srgb, var(--block-fill) 60%, transparent));
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
+  gap: 4px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--control-radius, 8px);
+  background: transparent;
 }
 
 .subagent-global__group--current {
-  border-color: color-mix(in srgb, var(--accent) 34%, var(--separator));
+  background: var(--selected-fill);
 }
 
 .subagent-global__summary {
@@ -1094,28 +1092,23 @@
 }
 
 .subagent-run-card {
-  border: 1px solid var(--glass-inner-border, var(--block-stroke));
-  border-radius: var(--card-radius, 12px);
-  background: var(--glass-subagent-card-bg, var(--glass-elevated-bg, var(--block-fill)));
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  transition: background-color var(--duration-ink, 0.12s) var(--ease-out),
-    border-color var(--duration-ink, 0.12s) var(--ease-out);
+  border: 0;
+  border-radius: var(--control-radius, 8px);
+  background: transparent;
+  transition: background-color var(--duration-ink, 0.12s) var(--ease-out);
 }
 
 .subagent-run-card:hover {
-  background: var(--glass-subagent-card-hover-bg, var(--hover-fill));
-  border-color: var(--glass-card-border-hover, var(--control-stroke-hover));
+  background: var(--hover-fill);
 }
 
 .subagent-run-card--active {
-  background: color-mix(in srgb, var(--accent) 10%, var(--glass-subagent-card-bg, var(--glass-elevated-bg, var(--block-fill))));
-  border-color: color-mix(in srgb, var(--accent) 42%, var(--block-stroke));
+  background: transparent;
 }
 
 .subagent-run-card--waiting {
-  background: color-mix(in srgb, var(--warning, var(--brand-amber)) 8%, var(--glass-subagent-card-bg, var(--glass-elevated-bg, var(--block-fill))));
-  border-color: color-mix(in srgb, var(--warning, var(--brand-amber)) 48%, var(--block-stroke));
+  background: transparent;
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--warning, var(--brand-amber)) 65%, transparent);
 }
 
 .subagent-run-card__row {
@@ -1130,10 +1123,10 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 9px 10px;
+  gap: 3px;
+  padding: 6px 8px;
   border: 0;
-  border-radius: var(--card-radius, 12px);
+  border-radius: var(--control-radius, 8px);
   background: transparent;
   color: inherit;
   text-align: left;
@@ -1159,7 +1152,7 @@
 
 .subagent-run-card__role {
   font-size: var(--text-row, 12px);
-  font-weight: var(--weight-semibold, 600);
+  font-weight: var(--weight-medium, 500);
   color: var(--text-primary);
 }
 
@@ -1184,9 +1177,9 @@
 
 .subagent-run-card__preview {
   margin: 0;
-  padding-left: 13px;
+  padding-left: 21px;
   font-size: var(--text-caption, 11px);
-  color: var(--text-secondary);
+  color: var(--text-tertiary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

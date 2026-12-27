@@ -38,7 +38,10 @@ import {
   MIN_BOTTOM_DRAWER_HEIGHT_PX,
   MAX_BOTTOM_DRAWER_HEIGHT_PX,
   resetDockScopeStoreForTest,
+  subscribeDockScope,
+  useDockShellFlags,
 } from './dockScopeStore';
+import { renderHook, act } from '@testing-library/react';
 
 describe('dockScopeStore', () => {
   beforeEach(() => {
@@ -500,5 +503,70 @@ describe('dockScopeStore', () => {
     expect(getDockScopeState(scopeB).tabs.map((t) => t.id)).toEqual(['agents', 'diffs']);
     expect(getDockScopeState(scopeA).visible).toBe(false);
     expect(getDockScopeState(scopeA).tabs.map((t) => t.id)).toEqual(['agents']);
+  });
+
+  it('causes zero re-hydrations on unrelated localStorage writes', () => {
+    const scopeA = resolveDockScopeKey('chat', 'thread-no-rehydrate');
+    setDockScopeVisible(scopeA, true);
+
+    const getItemSpy = vi.spyOn(localStorage, 'getItem');
+    try {
+      for (let i = 0; i < 10; i += 1) {
+        localStorage.setItem(`kite.workbench.layout.v1:thread-${i}`, JSON.stringify({ panes: [] }));
+        expect(getDockScopeState(scopeA).visible).toBe(true);
+      }
+      expect(getItemSpy).not.toHaveBeenCalled();
+    } finally {
+      getItemSpy.mockRestore();
+    }
+  });
+
+  it('isolates per-scope subscribeDockScope notifications and keeps useDockShellFlags referentially stable', () => {
+    const scopeA = resolveDockScopeKey('chat', 'thread-iso-a');
+    const scopeB = resolveDockScopeKey('chat', 'thread-iso-b');
+
+    const listenerA = vi.fn();
+    const listenerB = vi.fn();
+    const unsubA = subscribeDockScope(scopeA, listenerA);
+    const unsubB = subscribeDockScope(scopeB, listenerB);
+
+    const { result } = renderHook(() => useDockShellFlags(scopeA));
+    const initialFlags = result.current;
+    expect(initialFlags).toEqual({ visible: false, bottomOpen: false, bottomTabCount: 0 });
+
+    try {
+      // Mutating scopeB must NOT notify scopeA listeners or change scopeA flags
+      act(() => {
+        setDockScopeVisible(scopeB, true);
+      });
+      expect(listenerB).toHaveBeenCalledTimes(1);
+      expect(listenerA).not.toHaveBeenCalled();
+      expect(result.current).toBe(initialFlags);
+
+      // Mutating non-shell-flag field (width) on scopeA notifies listenerA, but keeps flags ref stable
+      act(() => {
+        setDockScopeWidth(scopeA, 600, 1200);
+      });
+      expect(listenerA).toHaveBeenCalledTimes(1);
+      expect(result.current).toBe(initialFlags);
+
+      // Mutating shell flag (visible) updates flags reference
+      act(() => {
+        setDockScopeVisible(scopeA, true);
+      });
+      expect(result.current).not.toBe(initialFlags);
+      expect(result.current).toEqual({ visible: true, bottomOpen: false, bottomTabCount: 0 });
+
+      const visibleFlags = result.current;
+      // Opening bottom drawer updates bottomOpen + bottomTabCount
+      act(() => {
+        openBottomDrawerTab(scopeA, { id: 'diffs', kind: 'diffs' });
+      });
+      expect(result.current).not.toBe(visibleFlags);
+      expect(result.current).toEqual({ visible: true, bottomOpen: true, bottomTabCount: 1 });
+    } finally {
+      unsubA();
+      unsubB();
+    }
   });
 });

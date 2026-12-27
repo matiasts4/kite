@@ -288,7 +288,7 @@
         *cpu_state().lock().unwrap_or_else(|e| e.into_inner()) = CpuSampleState::new();
         *bench_cpu_state().lock().unwrap_or_else(|e| e.into_inner()) = CpuSampleState::new();
 
-        let _ = get_system_metrics(None);
+        let _ = get_system_metrics_sync(None);
         assert!(cpu_state().lock().unwrap().last_sample_at.is_some());
         assert!(bench_cpu_state().lock().unwrap().last_sample_at.is_none());
     }

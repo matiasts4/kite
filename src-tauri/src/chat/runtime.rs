@@ -7,6 +7,7 @@ pub mod auto_compaction;
 pub mod compact_prompt;
 pub mod compaction_audit;
 pub mod compaction_post_tokens;
+pub mod compaction_queue;
 pub mod compaction_settings;
 pub mod context_pipeline;
 pub mod pipeline;

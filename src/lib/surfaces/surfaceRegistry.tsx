@@ -12,6 +12,7 @@ import { BrowserView } from '../../components/views/BrowserView';
 import { TicketsView } from '../../components/views/TicketsView';
 import { AgentBoardBand } from '../../components/layout-composer/AgentBoardBand';
 import { CalmInboxBand } from '../../components/layout-composer/CalmInboxBand';
+import { CodeStudioHeader } from '../../components/layout-composer/CodeStudioHeader';
 import { IdeStatusBand } from '../../components/layout-composer/IdeStatusBand';
 import { MissionArrayBand } from '../../components/layout-composer/MissionArrayBand';
 import { MissionHeaderBand } from '../../components/layout-composer/MissionHeaderBand';
@@ -146,6 +147,8 @@ function renderBandSurface(
       );
     case 'calm-inbox':
       return <CalmInboxBand {...bandProps} />;
+    case 'code-studio-header':
+      return <CodeStudioHeader {...bandProps} onOpenBrowserUrl={ctx.onOpenBrowserUrl} />;
     case 'ide-status-strip':
       return <IdeStatusBand {...bandProps} />;
     case 'orchestrator-deck':
@@ -198,6 +201,8 @@ function renderNonWorkspaceSurface(
   nodeProps?: Record<string, SurfacePropValue>
 ): React.ReactNode {
   if (surfaceId === 'files') {
+    const hideTreeByDefault = nodeProps?.hideTreeByDefault === true;
+    const hideToolbar = nodeProps?.hideToolbar === true;
     return (
       <Suspense fallback={<SurfaceLoadingFallback />}>
         <FilesView
@@ -205,6 +210,8 @@ function renderNonWorkspaceSurface(
           workspaceId={ctx.selectedWorkspaceId}
           workspaces={ctx.workspaces}
           onSelectWorkspace={ctx.onSelectWorkspace}
+          defaultHideTree={hideTreeByDefault}
+          hideToolbar={hideToolbar}
         />
       </Suspense>
     );

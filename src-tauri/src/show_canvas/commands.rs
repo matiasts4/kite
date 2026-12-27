@@ -124,7 +124,7 @@ fn deliver_answer_to_thread(thread_id: &str, formatted_prompt: &str) -> Result<O
     if !thread_exists(thread_id) {
         return Err("Owning thread is not active; response recorded locally.".to_string());
     }
-    let receipt = crate::dispatch_wire::dispatch_send(Some(json!({
+    let receipt = crate::dispatch_wire::commands::dispatch_send(Some(json!({
         "address": format!("thread:{thread_id}"),
         "body": formatted_prompt,
         "caller": "human",

@@ -1709,7 +1709,8 @@ describe('SubagentInspectorView', () => {
       );
 
       const overview = await screen.findByTestId('subagent-runs-overview');
-      expect(overview.querySelectorAll('.subagent-role-icon--badge')).toHaveLength(2);
+      expect(overview.querySelectorAll('[data-testid="subagent-role-icon"]')).toHaveLength(2);
+      expect(overview.querySelectorAll('.subagent-role-icon--badge')).toHaveLength(0);
       expect(overview).toHaveTextContent('kite/subagent-rich1');
       const cardDiff = screen.getByTestId('subagent-run-card-diff');
       expect(cardDiff).toHaveTextContent('+18');
@@ -1746,7 +1747,7 @@ describe('SubagentInspectorView', () => {
         .querySelector('.subagent-global__group-header');
       expect(groupHeader?.querySelector('.brand-logo')).not.toBeNull();
 
-      // Verify Option 1 non-red failure styling & glass card surface tokens in inspector.css
+      // Verify Option 1 non-red failure styling & calm flat/hairline row surface tokens in inspector.css
       const inspectorCss = await readInspectorCss();
       const failedDotBlock = inspectorCss.match(/\.subagent-dot--failed\s*\{[^}]*\}/)?.[0] ?? '';
       const failedToggleBlock =
@@ -1755,11 +1756,14 @@ describe('SubagentInspectorView', () => {
         inspectorCss.match(/\.subagent-run-card\s+\.subagent-role-icon--failed[\s\S]*?\{[^}]*\}/)?.[0] ?? '';
       const runCardBlock = inspectorCss.match(/\.subagent-run-card\s*\{[^}]*\}/)?.[0] ?? '';
       const runCardHoverBlock = inspectorCss.match(/\.subagent-run-card:hover\s*\{[^}]*\}/)?.[0] ?? '';
+      const runCardActiveBlock = inspectorCss.match(/\.subagent-run-card--active\s*\{[^}]*\}/)?.[0] ?? '';
       expect(failedDotBlock).not.toContain('--danger-ink');
       expect(failedToggleBlock).not.toContain('--danger-ink');
       expect(failedCardIconsBlock).not.toContain('--danger-ink');
-      expect(runCardBlock).toContain('var(--glass-subagent-card-bg');
-      expect(runCardHoverBlock).toContain('var(--glass-subagent-card-hover-bg');
+      expect(runCardBlock).toContain('background: transparent');
+      expect(runCardBlock).toContain('border: 0');
+      expect(runCardHoverBlock).toContain('var(--hover-fill)');
+      expect(runCardActiveBlock).not.toContain('var(--accent)');
       expect(inspectorCss).toMatch(/\.subagent-inspector__header\s+\.agent-status-indicator--failed/);
     } finally {
       Object.defineProperty(navigator, 'clipboard', {

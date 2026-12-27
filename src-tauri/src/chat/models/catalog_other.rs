@@ -1,10 +1,7 @@
 use serde_json::{json, Value};
-use std::collections::HashMap;
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use crate::chat::normalize::catalog_cache_key;
-use crate::chat::utils::{binary_exists, resolve_bin};
+use crate::chat::utils::resolve_bin;
 use super::*;
 
 pub fn fetch_cursor_models_dynamic() -> Vec<Value> {

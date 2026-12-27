@@ -10,6 +10,31 @@ export async function loadChatThread(threadId: string): Promise<ExtendedChatThre
   return invokeCommand<ExtendedChatThread>('load_chat_thread', { supportedSchemaVersion: 1, threadId });
 }
 
+export interface ThreadOrchestrationSnapshot {
+  threadId: string;
+  status: ExtendedChatThread['status'];
+  pendingApproval?: ExtendedChatThread['pendingApproval'];
+  subagentRuns: NonNullable<ExtendedChatThread['subagentRuns']>;
+  swarmState?: ExtendedChatThread['swarmState'];
+}
+
+export async function getThreadOrchestrationSnapshot(
+  threadId: string,
+): Promise<ThreadOrchestrationSnapshot | null> {
+  const res = await invokeCommand<ThreadOrchestrationSnapshot | null>(
+    'get_thread_orchestration_snapshot',
+    { supportedSchemaVersion: 1, threadId },
+  );
+  if (!res || typeof res !== 'object') return null;
+  return {
+    threadId: res.threadId || threadId,
+    status: res.status || 'idle',
+    pendingApproval: res.pendingApproval ?? null,
+    subagentRuns: Array.isArray(res.subagentRuns) ? res.subagentRuns : [],
+    swarmState: res.swarmState ?? null,
+  };
+}
+
 export interface CompactThreadInspectionTurn {
   id?: string;
   role: string;

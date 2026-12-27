@@ -33,16 +33,9 @@ pub(crate) async fn get_system_metrics_async(request: Option<Value>) -> Value {
         })
 }
 
-#[cfg(not(test))]
 #[tauri::command]
 pub async fn get_system_metrics(request: Option<Value>) -> Value {
     get_system_metrics_async(request).await
-}
-
-#[cfg(test)]
-#[tauri::command]
-pub fn get_system_metrics(request: Option<Value>) -> Value {
-    get_system_metrics_sync(request)
 }
 
 #[tauri::command]

@@ -19,7 +19,7 @@ import {
   type McpAppEntrypointDto,
   type SidecarStatusSnapshot,
 } from '../../lib/ipc/pluginRuntime';
-import { loadChatThread } from '../../lib/ipc/chat';
+import { getThreadOrchestrationSnapshot } from '../../lib/ipc/chat';
 import { countRunningSubagents } from '../views/chat/hooks/useSubagentEvents';
 import { filterPanelMcpAppEntrypoints } from './DockNewTabMenu';
 import { resolveDockScopeKey } from './dockScopeStore';
@@ -29,22 +29,26 @@ const SUBAGENT_COUNT_FALLBACK_DELAY_MS = 240;
 
 export interface UseDockSidecarsParams {
   visible: boolean;
+  deferFetch?: boolean;
   isNewTabMenuOpen: boolean;
   effectiveWorkspaceId: string | null;
   effectiveWorkspaceIdRef: MutableRefObject<string | null>;
   selectedThreadId: string | null;
   selectedThreadIdRef: MutableRefObject<string | null>;
   activeSubagentsCount?: number;
+  materializedScopePairsRef?: MutableRefObject<Set<string>>;
 }
 
 export function useDockSidecars({
   visible,
+  deferFetch = false,
   isNewTabMenuOpen,
   effectiveWorkspaceId,
   effectiveWorkspaceIdRef,
   selectedThreadId,
   selectedThreadIdRef,
   activeSubagentsCount,
+  materializedScopePairsRef: externalMaterializedScopePairsRef,
 }: UseDockSidecarsParams) {
   const [requestedSubagentTarget, setRequestedSubagentTarget] =
     useState<OpenRightDockSubagentDetail | null>(null);
@@ -76,7 +80,9 @@ export function useDockSidecars({
   trackedSubagentThreadIdRef.current = trackedSubagentThreadId;
   const prevSelectedThreadIdRef = useRef<string | null>(selectedThreadId);
   const autoOpenedNativeSwarmsRef = useRef<Set<string>>(new Set());
-  const materializedScopePairsRef = useRef<Set<string>>(new Set());
+  const internalMaterializedScopePairsRef = useRef<Set<string>>(new Set());
+  const materializedScopePairsRef =
+    externalMaterializedScopePairsRef ?? internalMaterializedScopePairsRef;
   const lastSidecarsWorkspaceRef = useRef<string | null | undefined>(undefined);
   const lastReportedSubagentThreadRef = useRef<string | null>(null);
 
@@ -137,9 +143,11 @@ export function useDockSidecars({
 
   useEffect(() => {
     if (!visible) return;
-    if (lastSidecarsWorkspaceRef.current !== effectiveWorkspaceId || isNewTabMenuOpen) {
-      lastSidecarsWorkspaceRef.current = effectiveWorkspaceId;
-      void refreshUiSidecars();
+    if (!deferFetch || isNewTabMenuOpen) {
+      if (lastSidecarsWorkspaceRef.current !== effectiveWorkspaceId || isNewTabMenuOpen) {
+        lastSidecarsWorkspaceRef.current = effectiveWorkspaceId;
+        void refreshUiSidecars();
+      }
     }
     const handlePluginsUpdated = () => {
       lastSidecarsWorkspaceRef.current = effectiveWorkspaceId;
@@ -149,7 +157,7 @@ export function useDockSidecars({
     return () => {
       window.removeEventListener('kite:plugins-updated', handlePluginsUpdated);
     };
-  }, [visible, isNewTabMenuOpen, effectiveWorkspaceId, refreshUiSidecars]);
+  }, [visible, deferFetch, isNewTabMenuOpen, effectiveWorkspaceId, refreshUiSidecars]);
 
   useEffect(() => {
     if (!visible || !isNewTabMenuOpen) return;
@@ -376,15 +384,23 @@ export function useDockSidecars({
       if (cancelled || lastReportedSubagentThreadRef.current === targetThreadId) {
         return;
       }
-      void loadChatThread(targetThreadId)
-        .then((thread) => {
-          if (!cancelled && trackedSubagentThreadIdRef.current === targetThreadId) {
-            setLiveSubagentsCount(countRunningSubagents(thread));
+      void getThreadOrchestrationSnapshot(targetThreadId)
+        .then((snap) => {
+          if (!cancelled && snap && trackedSubagentThreadIdRef.current === targetThreadId) {
+            setLiveSubagentsCount(
+              countRunningSubagents({
+                id: targetThreadId,
+                status: snap.status,
+                subagentRuns: snap.subagentRuns,
+                swarmState: snap.swarmState ?? null,
+                items: [],
+              } as Parameters<typeof countRunningSubagents>[0]),
+            );
           }
         })
         .catch((err) => {
           if (!cancelled) {
-            console.warn('[RightDock] Failed to load chat thread for subagent count:', err);
+            console.warn('[RightDock] Failed to load orchestration snapshot for subagent count:', err);
           }
         });
     }, SUBAGENT_COUNT_FALLBACK_DELAY_MS);

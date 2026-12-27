@@ -173,7 +173,7 @@ export async function run(ctx) {
   await page.waitForTimeout(150);
   await assertSwitchKnobsVisible(page, 'section.application-settings-pane[data-settings-tab="browser"]', 3, 'BrowserTab switches');
 
-  // 4. S3 — Chat Settings neutral selection (no full-row blue wash).
+  // 4. S3 — Chat Settings unified single-row selectors (SelectMenu + ui-segmented, zero legacy radio rows).
   const chatNavBtn = dialog.locator('button[data-settings-nav="chat"]');
   await assertVisibleAndClickableRect(chatNavBtn, 'Settings nav tab "chat"');
   await chatNavBtn.click();
@@ -181,24 +181,27 @@ export async function run(ctx) {
   await chatPane.waitFor({ state: 'visible', timeout: 10_000 });
   await page.waitForTimeout(150);
 
-  const chatSelectionStyle = await page.evaluate(() => {
-    const selectedRow = document.querySelector(
-      'section.application-settings-pane[data-settings-tab="chat"] .settings-choice-row.is-selected'
-    );
-    if (!selectedRow) return null;
-    const bg = getComputedStyle(selectedRow).backgroundColor;
-    const match = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
-    const r = match ? Number(match[1]) : 0;
-    const g = match ? Number(match[2]) : 0;
-    const b = match ? Number(match[3]) : 0;
-    return { bg, r, g, b, blueDelta: b - r };
+  const chatSelectorsCheck = await page.evaluate(() => {
+    const root = document.querySelector('section.application-settings-pane[data-settings-tab="chat"]');
+    if (!root) return null;
+    return {
+      legacyChoiceRows: root.querySelectorAll('.settings-choice-row').length,
+      hasVisibilitySelect: Boolean(
+        root.querySelector('[data-testid="chat-tool-visibility-row"] button.select-menu-trigger')
+      ),
+      segmentedGroups: root.querySelectorAll('fieldset.ui-segmented').length,
+      activeIndicators: root.querySelectorAll('.ui-segmented__indicator').length,
+    };
   });
-  if (!chatSelectionStyle) {
-    throw new Error('Expected a selected .settings-choice-row in ChatSettingsTab');
-  }
-  if (chatSelectionStyle.blueDelta > 25) {
+  if (
+    !chatSelectorsCheck ||
+    chatSelectorsCheck.legacyChoiceRows !== 0 ||
+    !chatSelectorsCheck.hasVisibilitySelect ||
+    chatSelectorsCheck.segmentedGroups < 2 ||
+    chatSelectorsCheck.activeIndicators < 2
+  ) {
     throw new Error(
-      `Expected neutral selection surface on Chat .settings-choice-row.is-selected without blue wash, got ${JSON.stringify(chatSelectionStyle)}`
+      `Expected unified single-row selectors in ChatSettingsTab, got ${JSON.stringify(chatSelectorsCheck)}`
     );
   }
   await captureArtifactScreenshot(page, artifactsDir, '03-settings-chat-neutral-1366x840');

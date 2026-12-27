@@ -223,6 +223,49 @@ const RightDockInner: React.FC<RightDockProps> = ({
     }
   }, [visible, workspaceId, effectiveWorkspaceId, effectiveScopeKey]);
 
+  const materializedScopePairsRef = useRef<Set<string>>(new Set());
+
+  const {
+    viewportWidth,
+    dragging,
+    draggingSplit,
+    asideRef,
+    pageContainerRef,
+    splitPrimaryRef,
+    dockPhase,
+    isWidthGliding,
+    dockMounted,
+    isClosing,
+    isEntering,
+    dockTransitioning,
+    dockMotionActive,
+    renderedPanelWidth,
+    renderedTabs,
+    activeTab,
+    secondaryCandidates,
+    secondaryTab,
+    canSplitDock,
+    isSplitActive,
+    effectiveSplitRatioPct,
+    asideInlineStyle,
+    onGripDown,
+    onGripDoubleClick,
+    onSplitDividerDown,
+    onSplitDividerDoubleClick,
+    onSplitDividerKeyDown,
+  } = useDockResize({
+    visible,
+    effectiveScopeKey,
+    effectiveScopeKeyRef,
+    scopeState,
+    tabs,
+    activeTabId,
+    activeLayoutId,
+    seededDockRatioPct,
+    layoutResizeWidthPx,
+    materializedScopePairsRef,
+  });
+
   const {
     requestedSubagentTarget,
     setRequestedSubagentTarget,
@@ -241,15 +284,16 @@ const RightDockInner: React.FC<RightDockProps> = ({
     refreshUiSidecars,
     trackedSubagentThreadIdRef,
     lastReportedSubagentThreadRef,
-    materializedScopePairsRef,
   } = useDockSidecars({
     visible,
+    deferFetch: dockMotionActive,
     isNewTabMenuOpen,
     effectiveWorkspaceId,
     effectiveWorkspaceIdRef,
     selectedThreadId,
     selectedThreadIdRef,
     activeSubagentsCount,
+    materializedScopePairsRef,
   });
 
   const {
@@ -282,46 +326,6 @@ const RightDockInner: React.FC<RightDockProps> = ({
     setRequestedVoiceCallId,
     setRequestedVoiceThreadId,
     resolvedModAction,
-  });
-
-  const {
-    viewportWidth,
-    dragging,
-    draggingSplit,
-    asideRef,
-    pageContainerRef,
-    splitPrimaryRef,
-    dockPhase,
-    isWidthGliding,
-    dockMounted,
-    isClosing,
-    isEntering,
-    dockMotionActive,
-    renderedPanelWidth,
-    renderedTabs,
-    activeTab,
-    secondaryCandidates,
-    secondaryTab,
-    canSplitDock,
-    isSplitActive,
-    effectiveSplitRatioPct,
-    asideInlineStyle,
-    onGripDown,
-    onGripDoubleClick,
-    onSplitDividerDown,
-    onSplitDividerDoubleClick,
-    onSplitDividerKeyDown,
-  } = useDockResize({
-    visible,
-    effectiveScopeKey,
-    effectiveScopeKeyRef,
-    scopeState,
-    tabs,
-    activeTabId,
-    activeLayoutId,
-    seededDockRatioPct,
-    layoutResizeWidthPx,
-    materializedScopePairsRef,
   });
 
   const [visitedTerminalState, setVisitedTerminalState] = useState<{
@@ -370,7 +374,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
 
   const canMoveToCenter = Boolean(
     activeTab &&
-      (activeTab.kind === 'terminal' || activeTab.kind === 'diffs')
+      (activeTab.kind === 'terminal' || activeTab.kind === 'diffs' || activeTab.kind === 'mobile')
   );
 
   const handleMoveActiveTabToCenter = useCallback(() => {
@@ -396,6 +400,16 @@ const RightDockInner: React.FC<RightDockProps> = ({
         })
       );
       detachDockTabWithoutKill(effectiveScopeKeyRef.current, activeTab.id);
+    } else if (activeTab.kind === 'mobile') {
+      window.dispatchEvent(
+        new CustomEvent('kite:workbench:open-mobile', {
+          detail: {
+            workspaceId: effectiveWorkspaceId,
+            split: 'horizontal',
+          },
+        })
+      );
+      detachDockTabWithoutKill(effectiveScopeKeyRef.current, activeTab.id);
     }
   }, [activeTab, effectiveWorkspaceId]);
 
@@ -412,6 +426,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
     isOccluded: isOccluded || isEntering || isClosing,
     dragging: dragging || draggingSplit,
     isResizingOrGliding: dragging || draggingSplit || dockMotionActive,
+    isClosing,
     isFocusedOverride: overrides?.isFocusedOverride,
     workspaces,
     onSelectWorkspace,
@@ -467,7 +482,7 @@ const RightDockInner: React.FC<RightDockProps> = ({
           data-scope-key={effectiveScopeKey}
           data-dock-tab-count={tabs.length}
           data-split-active={isSplitActive ? 'true' : undefined}
-          className={`app-browser-sidebar${dragging ? ' app-browser-sidebar--resizing' : ''}${isEntering || isClosing ? ' app-browser-sidebar--transitioning' : ''}${isClosing ? ' app-browser-sidebar--closing' : ''}${isWidthGliding ? ' app-browser-sidebar--width-gliding' : ''}`}
+          className={`app-browser-sidebar${dragging ? ' app-browser-sidebar--resizing' : ''}${dockTransitioning ? ' app-browser-sidebar--transitioning' : ''}${isClosing ? ' app-browser-sidebar--closing' : ''}${isWidthGliding ? ' app-browser-sidebar--width-gliding' : ''}`}
           data-testid="app-browser-sidebar"
           style={asideInlineStyle}
           onDragOver={(event) => {

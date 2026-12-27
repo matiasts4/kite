@@ -47,7 +47,6 @@ pub(crate) use paths::{
     plain_display_path,
     normalize_comparable_path,
     path_within_or_equal,
-    paths_equal_fs,
     find_matching_workspace_id_for_place,
     resolve_place_entry_path,
     is_path_allowed_for_explicit_places,
@@ -55,18 +54,10 @@ pub(crate) use paths::{
     resolve_agent_place_roots_only,
 };
 pub(crate) use autonomy::{
-    load_agent_autonomy_config_from_conn,
-    save_agent_autonomy_config_to_conn,
     sanitize_autonomy_config_patch,
     sync_autonomy_knowledge_packs_to_mind,
 };
 pub(crate) use availability::{
     availability_snapshot,
 };
-pub(crate) use crud::{
-    resolve_agent_default_workspace_id,
-    sync_agent_workspace_dependents,
-};
-pub(crate) use drafts::{
-    draft_agent_with_runner,
-};
+pub(crate) use crud::resolve_agent_default_workspace_id;

@@ -62,7 +62,8 @@ export function openSubagentInRightDock(req: OpenRightDockSubagentDetail) {
 /**
  * Opens a subagent inside the Center Workbench companion split beside the main
  * thread when claimed via `WORKBENCH_OPEN_SUBAGENT_EVENT`, falling back to
- * `openSubagentInRightDock` when no workbench listener is mounted.
+ * `openSubagentInRightDock` when no workbench listener is mounted or when
+ * inspecting a Swarm board (which lives natively in the RightDock sidebar).
  */
 export function openSubagentInWorkbench(req: OpenRightDockSubagentDetail): boolean {
   if (typeof window === 'undefined') return false;

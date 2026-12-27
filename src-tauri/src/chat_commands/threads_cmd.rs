@@ -1,13 +1,12 @@
 use crate::chat::{
-    apply_launch_choices, archived_at_ms, cancel_turn, configure_thread, create_thread, live_turns,
-    load_chat_thread_projected, load_thread, parse_attachments, provider_models_for, provider_ok,
-    read_turn_updates, recover_thread, regenerate_thread_title, release_staged_attachment,
+    archived_at_ms, configure_thread, create_thread,
+    load_chat_thread_projected, load_thread, provider_ok, recover_thread, regenerate_thread_title,
     remove_thread, rename_thread_with_origin, set_agent_model, set_agent_plan, set_pinned,
-    stage_blob_attachment, stage_dropped_path, stage_dropped_paths, start_turn_with_binding,
-    touch, SendBinding, ThreadEventLog,
+    touch, ThreadEventLog,
 };
-use crate::persist::{body, load_grid, persist, save_grid, threads};
+use crate::persist::{body, persist, threads};
 use serde_json::{json, Value};
+#[cfg(test)]
 use uuid::Uuid;
 
 pub(crate) fn forget_thread(request: &Option<Value>) {
@@ -252,6 +251,61 @@ pub fn load_chat_thread(request: Option<Value>) -> Value {
         .unwrap_or("11111111-1111-4111-8111-111111111111");
     let (tail_limit, before_index) = parse_tail_slice_args(req);
     load_chat_thread_projected(thread_id, None, "Chat Thread", tail_limit, before_index)
+}
+
+/// Returns lightweight orchestration metadata for a thread without hydrating
+/// full transcript items or copying subagent step histories.
+pub fn get_thread_orchestration_snapshot(request: Option<Value>) -> Value {
+    let req = body(&request);
+    let Some(thread_id) = req
+        .and_then(|r| r.get("threadId").or_else(|| r.get("thread_id")))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Value::Null;
+    };
+
+    let Ok(items) = threads().lock() else {
+        return Value::Null;
+    };
+    let Some(t) = items
+        .iter()
+        .find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id))
+    else {
+        return Value::Null;
+    };
+
+    let status = t
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("idle")
+        .to_string();
+    let pending_approval = t.get("pendingApproval").cloned().unwrap_or(Value::Null);
+    let swarm_state = t.get("swarmState").cloned().unwrap_or(Value::Null);
+    let subagent_runs: Vec<Value> = t
+        .get("subagentRuns")
+        .and_then(Value::as_array)
+        .map(|runs| {
+            runs.iter()
+                .map(|run| {
+                    let mut slim = run.clone();
+                    if let Some(obj) = slim.as_object_mut() {
+                        obj.insert("items".to_string(), Value::Array(Vec::new()));
+                    }
+                    slim
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    json!({
+        "threadId": thread_id,
+        "status": status,
+        "pendingApproval": pending_approval,
+        "subagentRuns": subagent_runs,
+        "swarmState": swarm_state,
+    })
 }
 
 pub fn load_agent_chat_thread(request: Option<Value>) -> Value {
@@ -1072,6 +1126,7 @@ pub fn inspect_chat_thread_compact(request: Option<Value>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use uuid::Uuid;
 
     #[test]
     fn flat_history_filtering_excludes_side_chats_and_settled_children() {

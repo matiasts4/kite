@@ -1,14 +1,9 @@
-use super::autonomy::{
-    load_agent_autonomy_config, normalize_proactive_posture, sanitize_autonomy_config_patch,
-    save_agent_autonomy_config,
-};
-use super::availability::{now_ms, studio_dir, teammate_engine};
+use super::autonomy::normalize_proactive_posture;
+use super::availability::{studio_dir, teammate_engine};
 use super::crud::{
     agent_profile_json, parse_create_options, parse_optional_bool, plain_text,
     push_agent_with_options, request_body,
 };
-use super::types::*;
-use crate::persist::{agents, db_connection, persist};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use uuid::Uuid;

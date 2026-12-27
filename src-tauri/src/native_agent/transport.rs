@@ -378,7 +378,7 @@ impl NativeFastLaneTransport {
     fn release_active_count(&mut self) {
         if self.session_counted {
             self.session_counted = false;
-            let _ = ACTIVE_FAST_LANE_SESSIONS.fetch_update(
+            let _ = ACTIVE_FAST_LANE_SESSIONS.try_update(
                 Ordering::AcqRel,
                 Ordering::Acquire,
                 |cur| Some(cur.saturating_sub(1)),

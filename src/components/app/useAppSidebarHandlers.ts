@@ -56,6 +56,32 @@ export interface UseAppSidebarHandlersOptions {
   setNewSessionRequest: React.Dispatch<React.SetStateAction<number>>;
 }
 
+/** Releases workbench layout, dock scope, terminals, and browser surfaces owned by a thread. */
+export function cleanupThreadScopeResources(threadId: string): void {
+  requestThreadSplit({ action: 'remove-thread', threadId });
+  const threadScope = resolveDockScopeKey('chat', threadId);
+  const disassociated = disassociateThreadFromView(threadId);
+  if (disassociated.anchorChanged && disassociated.nextScopeId) {
+    rebindDockScopeState(
+      disassociated.previousScopeId as DockScopeKey,
+      disassociated.nextScopeId as DockScopeKey,
+      { overwrite: true },
+    );
+  }
+  clearWorkbenchState(threadScope);
+  const removedDockScope = deleteDockScopeState(threadScope);
+  if (removedDockScope) {
+    const sids = new Set([
+      ...collectTerminalSessionIds(removedDockScope.tabs),
+      ...collectTerminalSessionIds(removedDockScope.bottomDrawerTabs),
+    ]);
+    for (const sid of sids) {
+      releaseTerminal(sid);
+    }
+  }
+  void closeBrowserScopeSurfaces(null, threadScope);
+}
+
 export function useAppSidebarHandlers({
   setWorkspaces,
   agents,
@@ -233,7 +259,7 @@ export function useAppSidebarHandlers({
   const handleArchiveThread = useCallback(async (id: string) => {
     try {
       await archiveChatThread(id);
-      requestThreadSplit({ action: 'remove-thread', threadId: id });
+      cleanupThreadScopeResources(id);
       await loadThreads();
       if (selectedThreadId === id) {
         setSelectedThreadId(null);
@@ -256,28 +282,7 @@ export function useAppSidebarHandlers({
   const handleDeleteThread = useCallback(async (id: string) => {
     try {
       await deleteChatThread(id);
-      requestThreadSplit({ action: 'remove-thread', threadId: id });
-      const threadScope = resolveDockScopeKey('chat', id);
-      const disassociated = disassociateThreadFromView(id);
-      if (disassociated.anchorChanged && disassociated.nextScopeId) {
-        rebindDockScopeState(
-          disassociated.previousScopeId as DockScopeKey,
-          disassociated.nextScopeId as DockScopeKey,
-          { overwrite: true },
-        );
-      }
-      clearWorkbenchState(threadScope);
-      const removedDockScope = deleteDockScopeState(threadScope);
-      if (removedDockScope) {
-        const sids = new Set([
-          ...collectTerminalSessionIds(removedDockScope.tabs),
-          ...collectTerminalSessionIds(removedDockScope.bottomDrawerTabs),
-        ]);
-        for (const sid of sids) {
-          releaseTerminal(sid);
-        }
-      }
-      void closeBrowserScopeSurfaces(null, threadScope);
+      cleanupThreadScopeResources(id);
       await loadThreads();
       if (selectedThreadId === id) {
         setSelectedThreadId(null);

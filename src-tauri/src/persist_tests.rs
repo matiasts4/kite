@@ -713,6 +713,10 @@ fn test_dirty_only_thread_snapshot_and_delete() {
         agents: vec![],
         dirty_threads: dirty_1,
         live_thread_ids: ids_1,
+        prepared_threads: Vec::new(),
+        prune_absent: true,
+        dirty_thread_ids_taken: None,
+        structural_dirty_taken: false,
         last_provider: "claude".into(),
         last_model: None,
         last_effort: None,
@@ -1040,6 +1044,10 @@ fn test_stub_never_overwrites_full_row_or_gets_pruned_on_persist() {
         agents: vec![],
         dirty_threads: dirty,
         live_thread_ids: live_ids,
+        prepared_threads: Vec::new(),
+        prune_absent: true,
+        dirty_thread_ids_taken: None,
+        structural_dirty_taken: false,
         last_provider: "claude".into(),
         last_model: None,
         last_effort: None,
@@ -2393,6 +2401,531 @@ fn fluidity_bench_suite() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn build_runtime_bench_thread(id: &str, item_count: usize, tool_text_bytes: usize, updated_at: i64) -> Value {
+    let mut items = Vec::with_capacity(item_count);
+    let big_tool_text = if tool_text_bytes > 0 { "t".repeat(tool_text_bytes) } else { String::new() };
+    for idx in 0..item_count {
+        let kind = match idx % 4 {
+            0 => "user",
+            1 => "tool",
+            2 => "command",
+            _ => "assistant",
+        };
+        let is_tool = kind == "tool";
+        let text = if is_tool && tool_text_bytes > 0 {
+            format!("Tool #{idx} output")
+        } else {
+            format!("Turn #{idx} concise content for runtime fluidity benchmark.")
+        };
+        let mut item = json!({
+            "id": format!("{id}-item-{idx}"),
+            "kind": kind,
+            "title": format!("Step {idx}"),
+            "status": "completed",
+            "streaming": false,
+            "text": text,
+            "detail": "",
+            "createdAtUnixMs": 1_700_000_000_000i64 + (idx as i64) * 1000,
+        });
+        if is_tool && !big_tool_text.is_empty() {
+            item["toolText"] = Value::String(big_tool_text.clone());
+        }
+        items.push(item);
+    }
+    json!({
+        "schemaVersion": 1,
+        "revision": format!("{:064x}", updated_at as u64),
+        "id": id,
+        "profileId": Value::Null,
+        "provider": "antigravity",
+        "providerSessionId": Value::Null,
+        "title": format!("Runtime Bench Thread {id}"),
+        "items": items,
+        "plans": [],
+        "mode": "fullAccess",
+        "plan": false,
+        "model": "claude-sonnet-4-5",
+        "providerOptions": [],
+        "status": "idle",
+        "unread": false,
+        "usage": { "inputTokens": item_count * 120, "outputTokens": item_count * 45, "costUsd": 0.01 },
+        "workspaceId": "ws-rt-bench",
+        "pinned": false,
+        "pendingApproval": Value::Null,
+        "parentThreadId": Value::Null,
+        "parentToolCallId": Value::Null,
+        "startedByAgent": false,
+        "sideChat": false,
+        "subagentRole": Value::Null,
+        "workspaceMode": Value::Null,
+        "swarmId": Value::Null,
+        "swarmMemberName": Value::Null,
+        "subagentRuns": [],
+        "swarmState": Value::Null,
+        "availableCommands": [],
+        "createdAtUnixMs": 1_700_000_000_000i64,
+        "updatedAtUnixMs": updated_at
+    })
+}
+
+fn explain_query_plan(conn: &Connection, sql: &str) -> Vec<String> {
+    let Ok(mut stmt) = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")) else {
+        return vec!["ERROR: failed to prepare EXPLAIN QUERY PLAN".to_string()];
+    };
+    let Ok(rows) = stmt.query_map([], |row| {
+        let detail: String = row.get(3)?;
+        Ok(detail)
+    }) else {
+        return vec!["ERROR: failed to query EXPLAIN QUERY PLAN".to_string()];
+    };
+    rows.flatten().collect()
+}
+
+#[test]
+fn runtime_fluidity_rust_bench_suite() {
+    use std::time::Instant;
+
+    let full_bench = std::env::var("KITE_FLUIDITY_BENCH").as_deref() == Ok("1");
+    let trials: usize = if full_bench { 7 } else { 1 };
+    let expected_threads: usize = if full_bench { 400 } else { 12 };
+    let delta_item_count: usize = if full_bench { 400 } else { 40 };
+    let delta_ticks: usize = if full_bench { 20 } else { 3 };
+
+    let dir = std::env::temp_dir().join(format!(
+        "kite-runtime-fluidity-bench-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_file = dir.join("runtime-bench.sqlite");
+
+    let mut writer_conn = Connection::open(&db_file).unwrap();
+    configure_sqlite_pragmas(&writer_conn).unwrap();
+    writer_conn.execute_batch(SCHEMA_SQL).unwrap();
+
+    let mut seed_threads = Vec::with_capacity(expected_threads);
+    let base_ts = 1_700_000_000_000i64;
+    if full_bench {
+        // 300x15 small, 85x80 medium (4KB toolText on tool items), 15x250 large (25KB toolText on tool items)
+        for i in 0..300 {
+            seed_threads.push(build_runtime_bench_thread(&format!("th-rt-s-{i}"), 15, 0, base_ts + i as i64));
+        }
+        for i in 0..85 {
+            seed_threads.push(build_runtime_bench_thread(&format!("th-rt-m-{i}"), 80, 4096, base_ts + 300 + i as i64));
+        }
+        for i in 0..15 {
+            seed_threads.push(build_runtime_bench_thread(&format!("th-rt-l-{i}"), 250, 25_600, base_ts + 385 + i as i64));
+        }
+    } else {
+        for i in 0..expected_threads {
+            seed_threads.push(build_runtime_bench_thread(&format!("th-rt-smoke-{i}"), 12, 256, base_ts + i as i64));
+        }
+    }
+
+    let mut state = DiskState {
+        workspaces: vec![Workspace {
+            id: "ws-rt-bench".into(),
+            display_name: "Runtime Bench WS".into(),
+            created_at_unix_ms: 1,
+            last_opened_at_unix_ms: 2,
+            pinned: false,
+            available: true,
+        }],
+        paths: HashMap::from([("ws-rt-bench".into(), dir.to_string_lossy().to_string())]),
+        agents: vec![],
+        threads: seed_threads,
+        last_provider: "antigravity".into(),
+        last_model: None,
+        last_effort: None,
+        grid: json!({ "threadIds": [], "focusedThreadId": Value::Null }),
+        revision: 1,
+        routines: vec![],
+        notifications: vec![],
+    };
+
+    let mut rev_cache = ThreadRevCache::new();
+    let initial_written = write_disk_state_with_cache(&mut writer_conn, &state, Some(&mut rev_cache)).unwrap();
+    assert_eq!(initial_written, expected_threads, "initial seed should persist all threads");
+    let _ = checkpoint_wal_on_conn(&writer_conn, None, true);
+    let db_bytes = std::fs::metadata(&db_file).map(|m| m.len()).unwrap_or(0);
+
+    let summaries_plan = explain_query_plan(
+        &writer_conn,
+        "SELECT data FROM threads ORDER BY updated_at_unix_ms ASC",
+    );
+
+    let mut errors = 0usize;
+    let mut summaries_samples = Vec::with_capacity(trials);
+    let mut summaries_row_count = 0usize;
+    for _ in 0..trials {
+        let t0 = Instant::now();
+        let rows = list_threads_summaries_from_conn(&writer_conn);
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        summaries_row_count = rows.len();
+        if summaries_row_count != expected_threads {
+            errors += 1;
+        }
+        std::hint::black_box(&rows);
+        summaries_samples.push(elapsed_ms);
+    }
+
+    let mut single_save_samples = Vec::with_capacity(trials);
+    let dirty_idx = if full_bench { 300 } else { 0 };
+    for trial in 0..trials {
+        let new_rev = format!("{:064x}", 100_000 + trial as u64);
+        let new_ts = base_ts + 10_000 + trial as i64;
+        state.revision = 100 + trial as u64;
+        if let Some(obj) = state.threads[dirty_idx].as_object_mut() {
+            obj.insert("revision".to_string(), Value::String(new_rev));
+            obj.insert("updatedAtUnixMs".to_string(), json!(new_ts));
+            if let Some(items) = obj.get_mut("items").and_then(Value::as_array_mut) {
+                if let Some(last) = items.last_mut().and_then(Value::as_object_mut) {
+                    last.insert("text".to_string(), json!(format!("Updated tick {trial}")));
+                }
+            }
+        }
+        let t0 = Instant::now();
+        let written = write_disk_state_with_cache(&mut writer_conn, &state, Some(&mut rev_cache)).unwrap_or(0);
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        if written != 1 {
+            errors += 1;
+        }
+        single_save_samples.push(elapsed_ms);
+    }
+
+    let mut delta_samples = Vec::with_capacity(trials);
+    let mut delta_emitted_total = 0usize;
+    let base_items: Vec<Value> = (0..delta_item_count)
+        .map(|i| {
+            json!({
+                "id": format!("step-{i}"),
+                "kind": if i % 2 == 0 { "tool" } else { "reasoning" },
+                "title": format!("Step {i}"),
+                "status": "completed",
+                "text": "x".repeat(512),
+                "toolText": if i % 4 == 0 { "y".repeat(2048) } else { String::new() },
+            })
+        })
+        .collect();
+    let expected_delta_per_trial = delta_item_count + (delta_ticks - 1);
+    for trial in 0..trials {
+        let mut items = base_items.clone();
+        let sub_id = format!("bench-sub-{trial}");
+        let mut trial_deltas = 0usize;
+        let t0 = Instant::now();
+        for tick in 0..delta_ticks {
+            if tick > 0 {
+                if let Some(last) = items.last_mut().and_then(Value::as_object_mut) {
+                    last.insert("text".to_string(), json!(format!("streaming tick {tick} {}", "z".repeat(512))));
+                }
+            }
+            let settled = tick + 1 == delta_ticks;
+            let delta = crate::chat::subagents::delta_step_items_for_bench("th-rt-bench", &sub_id, &items, settled);
+            trial_deltas += delta.len();
+            std::hint::black_box(&delta);
+        }
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        delta_emitted_total = trial_deltas;
+        if trial_deltas != expected_delta_per_trial {
+            errors += 1;
+        }
+        delta_samples.push(elapsed_ms);
+    }
+
+    drop(writer_conn);
+    assert_eq!(errors, 0, "runtime fluidity rust bench must produce zero errors");
+
+    if full_bench {
+        let report = json!({
+            "mode": if cfg!(debug_assertions) { "debug" } else { "release" },
+            "errors": errors,
+            "threadCount": expected_threads,
+            "dbBytes": db_bytes,
+            "summariesRowCount": summaries_row_count,
+            "summariesExplainQueryPlan": summaries_plan,
+            "deltaItemCount": delta_item_count,
+            "deltaTicks": delta_ticks,
+            "deltaEmittedPerTrial": delta_emitted_total,
+            "metrics": {
+                "list_threads_summaries_400": bench_stats_ms(&mut summaries_samples),
+                "single_dirty_thread_save_400": bench_stats_ms(&mut single_save_samples),
+                "delta_step_items_400x20": bench_stats_ms(&mut delta_samples),
+            }
+        });
+        println!("RUNTIME_FLUIDITY_RUST_BENCH_JSON:{report}");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_summary_json_migration_backfill_and_index_plan() {
+    let conn = Connection::open_in_memory().unwrap();
+    // Simulate legacy schema before summary_json, idx_threads_updated_at, and thread_blobs.
+    conn.execute_batch(
+        "CREATE TABLE threads (
+            id TEXT PRIMARY KEY,
+            data TEXT NOT NULL,
+            created_at_unix_ms INTEGER NOT NULL,
+            updated_at_unix_ms INTEGER NOT NULL
+        );",
+    )
+    .unwrap();
+    for (idx, updated) in [(1, 300i64), (2, 100i64), (3, 200i64)] {
+        let th = json!({
+            "id": format!("th-leg-{idx}"),
+            "title": format!("Legacy {idx}"),
+            "status": "idle",
+            "createdAtUnixMs": 100,
+            "updatedAtUnixMs": updated,
+            "items": [{ "id": format!("it-{idx}"), "kind": "assistant", "text": "hello" }],
+        });
+        conn.execute(
+            "INSERT INTO threads (id, data, created_at_unix_ms, updated_at_unix_ms) VALUES (?1, ?2, ?3, ?4)",
+            params![format!("th-leg-{idx}"), serde_json::to_string(&th).unwrap(), 100i64, updated],
+        )
+        .unwrap();
+    }
+
+    // Migration must be idempotent.
+    persist_blobs::ensure_threads_summary_and_blobs_schema(&conn).unwrap();
+    persist_blobs::ensure_threads_summary_and_blobs_schema(&conn).unwrap();
+
+    // Verify EXPLAIN QUERY PLAN uses idx_threads_updated_at with zero TEMP B-TREE.
+    let mut plan_stmt = conn
+        .prepare(
+            "EXPLAIN QUERY PLAN
+             SELECT summary_json, CASE WHEN summary_json IS NULL OR summary_json = '' THEN data ELSE NULL END
+             FROM threads ORDER BY updated_at_unix_ms ASC",
+        )
+        .unwrap();
+    let plan_details: Vec<String> = plan_stmt
+        .query_map([], |row| row.get::<_, String>(3))
+        .unwrap()
+        .flatten()
+        .collect();
+    let plan_joined = plan_details.join(" | ");
+    assert!(
+        plan_joined.contains("idx_threads_updated_at"),
+        "expected idx_threads_updated_at in plan, got: {plan_joined}"
+    );
+    assert!(
+        !plan_joined.to_ascii_uppercase().contains("TEMP B-TREE"),
+        "expected zero TEMP B-TREE in plan, got: {plan_joined}"
+    );
+    drop(plan_stmt);
+
+    // First call emits all stubs and backfills summary_json lazily.
+    let summaries = list_threads_summaries_from_conn(&conn);
+    assert_eq!(summaries.len(), 3);
+    assert_eq!(summaries[0]["id"], "th-leg-2");
+    assert_eq!(summaries[1]["id"], "th-leg-3");
+    assert_eq!(summaries[2]["id"], "th-leg-1");
+    for s in &summaries {
+        assert_eq!(s["_kiteStub"], true);
+        assert_eq!(s["items"], json!([]));
+        assert_eq!(s["itemCount"], 1);
+    }
+
+    let backfilled_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM threads WHERE summary_json IS NOT NULL AND summary_json != ''",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(backfilled_count, 3);
+}
+
+#[test]
+fn test_cold_blob_offload_and_hydrate_lossless_roundtrip() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA_SQL).unwrap();
+
+    let big_tool_text = "A".repeat(COLD_BLOB_THRESHOLD_BYTES + 10_000);
+    let big_diff = format!("@@ -1,1 +1,1 @@\n+{}", "D".repeat(COLD_BLOB_THRESHOLD_BYTES + 5_000));
+
+    // Active running threads must NOT be offloaded.
+    let mut running_thread = json!({
+        "id": "th-running-no-offload",
+        "status": "running",
+        "items": [{ "id": "i1", "toolText": big_tool_text }]
+    });
+    assert_eq!(
+        offload_large_thread_blobs(&conn, &mut running_thread).unwrap(),
+        0
+    );
+
+    // Settled thread with duplicate toolText across main items + subagentRuns.
+    let mut settled = json!({
+        "id": "th-blob-rt",
+        "status": "idle",
+        "createdAtUnixMs": 100,
+        "updatedAtUnixMs": 200,
+        "items": [
+            { "id": "i1", "toolText": big_tool_text, "diff": big_diff },
+            { "id": "i2", "toolText": "small" }
+        ],
+        "subagentRuns": [
+            { "subagentId": "sub-1", "items": [{ "id": "si1", "toolText": big_tool_text }] }
+        ]
+    });
+    let offloaded = offload_large_thread_blobs(&conn, &mut settled).unwrap();
+    assert_eq!(offloaded, 3);
+    assert!(settled["items"][0]["toolText"]
+        .as_str()
+        .is_some_and(|s| s.starts_with(BLOB_REF_PREFIX)));
+    assert!(settled["items"][0]["diff"]
+        .as_str()
+        .is_some_and(|s| s.starts_with(BLOB_REF_PREFIX)));
+    assert_eq!(settled["items"][1]["toolText"], "small");
+
+    // Content-addressed deduplication: 3 offloaded fields -> 2 distinct blob rows.
+    let blob_rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM thread_blobs", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(blob_rows, 2);
+
+    // Persist compact row and verify transparent hydration via find_thread_from_conn.
+    let serialized = serde_json::to_string(&settled).unwrap();
+    let summary_json = serde_json::to_string(&to_thread_stub(&settled)).unwrap();
+    conn.execute(
+        "INSERT INTO threads (id, data, summary_json, created_at_unix_ms, updated_at_unix_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params!["th-blob-rt", serialized, summary_json, 100i64, 200i64],
+    )
+    .unwrap();
+
+    let loaded = find_thread_from_conn(&conn, "th-blob-rt").expect("thread should load");
+    assert_eq!(loaded["items"][0]["toolText"].as_str(), Some(big_tool_text.as_str()));
+    assert_eq!(loaded["items"][0]["diff"].as_str(), Some(big_diff.as_str()));
+    assert_eq!(
+        loaded["subagentRuns"][0]["items"][0]["toolText"].as_str(),
+        Some(big_tool_text.as_str())
+    );
+
+    // Missing blob row must fall back gracefully without panicking.
+    let mut missing = json!({
+        "id": "th-missing-blob",
+        "status": "idle",
+        "items": [{ "id": "i1", "toolText": format!("{BLOB_REF_PREFIX}{}", "f".repeat(64)) }]
+    });
+    assert_eq!(hydrate_thread_blobs(&conn, &mut missing), 0);
+}
+
+#[test]
+fn test_prepared_thread_row_and_dirty_thread_ids_preserves_domains() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA_SQL).unwrap();
+
+    // Seed a non-thread domain row to verify thread-only writes never clobber it.
+    conn.execute(
+        "INSERT INTO routines (id, data, enabled, last_run_at_unix_ms) VALUES ('rt-keep', '{\"id\":\"rt-keep\"}', 1, NULL)",
+        [],
+    )
+    .unwrap();
+
+    let th = json!({
+        "id": "th-prep-1",
+        "title": "Prepared Row",
+        "status": "idle",
+        "revision": "rev-1",
+        "createdAtUnixMs": 10,
+        "updatedAtUnixMs": 20,
+        "items": [{ "id": "m1", "kind": "user", "text": "hello world" }]
+    });
+    let prepared = prepare_thread_rows(&[th]);
+    assert_eq!(prepared.len(), 1);
+    let parsed_summary: Value = serde_json::from_str(&prepared[0].summary_json).unwrap();
+    assert_eq!(parsed_summary["_kiteStub"], true);
+    assert_eq!(parsed_summary["items"], json!([]));
+    assert_eq!(parsed_summary["itemCount"], 1);
+
+    let tx = conn.transaction().unwrap();
+    let count = upsert_prepared_threads_into_tx(&tx, &prepared, None).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(count, 1);
+
+    let stored_summary: String = conn
+        .query_row(
+            "SELECT summary_json FROM threads WHERE id = 'th-prep-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!stored_summary.is_empty());
+
+    let routine_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM routines WHERE id = 'rt-keep'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(routine_count, 1);
+
+    // Clear structural flag, mark a single thread ID dirty, and verify targeted take.
+    let _ = persist_pool::take_dirty_thread_ids();
+    mark_thread_dirty("th-prep-1");
+    let (ids_opt, structural) = persist_pool::take_dirty_thread_ids();
+    assert!(!structural);
+    assert_eq!(ids_opt.as_ref().map(|s| s.contains("th-prep-1")), Some(true));
+}
+
+#[test]
+fn test_cold_blob_compaction_cursor_advances_past_unoffloadable_large_threads() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA_SQL).unwrap();
+    persist_blobs::reset_cold_compaction_cursor_for_test();
+
+    // Thread 1 (older, updated_at=100): >1 MB made of many small 20 KB items (0 blobs >64 KB).
+    let small_chunk = "s".repeat(20_000);
+    let many_small_items: Vec<Value> = (0..60)
+        .map(|i| json!({ "id": format!("sm-{i}"), "kind": "tool", "toolText": small_chunk }))
+        .collect();
+    let th_small_chunks = json!({
+        "id": "th-unoffloadable-big",
+        "status": "idle",
+        "createdAtUnixMs": 100,
+        "updatedAtUnixMs": 100,
+        "items": many_small_items
+    });
+    let raw1 = serde_json::to_string(&th_small_chunks).unwrap();
+    assert!(raw1.len() > 1_048_576);
+    conn.execute(
+        "INSERT INTO threads (id, data, summary_json, created_at_unix_ms, updated_at_unix_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params!["th-unoffloadable-big", raw1, "{}", 100i64, 100i64],
+    )
+    .unwrap();
+
+    // Thread 2 (newer, updated_at=200): >1 MB with a single 1.1 MB toolText blob.
+    let huge_blob = "B".repeat(1_150_000);
+    let th_blob = json!({
+        "id": "th-offloadable-big",
+        "status": "idle",
+        "createdAtUnixMs": 200,
+        "updatedAtUnixMs": 200,
+        "items": [{ "id": "bg-1", "kind": "tool", "toolText": huge_blob }]
+    });
+    let raw2 = serde_json::to_string(&th_blob).unwrap();
+    assert!(raw2.len() > 1_048_576);
+    conn.execute(
+        "INSERT INTO threads (id, data, summary_json, created_at_unix_ms, updated_at_unix_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params!["th-offloadable-big", raw2, "{}", 200i64, 200i64],
+    )
+    .unwrap();
+
+    // Batch 1 (limit=1) visits th-unoffloadable-big (0 offloaded) and advances cursor past it.
+    let pass1 = persist_blobs::run_background_cold_blob_compaction_on_conn(&conn, 1);
+    assert_eq!(pass1, 0);
+
+    // Batch 2 (limit=1) must NOT starve on th-unoffloadable-big; it reaches th-offloadable-big!
+    let pass2 = persist_blobs::run_background_cold_blob_compaction_on_conn(&conn, 1);
+    assert_eq!(pass2, 1);
+
+    let loaded = find_thread_from_conn(&conn, "th-offloadable-big").expect("should hydrate");
+    assert_eq!(loaded["items"][0]["toolText"].as_str(), Some(huge_blob.as_str()));
+    persist_blobs::reset_cold_compaction_cursor_for_test();
+}
+
 
 
 

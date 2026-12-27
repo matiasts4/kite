@@ -10,7 +10,6 @@ pub mod server;
 mod tests;
 
 pub use audit::*;
-pub use commands::*;
 pub use protocol::*;
 pub use server::*;
 
@@ -21,72 +20,100 @@ use serde_json::Value;
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
-pub fn dispatch_send(request: Option<Value>) -> Value {
-    commands::dispatch_send(request)
+pub async fn dispatch_send(request: Option<Value>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || commands::dispatch_send(request))
+        .await
+        .map_err(|e| format!("task join error: {e}"))
 }
 
 #[tauri::command]
-pub fn dispatch_publish(request: Option<Value>) -> Value {
-    commands::dispatch_publish(request)
+pub async fn dispatch_publish(request: Option<Value>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || commands::dispatch_publish(request))
+        .await
+        .map_err(|e| format!("task join error: {e}"))
 }
 
 #[tauri::command]
-pub fn dispatch_osc(request: Option<Value>) -> Value {
-    commands::dispatch_osc(request)
+pub async fn dispatch_osc(request: Option<Value>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || commands::dispatch_osc(request))
+        .await
+        .map_err(|e| format!("task join error: {e}"))
 }
 
 #[tauri::command]
-pub fn dispatch_ls(request: Option<Value>) -> Value {
-    commands::dispatch_ls(request)
+pub async fn dispatch_ls(request: Option<Value>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || commands::dispatch_ls(request))
+        .await
+        .map_err(|e| format!("task join error: {e}"))
 }
 
 #[tauri::command]
-pub fn dispatch_run(request: Option<Value>) -> Value {
-    commands::dispatch_run(request)
+pub async fn dispatch_run(request: Option<Value>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || commands::dispatch_run(request))
+        .await
+        .map_err(|e| format!("task join error: {e}"))
 }
 
 #[tauri::command]
-pub fn dispatch_wait(request: Option<Value>) -> Value {
-    commands::dispatch_wait(request)
+pub async fn dispatch_wait(request: Option<Value>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || commands::dispatch_wait(request))
+        .await
+        .map_err(|e| format!("task join error: {e}"))
 }
 
 #[tauri::command]
-pub fn dispatch_read(request: Option<Value>) -> Value {
-    commands::dispatch_read(request)
+pub async fn dispatch_read(request: Option<Value>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || commands::dispatch_read(request))
+        .await
+        .map_err(|e| format!("task join error: {e}"))
 }
 
 #[tauri::command]
-pub fn dispatch_report(request: Option<Value>) -> Value {
-    commands::dispatch_report(request)
+pub async fn dispatch_report(request: Option<Value>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || commands::dispatch_report(request))
+        .await
+        .map_err(|e| format!("task join error: {e}"))
 }
 
 #[tauri::command]
-pub fn dispatch_skill() -> Value {
-    commands::dispatch_skill()
+pub async fn dispatch_skill() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(commands::dispatch_skill)
+        .await
+        .map_err(|e| format!("task join error: {e}"))
 }
 
 /// Records that a pane attached. Does not take the policy lock.
 #[tauri::command]
-pub fn dispatch_pane_shown(request: Option<Value>) -> Value {
-    commands::dispatch_pane_shown(request)
+pub async fn dispatch_pane_shown(request: Option<Value>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || commands::dispatch_pane_shown(request))
+        .await
+        .map_err(|e| format!("task join error: {e}"))
 }
 
 #[tauri::command]
-pub fn dispatch_kill(request: Option<Value>) -> Value {
-    commands::dispatch_kill(request)
+pub async fn dispatch_kill(request: Option<Value>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || commands::dispatch_kill(request))
+        .await
+        .map_err(|e| format!("task join error: {e}"))
 }
 
 #[tauri::command]
-pub fn dispatch_interrupt(request: Option<Value>) -> Value {
-    commands::dispatch_interrupt(request)
+pub async fn dispatch_interrupt(request: Option<Value>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || commands::dispatch_interrupt(request))
+        .await
+        .map_err(|e| format!("task join error: {e}"))
 }
 
 #[tauri::command]
-pub fn dispatch_keys(request: Option<Value>) -> Value {
-    commands::dispatch_keys(request)
+pub async fn dispatch_keys(request: Option<Value>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || commands::dispatch_keys(request))
+        .await
+        .map_err(|e| format!("task join error: {e}"))
 }
 
 #[tauri::command]
-pub fn dispatch_attach(request: Option<Value>) -> Value {
-    commands::dispatch_attach(request)
+pub async fn dispatch_attach(request: Option<Value>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || commands::dispatch_attach(request))
+        .await
+        .map_err(|e| format!("task join error: {e}"))
 }

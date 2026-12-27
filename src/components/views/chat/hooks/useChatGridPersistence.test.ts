@@ -481,6 +481,47 @@ describe('useChatGridPersistence hook', () => {
     expect(stub.subagentRuns?.[0]?.items).toEqual([]);
     expect(stub.subagentRuns?.[0]?.stepCount).toBe(40);
 
+    // Trimming a multi-turn thread preserves earlierTurnIndex, earlierChangedFilesSummary, and pagination metadata
+    const multiTurnItems = [
+      { id: 'u-1', kind: 'user', text: 'First prompt', createdAtUnixMs: 1000, status: null, streaming: false, exitCode: null, title: null, detail: null, attachments: [] },
+      { id: 'e-1', kind: 'tool', toolKind: 'edit', filePath: 'src/early.ts', addedLines: 9, removedLines: 2, text: '', title: 'Edit src/early.ts', detail: 'src/early.ts', status: 'completed', streaming: false, exitCode: null, createdAtUnixMs: 1005, attachments: [] },
+      { id: 'a-1', kind: 'assistant', text: 'First reply', createdAtUnixMs: 1010, status: 'completed', streaming: false, exitCode: null, title: null, detail: null, attachments: [] },
+      { id: 'u-int', kind: 'user', text: '[internal]', internalDispatch: true, createdAtUnixMs: 1015, status: null, streaming: false, exitCode: null, title: null, detail: null, attachments: [] },
+      { id: 'u-cmp', kind: 'user', text: '/compact', internalCompaction: true, createdAtUnixMs: 1016, status: null, streaming: false, exitCode: null, title: null, detail: null, attachments: [] },
+      ...Array.from({ length: MAX_LOCAL_HYDRATION_STUB_ITEMS + 4 }, (_, idx) => ({
+        id: `filler-${idx}`,
+        kind: idx % 5 === 0 ? 'user' : 'assistant',
+        text: `msg-${idx}`,
+        title: null,
+        detail: null,
+        status: 'completed',
+        streaming: false,
+        exitCode: null,
+        createdAtUnixMs: 2000 + idx,
+        attachments: [],
+      })),
+    ];
+    const multiStub = toLocalHydrationStub({
+      id: 't-multi-stub',
+      title: 'Multi Stub',
+      status: 'idle',
+      loadedFromIndex: 20,
+      hasEarlierItems: true,
+      totalItemsCount: 20 + multiTurnItems.length,
+      earlierTurnIndex: [{ userItemId: 'u-0', promptText: 'Zero prompt', assistantPreview: 'Zero reply' }],
+      earlierChangedFilesSummary: [{ path: 'src/zero.ts', additions: 3, deletions: 1 }],
+      items: multiTurnItems,
+    } as unknown as ExtendedChatThread);
+    expect(multiStub.hasEarlierItems).toBe(true);
+    expect(multiStub.items).toHaveLength(MAX_LOCAL_HYDRATION_STUB_ITEMS);
+    expect(multiStub.loadedFromIndex).toBe(20 + (multiTurnItems.length - MAX_LOCAL_HYDRATION_STUB_ITEMS));
+    expect(multiStub.earlierTurnIndex?.map((e) => e.userItemId)).toEqual(['u-0', 'u-1', 'filler-0']);
+    expect(multiStub.earlierTurnIndex?.[1]?.assistantPreview).toBe('First reply');
+    expect(multiStub.earlierChangedFilesSummary).toEqual([
+      { path: 'src/zero.ts', additions: 3, deletions: 1 },
+      { path: 'src/early.ts', additions: 9, deletions: 2 },
+    ]);
+
     // LRU eviction also removes stale localStorage entries
     const manyThreads: Record<string, ExtendedChatThread> = {};
     for (let i = 0; i < MAX_CACHED_THREADS_IN_MEMORY + 3; i += 1) {
@@ -712,8 +753,11 @@ describe('useChatGridPersistence hook', () => {
     await act(async () => {
       await result.current.persistGrid(result.current.splitTree, draftId ?? null);
     });
+    await vi.waitFor(() => {
+      const saveCalls = vi.mocked(invokeCommand).mock.calls.filter(([cmd]) => cmd === 'save_thread_grid');
+      expect(saveCalls).toHaveLength(1);
+    });
     const saveCalls = vi.mocked(invokeCommand).mock.calls.filter(([cmd]) => cmd === 'save_thread_grid');
-    expect(saveCalls).toHaveLength(1);
     const savedGridArg = (saveCalls[0][1] as { grid: { threadIds: string[]; focusedThreadId: string } }).grid;
     expect(savedGridArg.threadIds).toEqual(['t-0']);
     expect(savedGridArg.focusedThreadId).toBe('t-0');

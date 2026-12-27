@@ -452,7 +452,7 @@ export const settingsCustomizationEn = {
     filterSidebar: 'Sidebar',
     filterStatusBar: 'Status',
     filterComposer: 'Composer',
-    filterTitlebar: 'TitleBar',
+    filterTitlebar: 'Status pill',
 
     // Mod Categories & Runtime
     catTelemetry: 'Telemetry',
@@ -477,7 +477,7 @@ export const settingsCustomizationEn = {
     slotAgentBadge: 'Agent badge',
     slotComposerToolbar: 'Composer toolbar',
     slotCommandPalette: 'Command palette',
-    slotTitlebarPill: 'TitleBar pill',
+    slotTitlebarPill: 'Status bar pill',
     slotCompactDock: 'Dock',
     slotCompactBottomDrawer: 'Bottom drawer',
     slotCompactSidebar: 'Sidebar',
@@ -490,7 +490,7 @@ export const settingsCustomizationEn = {
     slotCompactAgentBadge: 'In agents',
     slotCompactComposer: 'Composer',
     slotCompactPalette: 'Palette',
-    slotCompactTitlebarPill: 'TitleBar',
+    slotCompactTitlebarPill: 'Status Pill',
 
     // Mod Data Sources
     srcAgents: 'Agents',

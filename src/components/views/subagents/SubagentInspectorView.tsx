@@ -50,6 +50,10 @@ export interface SubagentInspectorViewProps {
   selectedThreadId?: string | null;
   requestedTarget?: OpenRightDockSubagentDetail | null;
   initialScope?: InspectorScope;
+  /** Gates background IPC polling when the inspector host is hidden/inactive. */
+  enabled?: boolean;
+  /** Defers background IPC refreshes while the host dock is mid-transition so frames stay smooth. */
+  deferRefresh?: boolean;
   onClearTarget?: () => void;
   onStartAgent?: () => void;
 }
@@ -60,6 +64,8 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
   selectedThreadId = null,
   requestedTarget = null,
   initialScope,
+  enabled = true,
+  deferRefresh = false,
   onClearTarget,
   onStartAgent,
 }) => {
@@ -113,7 +119,7 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
     workspaceId,
     activeThreadId,
     selectedThreadId,
-    isInspectingThread,
+    isInspectingThread: enabled && !deferRefresh && isInspectingThread,
     requestedTarget: effectiveTarget,
     mode,
     selectedSubagentId,
@@ -130,7 +136,7 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
     loading: globalLoading,
     refresh: refreshGlobal,
   } = useGlobalSubagents({
-    enabled: scope === 'subagents' || isThreadEmpty,
+    enabled: enabled && !deferRefresh && (scope === 'subagents' || isThreadEmpty),
     includeHistory,
   });
 
@@ -145,7 +151,8 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
     setThreadSubagentsExpanded,
     loadThreadSubagents,
   } = useAllThreadsAgents({
-    enabled: scope === 'all',
+    enabled: enabled && scope === 'all',
+    deferRefresh,
     workspaces,
   });
 

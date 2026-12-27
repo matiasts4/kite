@@ -159,7 +159,7 @@ function resolveCompanionTarget(
   }
   const rightmostPreview = [...groups]
     .reverse()
-    .find((g) => g.tabs.some((t) => t.kind === 'editor' || t.kind === 'diff' || t.kind === 'subagent' || t.kind === 'browser'));
+    .find((g) => g.tabs.some((t) => t.kind === 'editor' || t.kind === 'diff' || t.kind === 'subagent' || t.kind === 'browser' || t.kind === 'mobile'));
   if (rightmostPreview) return { mode: 'group', groupId: rightmostPreview.id };
   return { mode: 'group', groupId: groups[groups.length - 1].id };
 }
@@ -207,6 +207,8 @@ export function useWorkbenchController(options: UseWorkbenchControllerOptions = 
   floatingTabsRef.current = floatingTabs;
   activeFloatingIdRef.current = activeFloatingTabId;
 
+  // Scope switch reads/writes the bounded in-memory LRU cache in O(1);
+  // storage persistence is deferred to idle/lifecycle flush (zero sync localStorage I/O here).
   useLayoutEffect(() => {
     if (loadedWorkspaceRef.current === workspaceId) return;
     if (

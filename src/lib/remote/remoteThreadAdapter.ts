@@ -128,6 +128,17 @@ export function adaptRemoteThreadToExtended(
   const totalItems =
     typeof thread?.totalItems === 'number' ? thread.totalItems : items.length;
   const hasEarlierItems = Boolean(thread?.truncated || totalItems > items.length);
+  const earlierTurnIndex =
+    hasEarlierItems && Array.isArray(thread?.earlierTurnIndex) && thread.earlierTurnIndex.length > 0
+      ? thread.earlierTurnIndex
+      : undefined;
+  const changedFilesSummary = (thread?.changedFilesSummary ??
+    summary?.changedFilesSummary ??
+    undefined) as ExtendedChatThread['changedFilesSummary'];
+  const earlierChangedFilesSummary =
+    hasEarlierItems && thread?.earlierChangedFilesSummary !== undefined
+      ? thread.earlierChangedFilesSummary
+      : undefined;
 
   return {
     schemaVersion: 1,
@@ -150,6 +161,9 @@ export function adaptRemoteThreadToExtended(
     items,
     hasContent: items.length > 0,
     hasEarlierItems,
+    ...(earlierTurnIndex ? { earlierTurnIndex } : {}),
+    ...(changedFilesSummary !== undefined ? { changedFilesSummary } : {}),
+    ...(earlierChangedFilesSummary !== undefined ? { earlierChangedFilesSummary } : {}),
     totalItemsCount: totalItems,
     updatedAtUnixMs,
     createdAtUnixMs: updatedAtUnixMs,

@@ -893,8 +893,8 @@ export interface RemoteThreadDetail {
   revision?: string | number | null;
   items: RemoteThreadItem[];
   pendingApproval?: Record<string, unknown> | null;
-  truncated?: boolean;
-  totalItems?: number;
+  truncated?: boolean; totalItems?: number; changedFilesSummary?: Record<string, unknown> | Array<{ path: string; additions: number; deletions: number }> | null; earlierChangedFilesSummary?: Array<{ path: string; additions: number; deletions: number }> | null;
+  earlierTurnIndex?: Array<{ userItemId: string; promptText: string; assistantPreview?: string | null; hasAttachments?: boolean; hasWorkItems?: boolean; workPreview?: string | null; createdAtUnixMs?: number }>;
   remoteTransfer?: RemoteTransferProvenance | null;
 }
 

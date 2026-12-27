@@ -2,7 +2,6 @@ use crate::quota::types::{ProviderQuotaStatus, QuotaWindow};
 use crate::quota::utils::{format_unix_to_iso, now_ms, silent_command, user_home_dir};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::PathBuf;
 
 pub fn fetch_codex_quota() -> ProviderQuotaStatus {
     let mut status = ProviderQuotaStatus {

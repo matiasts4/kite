@@ -370,7 +370,8 @@ pub fn finish_run_with_options(
     preserve_async_children: bool,
 ) {
     chat_log(&format!("finish_run starting: run_id={}, ok={}, stopped={}", run_id, ok, stopped));
-    let mut was_compaction_run = false;
+    let mut compaction_outcome = super::context_pipeline::CompactionSettleOutcome::default();
+    let mut compaction_handoff_guard = super::compaction_queue::CompactionHandoffGuard::inactive();
     if let Some((thread_id, assistant_id)) = {
         let live = live_turns().lock().unwrap();
         live.runs.get(run_id).map(|run| {
@@ -385,10 +386,11 @@ pub fn finish_run_with_options(
     } {
         flush_pipeline_deltas(&thread_id, run_id, &assistant_id);
         let detail = (!ok && !stopped && !error_text.trim().is_empty()).then_some(error_text);
-        was_compaction_run =
-            super::context_pipeline::on_turn_settled(&thread_id, run_id, ok && !stopped, detail);
+        compaction_outcome = super::context_pipeline::on_turn_settled_with_handoff(&thread_id, run_id, ok && !stopped, detail, !stopped);
+        if compaction_outcome.was_compaction && !stopped { compaction_handoff_guard = super::compaction_queue::CompactionHandoffGuard::begin(&thread_id); }
         pipeline_runs().lock().unwrap().remove(run_id);
     }
+    let was_compaction_run = compaction_outcome.was_compaction;
     super::pipeline::clear_pending_delta_flush(run_id);
     super::stream_json::clear_stream_run_state(run_id);
     let (thread_id, assistant_id, assistant_text, routine_id, started_at_ms) = {
@@ -438,6 +440,8 @@ pub fn finish_run_with_options(
     let mut settled_is_subagent = false;
     let mut awaiting_async_children = false;
     let mut settled_unread = false;
+    let mut claimed_compaction_queued_run: Option<super::compaction_queue::ClaimedQueuedRun> = None;
+    let mut remaining_queued_after_claim: Option<Value> = None;
 
     // Drain any queued/active non-blocking diffs for this turn before snapshotting thread items and settling.
     crate::chat::checkpoints::flush_run_diffs(run_id, std::time::Duration::from_secs(3));
@@ -555,6 +559,13 @@ pub fn finish_run_with_options(
             crate::chat::subagents::reconcile_duplicate_subagent_state(thread);
 
             apply_derived_title_if_needed(thread, "generated", true);
+
+            if was_compaction_run && !stopped && !waiting_for_permission {
+                if let Some((claimed, remaining)) = super::compaction_queue::claim_next_queued_run_locked(thread) {
+                    claimed_compaction_queued_run = Some(claimed);
+                    remaining_queued_after_claim = Some(remaining);
+                }
+            }
 
             if !waiting_for_permission {
                 let settled_at_ms = now_ms();
@@ -1081,15 +1092,7 @@ pub fn finish_run_with_options(
                 } else {
                     let final_status = if ok || stopped { "idle" } else { "error" };
                     append_event(run, json!({ "kind": "status", "status": final_status }), true);
-                    append_event(
-                        run,
-                        json!({
-                            "kind": "finished",
-                            "ok": ok && !stopped,
-                            "stoppedByBuilder": stopped && !preserve_async_children
-                        }),
-                        true,
-                    );
+                    append_event(run, super::compaction_queue::build_finished_event(ok, stopped, preserve_async_children, was_compaction_run, remaining_queued_after_claim.as_ref()), true);
                 }
                 run.finished = true;
                 run.finished_at_ms = Some(now_ms());
@@ -1119,6 +1122,9 @@ pub fn finish_run_with_options(
         }
         emit_thread_settled_event(settled_payload);
     }
+    if was_compaction_run && !thread_id.is_empty() && !stopped && !waiting_for_permission {
+        super::compaction_queue::spawn_post_compaction_handoff(thread_id.clone(), compaction_outcome.needs_auto_fallback, compaction_outcome.tokens_before_hint, claimed_compaction_queued_run.take(), compaction_handoff_guard);
+    } else { drop(compaction_handoff_guard); }
     if !thread_id.is_empty()
         && !waiting_for_permission
         && !settled_is_subagent

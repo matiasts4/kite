@@ -14,7 +14,7 @@ pub(super) fn execute_memory_write_action(
     session_id: Option<&str>,
     perms: &ToolPermissions,
     cwd_opt: Option<&str>,
-    allowed_project_keys: &Option<std::collections::HashSet<String>>,
+    _allowed_project_keys: &Option<std::collections::HashSet<String>>,
 ) -> Result<Value, String> {
     match action {
         "update_observation" => {

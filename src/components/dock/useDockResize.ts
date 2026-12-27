@@ -30,9 +30,10 @@ import {
   type DockScopeState,
 } from './dockScopeStore';
 
-const DOCK_OPEN_TRANSITION_MS = 180;
-const DOCK_CLOSE_TRANSITION_MS = 150;
-const DOCK_WIDTH_TRANSITION_MS = 180;
+const DOCK_OPEN_TRANSITION_MS = 160;
+const DOCK_CLOSE_TRANSITION_MS = 130;
+const DOCK_WIDTH_TRANSITION_MS = 160;
+const DOCK_SLIDE_OFFSET_PX = 24;
 
 export type DockMotionPhase = 'closed' | 'entering' | 'open' | 'closing';
 
@@ -130,10 +131,12 @@ export function useDockResize({
   const [dockPhase, setDockPhase] = useState<DockMotionPhase>(() =>
     visible ? 'open' : 'closed'
   );
+  const [isOpenSettling, setIsOpenSettling] = useState(false);
   const [isWidthGliding, setIsWidthGliding] = useState(false);
   const dockPhaseRef = useRef<DockMotionPhase>(dockPhase);
   dockPhaseRef.current = dockPhase;
   const openRafRef = useRef<number | null>(null);
+  const openRaf2Ref = useRef<number | null>(null);
   const openFallbackTimerRef = useRef<number | null>(null);
   const openSettlingTimerRef = useRef<number | null>(null);
   const closeTimerRef = useRef<number | null>(null);
@@ -153,6 +156,10 @@ export function useDockResize({
       cancelAnimationFrame(openRafRef.current);
     }
     openRafRef.current = null;
+    if (openRaf2Ref.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(openRaf2Ref.current);
+    }
+    openRaf2Ref.current = null;
     if (openFallbackTimerRef.current !== null) {
       window.clearTimeout(openFallbackTimerRef.current);
       openFallbackTimerRef.current = null;
@@ -198,6 +205,7 @@ export function useDockResize({
       const immediatePhase: DockMotionPhase = visible ? 'open' : 'closed';
       dockPhaseRef.current = immediatePhase;
       setDockPhase(immediatePhase);
+      setIsOpenSettling(false);
       setIsWidthGliding(false);
       return;
     }
@@ -211,29 +219,39 @@ export function useDockResize({
         if (reduced || typeof requestAnimationFrame !== 'function') {
           dockPhaseRef.current = 'open';
           setDockPhase('open');
+          setIsOpenSettling(false);
         } else {
           dockPhaseRef.current = 'entering';
           setDockPhase('entering');
-          setIsWidthGliding(true);
+          setIsOpenSettling(true);
           const commitOpen = () => {
             if (openRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
               cancelAnimationFrame(openRafRef.current);
               openRafRef.current = null;
+            }
+            if (openRaf2Ref.current !== null && typeof cancelAnimationFrame === 'function') {
+              cancelAnimationFrame(openRaf2Ref.current);
+              openRaf2Ref.current = null;
             }
             if (openFallbackTimerRef.current !== null) {
               window.clearTimeout(openFallbackTimerRef.current);
               openFallbackTimerRef.current = null;
             }
             if (dockPhaseRef.current !== 'entering') return;
-            void asideRef.current?.offsetWidth;
             dockPhaseRef.current = 'open';
             setDockPhase('open');
             openSettlingTimerRef.current = window.setTimeout(() => {
               openSettlingTimerRef.current = null;
-              setIsWidthGliding(false);
-            }, DOCK_OPEN_TRANSITION_MS + 30);
+              setIsOpenSettling(false);
+            }, DOCK_OPEN_TRANSITION_MS + 20);
           };
-          openRafRef.current = requestAnimationFrame(commitOpen);
+          // Double-rAF guarantees initial translate3d/opacity paints before the GPU slide begins
+          // with zero synchronous offsetWidth layout flush.
+          openRafRef.current = requestAnimationFrame(() => {
+            openRafRef.current = null;
+            if (dockPhaseRef.current !== 'entering') return;
+            openRaf2Ref.current = requestAnimationFrame(commitOpen);
+          });
           openFallbackTimerRef.current = window.setTimeout(commitOpen, 60);
         }
       } else if (phase === 'closing') {
@@ -241,15 +259,18 @@ export function useDockResize({
         dockPhaseRef.current = 'open';
         setDockPhase('open');
         if (!reduced) {
-          setIsWidthGliding(true);
+          setIsOpenSettling(true);
           openSettlingTimerRef.current = window.setTimeout(() => {
             openSettlingTimerRef.current = null;
-            setIsWidthGliding(false);
-          }, DOCK_OPEN_TRANSITION_MS + 30);
+            setIsOpenSettling(false);
+          }, DOCK_OPEN_TRANSITION_MS + 20);
+        } else {
+          setIsOpenSettling(false);
         }
       }
     } else {
       cancelOpenSchedule();
+      setIsOpenSettling(false);
       const phase = dockPhaseRef.current;
       if (phase !== 'closed' && phase !== 'closing') {
         if (reduced) {
@@ -587,7 +608,8 @@ export function useDockResize({
   const dockMounted = dockPhase !== 'closed';
   const isClosing = dockPhase === 'closing';
   const isEntering = dockPhase === 'entering';
-  const dockMotionActive = isEntering || isClosing || isWidthGliding;
+  const dockTransitioning = isEntering || isOpenSettling || isClosing;
+  const dockMotionActive = dockTransitioning || isWidthGliding;
   const renderedPanelWidth = isClosing ? lastVisibleWidthRef.current : effectivePanelWidth;
   const renderedTabs = isClosing ? lastVisibleTabsRef.current : tabs;
   const activeTab = isClosing
@@ -604,13 +626,13 @@ export function useDockResize({
   const effectiveSplitRatioPct = scopeState.sideDockSplit.ratioPct;
 
   useLayoutEffect(() => {
-    if (dragging || isEntering || isClosing) return;
+    if (dragging) return;
     const asideEl = asideRef.current;
     if (!asideEl) return;
     asideEl.style.setProperty('--app-browser-width', `${renderedPanelWidth}px`);
     asideEl.style.width = `${renderedPanelWidth}px`;
     asideEl.style.minWidth = `${renderedPanelWidth}px`;
-  }, [dragging, isEntering, isClosing, dockMounted, renderedPanelWidth]);
+  }, [dragging, dockMounted, renderedPanelWidth]);
 
   useLayoutEffect(() => {
     if (draggingSplit || !isSplitActive) return;
@@ -619,21 +641,34 @@ export function useDockResize({
     primaryEl.style.flexBasis = `${effectiveSplitRatioPct}%`;
   }, [draggingSplit, isSplitActive, effectiveSplitRatioPct]);
 
+  // Keep layout width fixed at renderedPanelWidth across open/close transitions so the center
+  // chat pane reflows once instead of every animation frame; animate purely on GPU transform/opacity.
+  // Clear transform once settled so fixed modals/popovers inside the dock remain viewport-anchored.
   const asideInlineStyle: React.CSSProperties = isEntering || isClosing
     ? ({
         '--app-browser-width': `${renderedPanelWidth}px`,
-        width: 0,
-        minWidth: 0,
-        opacity: 0,
-        flex: 'none',
-      } as React.CSSProperties)
-    : ({
-        '--app-browser-width': `${renderedPanelWidth}px`,
         width: renderedPanelWidth,
         minWidth: renderedPanelWidth,
-        opacity: 1,
+        opacity: 0,
+        transform: `translate3d(${DOCK_SLIDE_OFFSET_PX}px, 0, 0)`,
         flex: 'none',
-      } as React.CSSProperties);
+      } as React.CSSProperties)
+    : isOpenSettling
+      ? ({
+          '--app-browser-width': `${renderedPanelWidth}px`,
+          width: renderedPanelWidth,
+          minWidth: renderedPanelWidth,
+          opacity: 1,
+          transform: 'translate3d(0, 0, 0)',
+          flex: 'none',
+        } as React.CSSProperties)
+      : ({
+          '--app-browser-width': `${renderedPanelWidth}px`,
+          width: renderedPanelWidth,
+          minWidth: renderedPanelWidth,
+          opacity: 1,
+          flex: 'none',
+        } as React.CSSProperties);
 
   return {
     viewportWidth,
@@ -647,6 +682,7 @@ export function useDockResize({
     dockMounted,
     isClosing,
     isEntering,
+    dockTransitioning,
     dockMotionActive,
     renderedPanelWidth,
     renderedTabs,

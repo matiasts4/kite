@@ -476,6 +476,32 @@ export interface ChatThread {
   updatedAtUnixMs: number;
 }
 
+export type TaskListStatus = 'pending' | 'in_progress' | 'completed' | 'skipped' | 'failed';
+
+export interface TaskListEntry {
+  content: string;
+  status: TaskListStatus;
+  activeForm?: string | null;
+  taskId?: string | null;
+}
+
+export interface TaskListOp {
+  kind: 'create' | 'update' | string;
+  taskId?: string | null;
+  content?: string | null;
+  status?: TaskListStatus | 'deleted' | null;
+  activeForm?: string | null;
+}
+
+export interface TaskListMeta {
+  tasks: TaskListEntry[];
+  explanation?: string | null;
+  planId?: string | null;
+  removed?: boolean;
+  sourceTool?: string | null;
+  op?: TaskListOp | null;
+}
+
 export interface WorkItemAnswerMeta {
   itemId: string;
   title: string;
@@ -495,7 +521,7 @@ export interface ChatItem {
   attachments: unknown[];
   handoffOffer?: QuotaHandoffOffer;
   toolName?: string | null;
-  toolKind?: 'commandExecution' | 'fileChange' | 'mcpToolCall' | 'webSearch' | 'dynamicToolCall' | 'planUpdate' | 'subagent' | 'swarm' | string | null;
+  toolKind?: 'commandExecution' | 'fileChange' | 'mcpToolCall' | 'webSearch' | 'dynamicToolCall' | 'planUpdate' | 'taskList' | 'subagent' | 'swarm' | string | null;
   serverName?: string | null;
   command?: string | null;
   filePath?: string | null;
@@ -504,6 +530,7 @@ export interface ChatItem {
   durationSeconds?: number | null;
   subagentMeta?: SubagentMeta | null;
   swarmMeta?: SwarmMeta | null;
+  taskList?: TaskListMeta | null;
   parentToolUseId?: string | null;
   internalDispatch?: boolean;
   internalCompaction?: boolean;

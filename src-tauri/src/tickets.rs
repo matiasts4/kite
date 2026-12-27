@@ -2,7 +2,6 @@
 // Supports local task management, agent task execution, and stdio MCP server for agents
 
 pub mod commands;
-pub use commands::*;
 pub use kite_tickets::document;
 pub use kite_tickets::document::*;
 
@@ -65,8 +64,10 @@ pub use storage::*;
 use serde_json::Value;
 
 #[tauri::command]
-pub fn ticket_snapshot() -> Value {
-    commands::ticket_snapshot()
+pub async fn ticket_snapshot() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(commands::ticket_snapshot)
+        .await
+        .map_err(|e| format!("task join error: {e}"))
 }
 
 #[tauri::command]

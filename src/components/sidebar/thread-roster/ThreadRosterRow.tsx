@@ -58,6 +58,8 @@ function renderHighlightedSnippet(snippet: string, query: string): React.ReactNo
   );
 }
 
+const EMPTY_ACTIVE_CHILDREN: RosterChildCandidate[] = [];
+
 export interface ThreadRosterRowProps {
   thread: ChatThreadSummary;
   scopeKey: string;
@@ -65,24 +67,34 @@ export interface ThreadRosterRowProps {
   folderName?: string;
   spaceBranch?: string | null;
   selectedThreadId?: string | null;
+  isSelected?: boolean;
   menuTargetId?: string | null;
-  renamingThreadId: string | null;
-  renameTitle: string;
+  isMenuOpen?: boolean;
+  renamingThreadId?: string | null;
+  isRenaming?: boolean;
+  renameTitle?: string;
   renameInputRef: React.RefObject<HTMLInputElement>;
   onRenameTitleChange: (value: string) => void;
   onCommitRename: (e: React.FormEvent) => void;
   onCancelRename: () => void;
-  openSplitSet: Set<string>;
+  openSplitSet?: Set<string>;
+  isInSplit?: boolean;
   regeneratingThreadIds?: ReadonlySet<string>;
+  isRegenerating?: boolean;
   recentlyUpdatedTitleIds?: ReadonlySet<string>;
-  titlePending: boolean;
+  isTitleRecentlyUpdated?: boolean;
+  titlePending?: boolean;
   query: string;
   trimmedSearchQuery: string;
-  contentMatchesByThreadId: Record<string, ThreadContentSearchMatch>;
-  activeChildrenByParent: Map<string, RosterChildCandidate[]>;
-  expandedChildGroups: Set<string>;
+  contentMatchesByThreadId?: Record<string, ThreadContentSearchMatch>;
+  contentMatch?: ThreadContentSearchMatch;
+  activeChildrenByParent?: Map<string, RosterChildCandidate[]>;
+  activeChildren?: RosterChildCandidate[];
+  expandedChildGroups?: Set<string>;
+  childrenExpanded?: boolean;
   onToggleChildGroup: (threadId: string) => void;
-  workspaceNameById: Map<string, string>;
+  workspaceNameById?: Map<string, string>;
+  workspaceMetaLabel?: string;
   locale: AppLocale;
   t: (key: SidebarMessageKey, params?: Record<string, string | number>) => string;
   onSelectThread?: (id: string) => void;
@@ -91,11 +103,13 @@ export interface ThreadRosterRowProps {
   onChangePin: (thread: RosterThread, pinned: boolean) => void;
   onArchiveThread?: (thread: RosterThread) => void;
   canArchive: boolean;
-  threadDragState: {
+  threadDragState?: {
     threadId: string;
     targetThreadId?: string | null;
     dropPosition?: string | null;
   } | null;
+  isDraggingThisThread?: boolean;
+  threadDropPosition?: string;
   registerThreadRowRef: (threadId: string, el: HTMLDivElement | null) => void;
   handleThreadRowPointerDown: (
     meta: { threadId: string; title: string; provider?: string; workspaceId?: string | null; bucketKey: string },
@@ -104,31 +118,41 @@ export interface ThreadRosterRowProps {
   shouldClaimThreadDragStart: (threadId: string, e: React.DragEvent<HTMLDivElement>) => boolean;
 }
 
-export const ThreadRosterRow: React.FC<ThreadRosterRowProps> = ({
+const ThreadRosterRowInner: React.FC<ThreadRosterRowProps> = ({
   thread,
   scopeKey,
   nested = false,
   folderName,
   spaceBranch,
   selectedThreadId,
+  isSelected: isSelectedProp,
   menuTargetId,
-  renamingThreadId,
-  renameTitle,
+  isMenuOpen: isMenuOpenProp,
+  renamingThreadId = null,
+  isRenaming: isRenamingProp,
+  renameTitle = '',
   renameInputRef,
   onRenameTitleChange,
   onCommitRename,
   onCancelRename,
   openSplitSet,
+  isInSplit: isInSplitProp,
   regeneratingThreadIds,
+  isRegenerating: isRegeneratingProp,
   recentlyUpdatedTitleIds,
-  titlePending,
+  isTitleRecentlyUpdated: isTitleRecentlyUpdatedProp,
+  titlePending = false,
   query,
   trimmedSearchQuery,
   contentMatchesByThreadId,
+  contentMatch: contentMatchProp,
   activeChildrenByParent,
+  activeChildren: activeChildrenProp,
   expandedChildGroups,
+  childrenExpanded: childrenExpandedProp,
   onToggleChildGroup,
   workspaceNameById,
+  workspaceMetaLabel: workspaceMetaLabelProp,
   locale,
   t,
   onSelectThread,
@@ -137,15 +161,19 @@ export const ThreadRosterRow: React.FC<ThreadRosterRowProps> = ({
   onChangePin,
   onArchiveThread,
   canArchive,
-  threadDragState,
+  threadDragState = null,
+  isDraggingThisThread: isDraggingThisThreadProp,
+  threadDropPosition: threadDropPositionProp,
   registerThreadRowRef,
   handleThreadRowPointerDown,
   shouldClaimThreadDragStart,
 }) => {
-  const isSelected = thread.id === selectedThreadId;
+  const isSelected = isSelectedProp !== undefined ? isSelectedProp : thread.id === selectedThreadId;
   const isPinned = Boolean(thread.isPinned || thread.pinned);
-  const isMenuOpen = menuTargetId === thread.id;
-  const activeChildren = activeChildrenByParent.get(thread.id) ?? [];
+  const isMenuOpen = isMenuOpenProp !== undefined ? isMenuOpenProp : menuTargetId === thread.id;
+  const isRenaming = isRenamingProp !== undefined ? isRenamingProp : renamingThreadId === thread.id;
+  const activeChildren =
+    activeChildrenProp ?? activeChildrenByParent?.get(thread.id) ?? EMPTY_ACTIVE_CHILDREN;
   const displayThreadStatus = effectiveSidebarThreadStatus(thread);
   const rollup = parentThreadRollupStatus({ ...thread, status: displayThreadStatus }, activeChildren);
   const effectiveStatus = (rollup.effectiveStatus as ChatThreadSummary['status']) ?? displayThreadStatus;
@@ -153,7 +181,11 @@ export const ThreadRosterRow: React.FC<ThreadRosterRowProps> = ({
   const trailingText =
     rollupLabel ?? formatThreadTrailing({ ...thread, status: effectiveStatus }, undefined, locale);
   const trailingMod = getTrailingModifier(effectiveStatus);
-  const childrenExpanded = activeChildren.length > 0 && expandedChildGroups.has(thread.id);
+  const childrenExpanded =
+    activeChildren.length > 0 &&
+    (childrenExpandedProp !== undefined
+      ? childrenExpandedProp
+      : Boolean(expandedChildGroups?.has(thread.id)));
   const rosterThread = thread as RosterThread;
   const relativeTimestamp = thread.updatedAtUnixMs
     ? formatRelativeTime(thread.updatedAtUnixMs, undefined, locale)
@@ -168,11 +200,14 @@ export const ThreadRosterRow: React.FC<ThreadRosterRowProps> = ({
           ? t('statusDraft')
           : '');
   const unregisteredDir = !nested ? unregisteredWorkingDirectoryOf(thread) : null;
-  const workspaceMetaLabel = !nested
-    ? thread.workspaceId
-      ? workspaceNameById.get(thread.workspaceId)
-      : unregisteredDir?.name
-    : undefined;
+  const workspaceMetaLabel =
+    workspaceMetaLabelProp !== undefined
+      ? workspaceMetaLabelProp
+      : !nested
+        ? thread.workspaceId
+          ? workspaceNameById?.get(thread.workspaceId)
+          : unregisteredDir?.name
+        : undefined;
   const branchBadge = resolveThreadBranchBadge(rosterThread, spaceBranch);
   const engineLabel = thread.provider ? engineDisplayNames[thread.provider] || thread.provider : '';
   const diffstatLabel =
@@ -183,7 +218,7 @@ export const ThreadRosterRow: React.FC<ThreadRosterRowProps> = ({
     statusMetaLabel || workspaceMetaLabel || branchBadge || engineLabel || diffstatLabel,
   );
 
-  if (renamingThreadId === thread.id) {
+  if (isRenaming) {
     return (
       <form
         aria-label={t('renameEntityAria', { name: thread.title })}
@@ -225,12 +260,26 @@ export const ThreadRosterRow: React.FC<ThreadRosterRowProps> = ({
   }
 
   const isSettled = activeChildren.length > 0 ? false : isThreadSettled(thread);
-  const isInSplit = !isSelected && openSplitSet.size > 1 && openSplitSet.has(thread.id);
-  const isRowRegenerating = regeneratingThreadIds
-    ? regeneratingThreadIds.has(thread.id)
-    : Boolean(titlePending);
-  const isTitleRecentlyUpdated = Boolean(recentlyUpdatedTitleIds?.has(thread.id));
-  const contentMatch = query ? contentMatchesByThreadId[thread.id] : undefined;
+  const isInSplit =
+    isInSplitProp !== undefined
+      ? !isSelected && isInSplitProp
+      : !isSelected && Boolean(openSplitSet && openSplitSet.size > 1 && openSplitSet.has(thread.id));
+  const isRowRegenerating =
+    isRegeneratingProp !== undefined
+      ? isRegeneratingProp
+      : regeneratingThreadIds
+        ? regeneratingThreadIds.has(thread.id)
+        : Boolean(titlePending && isSelected);
+  const isTitleRecentlyUpdated =
+    isTitleRecentlyUpdatedProp !== undefined
+      ? isTitleRecentlyUpdatedProp
+      : Boolean(recentlyUpdatedTitleIds?.has(thread.id));
+  const contentMatch =
+    contentMatchProp !== undefined
+      ? contentMatchProp
+      : query
+        ? contentMatchesByThreadId?.[thread.id]
+        : undefined;
   const snippetText =
     contentMatch?.matchSource === 'content' && contentMatch.snippet?.trim()
       ? contentMatch.snippet.trim()
@@ -244,34 +293,48 @@ export const ThreadRosterRow: React.FC<ThreadRosterRowProps> = ({
     hasMetaRow ? ' chat-thread-row--two-line' : ''
   }${snippetText ? ' chat-thread-row--has-snippet' : ''}`;
 
-  const enrichedActiveChildren: SidebarChildSubagentItem[] = childrenExpanded
-    ? activeChildren.map((child) => {
-        const subRef = child as SidebarChildSubagentItem;
-        const match = thread.activeSubagents?.find(
-          (sub) =>
-            (subRef.subagentId && sub.subagentId === subRef.subagentId) ||
-            (subRef.childThreadId && sub.childThreadId === subRef.childThreadId) ||
-            (sub.subagentId && sub.subagentId === child.id),
-        );
-        if (!match) return subRef;
-        return {
-          ...subRef,
-          latestActivity: subRef.latestActivity ?? match.latestActivity ?? null,
-          model: subRef.model ?? match.model ?? null,
-          stepCount: subRef.stepCount ?? match.stepCount ?? null,
-        };
-      })
-    : [];
+  const enrichedActiveChildren: SidebarChildSubagentItem[] = React.useMemo(() => {
+    if (!childrenExpanded) return [];
+    const activeSubs = thread.activeSubagents;
+    if (!activeSubs || activeSubs.length === 0) {
+      return activeChildren as SidebarChildSubagentItem[];
+    }
+    const bySubagentId = new Map<string, NonNullable<ChatThreadSummary['activeSubagents']>[number]>();
+    const byChildThreadId = new Map<string, NonNullable<ChatThreadSummary['activeSubagents']>[number]>();
+    for (const sub of activeSubs) {
+      if (sub.subagentId) bySubagentId.set(sub.subagentId, sub);
+      if (sub.childThreadId) byChildThreadId.set(sub.childThreadId, sub);
+    }
+    return activeChildren.map((child) => {
+      const subRef = child as SidebarChildSubagentItem;
+      const match =
+        (subRef.subagentId ? bySubagentId.get(subRef.subagentId) : undefined) ??
+        (subRef.childThreadId ? byChildThreadId.get(subRef.childThreadId) : undefined) ??
+        bySubagentId.get(child.id);
+      if (!match) return subRef;
+      return {
+        ...subRef,
+        latestActivity: subRef.latestActivity ?? match.latestActivity ?? null,
+        model: subRef.model ?? match.model ?? null,
+        stepCount: subRef.stepCount ?? match.stepCount ?? null,
+      };
+    });
+  }, [childrenExpanded, activeChildren, thread.activeSubagents]);
 
   const bucketKey = threadOrderBucketKey(
     scopeKey,
     isWorkingThreadStatus(effectiveStatus) ? 'working' : 'finished',
   );
-  const isDraggingThisThread = threadDragState?.threadId === thread.id;
+  const isDraggingThisThread =
+    isDraggingThisThreadProp !== undefined
+      ? isDraggingThisThreadProp
+      : threadDragState?.threadId === thread.id;
   const threadDropPosition =
-    threadDragState?.targetThreadId === thread.id
-      ? (threadDragState.dropPosition ?? undefined)
-      : undefined;
+    threadDropPositionProp !== undefined
+      ? threadDropPositionProp
+      : threadDragState?.targetThreadId === thread.id
+        ? (threadDragState.dropPosition ?? undefined)
+        : undefined;
 
   return (
     <div
@@ -527,10 +590,13 @@ export const ThreadRosterRow: React.FC<ThreadRosterRowProps> = ({
           parentTitle={thread.title}
           workspaceId={thread.workspaceId}
           childrenList={enrichedActiveChildren}
-          selectedThreadId={selectedThreadId}
+          selectedThreadId={isSelected ? thread.id : null}
           onSelectParent={onSelectThread}
         />
       ) : null}
     </div>
   );
 };
+
+export const ThreadRosterRow = React.memo(ThreadRosterRowInner);
+ThreadRosterRow.displayName = 'ThreadRosterRow';

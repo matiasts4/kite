@@ -1,5 +1,5 @@
 use crate::chat::drivers::declaration;
-use crate::chat::recipe::{apply_recipe, snapshot_for_agent};
+use crate::chat::recipe::apply_recipe;
 use crate::chat::session::{
     RecipeSnapshot, SendReceipt, SessionManager, SessionMode, SessionSpec, SessionState,
     SessionTransport,
@@ -1028,17 +1028,7 @@ pub fn start_turn_with_display_prompt_and_meta(
     binding: Option<&SendBinding>,
     user_item_meta: Option<Value>,
 ) -> Value {
-    start_turn_with_display_prompt_inner(
-        thread_id,
-        profile_id,
-        prompt,
-        display_prompt,
-        attachments,
-        routine_id,
-        binding,
-        None,
-        user_item_meta,
-    )
+    start_turn_with_display_prompt_inner(thread_id, profile_id, prompt, display_prompt, attachments, routine_id, binding, None, user_item_meta)
 }
 
 fn start_turn_with_display_prompt_inner(
@@ -1052,6 +1042,7 @@ fn start_turn_with_display_prompt_inner(
     user_item_id: Option<&str>,
     user_item_meta: Option<Value>,
 ) -> Value {
+    if let Some(q) = super::compaction_queue::try_queue_behind_active_compaction(thread_id, profile_id, prompt, display_prompt, &attachments, routine_id, binding) { return q; }
     let mut thread = load_thread(thread_id, profile_id, "Chat");
     let mut corrected_provider: Option<String> = None;
     if let Some(profile_id) = profile_id {

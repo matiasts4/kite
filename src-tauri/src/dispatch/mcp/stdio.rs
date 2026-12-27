@@ -3,11 +3,11 @@ use std::io::{BufRead, BufReader, Write};
 use serde_json::{json, Value};
 
 use super::permissions::{
-    default_audit_db_path, record_mcp_policy_denial_with_thread_at, strip_schema_compat_keywords,
+    default_audit_db_path,
     tool_definitions_for_context, McpCallContext, ToolPermissions,
 };
 use super::{
-    call_tool_with_permissions_and_context_at, call_tool_with_permissions_and_context_impl,
+    call_tool_with_permissions_and_context_impl,
     Framing, McpRunner, DEFAULT_PROTOCOL_VERSION, SERVER_NAME, SERVER_VERSION,
 };
 

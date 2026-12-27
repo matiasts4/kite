@@ -1,13 +1,12 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use crate::chat::drivers::DriverDeclaration;
 pub use crate::chat::persistent::PersistentControls;
-use crate::chat::utils::now_ms;
 
 /// How a driver keeps a session alive between turns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

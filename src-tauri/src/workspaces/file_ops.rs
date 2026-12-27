@@ -125,19 +125,23 @@ pub fn open_path_with_default_app(path: &Path) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn reveal_workspace(request: Option<Value>) -> Result<Value, String> {
-    let workspace_id = crate::persist::body(&request)
-        .and_then(|req| req.get("workspaceId"))
-        .and_then(|value| value.as_str())
-        .unwrap_or("");
-    let Some(path) = workspace_path(workspace_id) else {
-        return Err("This folder could not be shown.".to_string());
-    };
-    if !Path::new(&path).is_dir() {
-        return Err("This folder could not be shown.".to_string());
-    }
-    open_folder(&path)?;
-    Ok(Value::Null)
+pub async fn reveal_workspace(request: Option<Value>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let workspace_id = crate::persist::body(&request)
+            .and_then(|req| req.get("workspaceId"))
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        let Some(path) = workspace_path(workspace_id) else {
+            return Err("This folder could not be shown.".to_string());
+        };
+        if !Path::new(&path).is_dir() {
+            return Err("This folder could not be shown.".to_string());
+        }
+        open_folder(&path)?;
+        Ok(Value::Null)
+    })
+    .await
+    .map_err(|e| format!("task join error: {e}"))?
 }
 
 fn is_unc_path(raw: &str) -> bool {
@@ -322,71 +326,77 @@ pub(crate) fn resolve_confined_workspace_target(
 }
 
 #[tauri::command]
-pub fn reveal_file(app: tauri::AppHandle, request: Option<Value>) -> Result<Value, String> {
-    let req = crate::persist::body(&request);
-    let path_str = req
-        .and_then(|r| r.get("path").or_else(|| r.get("filePath")))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim();
-    let workspace_id = req
-        .and_then(|r| r.get("workspaceId"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim();
-    let relative_path = req
-        .and_then(|r| r.get("relativePath").or_else(|| r.get("candidate")))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim();
+pub async fn reveal_file(app: tauri::AppHandle, request: Option<Value>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let req = crate::persist::body(&request);
+        let path_str = req
+            .and_then(|r| r.get("path").or_else(|| r.get("filePath")))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        let workspace_id = req
+            .and_then(|r| r.get("workspaceId"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        let relative_path = req
+            .and_then(|r| r.get("relativePath").or_else(|| r.get("candidate")))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
 
-    let target_path = resolve_confined_workspace_target(path_str, workspace_id, relative_path, false)?;
+        let target_path = resolve_confined_workspace_target(path_str, workspace_id, relative_path, false)?;
 
-    #[cfg(windows)]
-    {
-        let _ = app;
-        // tauri_plugin_opener::reveal_item_in_dir silently returns Ok(()) on
-        // non-ERROR_FILE_NOT_FOUND SHOpenFolderAndSelectItems errors; spawn explorer directly.
-        reveal_path_in_file_manager(&target_path)?;
-    }
-    #[cfg(not(windows))]
-    {
-        use tauri_plugin_opener::OpenerExt;
-        let clean = strip_windows_verbatim_prefix(&target_path);
-        if app.opener().reveal_item_in_dir(clean.to_string_lossy().to_string()).is_err() {
+        #[cfg(windows)]
+        {
+            let _ = app;
             reveal_path_in_file_manager(&target_path)?;
         }
-    }
+        #[cfg(not(windows))]
+        {
+            use tauri_plugin_opener::OpenerExt;
+            let clean = strip_windows_verbatim_prefix(&target_path);
+            if app.opener().reveal_item_in_dir(clean.to_string_lossy().to_string()).is_err() {
+                reveal_path_in_file_manager(&target_path)?;
+            }
+        }
 
-    Ok(Value::Null)
+        Ok(Value::Null)
+    })
+    .await
+    .map_err(|e| format!("task join error: {e}"))?
 }
 
 #[tauri::command]
-pub fn open_file_default(app: tauri::AppHandle, request: Option<Value>) -> Result<Value, String> {
-    use tauri_plugin_opener::OpenerExt;
-    let req = crate::persist::body(&request);
-    let path_str = req
-        .and_then(|r| r.get("path").or_else(|| r.get("filePath")))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim();
-    let workspace_id = req
-        .and_then(|r| r.get("workspaceId"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim();
-    let relative_path = req
-        .and_then(|r| r.get("relativePath").or_else(|| r.get("candidate")))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim();
+pub async fn open_file_default(app: tauri::AppHandle, request: Option<Value>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri_plugin_opener::OpenerExt;
+        let req = crate::persist::body(&request);
+        let path_str = req
+            .and_then(|r| r.get("path").or_else(|| r.get("filePath")))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        let workspace_id = req
+            .and_then(|r| r.get("workspaceId"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        let relative_path = req
+            .and_then(|r| r.get("relativePath").or_else(|| r.get("candidate")))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
 
-    let target_path = resolve_confined_workspace_target(path_str, workspace_id, relative_path, true)?;
-    let clean = strip_windows_verbatim_prefix(&target_path);
+        let target_path = resolve_confined_workspace_target(path_str, workspace_id, relative_path, true)?;
+        let clean = strip_windows_verbatim_prefix(&target_path);
 
-    if app.opener().open_path(clean.to_string_lossy().to_string(), None::<&str>).is_err() {
-        open_path_with_default_app(&target_path)?;
-    }
+        if app.opener().open_path(clean.to_string_lossy().to_string(), None::<&str>).is_err() {
+            open_path_with_default_app(&target_path)?;
+        }
 
-    Ok(Value::Null)
+        Ok(Value::Null)
+    })
+    .await
+    .map_err(|e| format!("task join error: {e}"))?
 }

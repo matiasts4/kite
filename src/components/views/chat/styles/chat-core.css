@@ -623,6 +623,18 @@
   padding-bottom: var(--space-7);
 }
 
+.chat-transcript__earlier {
+  display: flex;
+  justify-content: center;
+  padding: 12px 0;
+}
+
+.chat-transcript__earlier-btn {
+  font-size: var(--text-row, 12px);
+  padding: 6px 14px;
+  border-radius: var(--control-radius, 8px);
+}
+
 .chat-transcript__jump-latest {
   position: absolute;
   bottom: 12px;

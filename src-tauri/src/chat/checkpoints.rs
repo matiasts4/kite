@@ -1575,6 +1575,7 @@ mod tests {
             raw_input: None,
             subagent_meta: None,
             swarm_meta: None,
+            task_list: None,
             parent_tool_use_id: None,
         };
         crate::chat::runtime::pipeline::upsert_tool_snapshot(&tid, &rid, &read_snap);
@@ -1596,6 +1597,7 @@ mod tests {
             raw_input: None,
             subagent_meta: None,
             swarm_meta: None,
+            task_list: None,
             parent_tool_use_id: None,
         };
         crate::chat::runtime::pipeline::upsert_tool_snapshot(&tid, &rid, &edit_snap_1);
@@ -1617,6 +1619,7 @@ mod tests {
             raw_input: None,
             subagent_meta: None,
             swarm_meta: None,
+            task_list: None,
             parent_tool_use_id: None,
         };
         crate::chat::runtime::pipeline::upsert_tool_snapshot(&tid, &rid, &edit_snap_2);
@@ -1861,6 +1864,7 @@ mod tests {
                 raw_input: None,
                 subagent_meta: None,
                 swarm_meta: None,
+                task_list: None,
                 parent_tool_use_id: None,
             };
             crate::chat::runtime::pipeline::upsert_tool_snapshot(&tid, &rid, &snap);
@@ -1929,6 +1933,7 @@ mod tests {
             duration_seconds: None,
             subagent_meta: None,
             swarm_meta: None,
+            task_list: None,
             parent_tool_use_id: None,
         };
         crate::chat::runtime::stream_json::record_acp_tool_update(&tid, &rid, fb_tool);
@@ -1947,6 +1952,7 @@ mod tests {
             raw_input: None,
             subagent_meta: None,
             swarm_meta: None,
+            task_list: None,
             parent_tool_use_id: None,
         };
         crate::chat::runtime::pipeline::upsert_tool_snapshot(&tid, &rid, &live_snap);
@@ -2004,6 +2010,7 @@ mod tests {
             raw_input: None,
             subagent_meta: None,
             swarm_meta: None,
+            task_list: None,
             parent_tool_use_id: None,
         };
         crate::chat::runtime::pipeline::upsert_tool_snapshot(&tid, &rid, &lint_snap);

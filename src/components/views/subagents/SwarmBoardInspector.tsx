@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, Layers } from 'lucide-react';
 import {
   swarmChannelActionFromUi,
   swarmKillWorkerFromUi,
@@ -6,6 +7,7 @@ import {
   swarmPostFromUi,
   swarmSwitchWorkerModel,
 } from '../../../lib/ipc/chat';
+import { getWorkspacePeerRadar } from '../../../lib/ipc/workspaceBackend';
 import { openFileInCenterWorkbench } from '../../../lib/filePreviewNav';
 import { useMessages } from '../../../lib/i18n';
 import { subagentsCampaignsMessages } from '../../../lib/i18n/messages/subagentsCampaigns';
@@ -23,7 +25,9 @@ import { SwarmOverviewTab } from './SwarmOverviewTab';
 import { SwarmPeerRadarPanel } from './SwarmPeerRadarPanel';
 import { SwarmRawTab } from './SwarmRawTab';
 import { SwarmRosterTab } from './SwarmRosterTab';
+import './swarm-board.css';
 import './swarm-overview-board.css';
+import './swarm-layout-polish.css';
 
 export { formatInspectorModelName };
 
@@ -49,6 +53,19 @@ export interface SwarmBoardInspectorProps {
 }
 
 const SWARM_TAB_ORDER: SwarmTab[] = ['overview', 'feed', 'roster', 'graph', 'raw'];
+
+function findWorkerThreadId(
+  member: SwarmMember,
+  subagentRuns?: SubagentRun[] | null,
+): string | null {
+  const matchedRun = (subagentRuns ?? []).find(
+    (r) =>
+      (member.subagentId && r.subagentId === member.subagentId) ||
+      (member.childThreadId && r.childThreadId === member.childThreadId) ||
+      r.swarmMemberName?.toLowerCase() === member.name.toLowerCase(),
+  );
+  return member.childThreadId || matchedRun?.childThreadId || null;
+}
 
 export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
   threadId = null,
@@ -78,9 +95,20 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
   const [switchModel, setSwitchModel] = useState('');
   const [switchingWorker, setSwitchingWorker] = useState(false);
   const [killingWorker, setKillingWorker] = useState<string | null>(null);
+  const [peerRadarOpen, setPeerRadarOpen] = useState(false);
+  const [peerRadarMeta, setPeerRadarMeta] = useState<{
+    available: boolean;
+    overlapCount: number;
+  }>({ available: false, overlapCount: 0 });
   const postRefs = useRef<Map<number, HTMLElement>>(new Map());
   const composerInputRef = useRef<HTMLInputElement>(null);
   const pendingComposerFocusRef = useRef(false);
+
+  useEffect(() => {
+    setSelectedChannel('all');
+    setEditingWorker(null);
+    setActionError(null);
+  }, [threadId, swarmState.swarmId]);
 
   useEffect(() => {
     if (activeTab !== 'feed' || !pendingComposerFocusRef.current) return;
@@ -95,13 +123,7 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
     (Array.isArray(swarmState.viewJson?.attention) ? swarmState.viewJson.attention.length : 0);
 
   const handleOpenWorkerThread = (member: SwarmMember) => {
-    const matchedRun = (subagentRuns ?? []).find(
-      (r) =>
-        (member.subagentId && r.subagentId === member.subagentId) ||
-        (member.childThreadId && r.childThreadId === member.childThreadId) ||
-        r.swarmMemberName?.toLowerCase() === member.name.toLowerCase(),
-    );
-    const targetThreadId = member.childThreadId || matchedRun?.childThreadId || null;
+    const targetThreadId = findWorkerThreadId(member, subagentRuns);
     if (!targetThreadId) return;
     window.dispatchEvent(
       new CustomEvent('kite:select-thread', {
@@ -329,12 +351,80 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
     () => members.filter((m) => (m.state ?? '').toLowerCase() === 'working').length,
     [members],
   );
+  const totalMemberCount = members.length;
   const activeMemberCount = useMemo(
     () => members.filter((m) => (m.state ?? '').toLowerCase() !== 'killed').length,
     [members],
   );
+  const memberBadgeLabel =
+    activeMemberCount > 0 && activeMemberCount < totalMemberCount
+      ? `${activeMemberCount}/${totalMemberCount}`
+      : `${totalMemberCount}`;
+
+  useEffect(() => {
+    if (!threadId) {
+      setPeerRadarMeta({ available: false, overlapCount: 0 });
+      return undefined;
+    }
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const snapshot = await getWorkspacePeerRadar({
+          threadId,
+          workspacePath: null,
+          maxTokens: 250,
+        });
+        if (cancelled || !snapshot) return;
+        const available =
+          snapshot.activeBackend === 'kite_space' ||
+          snapshot.peers.length > 0 ||
+          snapshot.overlaps.length > 0;
+        setPeerRadarMeta({ available, overlapCount: snapshot.overlaps.length });
+      } catch (err) {
+        console.warn('[SwarmBoardInspector] peer radar probe failed:', err);
+      }
+    };
+    void poll();
+    if (workingCount <= 0) return () => { cancelled = true; };
+    const timer = window.setInterval(() => {
+      void poll();
+    }, 6000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [threadId, workingCount, posts.length]);
 
   const boardTitle = swarmState.title || t('swarmBoardTitleFallback');
+  const showPeerRadarToggle = peerRadarMeta.available || peerRadarOpen;
+  const showPeerRadarPanel = peerRadarOpen || activeTab === 'overview';
+  const hasOverlaps = peerRadarMeta.overlapCount > 0;
+
+  const tabDefs: Array<{
+    id: SwarmTab;
+    testId: string;
+    label: string;
+    badge?: string | number;
+    badgeTestId?: string;
+  }> = [
+    {
+      id: 'overview',
+      testId: 'swarm-tab-overview',
+      label: t('swarmTabOverview'),
+      badge: overviewBadgeCount > 0 ? overviewBadgeCount : undefined,
+      badgeTestId: 'swarm-tab-badge-overview',
+    },
+    { id: 'feed', testId: 'swarm-tab-feed', label: t('swarmTabBoard'), badge: posts.length },
+    {
+      id: 'roster',
+      testId: 'swarm-tab-members',
+      label: t('swarmTabMembers'),
+      badge: memberBadgeLabel,
+      badgeTestId: 'swarm-tab-badge-members',
+    },
+    { id: 'graph', testId: 'swarm-tab-graph', label: t('swarmTabGraph') },
+    { id: 'raw', testId: 'swarm-tab-raw', label: t('swarmTabRaw') },
+  ];
 
   return (
     <div className="swarm-board" data-testid="swarm-board-inspector">
@@ -355,6 +445,28 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
                 {t('activeCountLabel', { count: workingCount })}
               </span>
             )}
+            {showPeerRadarToggle && (
+              <button
+                type="button"
+                data-testid="swarm-peer-radar-header-toggle"
+                aria-pressed={peerRadarOpen}
+                className={`swarm-board__radar-pill${peerRadarOpen ? ' swarm-board__radar-pill--active' : ''}${hasOverlaps ? ' swarm-board__radar-pill--alert' : ''}`}
+                onClick={() => setPeerRadarOpen((open) => !open)}
+                title="Toggle KiteSpace Peer Radar"
+              >
+                <Layers size={11} strokeWidth={1.8} aria-hidden="true" />
+                <span>Peer Radar</span>
+                {hasOverlaps && (
+                  <span
+                    className="swarm-board__radar-alert"
+                    data-testid="swarm-peer-radar-header-overlaps"
+                  >
+                    <AlertTriangle size={10} strokeWidth={2} aria-hidden="true" />
+                    <span>{peerRadarMeta.overlapCount}</span>
+                  </span>
+                )}
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -365,72 +477,35 @@ export const SwarmBoardInspector: React.FC<SwarmBoardInspectorProps> = ({
         aria-label={t('swarmViewsAria')}
         onKeyDown={handleTabKeyDown}
       >
-        <button
-          type="button"
-          role="tab"
-          data-testid="swarm-tab-overview"
-          aria-selected={activeTab === 'overview'}
-          className={`swarm-board__tab${activeTab === 'overview' ? ' swarm-board__tab--active' : ''}`}
-          onClick={() => setActiveTab('overview')}
-        >
-          <span>{t('swarmTabOverview')}</span>
-          {overviewBadgeCount > 0 && (
-            <span className="swarm-board__tab-count" data-testid="swarm-tab-badge-overview">
-              {overviewBadgeCount}
-            </span>
-          )}
-        </button>
-        <button
-          type="button"
-          role="tab"
-          data-testid="swarm-tab-feed"
-          aria-selected={activeTab === 'feed'}
-          className={`swarm-board__tab${activeTab === 'feed' ? ' swarm-board__tab--active' : ''}`}
-          onClick={() => setActiveTab('feed')}
-        >
-          <span>{t('swarmTabBoard')}</span>
-          <span className="swarm-board__tab-count">{posts.length}</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          data-testid="swarm-tab-members"
-          aria-selected={activeTab === 'roster'}
-          className={`swarm-board__tab${activeTab === 'roster' ? ' swarm-board__tab--active' : ''}`}
-          onClick={() => setActiveTab('roster')}
-        >
-          <span>{t('swarmTabMembers')}</span>
-          <span className="swarm-board__tab-count">{activeMemberCount}</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          data-testid="swarm-tab-graph"
-          aria-selected={activeTab === 'graph'}
-          className={`swarm-board__tab${activeTab === 'graph' ? ' swarm-board__tab--active' : ''}`}
-          onClick={() => setActiveTab('graph')}
-        >
-          <span>{t('swarmTabGraph')}</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          data-testid="swarm-tab-raw"
-          aria-selected={activeTab === 'raw'}
-          className={`swarm-board__tab${activeTab === 'raw' ? ' swarm-board__tab--active' : ''}`}
-          onClick={() => setActiveTab('raw')}
-        >
-          <span>{t('swarmTabRaw')}</span>
-        </button>
+        {tabDefs.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            data-testid={tab.testId}
+            aria-selected={activeTab === tab.id}
+            className={`swarm-board__tab${activeTab === tab.id ? ' swarm-board__tab--active' : ''}`}
+            onClick={() => setActiveTab(tab.id)}
+          >
+            <span>{tab.label}</span>
+            {tab.badge !== undefined && (
+              <span className="swarm-board__tab-count" data-testid={tab.badgeTestId}>
+                {tab.badge}
+              </span>
+            )}
+          </button>
+        ))}
       </div>
 
-      <SwarmPeerRadarPanel
-        threadId={threadId}
-        workingCount={workingCount}
-        postCount={posts.length}
-        members={members}
-        onInspectWorker={onInspectWorker}
-      />
+      {showPeerRadarPanel && (
+        <SwarmPeerRadarPanel
+          threadId={threadId}
+          workingCount={workingCount}
+          postCount={posts.length}
+          members={members}
+          onInspectWorker={onInspectWorker}
+        />
+      )}
 
       {activeTab === 'overview' && (
         <SwarmOverviewTab

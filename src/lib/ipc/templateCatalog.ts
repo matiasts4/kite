@@ -9,6 +9,7 @@ import {
   type LayoutBottomBand,
   type LayoutRegionDirection,
   type LayoutRegionRole,
+  type LayoutSurfaceTreeNode,
   type LayoutTopBand,
   type LayoutWorkspaceCompanion,
   type QuotasVisualizerVariant,
@@ -147,6 +148,7 @@ export interface BackendTemplateLayoutPatchDto {
   dockVisibility?: RegionVisibility | null;
   statusBar?: StatusBarMode | null;
   shellComposition?: BackendTemplateShellCompositionDto | null;
+  surfaceTree?: LayoutSurfaceTreeNode | null;
 }
 
 export interface BackendTemplateOptionChoiceDto {
@@ -233,6 +235,7 @@ export interface BackendTemplateManifestDto {
         panelIds?: string[] | null;
       }>;
     } | null;
+    surfaceTree?: LayoutSurfaceTreeNode | null;
     defaultDockPanels?: string[];
   };
   options?: BackendTemplateOptionDto[] | null;
@@ -344,6 +347,7 @@ function normalizeBackendLayoutPatch(
     ...(raw.dockVisibility != null ? { dockVisibility: raw.dockVisibility } : {}),
     ...(raw.statusBar != null ? { statusBar: raw.statusBar } : {}),
     ...(shellComposition !== undefined ? { shellComposition } : {}),
+    ...(raw.surfaceTree != null ? { surfaceTree: raw.surfaceTree } : {}),
   };
 }
 
@@ -607,6 +611,7 @@ export function normalizeBackendTemplateManifest(
       ...(recommendedMods !== undefined ? { recommendedMods } : {}),
       ...(shellComposition !== undefined ? { shellComposition } : {}),
       ...(regions !== undefined ? { regions } : {}),
+      ...(raw.layout?.surfaceTree != null ? { surfaceTree: raw.layout.surfaceTree } : {}),
       defaultDockPanels: Array.isArray(raw.layout?.defaultDockPanels)
         ? raw.layout.defaultDockPanels
         : ['agents'],

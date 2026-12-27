@@ -37,7 +37,7 @@ pub async fn handle_agent_cockpit_rpc(
     match method {
         "agent.cockpit.summary" => {
             blocking(move || {
-                crate::agent_items::agent_cockpit_summary(Some(params))
+                crate::agent_items::agent_cockpit_summary_sync(Some(params))
                     .map_err(|e| RpcError::new("agent_error", e))
             })
             .await?
@@ -51,14 +51,14 @@ pub async fn handle_agent_cockpit_rpc(
         }
         "agent.work_links.list" => {
             blocking(move || {
-                crate::agent_items::list_agent_work_links(Some(params))
+                crate::agent_items::list_agent_work_links_sync(Some(params))
                     .map_err(|e| RpcError::new("agent_error", e))
             })
             .await?
         }
         "agent.pr_watches.list" => {
             blocking(move || {
-                crate::routines::pr_watch::list_pr_watches(Some(params))
+                crate::routines::pr_watch::list_pr_watches_sync(Some(params))
                     .map_err(|e| RpcError::new("pr_watch_error", e))
             })
             .await?
@@ -105,7 +105,7 @@ pub async fn handle_agent_cockpit_rpc(
         }
         "agent.groups.list" => {
             blocking(move || {
-                let rooms = crate::agent_groups::list_agent_groups(Some(params))
+                let rooms = crate::agent_groups::list_agent_groups_sync(Some(params))
                     .map_err(|e| RpcError::new(e.code, e.message))?;
                 Ok(json!({ "groups": rooms }))
             })
@@ -113,7 +113,7 @@ pub async fn handle_agent_cockpit_rpc(
         }
         "agent.groups.messages" => {
             blocking(move || {
-                let msgs = crate::agent_groups::load_agent_group_messages(params)
+                let msgs = crate::agent_groups::load_agent_group_messages_sync(params)
                     .map_err(|e| RpcError::new(e.code, e.message))?;
                 Ok(json!({ "messages": msgs }))
             })

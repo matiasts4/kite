@@ -66,7 +66,7 @@ export interface AppModalsProps {
   onSelectWorkspace?: (workspaceId: string) => void;
 }
 
-export const AppModals: React.FC<AppModalsProps> = ({
+const AppModalsInner: React.FC<AppModalsProps> = ({
   isCommandPaletteOpen,
   onCloseCommandPalette,
   agents,
@@ -259,3 +259,5 @@ export const AppModals: React.FC<AppModalsProps> = ({
     </>
   );
 };
+export const AppModals = React.memo(AppModalsInner);
+AppModals.displayName = 'AppModals';

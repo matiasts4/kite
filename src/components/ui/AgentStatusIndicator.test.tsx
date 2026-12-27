@@ -9,6 +9,7 @@ import {
 import {
   readAgentActivityIndicatorColor,
   readAgentActivityIndicatorStyle,
+  resetAgentActivityIndicatorCacheForTest,
   writeAgentActivityIndicatorColor,
   writeAgentActivityIndicatorStyle,
 } from '../../lib/kitePrefs';
@@ -17,6 +18,7 @@ import { resolveAgentRoleKind, SubagentRoleIcon } from './SubagentRoleIcon';
 describe('AgentStatusIndicator', () => {
   beforeEach(() => {
     localStorage.clear();
+    resetAgentActivityIndicatorCacheForTest();
     resetAppLocaleForTests();
   });
 
@@ -119,8 +121,10 @@ describe('AgentStatusIndicator', () => {
     expect(screen.getByTestId('agent-status-indicator')).toHaveStyle({ color: '#ff66aa' });
 
     localStorage.setItem('kite.agentActivityIndicator', 'orbit');
+    window.dispatchEvent(new StorageEvent('storage', { key: 'kite.agentActivityIndicator' }));
     expect(readAgentActivityIndicatorStyle()).toBe('matrix-grid');
     localStorage.setItem('kite.agentActivityIndicatorColor', 'not-a-color');
+    window.dispatchEvent(new StorageEvent('storage', { key: 'kite.agentActivityIndicatorColor' }));
     expect(readAgentActivityIndicatorColor()).toBe('status');
   });
 
@@ -148,7 +152,7 @@ describe('AgentStatusIndicator', () => {
     expect(AGENT_ACTIVITY_INDICATOR_OPTIONS[0].label).toBe('Neural Matrix');
   });
 
-  it('synchronizes looping animations across staggered mounts to startTime = 0 and re-syncs after minimize/restore', async () => {
+  it('avoids per-mount getAnimations() churn and re-syncs looping animations on minimize/restore', async () => {
     const fakeAnimations = new WeakMap<Element, Array<Record<string, unknown>>>();
     const originalGetAnimations = Element.prototype.getAnimations;
     const originalRaf = window.requestAnimationFrame;
@@ -199,20 +203,20 @@ describe('AgentStatusIndicator', () => {
         </div>,
       );
 
-      expect(animA.startTime).toBe(0);
+      // Per-mount useLayoutEffect MUST NOT call getAnimations() synchronously.
+      expect(mountCount).toBe(0);
+      expect(animA.startTime).toBe(1000);
       expect(oneShotA.startTime).toBe(1000);
       expect(pausedA.startTime).toBe(1000);
 
-      // Mount a second indicator later: it must align to the exact same startTime = 0
       view.rerender(
         <div>
           <AgentStatusIndicator status="running" variant="radar-sweep" size={12} />
           <AgentStatusIndicator status="running" variant="radar-sweep" size={12} />
         </div>,
       );
-      expect(animB.startTime).toBe(0);
+      expect(mountCount).toBe(0);
 
-      // While minimized, a newly mounted indicator must NOT force-unpause its animation
       await act(async () => {
         document.documentElement.setAttribute('data-window-state', 'minimized');
         await Promise.resolve();
@@ -226,15 +230,15 @@ describe('AgentStatusIndicator', () => {
       );
       expect(animC.startTime).toBe(4100);
 
-      // Simulate browser resuming paused animations with drifted start times on restore
-      animA.startTime = 300;
-      animB.startTime = 900;
+      // Resuming from minimized re-syncs all active infinite CSS animations to startTime = 0.
       await act(async () => {
         document.documentElement.setAttribute('data-window-state', 'normal');
         await Promise.resolve();
       });
 
       expect(animA.startTime).toBe(0);
+      expect(oneShotA.startTime).toBe(1000);
+      expect(pausedA.startTime).toBe(1000);
       expect(animB.startTime).toBe(0);
       expect(animC.startTime).toBe(0);
     } finally {
@@ -250,5 +254,33 @@ describe('AgentStatusIndicator', () => {
         delete (Element.prototype as { getAnimations?: unknown }).getAnimations;
       }
     }
+  });
+
+  it('performs zero localStorage.getItem calls after initial pref read on steady-state rerenders', () => {
+    resetAgentActivityIndicatorCacheForTest();
+    // Prime cache once.
+    render(<AgentStatusIndicator status="running" size={14} />);
+    const getItemSpy = vi.spyOn(window.localStorage, 'getItem');
+    const view = render(
+      <div>
+        {[0, 1, 2, 3, 4].map((idx) => (
+          <AgentStatusIndicator key={idx} status="running" size={14} className="r-0" />
+        ))}
+      </div>,
+    );
+    for (let r = 1; r <= 10; r += 1) {
+      view.rerender(
+        <div>
+          {[0, 1, 2, 3, 4].map((idx) => (
+            <AgentStatusIndicator key={idx} status="running" size={14} className={`r-${r}`} />
+          ))}
+        </div>,
+      );
+    }
+    const indicatorKeyCalls = getItemSpy.mock.calls.filter(([key]) =>
+      String(key ?? '').toLowerCase().includes('agentactivityindicator'),
+    );
+    expect(indicatorKeyCalls).toHaveLength(0);
+    getItemSpy.mockRestore();
   });
 });

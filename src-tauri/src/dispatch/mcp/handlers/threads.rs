@@ -1,5 +1,5 @@
 use super::super::permissions::McpCallContext;
-use super::super::{extract_text_from_cli_output, normalize_thread_target, tool_result};
+use super::super::{extract_text_from_cli_output, tool_result};
 use serde_json::Value;
 
 pub(crate) fn handle_thread(

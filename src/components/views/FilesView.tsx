@@ -31,6 +31,12 @@ import {
   consumePendingFilePreview,
   FilePreviewRequest,
 } from '../../lib/filePreviewNav';
+import {
+  OPEN_LAYOUT_FILE_EVENT,
+  consumePendingLayoutFileOpen,
+} from '../layout-composer/layoutComposerTypes';
+import { setShared } from '../../lib/extensions/extensionSharedBus';
+import { CODE_STUDIO_ACTIVE_FILE_PATH_KEY } from '../layout-composer/CodeStudioHeader';
 import { externalUrlFromToken, pathCandidateFromToken } from './files/filesLinkUtils';
 import { useFilesTabsPersistence } from './files/useFilesTabsPersistence';
 import { useFilesSplitterResize } from './files/useFilesSplitterResize';
@@ -46,6 +52,7 @@ import {
 import { FilesEmptyState } from './files/FilesEmptyState';
 import { translate, useMessages } from '../../lib/i18n';
 import { filesDiffsMessages } from '../../lib/i18n/messages/filesDiffs';
+import { isElementVisiblyMounted, isWindowVisiblyActive } from '../app/windowVisibility';
 import './files.css';
 
 export {
@@ -65,6 +72,8 @@ export interface FilesViewProps {
   onSelectWorkspace?: (workspaceId: string) => void;
   initialMode?: 'files' | 'changes';
   initialRevealRequest?: FilePreviewRequest | null;
+  defaultHideTree?: boolean;
+  hideToolbar?: boolean;
 }
 
 interface FilesRuntimeSnapshot {
@@ -91,6 +100,8 @@ const FilesViewInner: React.FC<FilesViewProps> = ({
   onSelectWorkspace,
   initialMode = 'files',
   initialRevealRequest = null,
+  defaultHideTree = false,
+  hideToolbar = false,
 }) => {
   const { t } = useMessages(filesDiffsMessages);
   const paneRef = useRef<HTMLDivElement | null>(null);
@@ -250,7 +261,7 @@ const FilesViewInner: React.FC<FilesViewProps> = ({
   const [targetLine, setTargetLine] = useState<number | null>(null);
 
   const [showTree, setShowTree] = useState<boolean>(
-    () => initialRuntime?.showTree ?? initialPersisted?.showTree ?? true
+    () => initialRuntime?.showTree ?? initialPersisted?.showTree ?? !defaultHideTree
   );
   const [treeWidth, setTreeWidth] = useState<number>(
     () => initialRuntime?.treeWidth ?? initialPersisted?.treeWidth ?? 210
@@ -270,6 +281,15 @@ const FilesViewInner: React.FC<FilesViewProps> = ({
   const activeTabRef = useRef<OpenFileTab | null>(activeTab);
   activeTabRef.current = activeTab;
   const isModified = activeTab ? activeTab.draftText !== activeTab.initialText : false;
+
+  const hasPublishedActivePathRef = useRef(false);
+  useEffect(() => {
+    const nextPath = activeTab?.relativePath ?? null;
+    if (nextPath !== null || hasPublishedActivePathRef.current) {
+      hasPublishedActivePathRef.current = true;
+      setShared(CODE_STUDIO_ACTIVE_FILE_PATH_KEY, nextPath);
+    }
+  }, [activeTab?.relativePath]);
 
   // Git Controller
   const [changesRefreshNonce, setChangesRefreshNonce] = useState<number>(0);
@@ -415,16 +435,19 @@ const FilesViewInner: React.FC<FilesViewProps> = ({
     openCandidate,
   });
 
-  // Window Focus Auto-Refresh (debounced to avoid blocking when unminimizing)
+  // Window Focus Auto-Refresh (debounced and gated so hidden FilesView instances skip refreshes)
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null;
     const handleFocus = () => {
-      if (currentWsId) {
-        if (timer) clearTimeout(timer);
-        timer = setTimeout(() => {
-          void refreshGit(currentWsId);
-        }, 1200);
-      }
+      if (!currentWsId) return;
+      if (!isWindowVisiblyActive()) return;
+      if (paneRef.current && !isElementVisiblyMounted(paneRef.current)) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (!isWindowVisiblyActive()) return;
+        if (paneRef.current && !isElementVisiblyMounted(paneRef.current)) return;
+        void refreshGit(currentWsId);
+      }, 1200);
     };
     window.addEventListener('focus', handleFocus);
     return () => {
@@ -486,11 +509,39 @@ const FilesViewInner: React.FC<FilesViewProps> = ({
       }
     };
 
+    const pendingLayout = consumePendingLayoutFileOpen();
+    if (pendingLayout?.relativePath?.trim()) {
+      if (!pendingLayout.workspaceId || !currentWsId || pendingLayout.workspaceId === currentWsId) {
+        setMode('files');
+        void openCandidate({
+          candidate: pendingLayout.relativePath.trim(),
+          workspaceId: pendingLayout.workspaceId ?? currentWsId,
+          collapseTree: false,
+        });
+      }
+    }
+
+    const handleLayoutFileEvent = (e: Event) => {
+      consumePendingLayoutFileOpen();
+      const detail = (e as CustomEvent<{ relativePath?: string; workspaceId?: string | null }>).detail;
+      const relPath = detail?.relativePath?.trim();
+      if (!relPath) return;
+      if (detail?.workspaceId && currentWsId && detail.workspaceId !== currentWsId) return;
+      setMode('files');
+      void openCandidate({
+        candidate: relPath,
+        workspaceId: detail?.workspaceId ?? currentWsId,
+        collapseTree: false,
+      });
+    };
+
     window.addEventListener(OPEN_RIGHT_DOCK_FILE_EVENT, handleFilePreviewEvent);
+    window.addEventListener(OPEN_LAYOUT_FILE_EVENT, handleLayoutFileEvent);
     return () => {
       window.removeEventListener(OPEN_RIGHT_DOCK_FILE_EVENT, handleFilePreviewEvent);
+      window.removeEventListener(OPEN_LAYOUT_FILE_EVENT, handleLayoutFileEvent);
     };
-  }, [openCandidate]);
+  }, [openCandidate, currentWsId]);
 
   // Sync per-scope runtime snapshot & lightweight dock metadata
   const hasPersistedFilesScopeRef = useRef<boolean>(false);
@@ -734,40 +785,42 @@ const FilesViewInner: React.FC<FilesViewProps> = ({
       }}
     >
       {/* Authentic Toolbar (_toolbar) */}
-      <FilesToolbar
-        currentWsId={currentWsId}
-        activeWorkspaceName={activeWorkspace?.name}
-        workspacesList={workspacesList}
-        mode={mode}
-        showTree={showTree}
-        canToggleTree={mode === 'files' && (openFiles.length > 0 || !showTree)}
-        gitChanges={gitChanges}
-        gitBusy={gitBusy}
-        loading={loading || gitLoading}
-        statusMessage={statusMessage}
-        errorMessage={errorMessage}
-        onToggleTree={() => setShowTree((prev) => !prev)}
-        onModeChange={setMode}
-        onSelectWorkspace={(wsId) => {
-          try {
-            localStorage.setItem('kite.selectedWorkspaceId', wsId);
-          } catch {}
-          if (onSelectWorkspace) {
-            onSelectWorkspace(wsId);
-          }
-          setCurrentWsId(wsId);
-        }}
-        onPull={() => void handlePull()}
-        onPush={() => void handlePush()}
-        onRefresh={() => {
-          changesGitService.clearCache?.();
-          setChangesRefreshNonce((n) => n + 1);
-          if (currentWsId) {
-            void initWorkspaceFiles(currentWsId);
-            void refreshGit(currentWsId);
-          }
-        }}
-      />
+      {!hideToolbar && (
+        <FilesToolbar
+          currentWsId={currentWsId}
+          activeWorkspaceName={activeWorkspace?.name}
+          workspacesList={workspacesList}
+          mode={mode}
+          showTree={showTree}
+          canToggleTree={mode === 'files' && (openFiles.length > 0 || !showTree)}
+          gitChanges={gitChanges}
+          gitBusy={gitBusy}
+          loading={loading || gitLoading}
+          statusMessage={statusMessage}
+          errorMessage={errorMessage}
+          onToggleTree={() => setShowTree((prev) => !prev)}
+          onModeChange={setMode}
+          onSelectWorkspace={(wsId) => {
+            try {
+              localStorage.setItem('kite.selectedWorkspaceId', wsId);
+            } catch {}
+            if (onSelectWorkspace) {
+              onSelectWorkspace(wsId);
+            }
+            setCurrentWsId(wsId);
+          }}
+          onPull={() => void handlePull()}
+          onPush={() => void handlePush()}
+          onRefresh={() => {
+            changesGitService.clearCache?.();
+            setChangesRefreshNonce((n) => n + 1);
+            if (currentWsId) {
+              void initWorkspaceFiles(currentWsId);
+              void refreshGit(currentWsId);
+            }
+          }}
+        />
+      )}
 
       {/* Main View Body */}
       {mode === 'changes' ? (

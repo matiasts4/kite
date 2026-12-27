@@ -20,10 +20,9 @@ import { sidebarNavigationMessages } from '../lib/i18n/messages/sidebarNavigatio
 import { openFileInCenterWorkbench } from '../lib/filePreviewNav';
 import { useEffectiveLayoutStructure } from '../lib/templates/useSurfaceSlot';
 import type { CustomWorkspaceStageId, WorkspaceStageId } from '../lib/stages/stageRegistry';
-import { AnimatePresence, motion } from 'motion/react';
-import { MOTION_EXIT_MS } from '../motion/contract';
-import { surfaceMotion } from '../motion/standard/surfaces';
+import { prefersReducedMotion } from '../motion/contract';
 import { SidebarIconRail } from './sidebar/SidebarIconRail';
+import { publishVisibleLeftSidebarWidth } from './sidebar/sidebarWidthCache';
 import {
   SIDEBAR_WIDTH_STORAGE_KEY,
   SIDEBAR_DEFAULT_WIDTH,
@@ -177,7 +176,11 @@ const SidebarInner: React.FC<
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [threadFilter, setThreadFilter] = useState<ThreadStatusFilter>('all');
   const addBtnRef = useRef<HTMLButtonElement | null>(null);
-  const [railMounted, setRailMounted] = useState(!hidden);
+  const [sidebarMotionPhase, setSidebarMotionPhase] = useState<'visible' | 'exiting' | 'hidden'>(() =>
+    hidden ? 'hidden' : 'visible'
+  );
+  const [isEnteringSidebar, setIsEnteringSidebar] = useState(false);
+  const prevHiddenRef = useRef(hidden);
 
   const {
     effectiveWidth,
@@ -193,12 +196,51 @@ const SidebarInner: React.FC<
   });
 
   useEffect(() => {
-    if (!hidden) setRailMounted(true);
+    const prevHidden = prevHiddenRef.current;
+    prevHiddenRef.current = hidden;
+    if (prevHidden === hidden) return;
+
+    const reduced = prefersReducedMotion();
+    if (!hidden) {
+      setSidebarMotionPhase('visible');
+      if (reduced) {
+        setIsEnteringSidebar(false);
+        return;
+      }
+      setIsEnteringSidebar(true);
+      const timer = window.setTimeout(() => {
+        setIsEnteringSidebar(false);
+      }, 170);
+      return () => window.clearTimeout(timer);
+    }
+
+    setIsEnteringSidebar(false);
+    if (reduced) {
+      setSidebarMotionPhase('hidden');
+      return;
+    }
+    setSidebarMotionPhase('exiting');
+    const exitTimer = window.setTimeout(() => {
+      setSidebarMotionPhase('hidden');
+    }, 115);
+    return () => window.clearTimeout(exitTimer);
   }, [hidden]);
 
+  const railMounted = sidebarMotionPhase !== 'hidden';
   useEffect(() => {
     onRailPresenceChange?.(railMounted);
   }, [railMounted, onRailPresenceChange]);
+
+  useEffect(() => {
+    const visibleLeftWidth =
+      hidden || sidebarMotionPhase === 'hidden' || sidebarPosition === 'right'
+        ? 0
+        : effectiveWidth;
+    publishVisibleLeftSidebarWidth(visibleLeftWidth);
+    return () => {
+      publishVisibleLeftSidebarWidth(undefined);
+    };
+  }, [hidden, sidebarMotionPhase, sidebarPosition, effectiveWidth]);
 
   const effectiveMode: 'code' | 'chat' = mode === 'code' ? 'code' : 'chat';
   const effectiveThreadSurface: 'thread' | 'agent' =
@@ -262,7 +304,7 @@ const SidebarInner: React.FC<
       ? '⌘K'
       : 'Ctrl+K';
 
-  const handleOpenRoutinesClick = () => {
+  const handleOpenRoutinesClick = React.useCallback(() => {
     if (onOpenRoutines) {
       onOpenRoutines();
     } else {
@@ -276,7 +318,7 @@ const SidebarInner: React.FC<
         })
       );
     }
-  };
+  }, [onOpenRoutines]);
 
   const handleOpenModFile = React.useCallback(
     (relativePath: string) => {
@@ -293,10 +335,93 @@ const SidebarInner: React.FC<
     [onOpenFile, selectedWorkspaceId]
   );
 
-  const openNewAgent = () => {
+  const openNewAgent = React.useCallback(() => {
     window.dispatchEvent(new CustomEvent('studio-new-agent'));
     onNewAgent();
-  };
+  }, [onNewAgent]);
+
+  const handleCloseContextMenu = React.useCallback(() => {
+    setContextMenu(null);
+    setAddMenuOpen(false);
+  }, []);
+
+  const handleReturnToStageHome = React.useMemo(
+    () =>
+      onOpenWorkspaceStage
+        ? (stageId: CustomWorkspaceStageId) => onOpenWorkspaceStage(stageId)
+        : undefined,
+    [onOpenWorkspaceStage],
+  );
+
+  const effectiveSelectedAgentThreadId =
+    effectiveThreadSurface === 'agent' && !routinesOpen && !marketplaceOpen
+      ? selectedAgentThreadId
+      : null;
+
+  const isAgentSurfaceActive =
+    effectiveThreadSurface === 'agent' &&
+    !routinesOpen &&
+    !campaignsOpen &&
+    !marketplaceOpen &&
+    activeAgentNav !== 'templates' &&
+    activeAgentNav !== 'rooms' &&
+    activeAgentNav !== 'hub';
+
+  const renderAgentsBand = React.useCallback(
+    ({ searchQuery }: { searchQuery: string }) => (
+      <SidebarAgentsBand
+        agents={agents}
+        createdAgents={createdAgents}
+        selectedAgentId={selectedAgentId}
+        selectedAgentThreadId={effectiveSelectedAgentThreadId}
+        isAgentSurfaceActive={isAgentSurfaceActive}
+        onSelectAgent={onSelectAgent}
+        onSelectAgentThread={onSelectAgentThread}
+        onNewAgent={openNewAgent}
+        onNewAgentChat={onNewAgentChat}
+        onTogglePinAgent={onTogglePinAgent}
+        onDeleteAgent={onDeleteAgent}
+        onOpenAgentSettings={onOpenAgentSettings}
+        onInstallAgent={onInstallAgent}
+        availability={availability}
+        probedAvailability={probedAvailability}
+        onUpdateAvailability={setProbedAvailability}
+        agentActivity={agentActivity}
+        railActivity={railActivity}
+        onOpenMenu={setContextMenu}
+        contextMenuTargetId={contextMenu?.targetId}
+        searchQuery={searchQuery}
+        activeAgentNav={activeAgentNav}
+        onOpenNeedsYou={onOpenNeedsYou}
+        onOpenAgentsHub={onOpenAgentsHub}
+        resizableSplit
+      />
+    ),
+    [
+      agents,
+      createdAgents,
+      selectedAgentId,
+      effectiveSelectedAgentThreadId,
+      isAgentSurfaceActive,
+      onSelectAgent,
+      onSelectAgentThread,
+      openNewAgent,
+      onNewAgentChat,
+      onTogglePinAgent,
+      onDeleteAgent,
+      onOpenAgentSettings,
+      onInstallAgent,
+      availability,
+      probedAvailability,
+      setProbedAvailability,
+      agentActivity,
+      railActivity,
+      contextMenu?.targetId,
+      activeAgentNav,
+      onOpenNeedsYou,
+      onOpenAgentsHub,
+    ],
+  );
 
   const handleAddClick = (e: React.MouseEvent<HTMLButtonElement>) => {
     if (effectiveMode === 'code') {
@@ -338,30 +463,31 @@ const SidebarInner: React.FC<
     }
   };
 
-  const motionKind = sidebarPosition === 'right' ? 'panel' : 'panel-left';
+  const isSidebarHiddenInDom = sidebarMotionPhase === 'hidden';
+  const isSidebarExiting = sidebarMotionPhase === 'exiting';
 
   return (
     <>
       {isResizing && <div className="sidebar-resize-overlay" aria-hidden="true" />}
-      <AnimatePresence initial={false} onExitComplete={() => setRailMounted(false)}>
-      {!hidden && (
-        <motion.aside
-          key="sidebar"
-          {...surfaceMotion(motionKind, { exitMs: MOTION_EXIT_MS })}
-          className={`sidebar${isResizing ? ' sidebar--resizing' : ''}${
-            isIconRail ? ' sidebar--icon-rail' : ''
-          }`}
-          data-testid="sidebar"
-          data-sidebar-position={sidebarPosition}
-          data-sidebar-mode={sidebarMode}
-          data-motion-dir={sidebarPosition === 'right' ? 'panel-right' : 'panel-left'}
-          style={
-            {
-              '--sidebar-width': `${effectiveWidth}px`,
-              width: `${effectiveWidth}px`,
-            } as React.CSSProperties
-          }
-        >
+      <aside
+        hidden={isSidebarHiddenInDom}
+        aria-hidden={isSidebarHiddenInDom || isSidebarExiting || undefined}
+        className={`sidebar${isResizing ? ' sidebar--resizing' : ''}${
+          isIconRail ? ' sidebar--icon-rail' : ''
+        }${isEnteringSidebar ? ' sidebar--entering' : ''}${
+          isSidebarExiting ? ' sidebar--exiting' : ''
+        }`}
+        data-testid="sidebar"
+        data-sidebar-position={sidebarPosition}
+        data-sidebar-mode={sidebarMode}
+        data-motion-dir={sidebarPosition === 'right' ? 'panel-right' : 'panel-left'}
+        style={
+          {
+            '--sidebar-width': `${effectiveWidth}px`,
+            width: `${effectiveWidth}px`,
+          } as React.CSSProperties
+        }
+      >
           {isIconRail ? (
             <SidebarIconRail
               hidden={hidden}
@@ -539,47 +665,7 @@ const SidebarInner: React.FC<
                           onStatusFilterChange={setThreadFilter}
                           onOpenRoutines={handleOpenRoutinesClick}
                           routinesOpen={routinesOpen}
-                          renderAgentsBand={({ searchQuery }) => (
-                            <SidebarAgentsBand
-                              agents={agents}
-                              createdAgents={createdAgents}
-                              selectedAgentId={selectedAgentId}
-                              selectedAgentThreadId={
-                                effectiveThreadSurface === 'agent' && !routinesOpen && !marketplaceOpen
-                                  ? selectedAgentThreadId
-                                  : null
-                              }
-                              isAgentSurfaceActive={
-                                effectiveThreadSurface === 'agent' &&
-                                !routinesOpen &&
-                                !campaignsOpen &&
-                                !marketplaceOpen &&
-                                activeAgentNav !== 'templates' &&
-                                activeAgentNav !== 'rooms' &&
-                                activeAgentNav !== 'hub'
-                              }
-                              onSelectAgent={onSelectAgent}
-                              onSelectAgentThread={onSelectAgentThread}
-                              onNewAgent={openNewAgent}
-                              onNewAgentChat={onNewAgentChat}
-                              onTogglePinAgent={onTogglePinAgent}
-                              onDeleteAgent={onDeleteAgent}
-                              onOpenAgentSettings={onOpenAgentSettings}
-                              onInstallAgent={onInstallAgent}
-                              availability={availability}
-                              probedAvailability={probedAvailability}
-                              onUpdateAvailability={setProbedAvailability}
-                              agentActivity={agentActivity}
-                              railActivity={railActivity}
-                              onOpenMenu={setContextMenu}
-                              contextMenuTargetId={contextMenu?.targetId}
-                              searchQuery={searchQuery}
-                              activeAgentNav={activeAgentNav}
-                              onOpenNeedsYou={onOpenNeedsYou}
-                              onOpenAgentsHub={onOpenAgentsHub}
-                              resizableSplit
-                            />
-                          )}
+                          renderAgentsBand={renderAgentsBand}
                         />
                       )}
                     </>
@@ -630,11 +716,7 @@ const SidebarInner: React.FC<
                 effectiveMode={effectiveMode}
                 onModAction={onModAction}
                 activeWorkspaceStage={activeWorkspaceStage}
-                onReturnToStageHome={
-                  onOpenWorkspaceStage
-                    ? (stageId: CustomWorkspaceStageId) => onOpenWorkspaceStage(stageId)
-                    : undefined
-                }
+                onReturnToStageHome={handleReturnToStageHome}
               />
             </>
           )}
@@ -642,10 +724,7 @@ const SidebarInner: React.FC<
           {/* Context Menu / Add Popup Menu Overlay */}
           <SidebarContextMenu
             contextMenu={contextMenu}
-            onClose={() => {
-              setContextMenu(null);
-              setAddMenuOpen(false);
-            }}
+            onClose={handleCloseContextMenu}
           />
 
           {!isIconRail && (
@@ -664,9 +743,7 @@ const SidebarInner: React.FC<
               onDoubleClick={handleGripDoubleClick}
             />
           )}
-        </motion.aside>
-      )}
-    </AnimatePresence>
+      </aside>
     </>
   );
 };

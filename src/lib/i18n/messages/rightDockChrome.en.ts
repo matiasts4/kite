@@ -25,6 +25,8 @@ export const rightDockChromeEn = {
     panelAgentsTooltip: 'Agents & Subagents (Ctrl+Alt+S)',
     panelBrowserTitle: 'Browser',
     panelBrowserTooltip: 'Browser',
+    panelMobileTitle: 'Mobile',
+    panelMobileTooltip: 'Mobile Emulator (Ctrl+Alt+M)',
     panelFilesTitle: 'Files',
     panelFilesTooltip: 'Files',
     panelDiffsTitle: 'Diffs',

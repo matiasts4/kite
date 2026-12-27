@@ -27,6 +27,8 @@ export const rightDockChromeEs: { readonly [K in keyof typeof rightDockChromeEn]
     panelAgentsTooltip: 'Agentes y subagentes (Ctrl+Alt+S)',
     panelBrowserTitle: 'Navegador',
     panelBrowserTooltip: 'Navegador',
+    panelMobileTitle: 'Móvil',
+    panelMobileTooltip: 'Emulador móvil (Ctrl+Alt+M)',
     panelFilesTitle: 'Archivos',
     panelFilesTooltip: 'Archivos',
     panelDiffsTitle: 'Diffs',

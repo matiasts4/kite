@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { useCallback, useRef, useSyncExternalStore } from 'react';
 import { builtInPanelRegistry } from '../../lib/panels/builtInPanels';
 import {
   STORAGE_KEY_BROWSER,
@@ -64,6 +64,7 @@ export {
 } from './dockScopeHelpers';
 
 const listeners = new Set<() => void>();
+const scopeListeners = new Map<DockScopeKey, Set<() => void>>();
 const removalListeners = new Set<
   (scopeKey: DockScopeKey, removedState: DockScopeState, reason: 'delete' | 'lru') => void
 >();
@@ -71,13 +72,35 @@ const scopesMap = new Map<DockScopeKey, DockScopeState>();
 const filesRuntimeSnapshots = new Map<DockScopeKey, unknown>();
 let preLayoutSnapshot: HydratedPreLayoutSnapshot | null = null;
 let lastFingerprint: StorageFingerprint | null = null;
-let lastStorageLength: number | null = null;
 let storageDirty = false;
 let storageListenerAttached = false;
 let hydrated = false;
 
-function notify(): void {
+function notifyGlobal(): void {
   for (const listener of listeners) listener();
+}
+
+function notifyScopeOnly(scopeKey: DockScopeKey): void {
+  const scoped = scopeListeners.get(scopeKey);
+  if (!scoped) return;
+  for (const listener of scoped) listener();
+}
+
+function notifyScope(scopeKey: DockScopeKey): void {
+  notifyScopeOnly(scopeKey);
+  notifyGlobal();
+}
+
+function notifyScopes(scopeKeys: Iterable<DockScopeKey>): void {
+  for (const key of scopeKeys) notifyScopeOnly(key);
+  notifyGlobal();
+}
+
+function notifyAll(): void {
+  for (const scoped of scopeListeners.values()) {
+    for (const listener of scoped) listener();
+  }
+  notifyGlobal();
 }
 
 function attachStorageListenerOnce(): void {
@@ -92,19 +115,18 @@ function attachStorageListenerOnce(): void {
       event.key === STORAGE_KEY_BROWSER
     ) {
       storageDirty = true;
-      notify();
+      notifyAll();
     }
   });
 }
 
 function ensureHydrated(): void {
   attachStorageListenerOnce();
-  const currentLen = getStorageLength();
-  if (hydrated && !storageDirty && currentLen === lastStorageLength) return;
+  const storageCleared = scopesMap.size > 0 && getStorageLength() === 0;
+  if (hydrated && !storageDirty && !storageCleared) return;
 
   const currentFp = captureStorageFingerprint();
   if (hydrated && sameStorageFingerprint(lastFingerprint, currentFp)) {
-    lastStorageLength = currentLen;
     storageDirty = false;
     return;
   }
@@ -116,7 +138,6 @@ function ensureHydrated(): void {
   if (!scopesMap.has('code')) scopesMap.set('code', hydrateLegacyCodeScope());
 
   lastFingerprint = currentFp;
-  lastStorageLength = currentLen;
   storageDirty = false;
   hydrated = true;
 }
@@ -137,7 +158,8 @@ function notifyScopeRemoved(
 
 function evictOldestScopeEntries(
   entries: Array<[DockScopeKey, DockScopeState]>,
-  maxCount: number
+  maxCount: number,
+  evictedKeys: DockScopeKey[]
 ): void {
   if (entries.length <= maxCount) return;
   entries.sort((a, b) => (a[1].updatedAt || 0) - (b[1].updatedAt || 0));
@@ -146,32 +168,56 @@ function evictOldestScopeEntries(
     const [evictedKey, evictedState] = entries[i];
     scopesMap.delete(evictedKey);
     filesRuntimeSnapshots.delete(evictedKey);
+    evictedKeys.push(evictedKey);
     notifyScopeRemoved(evictedKey, evictedState, 'lru');
   }
 }
 
-function pruneScopesLru(): void {
+function pruneScopesLru(): DockScopeKey[] {
   const threadEntries: Array<[DockScopeKey, DockScopeState]> = [];
   const spaceEntries: Array<[DockScopeKey, DockScopeState]> = [];
   for (const [key, value] of scopesMap.entries()) {
     if (key.startsWith('thread:') && key !== 'thread:none') threadEntries.push([key, value]);
     else if (key.startsWith('space:')) spaceEntries.push([key, value]);
   }
-  evictOldestScopeEntries(threadEntries, MAX_PERSISTED_THREAD_SCOPES);
-  evictOldestScopeEntries(spaceEntries, MAX_PERSISTED_THREAD_SCOPES);
+  const evictedKeys: DockScopeKey[] = [];
+  evictOldestScopeEntries(threadEntries, MAX_PERSISTED_THREAD_SCOPES, evictedKeys);
+  evictOldestScopeEntries(spaceEntries, MAX_PERSISTED_THREAD_SCOPES, evictedKeys);
+  return evictedKeys;
 }
 
-function persistScopes(mirroredCodeScope?: DockScopeState): void {
-  pruneScopesLru();
+function persistScopes(mirroredCodeScope?: DockScopeState): DockScopeKey[] {
+  const evictedKeys = pruneScopesLru();
   writeScopesPayload(scopesMap, preLayoutSnapshot, mirroredCodeScope);
   lastFingerprint = captureStorageFingerprint();
-  lastStorageLength = getStorageLength();
   storageDirty = false;
+  return evictedKeys;
+}
+
+export interface DockShellFlags {
+  visible: boolean;
+  bottomOpen: boolean;
+  bottomTabCount: number;
 }
 
 export function subscribeDockScopes(listener: () => void): () => void {
   listeners.add(listener);
   return () => { listeners.delete(listener); };
+}
+
+export function subscribeDockScope(scopeKey: DockScopeKey, listener: () => void): () => void {
+  let set = scopeListeners.get(scopeKey);
+  if (!set) {
+    set = new Set<() => void>();
+    scopeListeners.set(scopeKey, set);
+  }
+  set.add(listener);
+  return () => {
+    const current = scopeListeners.get(scopeKey);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) scopeListeners.delete(scopeKey);
+  };
 }
 
 export function subscribeDockScopeRemovals(
@@ -194,11 +240,52 @@ export function getDockScopeState(scopeKey: DockScopeKey): DockScopeState {
 }
 
 export function useDockScopeState(scopeKey: DockScopeKey): DockScopeState {
+  const subscribe = useCallback(
+    (listener: () => void) => subscribeDockScope(scopeKey, listener),
+    [scopeKey]
+  );
   return useSyncExternalStore(
-    subscribeDockScopes,
+    subscribe,
     () => getDockScopeState(scopeKey),
     () => getDockScopeState(scopeKey)
   );
+}
+
+export function useDockScopeSelector<T>(
+  scopeKey: DockScopeKey,
+  selector: (state: DockScopeState) => T,
+  equals: (a: T, b: T) => boolean = Object.is
+): T {
+  const cacheRef = useRef<{ scopeKey: DockScopeKey; hasValue: boolean; value: T } | null>(null);
+  const subscribe = useCallback(
+    (listener: () => void) => subscribeDockScope(scopeKey, listener),
+    [scopeKey]
+  );
+  const getSnapshot = () => {
+    const next = selector(getDockScopeState(scopeKey));
+    const cache = cacheRef.current;
+    if (cache && cache.scopeKey === scopeKey && cache.hasValue && equals(cache.value, next)) {
+      return cache.value;
+    }
+    cacheRef.current = { scopeKey, hasValue: true, value: next };
+    return next;
+  };
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+const selectDockShellFlags = (state: DockScopeState): DockShellFlags => ({
+  visible: state.visible,
+  bottomOpen: state.bottomDrawerVisibility === 'open',
+  bottomTabCount: state.bottomDrawerTabs.length,
+});
+
+const dockShellFlagsEqual = (a: DockShellFlags, b: DockShellFlags): boolean =>
+  a.visible === b.visible &&
+  a.bottomOpen === b.bottomOpen &&
+  a.bottomTabCount === b.bottomTabCount;
+
+export function useDockShellFlags(scopeKey: DockScopeKey): DockShellFlags {
+  return useDockScopeSelector(scopeKey, selectDockShellFlags, dockShellFlagsEqual);
 }
 
 export function scopeHasBrowserTab(scopeKey: DockScopeKey): boolean {
@@ -251,8 +338,12 @@ function commitScopeUpdate(
   };
 
   scopesMap.set(scopeKey, next);
-  persistScopes(scopeKey === 'code' ? next : undefined);
-  notify();
+  const evictedKeys = persistScopes(scopeKey === 'code' ? next : undefined);
+  if (evictedKeys.length > 0) {
+    notifyScopes([scopeKey, ...evictedKeys]);
+  } else {
+    notifyScope(scopeKey);
+  }
   return next;
 }
 
@@ -377,8 +468,12 @@ export function deleteDockScopeState(scopeKey: DockScopeKey): DockScopeState | n
   cleanupScopeFilesStorage(scopeKey);
   if (existed && removedState) notifyScopeRemoved(scopeKey, removedState, 'delete');
   if (existed) {
-    persistScopes();
-    notify();
+    const evictedKeys = persistScopes();
+    if (evictedKeys.length > 0) {
+      notifyScopes([scopeKey, ...evictedKeys]);
+    } else {
+      notifyScope(scopeKey);
+    }
   }
   return removedState;
 }
@@ -416,8 +511,8 @@ export function rebindDockScopeState(
       scopesMap.delete(toScopeKey);
       preLayoutSnapshot?.scopes.delete(toScopeKey);
       cleanupScopeFilesStorage(toScopeKey);
-      persistScopes();
-      notify();
+      const evictedKeys = persistScopes();
+      notifyScopes([toScopeKey, ...evictedKeys]);
       return true;
     }
     return false;
@@ -432,8 +527,8 @@ export function rebindDockScopeState(
   scopesMap.delete(fromScopeKey);
   preLayoutSnapshot?.scopes.delete(fromScopeKey);
   cleanupScopeFilesStorage(fromScopeKey);
-  persistScopes();
-  notify();
+  const evictedKeys = persistScopes();
+  notifyScopes([fromScopeKey, toScopeKey, ...evictedKeys]);
   return true;
 }
 
@@ -574,8 +669,8 @@ export function seedDockStateFromLayout(
     const baseline = preLayoutSnapshot.scopes.get(key) ?? getDockScopeState(key);
     scopesMap.set(key, { ...computeSeededDockScopeState(baseline, options), updatedAt: now });
   }
-  persistScopes(targets.includes('code') ? scopesMap.get('code') : undefined);
-  notify();
+  const evictedKeys = persistScopes(targets.includes('code') ? scopesMap.get('code') : undefined);
+  notifyScopes(evictedKeys.length > 0 ? [...targets, ...evictedKeys] : targets);
   return { layoutId, seededScopes: targets, restored: false };
 }
 
@@ -597,8 +692,8 @@ export function restorePreLayoutDockSnapshot(scopeKey?: DockScopeKey): RestorePr
     preLayoutSnapshot.scopes.delete(key);
   }
   if (preLayoutSnapshot.scopes.size === 0) preLayoutSnapshot = null;
-  persistScopes(targets.includes('code') ? scopesMap.get('code') : undefined);
-  notify();
+  const evictedKeys = persistScopes(targets.includes('code') ? scopesMap.get('code') : undefined);
+  notifyScopes(evictedKeys.length > 0 ? [...targets, ...evictedKeys] : targets);
   return { restored: true, restoredScopes: targets, layoutId };
 }
 
@@ -697,8 +792,7 @@ export function resetDockScopeStoreForTest(): void {
   filesRuntimeSnapshots.clear();
   preLayoutSnapshot = null;
   lastFingerprint = null;
-  lastStorageLength = null;
   storageDirty = false;
   hydrated = false;
-  notify();
+  notifyAll();
 }

@@ -1,13 +1,8 @@
 use crate::chat::{
-    apply_launch_choices, archived_at_ms, cancel_turn, configure_thread, create_thread, history, live_turns,
-    load_thread, parse_attachments, provider_models_for, provider_ok, read_turn_updates, recover_thread,
-    release_staged_attachment, remove_thread, rename_thread, set_agent_model, set_agent_plan, set_pinned,
-    stage_blob_attachment, stage_dropped_path, stage_dropped_paths, start_turn_with_binding, touch,
-    SendBinding, ThreadEventLog,
+    release_staged_attachment, stage_dropped_path, stage_dropped_paths,
 };
-use crate::persist::{body, load_grid, persist, save_grid, threads};
+use crate::persist::{body, threads};
 use serde_json::{json, Value};
-use uuid::Uuid;
 
 use super::threads_cmd::request_thread_id;
 

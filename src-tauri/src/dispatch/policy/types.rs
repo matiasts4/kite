@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 
 use crate::dispatch::envelope::last_lines;
-use crate::dispatch::presence::{Authority, Presence, PresenceState};
+use crate::dispatch::presence::{Presence, PresenceState};
 use crate::dispatch::role::RoleFile;
 use crate::dispatch::types::{Caller, DispatchError, Family, PaneVisibility, Receipt, ReceiptStatus};
 
@@ -129,11 +129,7 @@ pub struct RunInput {
     pub argv: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChildrenMode {
-    All,
-    Any,
-}
+pub use crate::dispatch::types::ChildrenMode;
 
 pub struct WaitInput {
     pub id: String,

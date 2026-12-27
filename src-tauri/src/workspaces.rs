@@ -248,7 +248,7 @@ pub async fn add_workspace(app: tauri::AppHandle) -> Value {
 }
 
 #[tauri::command]
-pub fn add_workspace_by_path(request: Option<Value>) -> Value {
+pub async fn add_workspace_by_path(request: Option<Value>) -> Result<Value, String> { tauri::async_runtime::spawn_blocking(move || add_workspace_by_path_sync(request)).await.map_err(|e| format!("task join error: {e}")) } pub(crate) fn add_workspace_by_path_sync(request: Option<Value>) -> Value {
     let raw_path = crate::persist::body(&request)
         .and_then(|req| {
             req.get("path")
@@ -644,7 +644,7 @@ fn sync_layout_agent_resume_locked(workspace_id: &str, layout: &Value) {
 }
 
 #[tauri::command]
-pub fn load_workspace_layout(request: Value) -> Value {
+pub async fn load_workspace_layout(request: Value) -> Result<Value, String> { tauri::async_runtime::spawn_blocking(move || load_workspace_layout_sync(request)).await.map_err(|e| format!("task join error: {e}")) } pub(crate) fn load_workspace_layout_sync(request: Value) -> Value {
     let req = request.get("request").unwrap_or(&request);
     let workspace_id = req.get("workspaceId").and_then(|v| v.as_str()).unwrap_or("");
     let _guard = lock_store();
@@ -656,7 +656,7 @@ pub fn load_workspace_layout(request: Value) -> Value {
 }
 
 #[tauri::command]
-pub fn save_workspace_layout(request: Value) -> Value {
+pub async fn save_workspace_layout(request: Value) -> Result<Value, String> { tauri::async_runtime::spawn_blocking(move || save_workspace_layout_sync(request)).await.map_err(|e| format!("task join error: {e}")) } pub(crate) fn save_workspace_layout_sync(request: Value) -> Value {
     let req = request.get("request").unwrap_or(&request);
     let layout = req.get("layout").unwrap_or(req);
     let Some(workspace_id) = layout.get("workspaceId").and_then(|v| v.as_str()).filter(|id| !id.is_empty()) else {
@@ -869,7 +869,7 @@ pub fn agent_resume_preferences_set(request: Option<Value>) -> Value {
 }
 
 #[tauri::command]
-pub fn agent_pane_history(request: Option<Value>) -> Value {
+pub async fn agent_pane_history(request: Option<Value>) -> Result<Value, String> { tauri::async_runtime::spawn_blocking(move || agent_pane_history_sync(request)).await.map_err(|e| format!("task join error: {e}")) } pub(crate) fn agent_pane_history_sync(request: Option<Value>) -> Value {
     let req = crate::persist::body(&request);
     let workspace_id = req
         .and_then(|r| r.get("workspaceId"))
@@ -1019,7 +1019,7 @@ pub fn agent_pane_resume_choice(request: Option<Value>) -> Value {
 }
 
 #[tauri::command]
-pub fn connect_ssh_workspace(request: Option<Value>) -> Value {
+pub async fn connect_ssh_workspace(request: Option<Value>) -> Result<Value, String> { tauri::async_runtime::spawn_blocking(move || connect_ssh_workspace_sync(request)).await.map_err(|e| format!("task join error: {e}")) } pub(crate) fn connect_ssh_workspace_sync(request: Option<Value>) -> Value {
     // remember_workspace requires a local folder, so the endpoint stays in the sidecar file.
     let Some(value) = request else {
         return Value::Null;
@@ -1042,7 +1042,7 @@ pub fn connect_ssh_workspace(request: Option<Value>) -> Value {
 }
 
 #[tauri::command]
-pub fn reconnect_ssh_workspace(request: Option<Value>) -> Value {
+pub async fn reconnect_ssh_workspace(request: Option<Value>) -> Result<Value, String> { tauri::async_runtime::spawn_blocking(move || reconnect_ssh_workspace_sync(request)).await.map_err(|e| format!("task join error: {e}")) } pub(crate) fn reconnect_ssh_workspace_sync(request: Option<Value>) -> Value {
     let Some(value) = request else {
         return Value::Null;
     };

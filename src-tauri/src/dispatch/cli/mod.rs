@@ -5,19 +5,15 @@ mod agent_tools;
 mod docs;
 mod execute;
 mod install;
-mod parse_cmd;
-mod parse_peer;
-mod parse_routine;
-mod parse_run;
-mod types;
+pub use kite_dispatch_core::cli::{parse_cmd, parse_peer, parse_routine, parse_run, types};
 
 pub use agent_tools::*;
 pub use docs::*;
 pub use execute::*;
 pub use install::*;
-pub use parse_cmd::*;
-pub use parse_run::*;
-pub use types::*;
+pub use kite_dispatch_core::cli::{
+    parse_args, parse_args_detailed, parse_cmd::*, parse_run::*, types::*,
+};
 
 #[cfg(test)]
 mod tests;

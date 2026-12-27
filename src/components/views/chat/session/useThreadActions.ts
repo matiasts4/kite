@@ -13,6 +13,7 @@ import { holdThreadSelection } from '../../../../lib/newThreadRequest';
 import type { ChatItem } from '../../../../types';
 import type { PlanActionPayload } from '../ChatPlanPanel';
 import { expandBrowserContext } from '../browserContextChip';
+import { isThreadCompacting } from '../chatItemHelpers';
 import { expandCitations } from '../citationChip';
 import { isDefaultDraftTitle, isEphemeralDraftId } from '../ephemeralDraft';
 import { draftThreadRequest, type ChatDraftConfig } from '../hooks/useChatDraftConfig';
@@ -72,6 +73,8 @@ export interface UseThreadActionsParams {
   activePollThreadsRef: MutableRefObject<Map<string, string>>;
   activePollRunsRef: MutableRefObject<Set<string>>;
   pendingQueuedRunsRef: MutableRefObject<Record<string, QueuedRunItem[] | undefined>>;
+  backendDrainingCompactionQueueRef?: MutableRefObject<Set<string>>;
+  compactionSettledFallbackRef?: MutableRefObject<Set<string>>;
   isRunning: Record<string, boolean>;
   isRunningRef: MutableRefObject<Record<string, boolean>>;
   setIsRunning: Dispatch<SetStateAction<Record<string, boolean>>>;
@@ -120,6 +123,8 @@ export function useThreadActions({
   activePollThreadsRef,
   activePollRunsRef,
   pendingQueuedRunsRef,
+  backendDrainingCompactionQueueRef,
+  compactionSettledFallbackRef,
   isRunning,
   isRunningRef,
   setIsRunning,
@@ -773,7 +778,7 @@ export function useThreadActions({
   const handleSendNowQueuedRun = useCallback(
     async (threadId: string, rowId: string) => {
       const thread = threadsMapRef.current[threadId];
-      if (!thread) return;
+      if (!thread || isThreadCompacting(thread.items)) return;
       const currentQueue = pendingQueuedRunsRef.current[threadId] ?? thread.queuedRuns ?? [];
       const row = currentQueue.find((entry) => entry.id === rowId);
       if (!row) return;
@@ -807,6 +812,10 @@ export function useThreadActions({
     async (threadId: string, text: string, explicitAttachments?: ChatAttachment[]): Promise<boolean> => {
       const thread = threadsMapRef.current[threadId];
       if (!thread) return false;
+      if (isThreadCompacting(thread.items)) {
+        handleQueuePrompt(threadId, text, explicitAttachments);
+        return true;
+      }
       const atts =
         explicitAttachments !== undefined
           ? explicitAttachments
@@ -839,7 +848,7 @@ export function useThreadActions({
         autoDispatchingQueueRef.current.delete(threadId);
       }
     },
-    [handleCancelTurn, handleSendPrompt, isRunning, isRunningRef, writeAttachments]
+    [handleCancelTurn, handleQueuePrompt, handleSendPrompt, isRunning, isRunningRef, writeAttachments]
   );
 
   const prevRunningStateRef = useRef<Record<string, boolean>>({});
@@ -850,15 +859,27 @@ export function useThreadActions({
       const currentlyRunning = Boolean(isRunning[tid]) || thread.status === 'running';
       nextRunning[tid] = currentlyRunning;
       const wasRunning = Boolean(prevRunning[tid]);
+      if (wasRunning && !currentlyRunning && backendDrainingCompactionQueueRef?.current.has(tid)) {
+        backendDrainingCompactionQueueRef.current.delete(tid);
+        continue;
+      }
+      const compactionFallbackDrain =
+        wasRunning && !currentlyRunning && Boolean(compactionSettledFallbackRef?.current.has(tid));
+      if (compactionFallbackDrain) {
+        compactionSettledFallbackRef?.current.delete(tid);
+      }
       const queue = pendingQueuedRunsRef.current[tid] ?? thread.queuedRuns ?? [];
+      const statusAllowsDrain =
+        thread.status === 'idle' || (compactionFallbackDrain && thread.status === 'error');
+      const failureAllowsDrain = !thread.turnFailure || compactionFallbackDrain;
       if (
         wasRunning &&
         !currentlyRunning &&
-        thread.status === 'idle' &&
+        statusAllowsDrain &&
         !thread.stoppedByBuilder &&
         !thread.pendingApproval &&
         !(thread.pendingUserInput?.questions && thread.pendingUserInput.questions.length > 0) &&
-        !thread.turnFailure &&
+        failureAllowsDrain &&
         queue.length > 0 &&
         !autoDispatchingQueueRef.current.has(tid)
       ) {

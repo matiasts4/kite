@@ -12,7 +12,7 @@ use tauri::Emitter;
 use crate::chat::runtime::is_thread_runtime_active;
 use crate::chat::threads::{archived_at_ms, has_live_subagent_activity, touch};
 use crate::chat::utils::now_ms;
-use crate::persist::{grid_slot, persist, threads};
+use crate::persist::{grid_slot, threads};
 
 const AUTO_ARCHIVE_SETTINGS_FILENAME: &str = "auto-archive-settings.json";
 pub const DEFAULT_AUTO_ARCHIVE_ENABLED: bool = false;
@@ -541,7 +541,7 @@ pub fn sweep_inactive_threads(
 
     let archived_count = archived_ids.len();
     if archived_count > 0 {
-        persist();
+        crate::persist::persist_threads_only_async();
         if let Some(app) = crate::get_app_handle() {
             let _ = app.emit(
                 "chat:thread-updated",

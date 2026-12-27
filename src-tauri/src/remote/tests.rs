@@ -4357,6 +4357,21 @@ async fn v2_thread_summary_changed_files_mark_read_and_fast_load() {
     assert_eq!(fast["totalItems"], json!(3));
     assert_eq!(fast["items"].as_array().map(|a| a.len()), Some(1));
     assert_eq!(fast["items"][0]["id"], json!("i3"));
+    let fast_earlier = fast["earlierTurnIndex"]
+        .as_array()
+        .expect("remote tail-sliced thread must expose earlierTurnIndex");
+    assert_eq!(fast_earlier.len(), 1);
+    assert_eq!(fast_earlier[0]["userItemId"], json!("i1"));
+    assert_eq!(fast_earlier[0]["promptText"], json!("hello"));
+    assert_eq!(fast_earlier[0]["assistantPreview"], json!("working"));
+    assert_eq!(
+        fast["changedFilesSummary"],
+        json!([
+            { "path": "src/app.ts", "additions": 1, "deletions": 1 },
+            { "path": "src/sub.ts", "additions": 2, "deletions": 1 }
+        ])
+    );
+    assert_eq!(fast["earlierChangedFilesSummary"], json!([]));
     assert!(fast["subagentRuns"][0]["changedFilesSummary"].get("files").is_none());
     assert_eq!(
         fast["subagentRuns"][0]["changedFilesSummary"]["filesCount"],
@@ -4373,6 +4388,7 @@ async fn v2_thread_summary_changed_files_mark_read_and_fast_load() {
     assert_eq!(full["truncated"], json!(false));
     assert_eq!(full["totalItems"], json!(3));
     assert_eq!(full["items"].as_array().map(|a| a.len()), Some(3));
+    assert!(full.get("earlierTurnIndex").is_none());
     assert!(full["subagentRuns"][0]["changedFilesSummary"].get("files").is_some());
 
     let mark_res = crate::remote::rpc::dispatch_method(
@@ -5292,7 +5308,7 @@ async fn s1_headless_event_bridge_delivers_campaign_and_agent_events_without_app
         "campaign.updated",
         &json!({ "campaignId": "camp-headless-1" }),
     );
-    crate::agent_items::emit_agent_items_changed(
+    crate::agent_items::store::emit_agent_items_changed(
         "argos",
         &crate::agent_items::AgentItemsRailSummary {
             needs_you_count: 2,

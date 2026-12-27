@@ -1,7 +1,11 @@
 import { renderHook, act, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { resetAppLocaleForTests } from '../../lib/i18n';
-import { useAppGlobalEvents } from './useAppGlobalEvents';
+import {
+  THREADS_CHANGED_DEBOUNCE_MS,
+  preserveEqualThreadSummaries,
+  useAppGlobalEvents,
+} from './useAppGlobalEvents';
 import { OPEN_RIGHT_DOCK_SUBAGENT_EVENT } from '../../lib/subagentNav';
 import {
   OPEN_RIGHT_DOCK_SIDECAR_EVENT,
@@ -1310,7 +1314,7 @@ describe('useAppGlobalEvents Hook', () => {
     }
   });
 
-  it('coalesces rapid kite:threads-changed bursts and avoids duplicate Tauri thread refresh calls', async () => {
+  it('coalesces rapid kite:threads-changed bursts with 180ms trailing debounce and supports force flush', async () => {
     try {
       (window as any).__TAURI_INTERNALS__ = {};
       const loadThreads = vi.fn().mockResolvedValue(undefined);
@@ -1341,27 +1345,27 @@ describe('useAppGlobalEvents Hook', () => {
 
       vi.useFakeTimers();
 
-      // Rapid burst of 6 kite:threads-changed events collapses to 1 leading + 1 trailing
+      // Rapid burst of 6 kite:threads-changed events collapses to 1 trailing call after 180ms
       act(() => {
         for (let i = 0; i < 6; i += 1) {
           window.dispatchEvent(new CustomEvent('kite:threads-changed'));
         }
       });
+      expect(loadThreads).toHaveBeenCalledTimes(0);
+
+      await act(async () => {
+        vi.advanceTimersByTime(THREADS_CHANGED_DEBOUNCE_MS - 1);
+        await Promise.resolve();
+      });
+      expect(loadThreads).toHaveBeenCalledTimes(0);
+
+      await act(async () => {
+        vi.advanceTimersByTime(1);
+        await Promise.resolve();
+      });
       expect(loadThreads).toHaveBeenCalledTimes(1);
 
-      await act(async () => {
-        vi.advanceTimersByTime(60);
-        await Promise.resolve();
-      });
-      expect(loadThreads).toHaveBeenCalledTimes(2);
-
-      // Let the second call's 50ms cooldown expire before testing Tauri listeners
-      await act(async () => {
-        vi.advanceTimersByTime(60);
-        await Promise.resolve();
-      });
-
-      // Tauri thread-created + thread-settled + agent-turn-settled do not double-fire
+      // Tauri thread-created + thread-settled + agent-turn-settled coalesce to 1 call
       loadThreads.mockClear();
       act(() => {
         for (const h of tauriMocks.listeners.get('chat:thread-created') ?? []) {
@@ -1374,16 +1378,49 @@ describe('useAppGlobalEvents Hook', () => {
           h({ payload: { agentId: 'a1', threadId: 't-new' } });
         }
       });
-      expect(loadThreads).toHaveBeenCalledTimes(1);
+      expect(loadThreads).toHaveBeenCalledTimes(0);
 
       await act(async () => {
-        vi.advanceTimersByTime(60);
+        vi.advanceTimersByTime(THREADS_CHANGED_DEBOUNCE_MS);
         await Promise.resolve();
       });
-      expect(loadThreads).toHaveBeenCalledTimes(2);
+      expect(loadThreads).toHaveBeenCalledTimes(1);
+
+      // Explicit force refresh executes immediately
+      loadThreads.mockClear();
+      act(() => {
+        window.dispatchEvent(
+          new CustomEvent('kite:threads-changed', { detail: { force: true } })
+        );
+      });
+      expect(loadThreads).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('preserveEqualThreadSummaries retains array reference when summaries are unchanged', () => {
+    const prev = [
+      {
+        id: 't-1',
+        title: 'Alpha',
+        status: 'running',
+        updatedAtUnixMs: 100,
+        unread: false,
+        pinned: true,
+        archived: false,
+        workspaceId: 'ws-1',
+        activeSubagentCount: 2,
+      },
+    ];
+    const identicalClone = prev.map((t) => ({ ...t }));
+    expect(preserveEqualThreadSummaries(prev, identicalClone)).toBe(prev);
+
+    const changed = [{ ...prev[0], activeSubagentCount: 3 }];
+    expect(preserveEqualThreadSummaries(prev, changed)).toBe(changed);
+
+    const titleChanged = [{ ...prev[0], title: 'Beta' }];
+    expect(preserveEqualThreadSummaries(prev, titleChanged)).toBe(titleChanged);
   });
 
   it('deduplicates identical kite:agent-announce payloads arriving via window and Tauri listen', async () => {

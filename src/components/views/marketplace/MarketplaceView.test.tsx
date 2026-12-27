@@ -1200,4 +1200,61 @@ describe('MarketplaceView', () => {
     );
     expect(importBtn).not.toHaveTextContent(/plugins/i);
   });
+
+  it('unifies Mods -> Installed filters, matches titlebar.pill under Status Bar, populates Navigation, and opens built-in Quick Preview from Explore', async () => {
+    const user = userEvent.setup();
+    modIpcMocks.listModCatalog.mockResolvedValueOnce({
+      sourceUrl: 'bundled://mods-catalog.json',
+      fetchedAtMs: 1700000000,
+      offlineFallback: false,
+      entries: [
+        ...SAMPLE_MODS,
+        {
+          ...SAMPLE_MODS[0],
+          id: 'decisions-inbox',
+          name: 'Decisions Inbox',
+          description: 'Compact approvals pill in the bottom status bar.',
+          category: 'workflow',
+          allowedRegions: ['status-bar'],
+          defaultRegion: 'status-bar',
+          allowedSlots: ['titlebar.pill'],
+          defaultSlots: ['titlebar.pill'],
+        },
+      ],
+    });
+
+    render(<MarketplaceView onClose={vi.fn()} />);
+
+    await user.click(screen.getByTestId('marketplace-pillar-mods'));
+    const exploreGrid = await screen.findByTestId('marketplace-mods-grid');
+
+    // Duplicate 'titlebar' chip is removed; Status Bar chip matches both status-bar and titlebar.pill
+    expect(screen.queryByTestId('marketplace-mod-region-titlebar')).toBeNull();
+    await user.click(screen.getByTestId('marketplace-mod-region-status-bar'));
+    expect(within(exploreGrid).getByTestId('marketplace-mod-tile-session-radar')).toBeInTheDocument();
+    expect(within(exploreGrid).getByTestId('marketplace-mod-tile-decisions-inbox')).toBeInTheDocument();
+    expect(within(exploreGrid).queryByTestId('marketplace-mod-tile-scripts-runner')).not.toBeInTheDocument();
+
+    // Navigation category returns built-in Navigation mods (odd-tracker, project-roadmap)
+    await user.click(screen.getByTestId('marketplace-mod-region-all'));
+    await user.click(screen.getByTestId('marketplace-mod-cat-navigation'));
+    expect(within(exploreGrid).getByTestId('marketplace-mod-tile-odd-tracker')).toBeInTheDocument();
+    expect(within(exploreGrid).getByTestId('marketplace-mod-tile-project-roadmap')).toBeInTheDocument();
+
+    // Opening Quick Preview on a built-in mod in Explore uses mods-catalog ordering cleanly
+    await user.click(within(screen.getByTestId('marketplace-mod-tile-odd-tracker')).getByRole('button'));
+    const modal = await screen.findByTestId('gallery-quick-preview-modal');
+    expect(modal).toHaveAttribute('data-preview-kind', 'mod');
+    expect(modal).toHaveAttribute('data-preview-item-id', 'odd-tracker');
+    await user.click(within(modal).getByTestId('gallery-preview-close'));
+
+    // Reset category and switch to Mods -> Installed
+    await user.click(screen.getByTestId('marketplace-mod-cat-all'));
+    await user.click(screen.getByTestId('marketplace-subtab-installed'));
+
+    expect(screen.getByTestId('marketplace-search-input')).toBeInTheDocument();
+    expect(screen.getByTestId('marketplace-mod-cat-navigation')).toBeInTheDocument();
+    expect(screen.queryByTestId('mod-gallery-toolbar')).toBeNull();
+    expect(screen.getByTestId('mods-builtin-panels-section')).toBeInTheDocument();
+  });
 });

@@ -10,6 +10,7 @@ import {
   BROWSER_ANNOTATOR_MODE_KEY,
   BROWSER_INSERT_PROMPT_EVENT,
   setAgentInspectedBox,
+  setBrowserAnnotatorMode,
   setPickedBrowserElement,
 } from './browserDomAnnotatorStore';
 
@@ -24,7 +25,10 @@ describe('BrowserDomAnnotator', () => {
     try {
       render(<BrowserDomAnnotator url="http://localhost:5173/dashboard" />);
 
+      expect(screen.getByTestId('browser-annotator-pin-count')).toHaveTextContent('0 pins');
+
       const pickToggle = screen.getByTestId('browser-annotator-pick-toggle');
+      expect(pickToggle).toHaveTextContent('Pick element');
       fireEvent.click(pickToggle);
       expect(pickToggle).toHaveAttribute('aria-pressed', 'true');
       expect(getShared(BROWSER_ANNOTATOR_MODE_KEY)).toBe('pick');
@@ -61,6 +65,10 @@ describe('BrowserDomAnnotator', () => {
       fireEvent.click(screen.getByTestId('browser-annotator-pin-picked-btn'));
       expect(screen.getByTestId('browser-annotator-pin-card-1')).toBeInTheDocument();
       expect(screen.getByTestId('browser-annotator-pin-1')).toBeInTheDocument();
+      expect(screen.getByTestId('browser-annotator-pin-count')).toHaveTextContent('1 pin');
+      expect(screen.getByTestId('browser-annotator-send-all-btn')).toHaveTextContent(
+        'Send 1 note to thread'
+      );
     } finally {
       window.removeEventListener(BROWSER_INSERT_PROMPT_EVENT, promptSpy);
     }
@@ -77,6 +85,10 @@ describe('BrowserDomAnnotator', () => {
 
       expect(screen.getByTestId('browser-annotator-pin-card-1')).toBeInTheDocument();
       expect(screen.getByTestId('browser-annotator-pin-card-2')).toBeInTheDocument();
+      expect(screen.getByTestId('browser-annotator-pin-count')).toHaveTextContent('2 pins');
+      expect(screen.getByTestId('browser-annotator-send-all-btn')).toHaveTextContent(
+        'Send 2 notes to thread'
+      );
 
       const noteInput1 = screen.getByTestId('browser-annotator-note-input-1');
       fireEvent.change(noteInput1, { target: { value: 'Fix sticky header overlap' } });
@@ -113,12 +125,34 @@ describe('BrowserDomAnnotator', () => {
     }
   });
 
-  it('renders live agent inspected bounding box from shared bus and CustomEvent', () => {
+  it('filters pin cards by priority and clears all notes via footer Clear button', () => {
+    render(<BrowserDomAnnotator url="http://localhost:5173/app" />);
+
+    fireEvent.click(screen.getByTestId('browser-annotator-add-pin-btn'));
+    fireEvent.click(screen.getByTestId('browser-annotator-add-pin-btn'));
+
+    const highBtns = screen.getAllByRole('button', { name: 'High' });
+    fireEvent.click(highBtns[0]!);
+
+    fireEvent.click(screen.getByTestId('browser-annotator-filter-high'));
+    expect(screen.getByTestId('browser-annotator-pin-card-1')).toBeInTheDocument();
+    expect(screen.queryByTestId('browser-annotator-pin-card-2')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('browser-annotator-filter-all'));
+    expect(screen.getByTestId('browser-annotator-pin-card-2')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('browser-annotator-clear-pins-btn'));
+    expect(screen.queryByTestId('browser-annotator-pin-list')).not.toBeInTheDocument();
+    expect(screen.getByTestId('browser-annotator-pin-count')).toHaveTextContent('0 pins');
+  });
+
+  it('renders live agent inspected bounding box and pick-mode HUD pill', () => {
     render(<BrowserDomAnnotatorOverlay showHud />);
 
     expect(screen.queryByTestId('browser-annotator-agent-box')).not.toBeInTheDocument();
 
     act(() => {
+      setBrowserAnnotatorMode('pick');
       setAgentInspectedBox({
         selector: 'form#login button[type="submit"]',
         label: 'Submit button',
@@ -129,6 +163,11 @@ describe('BrowserDomAnnotator', () => {
         agentName: 'BrowserQA',
       });
     });
+
+    const hud = screen.getByTestId('browser-annotator-hud');
+    expect(hud).toHaveTextContent('Pick mode');
+    expect(hud).toHaveTextContent('Click element to annotate');
+    expect(hud).toHaveTextContent('0 pins');
 
     const box = screen.getByTestId('browser-annotator-agent-box');
     expect(box).toHaveTextContent('BrowserQA · Submit button');

@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
-use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::ffi::OsStringExt;
 
 pub const TH32CS_SNAPPROCESS: u32 = 0x00000002;
 pub const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;

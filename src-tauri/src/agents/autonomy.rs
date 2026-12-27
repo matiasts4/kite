@@ -1,13 +1,12 @@
 use super::audit_eval::{list_agent_audit_log_in_conn, now_unix_ms};
 use super::availability::{now_ms, teammate_engine};
-use super::crud::{parse_optional_bool, parse_string_list, request_body};
+use super::crud::{parse_optional_bool, request_body};
 use super::paths::{resolve_agent_authorized_roots, validate_path_within_authorized_roots};
 use super::types::*;
-use crate::persist::{agents, db_connection, persist};
+use crate::persist::db_connection;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
-use uuid::Uuid;
 
 pub fn is_continuous_evolution_enabled(
     agent_id: &str,

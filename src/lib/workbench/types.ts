@@ -9,6 +9,7 @@ export type WorkbenchTabKind =
   | 'editor'
   | 'diff'
   | 'browser'
+  | 'mobile'
   | 'subagent'
   | 'panel';
 
@@ -18,6 +19,7 @@ export const WORKBENCH_TAB_KINDS: readonly WorkbenchTabKind[] = Object.freeze([
   'editor',
   'diff',
   'browser',
+  'mobile',
   'subagent',
   'panel',
 ]);

@@ -246,7 +246,7 @@ export const MarketplaceHeaderBar: React.FC<MarketplaceHeaderBarProps> = ({
           </button>
         </div>
 
-        {(subTab === 'gallery' || pillar === 'plugins') && (
+        {(subTab === 'gallery' || pillar === 'plugins' || pillar === 'mods' || pillar === 'layouts') && (
           <div className="mkt-controls">
             <label className="mkt-search">
               <Search aria-hidden="true" className="mkt-search__icon" size={13} />
@@ -294,7 +294,7 @@ export const MarketplaceHeaderBar: React.FC<MarketplaceHeaderBarProps> = ({
               )}
             </label>
 
-            {pillar !== 'plugins' ? (
+            {pillar !== 'plugins' && subTab === 'gallery' ? (
               <div data-testid="marketplace-sort-select">
                 <SelectMenu
                   className="mkt-sort-select"
@@ -337,7 +337,7 @@ export const MarketplaceHeaderBar: React.FC<MarketplaceHeaderBarProps> = ({
         </div>
       )}
 
-      {subTab === 'gallery' && pillar === 'mods' && (
+      {pillar === 'mods' && (
         <div className="mkt-filter-bar mkt-filter-bar--split">
           <div className="mkt-filter-group" role="group" aria-label={t('mktFilterModCatAria')}>
             {MOD_CATEGORY_FILTERS.map((chip) => (

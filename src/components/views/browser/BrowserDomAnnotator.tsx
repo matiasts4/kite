@@ -1,27 +1,18 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import {
+  ArrowUpRight,
   Bot,
   Camera,
   Crosshair,
   FileInput,
-  Focus,
+  Layers,
   MapPin,
   Pin,
   Plus,
   Send,
   Trash2,
 } from 'lucide-react';
-import {
-  InstrumentEmpty,
-  InstrumentHeader,
-  InstrumentRow,
-  InstrumentSection,
-  InstrumentShell,
-  InstrumentTabs,
-  InstrumentTelemetryStrip,
-  type InstrumentTabItem,
-  type InstrumentTelemetryItem,
-} from '../../mods/kit/InstrumentPrimitives';
+import { InstrumentEmpty, InstrumentShell } from '../../mods/kit/InstrumentPrimitives';
 import type { ModRendererProps } from '../../../lib/mods/modRendererRegistry';
 import { DesignAnnotationTray } from '../../browser-design/DesignAnnotationTray';
 import type { DesignModeState } from '../../../lib/browserWorkbench/designGrabModel';
@@ -63,6 +54,15 @@ const PRIORITY_LABELS: Record<BrowserPinPriority, string> = {
   low: 'Low',
 };
 
+const ICON_PROPS = {
+  size: 14,
+  strokeWidth: 1.5,
+  'aria-hidden': true as const,
+};
+
+type PriorityFilter = 'all' | BrowserPinPriority;
+type AnnotatorTab = 'pick' | 'notes';
+
 export interface BrowserDomAnnotatorOverlayProps {
   /** Active native browser surface ID for live CDP element grabs. */
   surfaceId?: string | null;
@@ -74,7 +74,7 @@ export interface BrowserDomAnnotatorOverlayProps {
   onSelectPin?: (pinId: string) => void;
   /** Called after a pin is dropped on the stage. */
   onPinAdded?: (pin: BrowserDomPin) => void;
-  /** Show compact mode/pin HUD chip in top-right corner. */
+  /** Show compact mode/pin HUD pill in top-left/top-right overlay layer. */
   showHud?: boolean;
   /** Force interactive click-to-pin/pick behavior (e.g. inside the Mod preview stage). */
   alwaysInteractive?: boolean;
@@ -83,8 +83,8 @@ export interface BrowserDomAnnotatorOverlayProps {
 
 /**
  * Embeddable overlay layer for RightDock Browser and the Annotator Mod stage.
- * Renders numbered Studio pins, click-to-pin / real CDP element-grab capture, and the
- * live animated bounding box for elements currently inspected by an agent.
+ * Renders circular numbered pins, click-to-pin / CDP element-grab capture,
+ * the refined floating HUD pill, and the dashed agent-inspected bounding box.
  */
 export const BrowserDomAnnotatorOverlay: React.FC<BrowserDomAnnotatorOverlayProps> = ({
   surfaceId,
@@ -143,8 +143,29 @@ export const BrowserDomAnnotatorOverlay: React.FC<BrowserDomAnnotatorOverlayProp
       onPinAdded?.(created);
       onSelectPin?.(created.id);
     },
-    [grabElementAtPoint, isInteractive, mode, onPinAdded, onSelectPin, pickedElement, pins.length, surfaceId, url]
+    [
+      grabElementAtPoint,
+      isInteractive,
+      mode,
+      onPinAdded,
+      onSelectPin,
+      pickedElement,
+      pins.length,
+      surfaceId,
+      url,
+    ]
   );
+
+  const hudIcon =
+    mode === 'pick' ? (
+      <Crosshair {...ICON_PROPS} />
+    ) : mode === 'notes' ? (
+      <MapPin {...ICON_PROPS} />
+    ) : (
+      <Layers {...ICON_PROPS} />
+    );
+
+  const pinCountLabel = `${pins.length} ${pins.length === 1 ? 'pin' : 'pins'}`;
 
   return (
     <div
@@ -167,8 +188,8 @@ export const BrowserDomAnnotatorOverlay: React.FC<BrowserDomAnnotatorOverlayProp
           title={`${agentBox.agentName}: ${agentBox.selector}`}
         >
           <span className="browser-annotator__agent-label">
-            <Bot size={11} aria-hidden="true" />
-            <span>
+            <Bot {...ICON_PROPS} />
+            <span className="browser-annotator__agent-label-text">
               {agentBox.agentName} · {agentBox.label}
             </span>
           </span>
@@ -191,6 +212,7 @@ export const BrowserDomAnnotatorOverlay: React.FC<BrowserDomAnnotatorOverlayProp
           className="browser-annotator__pin-marker"
           data-testid={`browser-annotator-pin-${pin.number}`}
           data-intent={pin.intent}
+          data-priority={pin.priority}
           data-selected={selectedPinId === pin.id ? 'true' : 'false'}
           style={{ left: `${pin.xPct}%`, top: `${pin.yPct}%` }}
           aria-label={`Pin ${pin.number}: ${pin.selector}`}
@@ -205,10 +227,31 @@ export const BrowserDomAnnotatorOverlay: React.FC<BrowserDomAnnotatorOverlayProp
       ))}
 
       {showHud && (mode !== 'idle' || pins.length > 0 || agentBox) ? (
-        <div className="browser-annotator-overlay__hud" data-testid="browser-annotator-hud">
-          <span>{mode === 'pick' ? 'Pick mode' : mode === 'notes' ? 'Notes mode' : 'Annotator'}</span>
-          <span>·</span>
-          <span>{pins.length} pins</span>
+        <div
+          className="browser-annotator-overlay__hud"
+          data-testid="browser-annotator-hud"
+          data-mode={mode}
+        >
+          <span className="browser-annotator-overlay__hud-mode">
+            {hudIcon}
+            <span>
+              {mode === 'pick' ? 'Pick mode' : mode === 'notes' ? 'Notes mode' : 'Annotator'}
+            </span>
+          </span>
+          {mode !== 'idle' ? (
+            <>
+              <span className="browser-annotator-overlay__hud-sep" aria-hidden="true">
+                ·
+              </span>
+              <span className="browser-annotator-overlay__hud-hint">
+                Click element to annotate
+              </span>
+            </>
+          ) : null}
+          <span className="browser-annotator-overlay__hud-sep" aria-hidden="true">
+            ·
+          </span>
+          <span className="browser-annotator-overlay__hud-count">{pinCountLabel}</span>
         </div>
       ) : null}
     </div>
@@ -226,8 +269,6 @@ export interface BrowserDomAnnotatorProps extends Partial<ModRendererProps> {
   onCaptureScreenshot?: () => void;
 }
 
-type AnnotatorTab = 'pick' | 'notes';
-
 function formatHostSubtitle(rawUrl: string): string {
   if (!rawUrl) return 'RightDock Browser';
   try {
@@ -239,9 +280,9 @@ function formatHostSubtitle(rawUrl: string): string {
 }
 
 /**
- * Browser DOM Annotator — Studio Instrument Mod (`browser-annotator`).
- * Supports Element Pick mode, numbered DOM Note pins with intent/priority,
- * live Agent Inspected Bounding Box overlay, and 1-click active-thread dispatch.
+ * Browser DOM Annotator — rounded matte graphite companion mod (`browser-annotator`).
+ * Supports element pick mode, numbered DOM pin cards with priority dots and selector
+ * breadcrumbs, live agent-inspected bounding boxes, and one-click thread dispatch.
  */
 export const BrowserDomAnnotator: React.FC<BrowserDomAnnotatorProps> = ({
   surfaceId,
@@ -257,6 +298,7 @@ export const BrowserDomAnnotator: React.FC<BrowserDomAnnotatorProps> = ({
   const [activeTab, setActiveTab] = useState<AnnotatorTab>(() =>
     mode === 'pick' ? 'pick' : 'notes'
   );
+  const [priorityFilter, setPriorityFilter] = useState<PriorityFilter>('all');
   const [selectedPinId, setSelectedPinId] = useState<string | null>(null);
   const [screenshotAttached, setScreenshotAttached] = useState<boolean>(initialScreenshotAttached);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -294,12 +336,22 @@ export const BrowserDomAnnotator: React.FC<BrowserDomAnnotatorProps> = ({
     enableHotkeys: true,
     onModeChange: handleHotkeyModeChange,
   });
-  const url = urlProp || bridgeUrl || 'http://localhost:5173';
 
-  const highPriorityCount = useMemo(
-    () => pins.filter((pin) => pin.priority === 'high').length,
-    [pins]
-  );
+  const url = urlProp || bridgeUrl || 'http://localhost:5173';
+  const pinCountLabel = `${pins.length} ${pins.length === 1 ? 'pin' : 'pins'}`;
+
+  const priorityCounts = useMemo(() => {
+    const counts: Record<BrowserPinPriority, number> = { high: 0, normal: 0, low: 0 };
+    for (const pin of pins) {
+      counts[pin.priority] += 1;
+    }
+    return counts;
+  }, [pins]);
+
+  const visiblePins = useMemo(() => {
+    if (priorityFilter === 'all') return pins;
+    return pins.filter((pin) => pin.priority === priorityFilter);
+  }, [pins, priorityFilter]);
 
   const handleTogglePickMode = useCallback(() => {
     const next: BrowserAnnotatorMode = mode === 'pick' ? 'idle' : 'pick';
@@ -322,8 +374,7 @@ export const BrowserDomAnnotator: React.FC<BrowserDomAnnotatorProps> = ({
   }, [mode, setDesignMode, setMode]);
 
   const handleTabChange = useCallback(
-    (tabId: string) => {
-      const next = tabId === 'pick' ? 'pick' : 'notes';
+    (next: AnnotatorTab) => {
       setActiveTab(next);
       if (mode !== 'idle') {
         setBrowserAnnotatorMode(next);
@@ -343,6 +394,7 @@ export const BrowserDomAnnotator: React.FC<BrowserDomAnnotatorProps> = ({
       url: pickedElement.url || url,
     });
     setSelectedPinId(created.id);
+    setPriorityFilter('all');
     setActiveTab('notes');
     setStatusMessage(`Pinned #${created.number} from ${created.selector}`);
   }, [pickedElement, url]);
@@ -361,13 +413,22 @@ export const BrowserDomAnnotator: React.FC<BrowserDomAnnotatorProps> = ({
       selector: pickedElement?.selector || `main > section:nth-of-type(${pins.length + 1})`,
       tagName: pickedElement?.tagName || 'section',
       domSnippet:
-        pickedElement?.domSnippet || `<section data-pin="${pins.length + 1}">Annotated element</section>`,
+        pickedElement?.domSnippet ||
+        `<section data-pin="${pins.length + 1}">Annotated element</section>`,
       url,
     });
     setSelectedPinId(created.id);
+    setPriorityFilter('all');
     setActiveTab('notes');
     setStatusMessage(null);
   }, [pickedElement, pins.length, url]);
+
+  const handleClearAllPins = useCallback(() => {
+    clearBrowserDomPins();
+    setSelectedPinId(null);
+    setPriorityFilter('all');
+    setStatusMessage(null);
+  }, []);
 
   const handleToggleScreenshot = useCallback(() => {
     onCaptureScreenshot?.();
@@ -385,52 +446,16 @@ export const BrowserDomAnnotator: React.FC<BrowserDomAnnotatorProps> = ({
       if (result.ok) {
         setStatusMessage(
           submit
-            ? `Sent ${result.pinCount} note${result.pinCount === 1 ? '' : 's'} + DOM to active thread`
-            : `Inserted ${result.pinCount} note${result.pinCount === 1 ? '' : 's'} as draft`
+            ? `Sent ${result.pinCount} ${result.pinCount === 1 ? 'note' : 'notes'} to thread`
+            : `Inserted ${result.pinCount} ${result.pinCount === 1 ? 'note' : 'notes'} as draft`
         );
       }
     },
     [pins, screenshotAttached, url]
   );
 
-  const tabs: readonly InstrumentTabItem[] = useMemo(
-    () => [
-      { id: 'pick', label: 'Pick', icon: <Crosshair size={12} /> },
-      { id: 'notes', label: 'Notes', icon: <Pin size={12} />, count: pins.length },
-    ],
-    [pins.length]
-  );
-
-  const telemetryItems: readonly InstrumentTelemetryItem[] = useMemo(
-    () => [
-      {
-        id: 'mode',
-        label: 'Mode',
-        value: mode === 'pick' ? 'Pick' : mode === 'notes' ? 'Notes' : 'Idle',
-        tone: mode === 'idle' ? 'neutral' : 'accent',
-      },
-      {
-        id: 'pins',
-        label: 'Pins',
-        value: pins.length,
-        tone: pins.length > 0 ? 'accent' : 'neutral',
-      },
-      {
-        id: 'high',
-        label: 'High',
-        value: highPriorityCount,
-        tone: highPriorityCount > 0 ? 'danger' : 'neutral',
-      },
-      {
-        id: 'agent',
-        label: 'Agent',
-        value: agentBox ? agentBox.agentName : 'Idle',
-        tone: agentBox ? 'ok' : 'neutral',
-        title: agentBox ? `Inspecting ${agentBox.selector}` : 'No active agent inspection',
-      },
-    ],
-    [agentBox, highPriorityCount, mode, pins.length]
-  );
+  const sendCtaLabel =
+    pins.length === 1 ? 'Send 1 note to thread' : `Send ${pins.length} notes to thread`;
 
   return (
     <InstrumentShell
@@ -439,49 +464,42 @@ export const BrowserDomAnnotator: React.FC<BrowserDomAnnotatorProps> = ({
       density="compact"
       data-testid="browser-dom-annotator"
     >
-      <InstrumentHeader
-        icon={<Crosshair size={13} />}
-        title="DOM Annotator"
-        subtitle={formatHostSubtitle(url)}
-        count={pins.length}
-        tone={pins.length > 0 ? 'accent' : 'neutral'}
-        actions={
-          <>
-            <button
-              type="button"
-              className="browser-annotator__header-btn"
-              data-testid="browser-annotator-pick-toggle"
-              aria-pressed={mode === 'pick'}
-              onClick={handleTogglePickMode}
-              title="Toggle element pick outline mode"
-            >
-              <Crosshair size={12} aria-hidden="true" />
-              <span>Pick</span>
-            </button>
-            <button
-              type="button"
-              className="browser-annotator__header-btn"
-              data-testid="browser-annotator-notes-toggle"
-              aria-pressed={mode === 'notes'}
-              onClick={handleToggleNotesMode}
-              title="Toggle numbered notes placement mode"
-            >
-              <MapPin size={12} aria-hidden="true" />
-              <span>Notes</span>
-            </button>
-          </>
-        }
-      />
+      <header className="browser-annotator__header">
+        <div className="browser-annotator__header-identity">
+          <h2 className="browser-annotator__title">DOM Annotator</h2>
+          <span
+            className="browser-annotator__count-pill"
+            data-testid="browser-annotator-pin-count"
+          >
+            {pinCountLabel}
+          </span>
+        </div>
 
-      <InstrumentTelemetryStrip items={telemetryItems} ariaLabel="DOM annotator telemetry" />
-
-      <InstrumentTabs
-        tabs={tabs}
-        activeId={activeTab}
-        onChange={handleTabChange}
-        variant="segmented"
-        ariaLabel="DOM annotator views"
-      />
+        <div className="browser-annotator__header-actions">
+          <button
+            type="button"
+            className="browser-annotator__toggle-btn"
+            data-testid="browser-annotator-pick-toggle"
+            aria-pressed={mode === 'pick'}
+            onClick={handleTogglePickMode}
+            title="Toggle element pick outline mode"
+          >
+            <Crosshair {...ICON_PROPS} />
+            <span>Pick element</span>
+          </button>
+          <button
+            type="button"
+            className="browser-annotator__toggle-btn"
+            data-testid="browser-annotator-notes-toggle"
+            aria-pressed={mode === 'notes'}
+            onClick={handleToggleNotesMode}
+            title="Toggle numbered notes placement mode"
+          >
+            <MapPin {...ICON_PROPS} />
+            <span>Notes</span>
+          </button>
+        </div>
+      </header>
 
       <div className="browser-annotator__stage-wrap">
         <div
@@ -491,7 +509,9 @@ export const BrowserDomAnnotator: React.FC<BrowserDomAnnotatorProps> = ({
         >
           <div className="browser-annotator__stage-chrome">
             <span className="browser-annotator__stage-url">{formatHostSubtitle(url)}</span>
-            <span>{agentBox ? `Agent: ${agentBox.label}` : `${pins.length} pins`}</span>
+            <span className="browser-annotator__stage-meta">
+              {agentBox ? `Agent: ${agentBox.label}` : pinCountLabel}
+            </span>
           </div>
 
           <BrowserDomAnnotatorOverlay
@@ -504,35 +524,74 @@ export const BrowserDomAnnotator: React.FC<BrowserDomAnnotatorProps> = ({
 
           <span className="browser-annotator__stage-hint">
             {mode === 'pick'
-              ? 'Click stage or page to pick element'
+              ? 'Click element to inspect selector'
               : 'Click stage to drop a numbered pin'}
           </span>
         </div>
       </div>
 
+      <div className="browser-annotator__subbar">
+        <div
+          className="browser-annotator__segmented"
+          role="tablist"
+          aria-label="DOM annotator views"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'pick'}
+            className="browser-annotator__seg-btn"
+            onClick={() => handleTabChange('pick')}
+          >
+            <Crosshair {...ICON_PROPS} />
+            <span>Pick</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'notes'}
+            className="browser-annotator__seg-btn"
+            onClick={() => handleTabChange('notes')}
+          >
+            <Pin {...ICON_PROPS} />
+            <span>Notes</span>
+            <span className="browser-annotator__seg-count">{pins.length}</span>
+          </button>
+        </div>
+
+        {activeTab === 'notes' ? (
+          <button
+            type="button"
+            className="browser-annotator__toggle-btn"
+            data-testid="browser-annotator-add-pin-btn"
+            onClick={handleDropQuickPin}
+          >
+            <Plus {...ICON_PROPS} />
+            <span>Add pin</span>
+          </button>
+        ) : pickedElement ? (
+          <button
+            type="button"
+            className="browser-annotator__micro-btn"
+            aria-label="Clear picked element"
+            title="Clear picked element"
+            onClick={() => setPickedBrowserElement(null)}
+          >
+            <Trash2 {...ICON_PROPS} />
+          </button>
+        ) : null}
+      </div>
+
       <div className="browser-annotator__body">
         {activeTab === 'pick' ? (
-          <InstrumentSection
-            title="Picked element"
-            divider={false}
-            actions={
-              pickedElement ? (
-                <button
-                  type="button"
-                  className="browser-annotator__micro-btn"
-                  aria-label="Clear picked element"
-                  title="Clear picked element"
-                  onClick={() => setPickedBrowserElement(null)}
-                >
-                  <Trash2 size={12} />
-                </button>
-              ) : undefined
-            }
-          >
+          <div className="browser-annotator__panel">
             {pickedElement ? (
-              <div className="browser-annotator__picked-card" data-testid="browser-annotator-picked-card">
+              <div
+                className="browser-annotator__picked-card"
+                data-testid="browser-annotator-picked-card"
+              >
                 <div className="browser-annotator__picked-meta">
-                  <code className="browser-annotator__selector-code">{pickedElement.selector}</code>
+                  <code className="browser-annotator__selector-pill">{pickedElement.selector}</code>
                   {pickedElement.widthPx !== undefined && pickedElement.heightPx !== undefined ? (
                     <span className="browser-annotator__dims-pill">
                       {pickedElement.widthPx}×{pickedElement.heightPx}
@@ -545,173 +604,186 @@ export const BrowserDomAnnotator: React.FC<BrowserDomAnnotatorProps> = ({
                 <div className="browser-annotator__picked-actions">
                   <button
                     type="button"
-                    className="browser-annotator__dispatch-btn"
+                    className="browser-annotator__secondary-btn"
                     data-testid="browser-annotator-pin-picked-btn"
                     onClick={handlePinFromPickedElement}
                   >
-                    <Pin size={12} aria-hidden="true" />
+                    <Pin {...ICON_PROPS} />
                     <span>Pin note</span>
                   </button>
                   <button
                     type="button"
-                    className="browser-annotator__dispatch-btn browser-annotator__dispatch-btn--primary"
+                    className="browser-annotator__primary-btn"
                     data-testid="browser-annotator-send-selector-btn"
                     onClick={handleSendPickedSelector}
                   >
-                    <Send size={12} aria-hidden="true" />
+                    <Send {...ICON_PROPS} />
                     <span>Send selector to agent</span>
                   </button>
                 </div>
               </div>
             ) : (
               <InstrumentEmpty
-                icon={<Crosshair size={16} />}
+                icon={<Crosshair {...ICON_PROPS} />}
                 title="No element picked yet"
-                hint="Enable Pick mode and click any element in the browser or preview stage to inspect its selector and sanitized DOM."
+                hint="Enable Pick element and click any target in the browser or preview stage to inspect its selector and sanitized DOM."
                 action={
                   <button
                     type="button"
-                    className="browser-annotator__dispatch-btn"
+                    className="browser-annotator__secondary-btn"
                     onClick={handleTogglePickMode}
                   >
-                    <Crosshair size={12} aria-hidden="true" />
-                    <span>{mode === 'pick' ? 'Stop picking' : 'Start Pick mode'}</span>
+                    <Crosshair {...ICON_PROPS} />
+                    <span>{mode === 'pick' ? 'Stop picking' : 'Start picking'}</span>
                   </button>
                 }
               />
             )}
-          </InstrumentSection>
+          </div>
         ) : (
-          <InstrumentSection
-            title="Numbered annotations"
-            divider={false}
-            actions={
-              <>
+          <div className="browser-annotator__panel">
+            {pins.length > 0 ? (
+              <div
+                className="browser-annotator__filter-row"
+                role="group"
+                aria-label="Filter annotations by priority"
+              >
                 <button
                   type="button"
-                  className="browser-annotator__header-btn"
-                  data-testid="browser-annotator-add-pin-btn"
-                  onClick={handleDropQuickPin}
+                  className="browser-annotator__filter-pill"
+                  data-testid="browser-annotator-filter-all"
+                  aria-label={`Filter all pins (${pins.length})`}
+                  aria-pressed={priorityFilter === 'all'}
+                  onClick={() => setPriorityFilter('all')}
                 >
-                  <Plus size={12} aria-hidden="true" />
-                  <span>Add pin</span>
+                  <span>All</span>
+                  <span className="browser-annotator__filter-count">{pins.length}</span>
                 </button>
-                {pins.length > 0 ? (
-                  <button
-                    type="button"
-                    className="browser-annotator__micro-btn browser-annotator__micro-btn--danger"
-                    data-testid="browser-annotator-clear-pins-btn"
-                    aria-label="Clear all pins"
-                    title="Clear all pins"
-                    onClick={() => {
-                      clearBrowserDomPins();
-                      setSelectedPinId(null);
-                    }}
-                  >
-                    <Trash2 size={12} />
-                  </button>
-                ) : null}
-              </>
-            }
-          >
+                {BROWSER_PIN_PRIORITIES.map((priority) => {
+                  const count = priorityCounts[priority];
+                  if (count === 0 && priorityFilter !== priority) return null;
+                  return (
+                    <button
+                      key={priority}
+                      type="button"
+                      className="browser-annotator__filter-pill"
+                      data-testid={`browser-annotator-filter-${priority}`}
+                      aria-label={`Filter ${priority} priority (${count})`}
+                      aria-pressed={priorityFilter === priority}
+                      onClick={() => setPriorityFilter(priority)}
+                    >
+                      <span
+                        className="browser-annotator__priority-dot"
+                        data-priority={priority}
+                        aria-hidden="true"
+                      />
+                      <span>{PRIORITY_LABELS[priority]}</span>
+                      <span className="browser-annotator__filter-count">{count}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+
             {pins.length === 0 ? (
               <InstrumentEmpty
-                icon={<MapPin size={16} />}
+                icon={<MapPin {...ICON_PROPS} />}
                 title="No DOM notes yet"
-                hint="Click anywhere on the viewport stage above or add a pin to attach numbered feedback with CSS selectors."
+                hint="Click the stage above or add a pin to attach numbered feedback with selector breadcrumbs."
                 action={
                   <button
                     type="button"
-                    className="browser-annotator__dispatch-btn"
+                    className="browser-annotator__secondary-btn"
                     onClick={handleDropQuickPin}
                   >
-                    <Plus size={12} aria-hidden="true" />
+                    <Plus {...ICON_PROPS} />
                     <span>Drop first pin</span>
                   </button>
                 }
               />
+            ) : visiblePins.length === 0 ? (
+              <div className="browser-annotator__filter-empty">
+                <span>No {priorityFilter} priority notes.</span>
+                <button
+                  type="button"
+                  className="browser-annotator__quiet-btn"
+                  onClick={() => setPriorityFilter('all')}
+                >
+                  Show all
+                </button>
+              </div>
             ) : (
               <div className="browser-annotator__pin-list" data-testid="browser-annotator-pin-list">
-                {pins.map((pin) => {
+                {visiblePins.map((pin) => {
                   const isSelected = selectedPinId === pin.id;
                   return (
-                    <div
+                    <article
                       key={pin.id}
                       className="browser-annotator__pin-card"
                       data-testid={`browser-annotator-pin-card-${pin.number}`}
                       data-selected={isSelected ? 'true' : 'false'}
+                      data-intent={pin.intent}
+                      onClick={() => setSelectedPinId(pin.id)}
                     >
-                      <InstrumentRow
-                        selected={isSelected}
-                        leading={
-                          <span className="browser-annotator__pin-badge" data-intent={pin.intent}>
+                      <div className="browser-annotator__pin-head">
+                        <div className="browser-annotator__pin-head-left">
+                          <span
+                            className="browser-annotator__pin-badge"
+                            data-intent={pin.intent}
+                            data-priority={pin.priority}
+                          >
                             {pin.number}
                           </span>
-                        }
-                        primary={pin.selector}
-                        secondary={`<${pin.tagName}> · ${Math.round(pin.xPct)}%, ${Math.round(pin.yPct)}%`}
-                        onClick={() => setSelectedPinId(pin.id)}
-                        actions={
-                          <>
-                            <button
-                              type="button"
-                              className="browser-annotator__micro-btn"
-                              aria-label={`Focus pin ${pin.number}`}
-                              title="Focus pin"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setSelectedPinId(pin.id);
-                              }}
-                            >
-                              <Focus size={12} />
-                            </button>
-                            <button
-                              type="button"
-                              className="browser-annotator__micro-btn browser-annotator__micro-btn--danger"
-                              data-testid={`browser-annotator-delete-pin-${pin.number}`}
-                              aria-label={`Delete pin ${pin.number}`}
-                              title="Delete pin"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                removeBrowserDomPin(pin.id);
-                                if (selectedPinId === pin.id) setSelectedPinId(null);
-                              }}
-                            >
-                              <Trash2 size={12} />
-                            </button>
-                          </>
-                        }
-                      />
-
-                      <div className="browser-annotator__pin-controls">
-                        <div className="browser-annotator__pill-group" role="group" aria-label={`Pin ${pin.number} intent`}>
-                          {BROWSER_PIN_INTENTS.map((intent) => (
-                            <button
-                              key={intent}
-                              type="button"
-                              className="browser-annotator__pill-btn"
-                              aria-pressed={pin.intent === intent}
-                              onClick={() => updateBrowserDomPin(pin.id, { intent })}
-                            >
-                              {INTENT_LABELS[intent]}
-                            </button>
-                          ))}
+                          <span
+                            className="browser-annotator__priority-chip"
+                            data-priority={pin.priority}
+                            aria-hidden="true"
+                          >
+                            <span
+                              className="browser-annotator__priority-dot"
+                              data-priority={pin.priority}
+                            />
+                            <span>{PRIORITY_LABELS[pin.priority]}</span>
+                          </span>
                         </div>
 
-                        <div className="browser-annotator__pill-group" role="group" aria-label={`Pin ${pin.number} priority`}>
-                          {BROWSER_PIN_PRIORITIES.map((priority) => (
-                            <button
-                              key={priority}
-                              type="button"
-                              className="browser-annotator__pill-btn"
-                              data-priority={priority}
-                              aria-pressed={pin.priority === priority}
-                              onClick={() => updateBrowserDomPin(pin.id, { priority })}
-                            >
-                              {PRIORITY_LABELS[priority]}
-                            </button>
-                          ))}
+                        <div className="browser-annotator__pin-actions">
+                          <button
+                            type="button"
+                            className="browser-annotator__micro-btn"
+                            aria-label={`Focus pin ${pin.number}`}
+                            title="Jump to pin"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedPinId(pin.id);
+                            }}
+                          >
+                            <ArrowUpRight {...ICON_PROPS} />
+                          </button>
+                          <button
+                            type="button"
+                            className="browser-annotator__micro-btn browser-annotator__micro-btn--danger"
+                            data-testid={`browser-annotator-delete-pin-${pin.number}`}
+                            aria-label={`Delete pin ${pin.number}`}
+                            title="Delete pin"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              removeBrowserDomPin(pin.id);
+                              if (selectedPinId === pin.id) setSelectedPinId(null);
+                            }}
+                          >
+                            <Trash2 {...ICON_PROPS} />
+                          </button>
                         </div>
+                      </div>
+
+                      <div className="browser-annotator__selector-row">
+                        <code className="browser-annotator__selector-pill" title={pin.selector}>
+                          {pin.selector}
+                        </code>
+                        <span className="browser-annotator__coords">
+                          &lt;{pin.tagName}&gt; · {Math.round(pin.xPct)}%, {Math.round(pin.yPct)}%
+                        </span>
                       </div>
 
                       <textarea
@@ -720,16 +792,65 @@ export const BrowserDomAnnotator: React.FC<BrowserDomAnnotatorProps> = ({
                         aria-label={`Note for pin ${pin.number}`}
                         placeholder="Describe the change, visual issue, or question..."
                         value={pin.note}
+                        onClick={(e) => e.stopPropagation()}
                         onChange={(e) => updateBrowserDomPin(pin.id, { note: e.target.value })}
                         rows={2}
                       />
-                    </div>
+
+                      <div
+                        className="browser-annotator__pin-controls"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div
+                          className="browser-annotator__pill-group"
+                          role="group"
+                          aria-label={`Pin ${pin.number} intent`}
+                        >
+                          {BROWSER_PIN_INTENTS.map((intent) => (
+                            <button
+                              key={intent}
+                              type="button"
+                              className="browser-annotator__intent-btn"
+                              aria-pressed={pin.intent === intent}
+                              onClick={() => updateBrowserDomPin(pin.id, { intent })}
+                            >
+                              {INTENT_LABELS[intent]}
+                            </button>
+                          ))}
+                        </div>
+
+                        <div
+                          className="browser-annotator__pill-group"
+                          role="group"
+                          aria-label={`Pin ${pin.number} priority`}
+                        >
+                          {BROWSER_PIN_PRIORITIES.map((priority) => (
+                            <button
+                              key={priority}
+                              type="button"
+                              className="browser-annotator__priority-btn"
+                              data-priority={priority}
+                              aria-pressed={pin.priority === priority}
+                              onClick={() => updateBrowserDomPin(pin.id, { priority })}
+                            >
+                              <span
+                                className="browser-annotator__priority-dot"
+                                data-priority={priority}
+                                aria-hidden="true"
+                              />
+                              <span>{PRIORITY_LABELS[priority]}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </article>
                   );
                 })}
               </div>
             )}
-          </InstrumentSection>
+          </div>
         )}
+
         {designEntries.length > 0 ? (
           <DesignAnnotationTray
             entries={designEntries}
@@ -743,33 +864,54 @@ export const BrowserDomAnnotator: React.FC<BrowserDomAnnotatorProps> = ({
               if (res.ok) {
                 const count = selectedOnly ? designSelectedIds.length : designEntries.length;
                 setStatusMessage(
-                  `Sent ${count} design annotation${count === 1 ? '' : 's'} to active thread`
+                  `Sent ${count} design annotation${count === 1 ? '' : 's'} to thread`
                 );
               }
             }}
           />
         ) : null}
+
         {grabError ? (
-          <p className="browser-annotator__status-msg" role="status" data-testid="browser-annotator-grab-error">
+          <p
+            className="browser-annotator__status-msg browser-annotator__status-msg--error"
+            role="status"
+            data-testid="browser-annotator-grab-error"
+          >
             {grabError}
           </p>
         ) : null}
       </div>
 
       <footer className="browser-annotator__footer">
-        <div className="browser-annotator__footer-row">
-          <button
-            type="button"
-            className={`browser-annotator__header-btn${screenshotAttached ? ' browser-annotator__header-btn--active' : ''}`}
-            data-testid="browser-annotator-screenshot-toggle"
-            aria-pressed={screenshotAttached}
-            onClick={handleToggleScreenshot}
-          >
-            <Camera size={12} aria-hidden="true" />
-            <span>{screenshotAttached ? 'Screenshot attached' : 'Attach screenshot'}</span>
-          </button>
+        <div className="browser-annotator__footer-meta">
+          <div className="browser-annotator__footer-tools">
+            <button
+              type="button"
+              className={`browser-annotator__toggle-btn${screenshotAttached ? ' browser-annotator__toggle-btn--active' : ''}`}
+              data-testid="browser-annotator-screenshot-toggle"
+              aria-pressed={screenshotAttached}
+              onClick={handleToggleScreenshot}
+            >
+              <Camera {...ICON_PROPS} />
+              <span>{screenshotAttached ? 'Screenshot attached' : 'Attach screenshot'}</span>
+            </button>
+            <button
+              type="button"
+              className="browser-annotator__toggle-btn"
+              data-testid="browser-annotator-insert-draft-btn"
+              disabled={pins.length === 0}
+              onClick={() => handleDispatch(false)}
+            >
+              <FileInput {...ICON_PROPS} />
+              <span>Insert draft</span>
+            </button>
+          </div>
           {statusMessage ? (
-            <p className="browser-annotator__status-msg" role="status" data-testid="browser-annotator-status">
+            <p
+              className="browser-annotator__status-msg"
+              role="status"
+              data-testid="browser-annotator-status"
+            >
               {statusMessage}
             </p>
           ) : null}
@@ -778,25 +920,22 @@ export const BrowserDomAnnotator: React.FC<BrowserDomAnnotatorProps> = ({
         <div className="browser-annotator__footer-row">
           <button
             type="button"
-            className="browser-annotator__dispatch-btn"
-            data-testid="browser-annotator-insert-draft-btn"
+            className="browser-annotator__quiet-btn"
+            data-testid="browser-annotator-clear-pins-btn"
             disabled={pins.length === 0}
-            onClick={() => handleDispatch(false)}
+            onClick={handleClearAllPins}
           >
-            <FileInput size={12} aria-hidden="true" />
-            <span>Insert draft</span>
+            Clear
           </button>
           <button
             type="button"
-            className="browser-annotator__dispatch-btn browser-annotator__dispatch-btn--primary"
+            className="browser-annotator__primary-btn"
             data-testid="browser-annotator-send-all-btn"
             disabled={pins.length === 0}
             onClick={() => handleDispatch(true)}
           >
-            <Send size={12} aria-hidden="true" />
-            <span>
-              Send {pins.length} {pins.length === 1 ? 'note' : 'notes'} + DOM to agent
-            </span>
+            <Send {...ICON_PROPS} />
+            <span>{sendCtaLabel}</span>
           </button>
         </div>
       </footer>

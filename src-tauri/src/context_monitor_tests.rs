@@ -105,7 +105,7 @@ fn gets_browser_cost_metrics_and_saves_custom_model_pricing() {
         })
         .unwrap();
 
-    let metrics = get_browser_cost_metrics(Some(json!({ "request": { "sessionId": "bc-1" } })));
+    let metrics = get_browser_cost_metrics_sync(Some(json!({ "request": { "sessionId": "bc-1" } })));
     assert_eq!(metrics["ok"], true);
     assert_eq!(metrics["session"]["rawTokens"], 4000);
     assert_eq!(metrics["session"]["deliveredTokens"], 400);

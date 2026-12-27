@@ -103,8 +103,7 @@ describe('SidebarFooter Component', () => {
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
   });
 
-  it('renders command palette button and running indicator pill when provided', async () => {
-    const user = userEvent.setup();
+  it('renders running indicator pill without command palette button even when callback is provided', () => {
     const onOpenCommandPalette = vi.fn();
 
     render(
@@ -119,8 +118,7 @@ describe('SidebarFooter Component', () => {
     );
 
     expect(screen.getByTestId('sidebar-footer-running')).toHaveTextContent('3');
-    await user.click(screen.getByRole('button', { name: 'Command palette' }));
-    expect(onOpenCommandPalette).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: 'Command palette' })).not.toBeInTheDocument();
   });
 
   it('renders Stage Home return pill when active layout uses a custom stagePreset and user is away from it', async () => {
@@ -318,7 +316,7 @@ describe('SidebarFooter Component', () => {
     );
 
     expect(screen.getByRole('button', { name: 'Account' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Command palette' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Command palette' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Use light theme' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Settings' })).toBeInTheDocument();
     expect(screen.getByTestId('sidebar-footer-running')).toHaveAttribute('title', '2 running');
@@ -328,7 +326,7 @@ describe('SidebarFooter Component', () => {
     });
 
     expect(screen.getByRole('button', { name: 'Cuenta' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Paleta de comandos' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Paleta de comandos' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Usar tema claro' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Configuración' })).toBeInTheDocument();
     expect(screen.getByTestId('sidebar-footer-running')).toHaveAttribute('title', '2 en ejecución');

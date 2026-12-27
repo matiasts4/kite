@@ -10,6 +10,7 @@ import {
   mergeEarlierThreadPage,
   mergeFullHydratedThread,
   mergeThreadConfigUpdate,
+  mergeThreadMetadataUpdate,
 } from './threadCache';
 
 function makeItem(id: string, kind: ChatItem['kind'], text: string): ChatItem {
@@ -226,5 +227,80 @@ describe('threadCache', () => {
       true
     );
     expect(liveMerged.contextUsage).toEqual(withEstimate.contextUsage);
+  });
+
+  it('tracks earlierTurnIndex in snapshot equivalence and clears it when full history merges', () => {
+    const staleTail = makeThread('t-turn-idx', {
+      revision: '9',
+      updatedAtUnixMs: 6000,
+      loadedFromIndex: 50,
+      hasEarlierItems: true,
+      items: [makeItem('m51', 'user', 'tail prompt')],
+    });
+    const freshTail = makeThread('t-turn-idx', {
+      ...staleTail,
+      earlierTurnIndex: [
+        { userItemId: 'm1', promptText: 'first prompt', assistantPreview: 'first reply' },
+      ],
+      earlierChangedFilesSummary: [{ path: 'src/early.ts', additions: 5, deletions: 1 }],
+    });
+    expect(areThreadSnapshotsEquivalent(staleTail, freshTail)).toBe(false);
+    expect(areThreadSnapshotsEquivalent(freshTail, { ...freshTail })).toBe(true);
+
+    // Live config update preserves tail-slice pagination & earlierTurnIndex/earlierChangedFilesSummary
+    const liveConfigMerged = mergeThreadConfigUpdate(
+      freshTail,
+      makeThread('t-turn-idx', {
+        revision: '10',
+        model: 'gemini-4-neon',
+        items: [makeItem('m1', 'user', 'first prompt'), makeItem('m51', 'user', 'tail prompt')],
+      }),
+      undefined,
+      true,
+    );
+    expect(liveConfigMerged.hasEarlierItems).toBe(true);
+    expect(liveConfigMerged.loadedFromIndex).toBe(50);
+    expect(liveConfigMerged.earlierTurnIndex).toEqual(freshTail.earlierTurnIndex);
+    expect(liveConfigMerged.earlierChangedFilesSummary).toEqual(freshTail.earlierChangedFilesSummary);
+
+    // Metadata update (pin/rename/regenerateTitle) preserves tail-slice pagination & earlierTurnIndex
+    const metaMerged = mergeThreadMetadataUpdate(
+      freshTail,
+      makeThread('t-turn-idx', {
+        title: 'Renamed Thread',
+        pinned: true,
+        revision: '11',
+        items: [
+          makeItem('m1', 'user', 'first prompt'),
+          makeItem('m2', 'assistant', 'first reply'),
+          makeItem('m51', 'user', 'tail prompt'),
+        ],
+      }),
+    );
+    expect(metaMerged.title).toBe('Renamed Thread');
+    expect(metaMerged.pinned).toBe(true);
+    expect(metaMerged.items).toEqual(freshTail.items);
+    expect(metaMerged.hasEarlierItems).toBe(true);
+    expect(metaMerged.earlierTurnIndex).toEqual(freshTail.earlierTurnIndex);
+    expect(metaMerged.earlierChangedFilesSummary).toEqual(freshTail.earlierChangedFilesSummary);
+
+    const fullMerged = mergeFullHydratedThread(
+      freshTail,
+      makeThread('t-turn-idx', {
+        revision: '9',
+        updatedAtUnixMs: 6000,
+        loadedFromIndex: 0,
+        hasEarlierItems: false,
+        items: [
+          makeItem('m1', 'user', 'first prompt'),
+          makeItem('m2', 'assistant', 'first reply'),
+          makeItem('m51', 'user', 'tail prompt'),
+        ],
+      }),
+      { preserveLiveTail: true }
+    );
+    expect(fullMerged.hasEarlierItems).toBe(false);
+    expect(fullMerged.earlierTurnIndex).toBeUndefined();
+    expect(fullMerged.earlierChangedFilesSummary).toBeUndefined();
   });
 });

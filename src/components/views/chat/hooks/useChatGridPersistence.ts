@@ -6,6 +6,7 @@ import type { ChatProvider, ExtendedChatThread, ChatAttachment } from '../types'
 import type { ChatDraftConfig } from './useChatDraftConfig';
 import { buildEphemeralDraftThread, isEphemeralDraftId } from '../ephemeralDraft';
 import { hydrateEmbeddedInitialChatState } from '../session/embeddedHydration';
+import { buildTrimmedStubIndices } from '../pane/threadTurnHelpers';
 import {
   buildTreeFromThreadIds,
   createThreadLeaf,
@@ -118,6 +119,7 @@ export function toLocalHydrationStub(thread: ExtendedChatThread): ExtendedChatTh
 
   let stub: ExtendedChatThread = {
     ...sanitized,
+    ...(rawItems.length > MAX_LOCAL_HYDRATION_STUB_ITEMS ? buildTrimmedStubIndices(sanitized, rawItems, rawItems.length - MAX_LOCAL_HYDRATION_STUB_ITEMS) : {}),
     items: trimItems(MAX_LOCAL_HYDRATION_STUB_ITEMS, MAX_LOCAL_HYDRATION_ITEM_TEXT_CHARS),
     ...(slimRuns !== undefined ? { subagentRuns: slimRuns } : {}),
   };
@@ -126,6 +128,7 @@ export function toLocalHydrationStub(thread: ExtendedChatThread): ExtendedChatTh
     if (JSON.stringify(stub).length > MAX_LOCAL_HYDRATION_STUB_BYTES) {
       stub = {
         ...stub,
+        ...(rawItems.length > 8 ? buildTrimmedStubIndices(sanitized, rawItems, rawItems.length - 8) : {}),
         items: trimItems(8, 1_000),
       };
     }

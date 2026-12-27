@@ -96,6 +96,8 @@ export interface UseTranscriptLiveEdgeOptions {
   overflowPauseMinPx?: number;
   /** True while the thread is rendering a temporary tail-hydration skeleton before items land. */
   hydrating?: boolean;
+  /** Attach a passive native scroll listener on `transcriptRef` (coalesced per animation frame). */
+  passiveScroll?: boolean;
   /** Called whenever scroll-away pause state changes. */
   onPauseChange?: (paused: boolean) => void;
 }
@@ -135,6 +137,7 @@ export function useTranscriptLiveEdge(
     edgeThresholdPx = LIVE_EDGE_THRESHOLD_PX,
     overflowPauseMinPx = 0,
     hydrating = false,
+    passiveScroll = false,
     onPauseChange,
   } = options;
 
@@ -157,6 +160,11 @@ export function useTranscriptLiveEdge(
   const adjustFrameRef = useRef<number | null>(null);
   const adjustFrame2Ref = useRef<number | null>(null);
   const settleFrameRef = useRef<number | null>(null);
+  const scrollRafRef = useRef<number | null>(null);
+  const scrollPendingElRef = useRef<HTMLElement | null>(null);
+  const lastReportedPausedRef = useRef<boolean | null>(null);
+  const passiveScrollRef = useRef(passiveScroll);
+  passiveScrollRef.current = passiveScroll;
   const prevFollowRef = useRef<{ threadId: string | null; trigger: unknown; hydrating: boolean }>({
     threadId,
     trigger: followTrigger,
@@ -170,6 +178,20 @@ export function useTranscriptLiveEdge(
   thresholdRef.current = edgeThresholdPx;
   const overflowMinRef = useRef(overflowPauseMinPx);
   overflowMinRef.current = overflowPauseMinPx;
+
+  const emitPauseChange = useCallback((nextPaused: boolean) => {
+    if (lastReportedPausedRef.current === nextPaused) return;
+    lastReportedPausedRef.current = nextPaused;
+    onPauseChangeRef.current?.(nextPaused);
+  }, []);
+
+  const cancelScrollRaf = useCallback(() => {
+    if (scrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = null;
+    }
+    scrollPendingElRef.current = null;
+  }, []);
 
   const cancelProgrammaticGuard = useCallback(() => {
     if (adjustFrameRef.current !== null && typeof cancelAnimationFrame === 'function') {
@@ -267,19 +289,21 @@ export function useTranscriptLiveEdge(
   const pauseLiveEdge = useCallback(() => {
     cancelProgrammaticGuard();
     cancelSettleFrame();
+    cancelScrollRaf();
     atLiveEdgeRef.current = false;
     const scroller = transcriptRef.current;
     if (scroller && scroller.clientHeight > 0) {
       const overflows = scroller.scrollHeight - scroller.clientHeight > overflowMinRef.current;
-      onPauseChangeRef.current?.(overflows);
+      emitPauseChange(overflows);
     }
-  }, [atLiveEdgeRef, cancelProgrammaticGuard, cancelSettleFrame, transcriptRef]);
+  }, [atLiveEdgeRef, cancelProgrammaticGuard, cancelScrollRaf, cancelSettleFrame, emitPauseChange, transcriptRef]);
 
   const scrollToBottom = useCallback(() => {
     pointerSelectingRef.current = false;
     hadSelectionInScrollerRef.current = false;
+    cancelScrollRaf();
     atLiveEdgeRef.current = true;
-    onPauseChangeRef.current?.(false);
+    emitPauseChange(false);
     const scroller = transcriptRef.current;
     if (scroller) {
       writeScrollBottom(scroller);
@@ -287,11 +311,10 @@ export function useTranscriptLiveEdge(
         schedulePostPaintPin();
       }
     }
-  }, [transcriptRef, atLiveEdgeRef, writeScrollBottom, schedulePostPaintPin]);
+  }, [transcriptRef, atLiveEdgeRef, cancelScrollRaf, emitPauseChange, writeScrollBottom, schedulePostPaintPin]);
 
-  const handleScroll = useCallback(
-    (e: UIEvent<HTMLElement>) => {
-      const el = e.currentTarget;
+  const evaluateScrollElement = useCallback(
+    (el: HTMLElement) => {
       if (el.clientHeight <= 0 || hydratingRef.current) return;
 
       // Ignore asynchronous scroll notifications caused by our own programmatic pin,
@@ -323,47 +346,79 @@ export function useTranscriptLiveEdge(
         cancelSettleFrame();
       }
       atLiveEdgeRef.current = nearBottom;
-      onPauseChangeRef.current?.(overflows && !nearBottom);
+      emitPauseChange(overflows && !nearBottom);
     },
-    [atLiveEdgeRef, cancelProgrammaticGuard, cancelSettleFrame, writeScrollBottom],
+    [atLiveEdgeRef, cancelProgrammaticGuard, cancelSettleFrame, emitPauseChange, writeScrollBottom],
+  );
+
+  // Leading + trailing rAF coalescing: evaluates immediately on the first scroll event in a frame
+  // (keeping transition latency at 0ms and synchronous tests deterministic) and coalesces any
+  // additional 120Hz scroll ticks arriving within the same frame to a single trailing rAF check.
+  const handleScrollElement = useCallback(
+    (el: HTMLElement) => {
+      if (typeof requestAnimationFrame !== 'function') {
+        evaluateScrollElement(el);
+        return;
+      }
+      if (scrollRafRef.current !== null) {
+        scrollPendingElRef.current = el;
+        return;
+      }
+      evaluateScrollElement(el);
+      scrollPendingElRef.current = null;
+      scrollRafRef.current = requestAnimationFrame(() => {
+        scrollRafRef.current = null;
+        const pending = scrollPendingElRef.current;
+        scrollPendingElRef.current = null;
+        if (pending && pending.isConnected) {
+          evaluateScrollElement(pending);
+        }
+      });
+    },
+    [evaluateScrollElement],
+  );
+  const handleScrollElementRef = useRef(handleScrollElement);
+  handleScrollElementRef.current = handleScrollElement;
+
+  const handleScroll = useCallback(
+    (e: UIEvent<HTMLElement>) => {
+      handleScrollElement(e.currentTarget);
+    },
+    [handleScrollElement],
   );
 
   const syncObservedAndPin = useCallback(
     (scroller: HTMLElement | null): boolean => {
+      const activeThreadId = threadIdRef.current;
+      const current = observedRef.current;
+      if (
+        scroller &&
+        current &&
+        current.scroller === scroller &&
+        current.threadId === activeThreadId &&
+        current.column &&
+        current.column.isConnected
+      ) {
+        // Fast pointer-equality path: zero DOM queries on steady-state commits.
+        return false;
+      }
       if (scroller?.closest(HIDDEN_ANCESTOR_SELECTOR)) {
         return false;
       }
-      const activeThreadId = threadIdRef.current;
       const activeColumnSelector = columnSelectorRef.current;
-      const current = observedRef.current;
-      const column =
-        current &&
-        current.scroller === scroller &&
-        current.column &&
-        current.column.isConnected
-          ? current.column
-          : (() => {
-              const found =
-                activeColumnSelector === ':self'
-                  ? scroller
-                  : (scroller?.querySelector(activeColumnSelector) ?? null);
-              return found instanceof HTMLElement ? found : null;
-            })();
-      if (
-        current &&
-        current.scroller === scroller &&
-        current.column === column &&
-        current.threadId === activeThreadId
-      ) {
-        // ResizeObserver on both `column` and `scroller` already invokes `pinIfAtEdge()`,
-        // so avoid reading `scroller.clientHeight` on every React commit.
-        return false;
-      }
+      const column = (() => {
+        const found =
+          activeColumnSelector === ':self'
+            ? scroller
+            : (scroller?.querySelector(activeColumnSelector) ?? null);
+        return found instanceof HTMLElement ? found : null;
+      })();
 
       const wasPaused = !atLiveEdgeRef.current;
       current?.observer.disconnect();
       observedRef.current = null;
       cancelSettleFrame();
+      cancelScrollRaf();
       pointerSelectingRef.current = false;
       hadSelectionInScrollerRef.current = false;
       lastPinnedScrollHeightRef.current = null;
@@ -371,13 +426,13 @@ export function useTranscriptLiveEdge(
       if (!scroller || !column) {
         if (current || wasPaused) {
           atLiveEdgeRef.current = true;
-          onPauseChangeRef.current?.(false);
+          emitPauseChange(false);
         }
         return false;
       }
       atLiveEdgeRef.current = true;
       if (current || wasPaused) {
-        onPauseChangeRef.current?.(false);
+        emitPauseChange(false);
       }
       // Always arm the programmatic scroll guard on thread switch, even when the
       // new thread opens as a collapsed hydration shell (`maxScroll === 0`), so any
@@ -402,8 +457,10 @@ export function useTranscriptLiveEdge(
     },
     [
       atLiveEdgeRef,
+      cancelScrollRaf,
       cancelSettleFrame,
       clearProgrammaticFlag,
+      emitPauseChange,
       pinIfAtEdge,
       schedulePostPaintPin,
       writeScrollBottom,
@@ -448,8 +505,8 @@ export function useTranscriptLiveEdge(
   const handleRetainedAttachedRef = useRef(handleRetainedAttached);
   handleRetainedAttachedRef.current = handleRetainedAttached;
 
-  // Runs after every commit on purpose: the transcript only mounts once the first
-  // message exists, so a thread-id dependency alone never attached to a new chat.
+  // Attach observer as soon as `transcriptRef.current` mounts (even when threadId/contentKey
+  // did not change). Steady-state commits exit in O(1) via pointer equality with zero DOM reads.
   useLayoutEffect(() => {
     syncObservedAndPin(transcriptRef.current);
   });
@@ -466,7 +523,7 @@ export function useTranscriptLiveEdge(
 
     if (triggerChanged || hydrationFinished) {
       atLiveEdgeRef.current = true;
-      onPauseChangeRef.current?.(false);
+      emitPauseChange(false);
     }
     pinIfAtEdge();
     if (hydrationFinished) {
@@ -475,25 +532,31 @@ export function useTranscriptLiveEdge(
         schedulePostPaintPin();
       }
     }
-  }, [threadId, contentKey, followTrigger, hydrating, atLiveEdgeRef, pinIfAtEdge, schedulePostPaintPin, transcriptRef]);
+  }, [threadId, contentKey, followTrigger, hydrating, atLiveEdgeRef, emitPauseChange, pinIfAtEdge, schedulePostPaintPin, transcriptRef]);
 
   const cancelProgrammaticGuardRef = useRef(cancelProgrammaticGuard);
   cancelProgrammaticGuardRef.current = cancelProgrammaticGuard;
   const cancelSettleFrameRef = useRef(cancelSettleFrame);
   cancelSettleFrameRef.current = cancelSettleFrame;
-  const attachedListenersRef = useRef<{ scroller: HTMLElement; cleanup: () => void } | null>(null);
+  const cancelScrollRafRef = useRef(cancelScrollRaf);
+  cancelScrollRafRef.current = cancelScrollRaf;
+  const attachedListenersRef = useRef<{ scroller: HTMLElement; passiveScroll: boolean; cleanup: () => void } | null>(null);
 
   // Attach listeners whenever the ref's element mounts/changes (e.g., draft -> active thread).
   useEffect(() => {
     const scroller = transcriptRef.current;
     const current = attachedListenersRef.current;
-    if ((current?.scroller ?? null) === scroller) return;
+    const wantPassiveScroll = passiveScrollRef.current;
+    if ((current?.scroller ?? null) === scroller && current?.passiveScroll === wantPassiveScroll) return;
     if (current) {
       current.cleanup();
       attachedListenersRef.current = null;
     }
     if (!scroller) return;
 
+    const onNativeScroll = () => {
+      handleScrollElementRef.current(scroller);
+    };
     const onWheel = (ev: WheelEvent) => {
       if (ev.deltaY < 0) {
         cancelProgrammaticGuardRef.current();
@@ -534,6 +597,9 @@ export function useTranscriptLiveEdge(
       handleRetainedAttachedRef.current(scroller, detail?.resourceKey);
     };
 
+    if (wantPassiveScroll) {
+      scroller.addEventListener('scroll', onNativeScroll, { passive: true });
+    }
     scroller.addEventListener('wheel', onWheel, { passive: true });
     scroller.addEventListener('touchstart', onTouchStart, { passive: true });
     scroller.addEventListener('pointerdown', onPointerDown);
@@ -543,9 +609,13 @@ export function useTranscriptLiveEdge(
     document.addEventListener('selectionchange', onSelectionChange);
     attachedListenersRef.current = {
       scroller,
+      passiveScroll: wantPassiveScroll,
       cleanup: () => {
         pointerSelectingRef.current = false;
         hadSelectionInScrollerRef.current = false;
+        if (wantPassiveScroll) {
+          scroller.removeEventListener('scroll', onNativeScroll);
+        }
         scroller.removeEventListener('wheel', onWheel);
         scroller.removeEventListener('touchstart', onTouchStart);
         scroller.removeEventListener('pointerdown', onPointerDown);
@@ -568,6 +638,7 @@ export function useTranscriptLiveEdge(
     () => () => {
       cancelProgrammaticGuardRef.current();
       cancelSettleFrameRef.current();
+      cancelScrollRafRef.current();
       observedRef.current?.observer.disconnect();
       observedRef.current = null;
     },

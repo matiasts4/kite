@@ -95,7 +95,7 @@ export interface RemoteThreadRosterRowProps {
   onContextMenu: (item: RemoteRosterEntry, e: React.MouseEvent) => void;
 }
 
-export const RemoteThreadRosterRow: React.FC<RemoteThreadRosterRowProps> = ({
+export const RemoteThreadRosterRow: React.FC<RemoteThreadRosterRowProps> = React.memo(({
   item,
   nested = false,
   folderName,
@@ -226,7 +226,8 @@ export const RemoteThreadRosterRow: React.FC<RemoteThreadRosterRowProps> = ({
       </div>
     </div>
   );
-};
+});
+RemoteThreadRosterRow.displayName = 'RemoteThreadRosterRow';
 
 export interface RemoteOnlyProjectGroupProps {
   project: RemoteOnlyProjectBucket;
@@ -240,7 +241,7 @@ export interface RemoteOnlyProjectGroupProps {
   onRemoteThreadContextMenu: (item: RemoteRosterEntry, e: React.MouseEvent) => void;
 }
 
-export const RemoteOnlyProjectGroup: React.FC<RemoteOnlyProjectGroupProps> = ({
+export const RemoteOnlyProjectGroup: React.FC<RemoteOnlyProjectGroupProps> = React.memo(({
   project,
   isExpanded,
   selectedRemoteThreadKey,
@@ -358,4 +359,5 @@ export const RemoteOnlyProjectGroup: React.FC<RemoteOnlyProjectGroupProps> = ({
       )}
     </div>
   );
-};
+});
+RemoteOnlyProjectGroup.displayName = 'RemoteOnlyProjectGroup';

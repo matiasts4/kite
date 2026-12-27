@@ -254,6 +254,11 @@ export function areThreadSnapshotsEquivalent(
     sameTailCompaction &&
     (current.items?.length ?? 0) === (incoming.items?.length ?? 0) &&
     (current.loadedFromIndex ?? 0) === (incoming.loadedFromIndex ?? 0) &&
+    (current.earlierTurnIndex?.length ?? 0) === (incoming.earlierTurnIndex?.length ?? 0) &&
+    current.earlierTurnIndex?.[0]?.userItemId === incoming.earlierTurnIndex?.[0]?.userItemId &&
+    (current.earlierChangedFilesSummary === undefined) === (incoming.earlierChangedFilesSummary === undefined) &&
+    (Array.isArray(current.earlierChangedFilesSummary) ? current.earlierChangedFilesSummary.length : 0) ===
+      (Array.isArray(incoming.earlierChangedFilesSummary) ? incoming.earlierChangedFilesSummary.length : 0) &&
     current.status === incoming.status &&
     current.title === incoming.title &&
     current.model === incoming.model &&
@@ -292,6 +297,11 @@ export function areThreadSnapshotsEquivalent(
   if (
     Boolean(current.isHydratingTail) !== Boolean(incoming.isHydratingTail) ||
     (current.loadedFromIndex ?? 0) !== (incoming.loadedFromIndex ?? 0) ||
+    (current.earlierTurnIndex?.length ?? 0) !== (incoming.earlierTurnIndex?.length ?? 0) ||
+    current.earlierTurnIndex?.[0]?.userItemId !== incoming.earlierTurnIndex?.[0]?.userItemId ||
+    (current.earlierChangedFilesSummary === undefined) !== (incoming.earlierChangedFilesSummary === undefined) ||
+    (Array.isArray(current.earlierChangedFilesSummary) ? current.earlierChangedFilesSummary.length : 0) !==
+      (Array.isArray(incoming.earlierChangedFilesSummary) ? incoming.earlierChangedFilesSummary.length : 0) ||
     current.unread !== incoming.unread ||
     current.status !== incoming.status ||
     current.title !== incoming.title ||
@@ -388,6 +398,8 @@ export function mergeEarlierThreadPage(
     items: mergedItems,
     loadedFromIndex: nextLoadedFromIndex,
     hasEarlierItems: nextHasEarlier,
+    earlierTurnIndex: nextHasEarlier ? earlier.earlierTurnIndex : undefined,
+    earlierChangedFilesSummary: nextHasEarlier ? earlier.earlierChangedFilesSummary : undefined,
     totalItemsCount: nextTotal,
     isHydratingTail: false,
   };
@@ -422,6 +434,8 @@ export function mergeFullHydratedThread(
     items: mergedItems,
     loadedFromIndex: 0,
     hasEarlierItems: false,
+    earlierTurnIndex: undefined,
+    earlierChangedFilesSummary: undefined,
     totalItemsCount: nextTotal,
     isHydratingTail: false,
   };
@@ -443,6 +457,12 @@ export function mergeThreadConfigUpdate(
   return {
     ...mergedThread,
     items: existing.items,
+    loadedFromIndex: existing.loadedFromIndex,
+    hasEarlierItems: existing.hasEarlierItems,
+    totalItemsCount: existing.totalItemsCount,
+    earlierTurnIndex: existing.earlierTurnIndex,
+    earlierChangedFilesSummary: existing.earlierChangedFilesSummary,
+    changedFilesSummary: existing.changedFilesSummary ?? mergedThread.changedFilesSummary,
     status: existing.status,
     ...(resolvedQueuedRuns !== undefined ? { queuedRuns: resolvedQueuedRuns } : {}),
     stoppedByBuilder: existing.stoppedByBuilder,
@@ -461,6 +481,35 @@ export function mergeThreadConfigUpdate(
     ...(existingExtra.liveActivity !== undefined
       ? { liveActivity: existingExtra.liveActivity }
       : {}),
+  };
+}
+
+/**
+ * Merges a thread metadata mutation (pin, rename, title regeneration) without wiping
+ * tail-sliced items, `earlierTurnIndex`, or `earlierChangedFilesSummary`.
+ */
+export function mergeThreadMetadataUpdate(
+  existing: ExtendedChatThread | undefined,
+  updated: ExtendedChatThread
+): ExtendedChatThread {
+  if (!existing) return updated;
+  if (!existing.hasEarlierItems) {
+    return {
+      ...existing,
+      ...updated,
+      ...(updated.items?.length ? {} : { items: existing.items }),
+    };
+  }
+  return {
+    ...existing,
+    ...updated,
+    items: existing.items,
+    loadedFromIndex: existing.loadedFromIndex,
+    hasEarlierItems: existing.hasEarlierItems,
+    totalItemsCount: existing.totalItemsCount,
+    earlierTurnIndex: existing.earlierTurnIndex,
+    earlierChangedFilesSummary: existing.earlierChangedFilesSummary,
+    changedFilesSummary: existing.changedFilesSummary ?? updated.changedFilesSummary,
   };
 }
 

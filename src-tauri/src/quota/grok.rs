@@ -1,6 +1,6 @@
 use crate::quota::types::{ProviderQuotaStatus, QuotaWindow};
 use crate::quota::utils::{
-    chrono_parse_rfc3339, format_unix_to_iso, format_unix_to_rfc3339, now_ms, silent_command,
+    chrono_parse_rfc3339, format_unix_to_rfc3339, now_ms, silent_command,
     user_home_dir,
 };
 use serde_json::{json, Value};

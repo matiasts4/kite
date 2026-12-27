@@ -12,7 +12,7 @@ use crate::terminal::lifecycle::{spawn_pty_reader, spawn_terminal_lifecycle};
 use crate::terminal::scrollback::{delete_scrollback_file, read_scrollback_file};
 use crate::terminal::{get_terminals, SpawnMode, SpawnOptions, TerminalInstance};
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex};
 
 pub fn spawn_session(session_id: &str, cwd: &str, engine: &str) -> Arc<TerminalInstance> {

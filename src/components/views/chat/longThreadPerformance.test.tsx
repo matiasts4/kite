@@ -429,4 +429,66 @@ describe('Long-Thread & Subagent UI Runtime Performance Guardrails (30 turns, 1,
       rafSpy.mockRestore();
     }
   });
+
+  it('renders settled assistant, reasoning, and work rows as plain semantic DOM elements without Framer Motion inline styles and eliminates hidden backdrop-filter scroll cost', async () => {
+    const fsSpecifier = ['node', 'fs'].join(':');
+    const fs = (await import(/* @vite-ignore */ fsSpecifier)) as {
+      readFileSync: (filePath: string, encoding: 'utf8') => string;
+    };
+    const mdActionsCss = fs.readFileSync(
+      'src/components/views/chat/styles/chat-markdown-actions.css',
+      'utf8',
+    );
+    const scrollPerfCss = fs.readFileSync(
+      'src/components/views/chat/styles/chat-scroll-perf.css',
+      'utf8',
+    );
+    const visualCss = fs.readFileSync('src/visual-language.css', 'utf8');
+
+    // Redundant :has(.md-table-anchor) selector removed; hidden hover toolbars disable backdrop-filter at rest
+    expect(mdActionsCss).not.toContain('.chat-transcript__column > :has(.md-table-anchor)');
+    expect(mdActionsCss).toContain(
+      ".chat-turn:not(:hover):not(:focus-within) .chat-turn__actions:not([data-open='true'])",
+    );
+    expect(scrollPerfCss).toContain('.chat-thread-layout:not(.chat-thread-layout--draft)');
+    expect(scrollPerfCss).toContain('overflow-y: hidden');
+    expect(visualCss).toMatch(/body\.kite-app\s+\.chat-transcript\s*\{[^}]*will-change:\s*scroll-position/s);
+
+    const settledAssistant = makeItem({
+      id: 'settled-asst-1',
+      kind: 'assistant',
+      text: 'Settled assistant output.',
+    });
+    const settledReasoning = makeItem({
+      id: 'settled-reason-1',
+      kind: 'reasoning',
+      text: 'Analyzed scroll bottlenecks.',
+    });
+    const settledCommand = makeItem({
+      id: 'settled-cmd-1',
+      kind: 'command',
+      command: 'npm test',
+      text: 'ok',
+    });
+
+    const { container } = render(
+      <>
+        <ChatItemRow item={settledAssistant} enter={false} />
+        <ChatItemRow item={settledReasoning} enter={false} />
+        <ChatItemRow item={settledCommand} enter={false} />
+      </>,
+    );
+
+    const asstEl = container.querySelector('.chat-turn--assistant') as HTMLElement | null;
+    const reasonEl = container.querySelector('.chat-turn--reasoning') as HTMLElement | null;
+    const workEl = container.querySelector('.chat-work-entry') as HTMLElement | null;
+    expect(asstEl).not.toBeNull();
+    expect(reasonEl).not.toBeNull();
+    expect(workEl).not.toBeNull();
+    // Plain DOM nodes (not motion.div) carry no Framer Motion style="opacity: 1; transform: none;"
+    expect(asstEl?.getAttribute('style')).toBeNull();
+    expect(reasonEl?.getAttribute('style')).toBeNull();
+    expect(workEl?.getAttribute('style')).toBeNull();
+    expect(asstEl).not.toHaveClass('chat-row-enter');
+  });
 });

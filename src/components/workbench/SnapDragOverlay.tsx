@@ -7,6 +7,7 @@ import {
   Globe,
   MessageSquare,
   PanelRight,
+  Smartphone,
   Terminal,
 } from 'lucide-react';
 import {
@@ -30,6 +31,8 @@ function kindIcon(kind: SnapDragKind) {
       return GitCompareArrows;
     case 'browser':
       return Globe;
+    case 'mobile':
+      return Smartphone;
     case 'files':
     case 'agents':
       return PanelRight;

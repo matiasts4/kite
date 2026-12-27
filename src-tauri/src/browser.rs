@@ -3738,24 +3738,28 @@ fn evict_excess_agent_surfaces_before_open(
 }
 
 #[tauri::command]
-pub fn list_browser_surfaces(request: Option<Value>) -> Result<Value, String> {
-    let req = body(&request);
-    let ws = req
-        .and_then(|r| r.get("workspaceId").and_then(Value::as_str))
-        .map(str::to_string);
-    let owner_thread_id = req
-        .and_then(|r| r.get("ownerThreadId").and_then(Value::as_str))
-        .map(str::to_string);
-    let scope = req
-        .and_then(|r| r.get("scope").and_then(Value::as_str))
-        .map(str::to_string);
-    Ok(json!({
-        "surfaces": list_surface_views_scoped(
-            ws.as_deref(),
-            owner_thread_id.as_deref(),
-            scope.as_deref(),
-        )
-    }))
+pub async fn list_browser_surfaces(request: Option<Value>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let req = body(&request);
+        let ws = req
+            .and_then(|r| r.get("workspaceId").and_then(Value::as_str))
+            .map(str::to_string);
+        let owner_thread_id = req
+            .and_then(|r| r.get("ownerThreadId").and_then(Value::as_str))
+            .map(str::to_string);
+        let scope = req
+            .and_then(|r| r.get("scope").and_then(Value::as_str))
+            .map(str::to_string);
+        Ok(json!({
+            "surfaces": list_surface_views_scoped(
+                ws.as_deref(),
+                owner_thread_id.as_deref(),
+                scope.as_deref(),
+            )
+        }))
+    })
+    .await
+    .map_err(|e| format!("task join error: {e}"))?
 }
 
 #[tauri::command]
@@ -4324,14 +4328,18 @@ pub async fn browser_agent_action(
 }
 
 #[tauri::command]
-pub fn list_browser_approvals(_request: Option<Value>) -> Result<Value, String> {
-    let pending = crate::browser_policy::list_pending_approvals();
-    let policy = crate::browser_policy::load_policy_from_disk().unwrap_or_default();
-    Ok(json!({
-        "ok": true,
-        "pending": pending,
-        "policy": policy
-    }))
+pub async fn list_browser_approvals(_request: Option<Value>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let pending = crate::browser_policy::list_pending_approvals();
+        let policy = crate::browser_policy::load_policy_from_disk().unwrap_or_default();
+        Ok(json!({
+            "ok": true,
+            "pending": pending,
+            "policy": policy
+        }))
+    })
+    .await
+    .map_err(|e| format!("task join error: {e}"))?
 }
 
 #[tauri::command]

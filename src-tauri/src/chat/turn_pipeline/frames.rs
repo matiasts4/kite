@@ -30,6 +30,7 @@ pub(super) fn reverse_request(frame: &Value) -> Option<ProviderTurnEvent> {
             request: user_input_from(frame),
         }),
         "x.ai/exit_plan_mode" | "_x.ai/exit_plan_mode" | "cursor/create_plan" => Some(plan_event(
+            method,
             frame.get("params").unwrap_or(frame),
         )),
         "session/request_permission"
@@ -237,13 +238,20 @@ pub(super) fn approval_event(frame: &Value) -> ProviderTurnEvent {
     }
 }
 
-pub(super) fn plan_event(update: &Value) -> ProviderTurnEvent {
-    let body = update
-        .get("plan")
-        .or_else(|| update.get("body"))
-        .or_else(|| update.get("delta"))
-        .and_then(Value::as_str)
-        .map(str::to_string)
+pub(super) fn plan_event(kind: &str, update: &Value) -> ProviderTurnEvent {
+    let task_list = crate::acp::extract_task_list_from_plan_frame(kind, update);
+    let body = task_list
+        .as_ref()
+        .map(crate::acp::format_task_list_markdown)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            update
+                .get("plan")
+                .or_else(|| update.get("body"))
+                .or_else(|| update.get("delta"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
         .or_else(|| {
             update.get("plan").and_then(Value::as_array).map(|steps| {
                 steps
@@ -270,14 +278,19 @@ pub(super) fn plan_event(update: &Value) -> ProviderTurnEvent {
             .or_else(|| update.get("explanation"))
             .or_else(|| update.get("step"))
             .and_then(Value::as_str)
-            .unwrap_or("Plan")
+            .unwrap_or(if task_list.is_some() { "Tasks" } else { "Plan" })
             .to_string(),
         status: update
             .get("status")
             .and_then(Value::as_str)
-            .unwrap_or("proposed")
+            .unwrap_or(if task_list.is_some() {
+                "completed"
+            } else {
+                "proposed"
+            })
             .to_string(),
         body,
+        task_list,
     }
 }
 

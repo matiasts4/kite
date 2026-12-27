@@ -221,12 +221,6 @@
 .chat-transcript__column.subagent-inspector__transcript-column {
   --md-table-inset: 36px;
 }
-/* Exempt turns with Markdown tables from content-visibility: auto paint containment so
-   expanded tables in earlier turns are never clipped on the left/right edges or on resize. */
-.chat-transcript__column > :has(.md-table-anchor) {
-  content-visibility: visible;
-  contain-intrinsic-size: none;
-}
 .md-body img,
 .md-body video,
 .md-body canvas,
@@ -381,9 +375,16 @@
   top: -8px;
   height: 8px;
 }
+.chat-turn:not(:hover):not(:focus-within) .chat-turn__actions:not([data-open='true']) {
+  visibility: hidden;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: none;
+}
 .chat-turn:hover .chat-turn__actions,
 .chat-turn:focus-within .chat-turn__actions,
 .chat-turn__actions[data-open='true'] {
+  visibility: visible;
   opacity: 1;
   pointer-events: auto;
 }

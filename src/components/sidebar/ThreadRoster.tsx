@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { useEffectiveLayoutStructure } from '../../lib/templates/useSurfaceSlot';
 import type { SidebarMode } from '../../lib/templates/surfaceSlotTypes';
 import './sidebar-layout-modes.css';
@@ -31,7 +31,7 @@ import {
 } from './threadOrderPrefs';
 import { useThreadReorderDrag, ThreadDragGhost } from './useThreadReorderDrag';
 import { useRemoteNodes } from '../../hooks/useRemoteNodes';
-import { useAllRemoteThreads } from '../../lib/remote/remoteNodeStore';
+import { useAllRemoteThreadSummaries } from '../../lib/remote/remoteNodeStore';
 import './sidebar-pro.css';
 import './sidebar-agents-band.css';
 import { useMessages } from '../../lib/i18n/react';
@@ -224,7 +224,7 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
   };
 
   const { nodes: remoteNodes } = useRemoteNodes();
-  const remoteNodeEntries = useAllRemoteThreads(remoteNodes);
+  const remoteNodeEntries = useAllRemoteThreadSummaries(remoteNodes);
   const [collapsedRemoteProjects, setCollapsedRemoteProjects] = useState<Set<string>>(
     () => new Set(),
   );
@@ -489,149 +489,191 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
     onRestoreThread,
   });
 
-  const handleCommitRename = (e: React.FormEvent) => {
+  const useLatest = <T extends (...args: any[]) => any>(fn: T): T => {
+    const ref = useRef(fn);
+    ref.current = fn;
+    return useCallback(((...args: Parameters<T>) => ref.current(...args)) as T, []);
+  };
+  const useOptLatest = <T extends (...args: any[]) => any>(fn: T | undefined): T | undefined => {
+    const ref = useRef(fn);
+    ref.current = fn;
+    const stable = useCallback(((...args: Parameters<T>) => ref.current?.(...args)) as T, []);
+    return fn ? stable : undefined;
+  };
+
+  const handleCommitRename = useLatest((e: React.FormEvent) => {
     e.preventDefault();
     if (!renamingThreadId) return;
     const clean = renameTitle.trim();
     if (clean) onRenameThread?.(renamingThreadId, clean);
     setRenamingThreadId(null);
-  };
-
-  const commitWorkspaceRename = (wsId: string) => {
+  });
+  const commitWorkspaceRename = useLatest((wsId: string) => {
     const trimmed = renameWorkspaceValue.trim();
     if (trimmed) void renameWorkspaceAction(wsId, trimmed, onRenameWorkspace);
     setRenamingWorkspaceId(null);
-  };
-
-  const handleOpenWorkspaceMenu = (
-    ws: WorkspaceWithSsh,
-    event: React.MouseEvent,
-    anchorRect?: DOMRect,
-  ) =>
-    openWorkspaceRosterContextMenu({
-      ws,
-      event,
-      anchorRect,
-      openMenu,
-      workspaces,
-      effectiveWorkspaces,
-      pinnedWorkspaces,
-      unpinnedWorkspaces,
-      readOnly,
-      locale,
-      t,
-      onNewChatInWorkspace,
-      onNewChat,
-      onTogglePinWorkspace,
-      onMoveWorkspace,
-      onRevealWorkspace,
-      onCopyWorkspacePath,
-      onRemoveWorkspaceFromList,
-      setWorkspaceOrder,
-      setRenamingWorkspaceId,
-      setRenameWorkspaceValue,
-    });
-
-  const handleOpenThreadMenu = (thread: ChatThreadSummary, event: React.MouseEvent) =>
+  });
+  const handleOpenWorkspaceMenu = useLatest(
+    (ws: WorkspaceWithSsh, event: React.MouseEvent, anchorRect?: DOMRect) =>
+      openWorkspaceRosterContextMenu({
+        ws, event, anchorRect, openMenu, workspaces, effectiveWorkspaces,
+        pinnedWorkspaces, unpinnedWorkspaces, readOnly, locale, t,
+        onNewChatInWorkspace, onNewChat, onTogglePinWorkspace, onMoveWorkspace,
+        onRevealWorkspace, onCopyWorkspacePath, onRemoveWorkspaceFromList,
+        setWorkspaceOrder, setRenamingWorkspaceId, setRenameWorkspaceValue,
+      }),
+  );
+  const handleOpenThreadMenu = useLatest((thread: ChatThreadSummary, event: React.MouseEvent) =>
     openThreadRosterContextMenu({
-      thread,
-      event,
-      openMenu,
-      t,
-      setRenamingThreadId,
-      setRenameTitle,
-      onRegenerateTitle,
-      regeneratingThreadIds,
-      titlePending,
-      onTogglePinThread,
-      onChangePin: changePin,
-      onArchiveThread,
-      onDeleteThread,
-      onArchive: archiveThread,
-    });
+      thread, event, openMenu, t, setRenamingThreadId, setRenameTitle,
+      onRegenerateTitle, regeneratingThreadIds, titlePending, onTogglePinThread,
+      onChangePin: changePin, onArchiveThread, onDeleteThread, onArchive: archiveThread,
+    }),
+  );
+  const stableSelectThread = useOptLatest(onSelectThread);
+  const stableRegenerateTitle = useOptLatest(onRegenerateTitle);
+  const stableChangePin = useLatest(changePin);
+  const stableArchiveThread = useLatest(archiveThread);
+  const stableNewChat = useOptLatest(onNewChat);
+  const stableNewChatInWorkspace = useOptLatest(onNewChatInWorkspace);
+  const stableSelectRemoteThread = useOptLatest(onSelectRemoteThread);
+  const stableRemoteThreadContextMenu = useLatest(
+    (entryItem: RemoteRosterEntry, e: React.MouseEvent) =>
+      openRemoteThreadContextMenu({ item: entryItem, event: e, openMenu, onSelectRemoteThread, t }),
+  );
+  const stableRegisterThreadRowRef = useLatest(registerThreadRowRef);
+  const stableHandleThreadRowPointerDown = useLatest(handleThreadRowPointerDown);
+  const stableShouldClaimThreadDragStart = useLatest(shouldClaimThreadDragStart);
+  const stableRegisterHeaderRef = useLatest(registerHeaderRef);
+  const stableHandleHeaderPointerDown = useLatest(handleHeaderPointerDown);
 
-  const renderRow = (
-    thread: ChatThreadSummary,
-    scopeKey: string,
-    nested = false,
-    folderName?: string,
-    spaceBranch?: string | null,
-  ) => (
-    <ThreadRosterRow
-      key={thread.id}
-      thread={thread}
-      scopeKey={scopeKey}
-      nested={nested}
-      folderName={folderName}
-      spaceBranch={
-        spaceBranch !== undefined
-          ? spaceBranch
-          : thread.workspaceId
-            ? workspaceGitSummaries?.[thread.workspaceId]?.branch ?? null
-            : null
-      }
-      selectedThreadId={selectedThreadId}
-      menuTargetId={menuTargetId}
-      renamingThreadId={renamingThreadId}
-      renameTitle={renameTitle}
-      renameInputRef={renameInputRef}
-      onRenameTitleChange={setRenameTitle}
-      onCommitRename={handleCommitRename}
-      onCancelRename={() => setRenamingThreadId(null)}
-      openSplitSet={openSplitSet}
-      regeneratingThreadIds={regeneratingThreadIds}
-      recentlyUpdatedTitleIds={recentlyUpdatedTitleIds}
-      titlePending={titlePending}
-      query={query}
-      trimmedSearchQuery={trimmedSearchQuery}
-      contentMatchesByThreadId={contentMatchesByThreadId}
-      activeChildrenByParent={activeChildrenByParent}
-      expandedChildGroups={expandedChildGroups}
-      onToggleChildGroup={(threadId) =>
-        setExpandedChildGroups((prev) => {
-          const next = new Set(prev);
-          if (next.has(threadId)) next.delete(threadId);
-          else next.add(threadId);
-          return next;
-        })
-      }
-      workspaceNameById={workspaceNameById}
-      locale={locale}
-      t={t}
-      onSelectThread={onSelectThread}
-      onOpenThreadMenu={handleOpenThreadMenu}
-      onRegenerateTitle={onRegenerateTitle}
-      onChangePin={changePin}
-      onArchiveThread={archiveThread}
-      canArchive={Boolean(onArchiveThread || onDeleteThread)}
-      threadDragState={threadDragState}
-      registerThreadRowRef={registerThreadRowRef}
-      handleThreadRowPointerDown={handleThreadRowPointerDown}
-      shouldClaimThreadDragStart={shouldClaimThreadDragStart}
-    />
+  const handleToggleChildGroup = useCallback((threadId: string) => {
+    setExpandedChildGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(threadId)) next.delete(threadId);
+      else next.add(threadId);
+      return next;
+    });
+  }, []);
+  const handleCancelRename = useCallback(() => setRenamingThreadId(null), []);
+  const handleCancelWorkspaceRename = useCallback(() => setRenamingWorkspaceId(null), []);
+  const handleToggleWorkspace = useCallback((wsId: string) => {
+    setExpandedWorkspaces((prev) => {
+      const next = new Set(prev);
+      if (next.has(wsId)) next.delete(wsId);
+      else next.add(wsId);
+      return next;
+    });
+  }, [setExpandedWorkspaces]);
+  const handleToggleWorkspaceThreadList = useCallback((wsId: string) => {
+    setExpandedWorkspaceThreadLists((prev) => {
+      const next = new Set(prev);
+      if (next.has(wsId)) next.delete(wsId);
+      else next.add(wsId);
+      return next;
+    });
+  }, [setExpandedWorkspaceThreadLists]);
+  const handleToggleRemoteProject = useCallback((projectKey: string) => {
+    setCollapsedRemoteProjects((prev) => {
+      const next = new Set(prev);
+      if (next.has(projectKey)) next.delete(projectKey);
+      else next.add(projectKey);
+      return next;
+    });
+  }, []);
+  const canArchive = Boolean(onArchiveThread || onDeleteThread);
+
+  const renderRow = useCallback(
+    (
+      thread: ChatThreadSummary,
+      scopeKey: string,
+      nested = false,
+      folderName?: string,
+      spaceBranch?: string | null,
+      isSelected = false,
+    ) => {
+      const isRowDragging = threadDragState?.threadId === thread.id;
+      const rowDropPosition =
+        threadDragState?.targetThreadId === thread.id
+          ? (threadDragState.dropPosition ?? undefined)
+          : undefined;
+      return (
+        <ThreadRosterRow
+          key={thread.id}
+          thread={thread}
+          scopeKey={scopeKey}
+          nested={nested}
+          folderName={folderName}
+          spaceBranch={
+            spaceBranch !== undefined
+              ? spaceBranch
+              : thread.workspaceId
+                ? workspaceGitSummaries?.[thread.workspaceId]?.branch ?? null
+                : null
+          }
+          isSelected={isSelected}
+          isMenuOpen={menuTargetId === thread.id}
+          isRenaming={renamingThreadId === thread.id}
+          renameTitle={renamingThreadId === thread.id ? renameTitle : ''}
+          renameInputRef={renameInputRef}
+          onRenameTitleChange={setRenameTitle}
+          onCommitRename={handleCommitRename}
+          onCancelRename={handleCancelRename}
+          openSplitSet={openSplitSet}
+          regeneratingThreadIds={regeneratingThreadIds}
+          recentlyUpdatedTitleIds={recentlyUpdatedTitleIds}
+          titlePending={titlePending}
+          query={query}
+          trimmedSearchQuery={trimmedSearchQuery}
+          contentMatch={query ? contentMatchesByThreadId[thread.id] : undefined}
+          activeChildren={activeChildrenByParent.get(thread.id)}
+          childrenExpanded={expandedChildGroups.has(thread.id)}
+          onToggleChildGroup={handleToggleChildGroup}
+          workspaceNameById={workspaceNameById}
+          locale={locale}
+          t={t}
+          onSelectThread={stableSelectThread}
+          onOpenThreadMenu={handleOpenThreadMenu}
+          onRegenerateTitle={stableRegenerateTitle}
+          onChangePin={stableChangePin}
+          onArchiveThread={stableArchiveThread}
+          canArchive={canArchive}
+          isDraggingThisThread={isRowDragging}
+          threadDropPosition={rowDropPosition}
+          registerThreadRowRef={stableRegisterThreadRowRef}
+          handleThreadRowPointerDown={stableHandleThreadRowPointerDown}
+          shouldClaimThreadDragStart={stableShouldClaimThreadDragStart}
+        />
+      );
+    },
+    [
+      workspaceGitSummaries, menuTargetId, renamingThreadId, renameTitle,
+      handleCommitRename, handleCancelRename, openSplitSet, regeneratingThreadIds,
+      recentlyUpdatedTitleIds, titlePending, query, trimmedSearchQuery,
+      contentMatchesByThreadId, activeChildrenByParent, expandedChildGroups,
+      handleToggleChildGroup, workspaceNameById, locale, t, stableSelectThread,
+      handleOpenThreadMenu, stableRegenerateTitle, stableChangePin, stableArchiveThread,
+      canArchive, threadDragState, stableRegisterThreadRowRef,
+      stableHandleThreadRowPointerDown, stableShouldClaimThreadDragStart,
+    ],
   );
 
-  const renderRemoteRow = (item: RemoteRosterEntry, nested = false, folderName?: string) => (
-    <RemoteThreadRosterRow
-      key={`${item.node.id}:${item.summary.id}`}
-      item={item}
-      nested={nested}
-      folderName={folderName}
-      selectedRemoteThreadKey={selectedRemoteThreadKey}
-      menuTargetId={menuTargetId}
-      locale={locale}
-      t={t}
-      onSelectRemoteThread={onSelectRemoteThread}
-      onContextMenu={(entryItem, e) =>
-        openRemoteThreadContextMenu({
-          item: entryItem,
-          event: e,
-          openMenu,
-          onSelectRemoteThread,
-          t,
-        })
-      }
-    />
+  const renderRemoteRow = useCallback(
+    (item: RemoteRosterEntry, nested = false, folderName?: string) => (
+      <RemoteThreadRosterRow
+        key={`${item.node.id}:${item.summary.id}`}
+        item={item}
+        nested={nested}
+        folderName={folderName}
+        selectedRemoteThreadKey={selectedRemoteThreadKey}
+        menuTargetId={menuTargetId}
+        locale={locale}
+        t={t}
+        onSelectRemoteThread={stableSelectRemoteThread}
+        onContextMenu={stableRemoteThreadContextMenu}
+      />
+    ),
+    [selectedRemoteThreadKey, menuTargetId, locale, t, stableSelectRemoteThread, stableRemoteThreadContextMenu],
   );
 
   const toolbarNode = (includeStatusFilter: boolean) => (
@@ -718,7 +760,9 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
           <section className="chat-rail__band chat-rail__band--pinned">
             <h3 className="chat-rail__band-title">{t('pinnedThreads')}</h3>
             <section aria-label={t('pinnedThreads')} className="chat-thread-list">
-              {pinnedThreads.map((item) => renderRow(item, 'pinned', false))}
+              {pinnedThreads.map((item) =>
+                renderRow(item, 'pinned', false, undefined, undefined, item.id === selectedThreadId),
+              )}
             </section>
           </section>
         )}
@@ -736,6 +780,14 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
         {orderedWorkspaces.map((ws) => {
           const localWsThreads = workspaceThreadsById.get(ws.id) ?? [];
           const remoteWsThreads = remoteThreadsByLocalWorkspace.get(ws.id) ?? [];
+          const wsHasSelectedLocal = selectedThreadId
+            ? localWsThreads.some((item) => item.id === selectedThreadId)
+            : false;
+          const wsHasSelectedRemote = selectedRemoteThreadKey
+            ? remoteWsThreads.some(
+                (r) => `${r.node.id}:${r.summary.id}` === selectedRemoteThreadKey,
+              )
+            : false;
           const mergedWsItems: WorkspaceMergedItem[] = mergeWorkspaceRosterItems({
             localWsThreads,
             remoteWsThreads,
@@ -755,12 +807,12 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
               isExpanded={expandedWorkspaces.has(ws.id)}
               isThreadListExpanded={expandedWorkspaceThreadLists.has(ws.id)}
               query={query}
-              selectedThreadId={selectedThreadId}
-              selectedRemoteThreadKey={selectedRemoteThreadKey}
+              selectedThreadId={wsHasSelectedLocal ? selectedThreadId : null}
+              selectedRemoteThreadKey={wsHasSelectedRemote ? selectedRemoteThreadKey : null}
               isRenaming={renamingWorkspaceId === ws.id}
-              renameWorkspaceValue={renameWorkspaceValue}
+              renameWorkspaceValue={renamingWorkspaceId === ws.id ? renameWorkspaceValue : ''}
               wsRenameInputRef={wsRenameInputRef}
-              menuTargetId={menuTargetId}
+              menuTargetId={menuTargetId === ws.id ? menuTargetId : null}
               isDraggingThis={dragState?.workspaceId === ws.id}
               dropPosition={
                 dragState?.targetWorkspaceId === ws.id
@@ -770,30 +822,16 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
               draggable={isWorkspaceDraggable(ws)}
               closingWsMenuRef={closingWsMenuRef}
               t={t}
-              registerHeaderRef={registerHeaderRef}
-              handleHeaderPointerDown={handleHeaderPointerDown}
-              onToggleWorkspace={(wsId) =>
-                setExpandedWorkspaces((prev) => {
-                  const next = new Set(prev);
-                  if (next.has(wsId)) next.delete(wsId);
-                  else next.add(wsId);
-                  return next;
-                })
-              }
-              onToggleWorkspaceThreadList={(wsId) =>
-                setExpandedWorkspaceThreadLists((prev) => {
-                  const next = new Set(prev);
-                  if (next.has(wsId)) next.delete(wsId);
-                  else next.add(wsId);
-                  return next;
-                })
-              }
+              registerHeaderRef={stableRegisterHeaderRef}
+              handleHeaderPointerDown={stableHandleHeaderPointerDown}
+              onToggleWorkspace={handleToggleWorkspace}
+              onToggleWorkspaceThreadList={handleToggleWorkspaceThreadList}
               onOpenWorkspaceMenu={handleOpenWorkspaceMenu}
-              onNewChatInWorkspace={onNewChatInWorkspace}
-              onNewChat={onNewChat}
+              onNewChatInWorkspace={stableNewChatInWorkspace}
+              onNewChat={stableNewChat}
               onRenameValueChange={setRenameWorkspaceValue}
               onCommitWorkspaceRename={commitWorkspaceRename}
-              onCancelWorkspaceRename={() => setRenamingWorkspaceId(null)}
+              onCancelWorkspaceRename={handleCancelWorkspaceRename}
               renderLocalRow={renderRow}
               renderRemoteRow={renderRemoteRow}
             />
@@ -809,24 +847,9 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
               menuTargetId={menuTargetId}
               locale={locale}
               t={t}
-              onToggleExpand={(projectKey) =>
-                setCollapsedRemoteProjects((prev) => {
-                  const next = new Set(prev);
-                  if (next.has(projectKey)) next.delete(projectKey);
-                  else next.add(projectKey);
-                  return next;
-                })
-              }
-              onSelectRemoteThread={onSelectRemoteThread}
-              onRemoteThreadContextMenu={(entryItem, e) =>
-                openRemoteThreadContextMenu({
-                  item: entryItem,
-                  event: e,
-                  openMenu,
-                  onSelectRemoteThread,
-                  t,
-                })
-              }
+              onToggleExpand={handleToggleRemoteProject}
+              onSelectRemoteThread={stableSelectRemoteThread}
+              onRemoteThreadContextMenu={stableRemoteThreadContextMenu}
             />
           ))}
 
@@ -834,7 +857,9 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
           <section className="chat-rail__band">
             <h3 className="chat-rail__band-title">{t('otherThreads')}</h3>
             <section aria-label={t('otherThreads')} className="chat-thread-list">
-              {activeOtherThreads.map((item) => renderRow(item, 'other', false))}
+              {activeOtherThreads.map((item) =>
+                renderRow(item, 'other', false, undefined, undefined, item.id === selectedThreadId),
+              )}
             </section>
           </section>
         )}
@@ -856,7 +881,16 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
           <section className="chat-rail__band" aria-label={t('snoozed')}>
             <h3 className="chat-rail__band-title">{t('snoozed')}</h3>
             <section aria-label={t('snoozedThreadsAria')} className="chat-thread-list">
-              {snoozedThreads.map((thread) => renderRow(thread, 'snoozed', false))}
+              {snoozedThreads.map((thread) =>
+                renderRow(
+                  thread,
+                  'snoozed',
+                  false,
+                  undefined,
+                  undefined,
+                  thread.id === selectedThreadId,
+                ),
+              )}
             </section>
           </section>
         )}
@@ -875,7 +909,9 @@ const ThreadRosterInner: React.FC<ThreadRosterProps> = ({
             </button>
             {isSettledExpanded && (
               <section aria-label={t('settledThreadsAria')} className="chat-thread-list">
-                {settledOtherThreads.map((item) => renderRow(item, 'settled', false))}
+                {settledOtherThreads.map((item) =>
+                  renderRow(item, 'settled', false, undefined, undefined, item.id === selectedThreadId),
+                )}
               </section>
             )}
           </section>

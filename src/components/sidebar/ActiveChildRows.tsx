@@ -51,7 +51,7 @@ function useActiveInspection(): OpenRightDockSubagentDetail | null {
 }
 
 /** Nested active or attention-needing child subagent rows rendered under a parent thread. */
-export const ActiveChildRows: React.FC<ActiveChildRowsProps> = ({
+export const ActiveChildRows: React.FC<ActiveChildRowsProps> = React.memo(({
   parentId,
   parentTitle,
   workspaceId,
@@ -372,4 +372,5 @@ export const ActiveChildRows: React.FC<ActiveChildRowsProps> = ({
       )}
     </div>
   );
-};
+});
+ActiveChildRows.displayName = 'ActiveChildRows';

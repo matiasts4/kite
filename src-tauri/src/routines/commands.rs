@@ -71,9 +71,15 @@ pub(super) fn start_routine_run(agent_id: &str, routine_id: &str, expected: &str
     execute_routine_record(agent_id, routine_id, &routine)
 }
 
-#[tauri::command]
-pub fn list_routines(_request: Option<Value>) -> Value {
+pub(crate) fn list_routines_sync(_request: Option<Value>) -> Value {
     routine_collection_snapshot()
+}
+
+#[tauri::command]
+pub async fn list_routines(request: Option<Value>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || list_routines_sync(request))
+        .await
+        .map_err(|e| format!("task join error: {e}"))
 }
 
 #[tauri::command]

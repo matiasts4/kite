@@ -1,26 +1,19 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tokio::sync::Notify;
 
-use super::*;
-use crate::acp::extract_mentions;
-use crate::chat::models::{default_mode, provider_ok};
 use crate::chat::subagents::{
-    emit_swarm_event, is_safe_swarm_id, provision_subagent_worktree,
-    register_swarm_worker_subagent_run, remembered_provider_defaults, resolve_git_repo_root,
-    sanitize_swarm_id, set_thread_effort_option, try_remove_clean_worktree, SwarmBoardPost,
+    emit_swarm_event, is_safe_swarm_id,
+    sanitize_swarm_id, SwarmBoardPost,
     SwarmChannel, SwarmMember, SwarmState, SwarmSystemAttentionItem,
 };
-use crate::chat::threads::blank_thread;
 use crate::chat::threads::touch;
 use crate::chat::utils::{chat_log, now_ms};
-use crate::dispatch::cli::{SwarmChannelAction, SwarmCommand};
 use crate::dispatch::types::DispatchError;
 use crate::persist::{persist_async, roaming_app_dir, threads, workspace_path};
 

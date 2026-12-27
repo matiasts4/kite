@@ -82,28 +82,35 @@ html[data-theme='light'] {
   pointer-events: auto;
 }
 
-/* Smooth, interruptible RightDock width & visibility transitions (scoped strictly to intentional open/close or scope width glide — never OS resize/app-switch) */
+/* GPU-composited RightDock open/close transitions (transform + opacity only, zero per-frame width reflow).
+   Width gliding stays scoped strictly to explicit grip double-click resets. */
 .workspace-shell > .app-browser-sidebar {
   z-index: 2;
   transition: none;
   will-change: auto;
+  contain: style;
 }
 
-.workspace-shell > .app-browser-sidebar.app-browser-sidebar--transitioning,
+.workspace-shell > .app-browser-sidebar.app-browser-sidebar--transitioning {
+  transition:
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 130ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform, opacity;
+}
+
 .workspace-shell > .app-browser-sidebar.app-browser-sidebar--width-gliding {
   transition:
-    width 180ms cubic-bezier(0.22, 1, 0.36, 1),
-    min-width 180ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 150ms cubic-bezier(0.22, 1, 0.36, 1);
-  will-change: width, opacity;
+    width 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    min-width 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: auto;
 }
 
 .workspace-shell > .app-browser-sidebar.app-browser-sidebar--closing {
   pointer-events: none;
   transition:
-    width 150ms cubic-bezier(0.22, 1, 0.36, 1),
-    min-width 150ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 120ms cubic-bezier(0.22, 1, 0.36, 1);
+    transform 130ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 110ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform, opacity;
 }
 
 html[data-window-state='minimized'] .workspace-shell > .app-browser-sidebar,
@@ -125,6 +132,7 @@ html[data-window-state='minimized'] .workspace-shell > .app-browser-sidebar,
   min-width: 0;
   height: 100%;
   min-height: 0;
+  contain: layout style;
 }
 
 .app-browser-sidebar__loading {

@@ -12,7 +12,7 @@
 // ARRANCA SOLO el servidor de feed (scripts/feed-server.mjs) si no está corriendo.
 // Requiere clave de firma (TAURI_SIGNING_PRIVATE_KEY o ~/.tauri/kite.key).
 
-import { execSync, spawnSync } from 'node:child_process';
+import { execSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -20,12 +20,19 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { ensureFeedServer } from './feed-server.mjs';
 import { cleanArtifacts, formatBytes } from './clean-artifacts.mjs';
-import { resolveTargetFiles } from './quality/git-diff-files.mjs';
+import { matchesAnyGlob, resolveTargetFiles } from './quality/git-diff-files.mjs';
+import {
+  HIGH_FAN_IN_VITEST_PATTERNS,
+  MAX_VITEST_RELATED_FILES,
+  resolveAffectedVitestFiles,
+} from './quality/verify-gate.mjs';
 import {
   buildTauriBuildOverrideConfig,
   buildUpdaterManifest,
   extractReleaseBumpArg,
   parseReleaseChannelOptions,
+  resolveTauriOverrideConfigPath,
+  syncDirectoryExact,
   verifySignatureContent,
 } from './release-channel.mjs';
 import {
@@ -56,7 +63,22 @@ const formatDuration = (ms) => {
   return min > 0 ? `${min}m ${sec}s` : `${sec}s`;
 };
 const step = (m) => console.log(`\n\x1b[36m▶ ${m}\x1b[0m`);
-const run = (cmd) => execSync(cmd, { cwd: root, stdio: 'inherit', windowsHide: true });
+const run = (cmd, extraEnv = null) =>
+  execSync(cmd, {
+    cwd: root,
+    stdio: 'inherit',
+    windowsHide: true,
+    ...(extraEnv ? { env: { ...process.env, ...extraEnv } } : {}),
+  });
+const runAsync = (cmd) =>
+  new Promise((resolve, reject) => {
+    const child = spawn(cmd, { cwd: root, shell: true, stdio: 'inherit', windowsHide: true });
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(`Command failed (${code}): ${cmd}`));
+    });
+  });
 const out = (cmd) => execSync(cmd, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }).trim();
 
 const VERSION_FILES = [
@@ -379,23 +401,42 @@ if (!has('skip-tests')) {
   step('Verificación previa');
   const testsStart = Date.now();
   try {
-    run('node scripts/quality/verify-ipc.mjs');
     if (fast) {
-      console.log('⚡ Modo rápido: ejecutando tsc incremental + Vitest acotado a cambios en src/...');
-      run('npx tsc --noEmit');
+      console.log('⚡ Modo rápido: ejecutando verify:ipc + tsc en paralelo y Vitest acotado a cambios en src/...');
+      await Promise.all([
+        runAsync('node scripts/quality/verify-ipc.mjs'),
+        runAsync('npx tsc --noEmit'),
+      ]);
       const changed = resolveTargetFiles(root, { scanDirs: ['src'] });
       const changedSrc = changed.files.filter(
-        (f) => f.startsWith('src/') && /\.(ts|tsx|js|jsx|css)$/i.test(f) && fs.existsSync(path.join(root, f)),
+        (f) => f.startsWith('src/') && /\.(ts|tsx|js|jsx|mjs|cjs)$/i.test(f) && fs.existsSync(path.join(root, f)),
       );
+      const touchedI18n = changed.files.some((f) => f.startsWith('src/lib/i18n/'));
+      const scopedSrc = changedSrc.filter((f) => !matchesAnyGlob(f, HIGH_FAN_IN_VITEST_PATTERNS));
       if (changedSrc.length === 0) {
-        console.log('ℹ Sin cambios en src/; omitiendo Vitest en modo --fast.');
-      } else if (changedSrc.length <= 40 && changedSrc.join(' ').length <= 6000) {
-        run(`npx vitest related --run --bail 1 ${changedSrc.join(' ')}`);
+        console.log('ℹ Sin cambios en código src/; omitiendo Vitest en modo --fast.');
+      } else if (scopedSrc.length === 0 && touchedI18n) {
+        run('npx vitest run --bail 1 src/lib/i18n/i18n.test.ts');
+      } else if (scopedSrc.length > 0 && scopedSrc.length <= MAX_VITEST_RELATED_FILES && scopedSrc.join(' ').length <= 6000) {
+        const targets = [...new Set([...scopedSrc, ...(touchedI18n ? ['src/lib/i18n/i18n.test.ts'] : [])])];
+        const resolvedTests = resolveAffectedVitestFiles(root, targets);
+        if (resolvedTests.length > 0) {
+          run(`npx vitest run --bail 1 ${resolvedTests.join(' ')}`);
+        } else {
+          console.log('ℹ Ninguna suite Vitest importa los archivos modificados; omitiendo Vitest en modo --fast.');
+        }
       } else {
-        console.log(`ℹ ${changedSrc.length} archivos modificados en src/; ejecutando vitest --changed (usa --skip-tests si el ODD ya pasó).`);
-        run('npx vitest run --changed --bail 1');
+        const changedTests = changedSrc.filter((f) => /\.(test|spec)\.(ts|tsx|js|jsx)$/i.test(f));
+        if (changedTests.length > 0) {
+          console.log(`ℹ ${changedSrc.length} archivos modificados en src/; ejecutando ${changedTests.length} suite(s) modificadas (usa --skip-tests si el ODD ya pasó).`);
+          run(`npx vitest run --bail 1 ${changedTests.join(' ')}`);
+        } else {
+          console.log(`ℹ ${changedSrc.length} archivos modificados en src/; ejecutando vitest --changed (usa --skip-tests si el ODD ya pasó).`);
+          run('npx vitest run --changed --bail 1');
+        }
       }
     } else {
+      run('node scripts/quality/verify-ipc.mjs');
       run('npm test -- --bail 1');
     }
     console.log(`✔ Tests completados (${formatDuration(Date.now() - testsStart)})`);
@@ -455,7 +496,7 @@ for (const key of selected) {
       windowsSignCommand: signingConfig.enabled ? signingConfig.signCommand : null,
     });
     if (overrideConfig) {
-      overrideConfigPath = path.join(os.tmpdir(), `kite-tauri-override-${process.pid}-${key}.json`);
+      overrideConfigPath = resolveTauriOverrideConfigPath(os.tmpdir(), key, overrideConfig);
       fs.writeFileSync(overrideConfigPath, JSON.stringify(overrideConfig, null, 2), 'utf8');
       extraArgs.push('--config', `"${overrideConfigPath}"`);
       if (channel === 'public') {
@@ -465,7 +506,14 @@ for (const key of selected) {
         console.log(`🔏 Firma Authenticode activa (${signingConfig.label})`);
       }
     }
-    run(`npx tauri build --bundles nsis --features custom-protocol --ci ${extraArgs.join(' ')}`);
+    const useLocalIncremental = channel === 'local' && !github && !has('no-incremental');
+    if (useLocalIncremental) {
+      console.log('⚡ Perfil local incremental activo (CARGO_PROFILE_RELEASE_INCREMENTAL=true)');
+    }
+    run(
+      `npx tauri build --bundles nsis --features custom-protocol --ci ${extraArgs.join(' ')}`,
+      useLocalIncremental ? { CARGO_PROFILE_RELEASE_INCREMENTAL: 'true' } : null,
+    );
   } catch {
     fail(`Falló el build de ${prod.label}. Versión restaurada.`);
   } finally {
@@ -723,9 +771,10 @@ for (const b of built) {
     const localDistDir = path.join(root, 'template-packs', 'dist');
     if (fs.existsSync(localDistDir)) {
       const installedMarketplaceDir = path.join(installedAppDir, 'feed', 'marketplace');
-      fs.mkdirSync(installedMarketplaceDir, { recursive: true });
-      fs.cpSync(localDistDir, installedMarketplaceDir, { recursive: true, force: true });
-      console.log(`✔ Sincronizado Marketplace local en ${installedMarketplaceDir}`);
+      const syncStats = syncDirectoryExact(localDistDir, installedMarketplaceDir);
+      console.log(
+        `✔ Sincronizado Marketplace local en ${installedMarketplaceDir} (+${syncStats.copied} actualizados, ${syncStats.skipped} iguales, -${syncStats.pruned} huérfanos podados)`,
+      );
     }
   }
 }
@@ -735,7 +784,7 @@ if (!has('no-kite-cli')) {
   step('Sincronizar CLI acompañante (kite.exe)');
   try {
     const cliStart = Date.now();
-    run('cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol --bin kite');
+    run('cargo build --manifest-path src-tauri/Cargo.toml --release -p kite-cli --bin kite');
     const cliSrc = path.join(root, 'src-tauri', 'target', 'release', process.platform === 'win32' ? 'kite.exe' : 'kite');
     if (fs.existsSync(cliSrc)) {
       if (signingConfig.enabled && process.platform === 'win32') {

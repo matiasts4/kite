@@ -327,7 +327,10 @@ export const SwarmActivityGraph: React.FC<SwarmActivityGraphProps> = ({
     activeFrame?.summary || batonMember?.currentActivity || batonMember?.role || parentModelLabel;
 
   return (
-    <div className="swarm-board__scroll swarm-graph" data-testid="swarm-activity-graph">
+    <div
+      className="swarm-board__scroll swarm-graph"
+      data-testid="swarm-activity-graph"
+    >
       <SwarmGraphTopStrip
         totalPosts={totalPosts}
         durationLabel={durationLabel}
@@ -412,6 +415,7 @@ export const SwarmActivityGraph: React.FC<SwarmActivityGraphProps> = ({
 
       <SwarmReplayHud
         activeGraphView={activeGraphView}
+        activeFrame={activeFrame}
         frameCount={replayFrames.length}
         effectiveIndex={effectiveIndex}
         lastFrameIdx={lastFrameIdx}

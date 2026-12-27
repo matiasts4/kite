@@ -2814,7 +2814,7 @@ fn execute_agent_command_inner(
         }
         cli::AgentCommand::RoutineList { agent_id } => {
             let aid = agent_id.as_deref().or(perms.agent_id.as_deref());
-            let snapshot = crate::routines::list_routines(None);
+            let snapshot = crate::routines::list_routines_sync(None);
             let routines: Vec<Value> = snapshot
                 .get("routines")
                 .and_then(Value::as_array)
@@ -2877,7 +2877,7 @@ fn execute_agent_command_inner(
             if let Some(v) = precheck_command { draft.insert("precheckCommand".into(), json!(v)); }
             if let Some(v) = precheck_expect { draft.insert("precheckExpect".into(), json!(v)); }
             if let Some(v) = routine_mode { draft.insert("routineMode".into(), json!(v)); }
-            let snapshot = crate::routines::list_routines(None);
+            let snapshot = crate::routines::list_routines_sync(None);
             let rev = resolve_routine_revision(&snapshot, aid);
             let req = json!({ "agentId": aid, "expectedRevision": rev, "draft": Value::Object(draft) });
             match crate::routines::create_routine(Some(req)) {
@@ -2890,7 +2890,7 @@ fn execute_agent_command_inner(
             routine_id,
             enabled,
         } => {
-            let snapshot = crate::routines::list_routines(None);
+            let snapshot = crate::routines::list_routines_sync(None);
             let resolved_aid = agent_id
                 .as_deref()
                 .or(perms.agent_id.as_deref())
@@ -2922,7 +2922,7 @@ fn execute_agent_command_inner(
             agent_id,
             routine_id,
         } => {
-            let snapshot = crate::routines::list_routines(None);
+            let snapshot = crate::routines::list_routines_sync(None);
             let resolved_aid = agent_id
                 .as_deref()
                 .or(perms.agent_id.as_deref())

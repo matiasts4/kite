@@ -329,6 +329,75 @@ describe('shouldDispatchThreadsChanged and useSubagentEvents sync', () => {
     expect(shouldDispatchThreadsChanged(created, seen)).toBe(true);
   });
 
+  it('deduplicates unchanged swarmStateUpdated ticks (20 -> 1 first-seen, then 0)', () => {
+    const seen = new Map<string, string>();
+    const makeSwarm = (
+      members: Array<{ name: string; state: string }>,
+      postCount: number,
+    ): ChatSubagentEventPayload => ({
+      kind: 'swarmStateUpdated',
+      threadId: 'thread-sw',
+      swarmState: {
+        swarmId: 'swarm-1',
+        title: 'Swarm',
+        members: members.map((m) => ({
+          name: m.name,
+          role: 'hunter',
+          state: m.state,
+          channels: ['main'],
+        })),
+        posts: Array.from({ length: postCount }, (_, i) => ({
+          seq: i + 1,
+          channel: 'main',
+          author: 'w1',
+          text: `msg-${i}`,
+          mentions: [],
+          createdAtUnixMs: i,
+        })),
+        channels: [{ name: 'main', archived: false }],
+      },
+    });
+
+    const baseMembers = [
+      { name: 'w1', state: 'working' },
+      { name: 'w2', state: 'waiting' },
+    ];
+    let dispatches = 0;
+    for (let i = 0; i < 20; i += 1) {
+      if (shouldDispatchThreadsChanged(makeSwarm(baseMembers, i), seen)) {
+        dispatches += 1;
+      }
+    }
+    expect(dispatches).toBe(1);
+
+    // Changing a member state triggers exactly one new dispatch.
+    expect(
+      shouldDispatchThreadsChanged(
+        makeSwarm(
+          [
+            { name: 'w1', state: 'waiting' },
+            { name: 'w2', state: 'waiting' },
+          ],
+          21,
+        ),
+        seen,
+      ),
+    ).toBe(true);
+    // Repeating the new state produces zero dispatches.
+    expect(
+      shouldDispatchThreadsChanged(
+        makeSwarm(
+          [
+            { name: 'w1', state: 'waiting' },
+            { name: 'w2', state: 'waiting' },
+          ],
+          22,
+        ),
+        seen,
+      ),
+    ).toBe(false);
+  });
+
   it('dispatches kite:threads-changed once for a burst of subagent progress events', async () => {
     vi.useFakeTimers();
     (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};

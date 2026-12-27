@@ -19,6 +19,11 @@ fn kite_android_tool_definition() -> Value {
                 "logs",
                 "errors",
                 "preview",
+                "rotate",
+                "permissions",
+                "shake",
+                "open_url",
+                "button",
                 "takeover",
                 "resume",
                 "receipt"
@@ -73,6 +78,10 @@ fn kite_android_tool_definition() -> Value {
         "intent": { "type": "string", "description": "Recipe intent key (for action='replay' or 'save_recipe')." },
         "auto_save_intent": { "type": "string", "description": "Optional recipe intent key to auto-save a verified Android batch as a parameterized replay recipe." },
         "params": { "type": "object", "description": "Parameter bindings for action='replay'." },
+        "orientation": { "type": "string", "enum": ["portrait", "landscape_left", "portrait_upside_down", "landscape_right"], "description": "Target device orientation for action='rotate'." },
+        "permission": { "type": "string", "description": "Android runtime permission name (e.g. android.permission.CAMERA) for action='permissions'." },
+        "button": { "type": "string", "description": "Hardware/nav button name (back|home|recents|power|volume_up|volume_down) for action='button'." },
+        "url": { "type": "string", "description": "URL or deep link to open for action='open_url'." },
         "include_snapshot": { "type": "boolean", "default": true, "description": "Include an initial/post-action compressed Android layout snapshot (default: true)." },
         "raw_json": { "type": "boolean", "default": false, "description": "Return raw unformatted JSON instead of compact plain-text MCP wire output." }
     });

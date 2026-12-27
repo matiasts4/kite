@@ -1084,4 +1084,46 @@ describe('SwarmBoardInspector', () => {
     expect(screen.getByText('Audit IPC handler permissions')).toBeInTheDocument();
     expect(screen.getByTestId('swarm-member-functional-role-sentinel-1')).toHaveTextContent('Reviewer');
   });
+
+  it('shows total member count (21) instead of 0 when all 21 workers are killed/done', () => {
+    const doneSwarm: SwarmState = {
+      swarmId: 'swarm-done-21',
+      title: 'Completed Wave',
+      members: Array.from({ length: 21 }, (_, idx) => ({
+        name: `worker-${idx + 1}`,
+        role: 'hunter',
+        state: 'killed',
+        channels: ['main'],
+      })),
+      channels: [{ name: 'main' }],
+      posts: [],
+    };
+
+    render(
+      <SwarmBoardInspector
+        swarmState={doneSwarm}
+        parentModelLabel="Opus 4.6"
+        onInspectWorker={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId('swarm-tab-badge-members')).toHaveTextContent('21');
+    expect(screen.getByTestId('swarm-tab-members')).toHaveTextContent(/Members\s*21/);
+  });
+
+  it('renders living spatial graph directly in the RightDock without companion detour or workbench takeover', () => {
+    render(
+      <SwarmBoardInspector
+        swarmState={sampleSwarm}
+        parentModelLabel="Opus 4.6"
+        onInspectWorker={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByTestId('swarm-dock-companion')).toBeNull();
+    expect(screen.queryByTestId('swarm-open-workbench-btn')).toBeNull();
+    expect(screen.queryByTestId('swarm-workbench-topbar')).toBeNull();
+    expect(screen.getByTestId('swarm-territory-map')).toBeInTheDocument();
+    expect(screen.queryByTestId('swarm-peer-radar')).toBeNull();
+  });
 });

@@ -9,6 +9,7 @@ import {
   MoreHorizontal,
   Pin,
   Plus,
+  Smartphone,
   Terminal,
   Waypoints,
   X,
@@ -89,6 +90,7 @@ const TAB_ICONS: Record<WorkbenchTabKind, typeof MessageSquare> = {
   editor: FileCode2,
   diff: GitCompareArrows,
   browser: Globe,
+  mobile: Smartphone,
   subagent: Waypoints,
   panel: LayoutGrid,
 };

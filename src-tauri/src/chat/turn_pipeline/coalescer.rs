@@ -1,13 +1,7 @@
-use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 
-use crate::acp::{
-    classify_tool_metadata, extract_subagent_meta, extract_swarm_meta, merge_subagent_meta,
-    merge_swarm_meta, response_indicates_failure, SubagentMeta, SwarmMeta,
-};
 use crate::chat::session::ApprovalDecision;
 
 use super::*;

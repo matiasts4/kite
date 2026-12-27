@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { buildThreadTurns, ThreadTurnRail } from './ThreadTurnRail';
 import type { ChatItem } from '../../../types';
 
@@ -360,5 +360,406 @@ describe('ThreadTurnRail', () => {
 
     const turnsEs = buildThreadTurns(items, false, 'es');
     expect(turnsEs[0]!.assistantPreview).toBe('Sin novedades para reportar');
+  });
+
+  it('reuses cached turn offsets on unpinned streaming updates when turn IDs and container dimensions are unchanged', () => {
+    const rafCallbacks: FrameRequestCallback[] = [];
+    const origRaf = window.requestAnimationFrame;
+    const origCancelRaf = window.cancelAnimationFrame;
+    window.requestAnimationFrame = vi.fn((cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    });
+    window.cancelAnimationFrame = vi.fn();
+
+    const rectSpy = vi.fn(() => ({
+      top: 100,
+      bottom: 140,
+      left: 0,
+      right: 100,
+      width: 100,
+      height: 40,
+      x: 0,
+      y: 100,
+      toJSON: () => ({}),
+    }));
+
+    const baseItems: ChatItem[] = [
+      mockItem({ id: 'u1', kind: 'user', text: 'First prompt' }),
+      mockItem({ id: 'a1', kind: 'assistant', text: 'First reply' }),
+      mockItem({ id: 'u2', kind: 'user', text: 'Second prompt' }),
+      mockItem({ id: 'a2', kind: 'assistant', text: 'Streaming...' }),
+    ];
+
+    let scrollHeightVal = 1200;
+    const Harness: React.FC<{ items: ChatItem[] }> = ({ items }) => {
+      const ref = React.useRef<HTMLDivElement | null>(null);
+      return (
+        <div>
+          <div
+            ref={(node) => {
+              ref.current = node;
+              if (node) {
+                Object.defineProperty(node, 'scrollHeight', { get: () => scrollHeightVal, configurable: true });
+                Object.defineProperty(node, 'clientHeight', { value: 400, configurable: true });
+                Object.defineProperty(node, 'clientWidth', { value: 800, configurable: true });
+                // Unpinned: well above bottom (1200 - 100 - 400 = 700 > 48)
+                Object.defineProperty(node, 'scrollTop', { value: 100, configurable: true });
+              }
+            }}
+          >
+            {items
+              .filter((it) => it.kind === 'user')
+              .map((it) => (
+                <div
+                  key={it.id}
+                  data-turn-user-id={it.id}
+                  ref={(node) => {
+                    if (node) {
+                      node.getBoundingClientRect = rectSpy as any;
+                    }
+                  }}
+                />
+              ))}
+          </div>
+          <ThreadTurnRail items={items} transcriptRef={ref} running />
+        </div>
+      );
+    };
+
+    try {
+      const { rerender } = render(<Harness items={baseItems} />);
+      // Flush initial measurement
+      while (rafCallbacks.length > 0) rafCallbacks.shift()!(16);
+      expect(rectSpy).toHaveBeenCalled();
+      rectSpy.mockClear();
+
+      // Simulate streaming growth: scrollHeight grows and last assistant item text updates
+      scrollHeightVal = 1400;
+      const streamingItems: ChatItem[] = [
+        ...baseItems.slice(0, 3),
+        mockItem({ id: 'a2', kind: 'assistant', text: 'Streaming even more tokens now...' }),
+      ];
+      rerender(<Harness items={streamingItems} />);
+      while (rafCallbacks.length > 0) rafCallbacks.shift()!(32);
+
+      expect(rectSpy).not.toHaveBeenCalled();
+    } finally {
+      window.requestAnimationFrame = origRaf;
+      window.cancelAnimationFrame = origCancelRaf;
+    }
+  });
+
+  it('renders all earlier collapsed user turns with hover previews, deduplicates overlap, and excludes internalCompaction markers', () => {
+    const earlierTurnIndex = [
+      {
+        userItemId: 'u1',
+        promptText: '**First** collapsed question',
+        assistantPreview: 'First collapsed answer.',
+        createdAtUnixMs: 1_762_900_010_000,
+      },
+      {
+        userItemId: 'u2',
+        promptText: '',
+        hasAttachments: true,
+        hasWorkItems: true,
+        workPreview: 'Read src/app.tsx',
+        createdAtUnixMs: 1_762_900_020_000,
+      },
+      // Overlap with loaded tail item u3 must be deduplicated cleanly
+      {
+        userItemId: 'u3',
+        promptText: 'Stale duplicate u3',
+        assistantPreview: 'Stale duplicate answer',
+      },
+    ];
+    const tailItems: ChatItem[] = [
+      mockItem({ id: 'u-compact', kind: 'user', text: '/compact', internalCompaction: true }),
+      mockItem({ id: 'u3', kind: 'user', text: 'Loaded tail prompt 3', createdAtUnixMs: 1_762_900_030_000 }),
+      mockItem({ id: 'a3', kind: 'assistant', text: 'Loaded tail answer 3.' }),
+      mockItem({ id: 'u4', kind: 'user', text: 'Loaded tail prompt 4', createdAtUnixMs: 1_762_900_040_000 }),
+      mockItem({ id: 'a4', kind: 'assistant', text: 'Loaded tail answer 4.' }),
+    ];
+
+    const Wrapper: React.FC = () => {
+      const ref = React.useRef<HTMLDivElement | null>(null);
+      return (
+        <div>
+          <ThreadTurnRail
+            items={tailItems}
+            earlierTurnIndex={earlierTurnIndex}
+            hasEarlierItems
+            displayedRowCount={4}
+            transcriptRef={ref}
+          />
+          <div ref={ref}>
+            <div data-turn-user-id="u3" />
+            <div data-turn-user-id="u4" />
+          </div>
+        </div>
+      );
+    };
+
+    render(<Wrapper />);
+    const dots = screen.getAllByRole('listitem');
+    expect(dots).toHaveLength(4);
+
+    fireEvent.mouseEnter(dots[0]!);
+    expect(screen.getByRole('tooltip')).toHaveTextContent('First collapsed question');
+    expect(screen.getByRole('tooltip')).toHaveTextContent('First collapsed answer.');
+    expect(screen.getByRole('tooltip')).toHaveTextContent('1 of 4');
+
+    fireEvent.mouseEnter(dots[1]!);
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Attached files');
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Read src/app.tsx');
+    expect(screen.getByRole('tooltip')).toHaveTextContent('2 of 4');
+
+    fireEvent.mouseEnter(dots[2]!);
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Loaded tail prompt 3');
+    expect(screen.getByRole('tooltip')).toHaveTextContent('3 of 4');
+  });
+
+  it('expands and scrolls to an unmounted earlier turn after async hydration or local unwindowing mounts the target node', () => {
+    const scrollSpies: Record<string, ReturnType<typeof vi.fn>> = {
+      u1: vi.fn(),
+      u2: vi.fn(),
+      u3: vi.fn(),
+    };
+    const onBeforeNavigate = vi.fn();
+    const onEnsureAllVisible = vi.fn();
+
+    const earlierTurnIndex = [
+      { userItemId: 'u1', promptText: 'Collapsed turn 1', assistantPreview: 'Reply 1' },
+      { userItemId: 'u2', promptText: 'Collapsed turn 2', assistantPreview: 'Reply 2' },
+    ];
+    const tailItems: ChatItem[] = [
+      mockItem({ id: 'u3', kind: 'user', text: 'Visible tail turn 3' }),
+      mockItem({ id: 'a3', kind: 'assistant', text: 'Reply 3' }),
+    ];
+    const fullItems: ChatItem[] = [
+      mockItem({ id: 'u1', kind: 'user', text: 'Collapsed turn 1' }),
+      mockItem({ id: 'a1', kind: 'assistant', text: 'Reply 1' }),
+      mockItem({ id: 'u2', kind: 'user', text: 'Collapsed turn 2' }),
+      mockItem({ id: 'a2', kind: 'assistant', text: 'Reply 2' }),
+      ...tailItems,
+    ];
+
+    const Harness: React.FC<{
+      items: ChatItem[];
+      earlier?: typeof earlierTurnIndex;
+      hasEarlier: boolean;
+      mountedUserIds: string[];
+      displayedRowCount: number;
+    }> = ({ items, earlier, hasEarlier, mountedUserIds, displayedRowCount }) => {
+      const ref = React.useRef<HTMLDivElement | null>(null);
+      return (
+        <div>
+          <ThreadTurnRail
+            items={items}
+            earlierTurnIndex={earlier}
+            hasEarlierItems={hasEarlier}
+            displayedRowCount={displayedRowCount}
+            transcriptRef={ref}
+            onBeforeNavigate={onBeforeNavigate}
+            onEnsureAllVisible={onEnsureAllVisible}
+          />
+          <div ref={ref}>
+            {mountedUserIds.map((id) => (
+              <div
+                key={id}
+                data-turn-user-id={id}
+                ref={(node) => {
+                  if (node) node.scrollIntoView = scrollSpies[id] as any;
+                }}
+              />
+            ))}
+          </div>
+        </div>
+      );
+    };
+
+    const { rerender } = render(
+      <Harness
+        items={tailItems}
+        earlier={earlierTurnIndex}
+        hasEarlier
+        mountedUserIds={['u3']}
+        displayedRowCount={2}
+      />,
+    );
+
+    const dots = screen.getAllByRole('listitem');
+    expect(dots).toHaveLength(3);
+
+    // Clicking unmounted earlier turn 1 triggers pause + expansion, keeps dot 1 active while waiting.
+    fireEvent.click(dots[0]!);
+    expect(onBeforeNavigate).toHaveBeenCalledTimes(1);
+    expect(onEnsureAllVisible).toHaveBeenCalledTimes(1);
+    expect(dots[0]).toHaveAttribute('aria-current', 'step');
+    expect(scrollSpies.u1).not.toHaveBeenCalled();
+
+    // Async hydration completes and mounts u1..u3 -> automatically scrolls to u1!
+    rerender(
+      <Harness
+        items={fullItems}
+        earlier={undefined}
+        hasEarlier={false}
+        mountedUserIds={['u1', 'u2', 'u3']}
+        displayedRowCount={6}
+      />,
+    );
+    expect(scrollSpies.u1).toHaveBeenCalledWith({ behavior: 'smooth', block: 'start' });
+
+    // Local unwindowing case: items stay identical, only mountedUserIds & displayedRowCount expand.
+    rerender(
+      <Harness
+        items={fullItems}
+        earlier={undefined}
+        hasEarlier={false}
+        mountedUserIds={['u3']}
+        displayedRowCount={2}
+      />,
+    );
+    fireEvent.click(screen.getAllByRole('listitem')[1]!);
+    expect(scrollSpies.u2).not.toHaveBeenCalled();
+
+    rerender(
+      <Harness
+        items={fullItems}
+        earlier={undefined}
+        hasEarlier={false}
+        mountedUserIds={['u1', 'u2', 'u3']}
+        displayedRowCount={6}
+      />,
+    );
+    expect(scrollSpies.u2).toHaveBeenCalledWith({ behavior: 'smooth', block: 'start' });
+  });
+
+  it('clamps active dot to the first mounted turn when scrolled near the top of a collapsed tail and invalidates cached offsets after expansion', () => {
+    const rafCallbacks: FrameRequestCallback[] = [];
+    const origRaf = window.requestAnimationFrame;
+    const origCancelRaf = window.cancelAnimationFrame;
+    window.requestAnimationFrame = vi.fn((cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    });
+    window.cancelAnimationFrame = vi.fn();
+
+    const earlierTurnIndex = [
+      { userItemId: 'u1', promptText: 'Turn 1', assistantPreview: 'Reply 1' },
+      { userItemId: 'u2', promptText: 'Turn 2', assistantPreview: 'Reply 2' },
+    ];
+    const tailItems: ChatItem[] = [
+      mockItem({ id: 'u3', kind: 'user', text: 'Turn 3' }),
+      mockItem({ id: 'a3', kind: 'assistant', text: 'Reply 3' }),
+      mockItem({ id: 'u4', kind: 'user', text: 'Turn 4' }),
+      mockItem({ id: 'a4', kind: 'assistant', text: 'Reply 4' }),
+    ];
+    const fullItems: ChatItem[] = [
+      mockItem({ id: 'u1', kind: 'user', text: 'Turn 1' }),
+      mockItem({ id: 'a1', kind: 'assistant', text: 'Reply 1' }),
+      mockItem({ id: 'u2', kind: 'user', text: 'Turn 2' }),
+      mockItem({ id: 'a2', kind: 'assistant', text: 'Reply 2' }),
+      ...tailItems,
+    ];
+
+    const tops: Record<string, number> = { u1: 40, u2: 340, u3: 240, u4: 740 };
+    let scrollTopVal = 0;
+
+    const Harness: React.FC<{
+      items: ChatItem[];
+      earlier?: typeof earlierTurnIndex;
+      hasEarlier: boolean;
+      mountedUserIds: string[];
+      displayedRowCount: number;
+    }> = ({ items, earlier, hasEarlier, mountedUserIds, displayedRowCount }) => {
+      const ref = React.useRef<HTMLDivElement | null>(null);
+      return (
+        <div>
+          <div
+            data-testid="scroller"
+            ref={(node) => {
+              ref.current = node;
+              if (node) {
+                Object.defineProperty(node, 'scrollHeight', { value: 1400, configurable: true });
+                Object.defineProperty(node, 'clientHeight', { value: 400, configurable: true });
+                Object.defineProperty(node, 'clientWidth', { value: 800, configurable: true });
+                Object.defineProperty(node, 'scrollTop', { get: () => scrollTopVal, configurable: true });
+                node.getBoundingClientRect = (() => ({
+                  top: 0, bottom: 400, left: 0, right: 800, width: 800, height: 400, x: 0, y: 0, toJSON: () => ({}),
+                })) as any;
+              }
+            }}
+          >
+            {mountedUserIds.map((id) => (
+              <div
+                key={id}
+                data-turn-user-id={id}
+                ref={(node) => {
+                  if (node) {
+                    node.getBoundingClientRect = (() => ({
+                      top: (tops[id] ?? 0) - scrollTopVal,
+                      bottom: (tops[id] ?? 0) - scrollTopVal + 40,
+                      left: 0, right: 100, width: 100, height: 40, x: 0, y: (tops[id] ?? 0) - scrollTopVal,
+                      toJSON: () => ({}),
+                    })) as any;
+                  }
+                }}
+              />
+            ))}
+          </div>
+          <ThreadTurnRail
+            items={items}
+            earlierTurnIndex={earlier}
+            hasEarlierItems={hasEarlier}
+            displayedRowCount={displayedRowCount}
+            transcriptRef={ref}
+          />
+        </div>
+      );
+    };
+
+    try {
+      const { rerender } = render(
+        <Harness
+          items={tailItems}
+          earlier={earlierTurnIndex}
+          hasEarlier
+          mountedUserIds={['u3', 'u4']}
+          displayedRowCount={4}
+        />,
+      );
+      act(() => {
+        while (rafCallbacks.length > 0) rafCallbacks.shift()!(16);
+      });
+
+      // Even though scrollTop=0 is above u3 (top=240 > threshold 160), active dot must clamp to first mounted turn (u3, index 2), NOT unmounted u1 (index 0).
+      const dotsCollapsed = screen.getAllByRole('listitem');
+      expect(dotsCollapsed[2]).toHaveAttribute('aria-current', 'step');
+
+      // Expand chat (turn count=4, firstTurnId=u1, lastTurnId=u4 are unchanged, only displayedRowCount/hasEarlier change!)
+      tops.u3 = 640;
+      tops.u4 = 940;
+      scrollTopVal = 20;
+      rerender(
+        <Harness
+          items={fullItems}
+          earlier={undefined}
+          hasEarlier={false}
+          mountedUserIds={['u1', 'u2', 'u3', 'u4']}
+          displayedRowCount={8}
+        />,
+      );
+      fireEvent.scroll(screen.getByTestId('scroller'));
+      act(() => {
+        while (rafCallbacks.length > 0) rafCallbacks.shift()!(32);
+      });
+
+      // Now u1 IS mounted at top=40 <= threshold, so cache must have invalidated and active dot becomes u1 (index 0).
+      expect(screen.getAllByRole('listitem')[0]).toHaveAttribute('aria-current', 'step');
+    } finally {
+      window.requestAnimationFrame = origRaf;
+      window.cancelAnimationFrame = origCancelRaf;
+    }
   });
 });

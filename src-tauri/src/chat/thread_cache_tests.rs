@@ -146,7 +146,7 @@ fn projection_cache_hits_invalidates_on_revision_and_caps_lru() {
                     tail_limit: None,
                     before_index: None,
                 },
-                json!({ "id": format!("lru-{i}") }),
+                json!({ "id": format!("lru-{i}") }).into(),
             );
         }
     }
@@ -397,4 +397,139 @@ fn initial_tail_load_widens_up_to_three_x_limit_to_include_two_user_turns_on_hea
     );
     assert_eq!(capped["items"].as_array().map(Vec::len), Some(150));
     assert_eq!(capped["loadedFromIndex"], json!(250));
+}
+
+#[test]
+fn tail_slice_emits_earlier_turn_index_for_sliced_human_turns_and_omits_on_full_load() {
+    clear_projection_cache_for_tests();
+    let tid = format!("earlier-turn-idx-{}", uuid::Uuid::new_v4().simple());
+    let mut thread = blank_thread(&tid, None, "Earlier Turn Index", "antigravity", None);
+    thread["items"] = json!([
+        { "id": "u1", "kind": "user", "text": "First real question", "createdAtUnixMs": 1_762_900_010_000i64 },
+        { "id": "a1-proto", "kind": "assistant", "text": "{\"type\":\"step-finish\",\"tokens\":{\"input\":5}}" },
+        { "id": "a1", "kind": "assistant", "text": "First real answer." },
+        { "id": "u-internal", "kind": "user", "text": "[Swarm Coordinator Wakeup — worker done]", "internalDispatch": true },
+        { "id": "a1-after", "kind": "assistant", "text": "Follow-up synthesis." },
+        { "id": "u-compact", "kind": "user", "text": "/compact", "internalCompaction": true },
+        { "id": "u2", "kind": "user", "text": "", "attachments": [{ "resourceId": "r1", "displayName": "spec.png" }], "createdAtUnixMs": 1_762_900_020_000i64 },
+        { "id": "t2", "kind": "tool", "title": "Read src/app.tsx", "text": "" },
+        { "id": "u3-boundary", "kind": "user", "text": "Boundary prompt before cut", "createdAtUnixMs": 1_762_900_030_000i64 },
+        { "id": "t3-1", "kind": "tool", "title": "Search repo", "text": "" },
+        { "id": "a3", "kind": "assistant", "text": "Boundary answer inside loaded tail." },
+        { "id": "u4-in-tail", "kind": "user", "text": "Latest prompt in tail", "createdAtUnixMs": 1_762_900_040_000i64 },
+        { "id": "a4", "kind": "assistant", "text": "Latest answer." }
+    ]);
+    let _cleanup = push_test_thread(thread);
+
+    // Slice tail of 4 items (indices 9..13: t3-1, a3, u4-in-tail, a4).
+    // Human turns before start=9 are: u1 (0), u2 (6), u3-boundary (8).
+    // u-internal and u-compact must be excluded; u4-in-tail is inside loaded tail so excluded from earlierTurnIndex.
+    let sliced = load_chat_thread(Some(json!({
+        "request": { "threadId": tid, "tailLimit": 4 }
+    })));
+    assert_eq!(sliced["loadedFromIndex"], json!(9));
+    assert_eq!(sliced["hasEarlierItems"], json!(true));
+
+    let earlier = sliced["earlierTurnIndex"]
+        .as_array()
+        .expect("earlierTurnIndex should be present on tail-sliced thread");
+    assert_eq!(earlier.len(), 3);
+
+    assert_eq!(earlier[0]["userItemId"], json!("u1"));
+    assert_eq!(earlier[0]["promptText"], json!("First real question"));
+    assert_eq!(
+        earlier[0]["assistantPreview"],
+        json!("First real answer. Follow-up synthesis.")
+    );
+    assert_eq!(earlier[0]["createdAtUnixMs"], json!(1_762_900_010_000i64));
+
+    assert_eq!(earlier[1]["userItemId"], json!("u2"));
+    assert_eq!(earlier[1]["promptText"], json!(""));
+    assert_eq!(earlier[1]["hasAttachments"], json!(true));
+    assert_eq!(earlier[1]["hasWorkItems"], json!(true));
+    assert_eq!(earlier[1]["workPreview"], json!("Read src/app.tsx"));
+    assert!(earlier[1].get("assistantPreview").is_none());
+
+    // Boundary turn u3-boundary is before start=9 while its assistant reply a3 is at index 10 (>= start)
+    assert_eq!(earlier[2]["userItemId"], json!("u3-boundary"));
+    assert_eq!(earlier[2]["promptText"], json!("Boundary prompt before cut"));
+    assert_eq!(
+        earlier[2]["assistantPreview"],
+        json!("Boundary answer inside loaded tail.")
+    );
+
+    // Full load (tailLimit omitted) must omit earlierTurnIndex completely.
+    let full = load_chat_thread(Some(json!({ "request": { "threadId": tid } })));
+    assert!(full.get("earlierTurnIndex").is_none());
+}
+
+#[test]
+fn tail_slice_computes_accumulated_changed_files_and_prefix_only_earlier_summary() {
+    clear_projection_cache_for_tests();
+    let tid = format!("accum-diff-{}", uuid::Uuid::new_v4().simple());
+    let mut thread = blank_thread(&tid, None, "Accumulated Changed Files", "antigravity", None);
+    thread["items"] = json!([
+        { "id": "u1", "kind": "user", "text": "Turn 1", "createdAtUnixMs": 1_000 },
+        { "id": "e1", "kind": "tool", "toolKind": "edit", "filePath": "src/a.ts", "addedLines": 10, "removedLines": 2, "createdAtUnixMs": 1_010 },
+        { "id": "e2", "kind": "tool", "toolKind": "edit", "filePath": "src/shared.ts", "addedLines": 3, "removedLines": 1, "createdAtUnixMs": 1_020 },
+        { "id": "a1", "kind": "assistant", "text": "Done 1", "createdAtUnixMs": 1_030 },
+        { "id": "u2", "kind": "user", "text": "Turn 2", "createdAtUnixMs": 2_000 },
+        { "id": "e3", "kind": "tool", "toolKind": "edit", "filePath": "src/shared.ts", "addedLines": 4, "removedLines": 0, "createdAtUnixMs": 2_010 },
+        { "id": "e4", "kind": "tool", "toolKind": "edit", "filePath": "src/b.ts", "addedLines": 5, "removedLines": 1, "createdAtUnixMs": 2_020 },
+        { "id": "a2", "kind": "assistant", "text": "Done 2", "createdAtUnixMs": 2_030 }
+    ]);
+    thread["subagentRuns"] = json!([
+        {
+            "subagentId": "sub-1",
+            "status": "completed",
+            "changedFilesSummary": {
+                "filesCount": 2,
+                "addedLines": 7,
+                "removedLines": 2,
+                "paths": ["src/sub.ts", "src/a.ts"],
+                "files": [
+                    { "path": "src/sub.ts", "additions": 6, "deletions": 2 },
+                    { "path": "src/a.ts", "additions": 1, "deletions": 0 }
+                ]
+            }
+        }
+    ]);
+    let _cleanup = push_test_thread(thread);
+
+    // Slice last 4 items (indices 4..8: u2, e3, e4, a2); prefix is indices 0..4 (u1, e1, e2, a1).
+    let sliced = load_chat_thread(Some(json!({
+        "request": { "threadId": tid, "tailLimit": 4 }
+    })));
+    assert_eq!(sliced["loadedFromIndex"], json!(4));
+    assert_eq!(sliced["hasEarlierItems"], json!(true));
+
+    // changedFilesSummary must accumulate ALL turns + subagentRuns across the entire conversation.
+    let total_summary = sliced["changedFilesSummary"]
+        .as_array()
+        .expect("changedFilesSummary array");
+    assert_eq!(
+        total_summary,
+        &vec![
+            json!({ "path": "src/a.ts", "additions": 11, "deletions": 2 }),
+            json!({ "path": "src/shared.ts", "additions": 7, "deletions": 1 }),
+            json!({ "path": "src/b.ts", "additions": 5, "deletions": 1 }),
+            json!({ "path": "src/sub.ts", "additions": 6, "deletions": 2 }),
+        ]
+    );
+
+    // earlierChangedFilesSummary must cover ONLY sliced-off prefix items (0..4) with zero tail/subagent overlap.
+    let earlier_summary = sliced["earlierChangedFilesSummary"]
+        .as_array()
+        .expect("earlierChangedFilesSummary array");
+    assert_eq!(
+        earlier_summary,
+        &vec![
+            json!({ "path": "src/a.ts", "additions": 10, "deletions": 2 }),
+            json!({ "path": "src/shared.ts", "additions": 3, "deletions": 1 }),
+        ]
+    );
+
+    // Full load omits earlierChangedFilesSummary.
+    let full = load_chat_thread(Some(json!({ "request": { "threadId": tid } })));
+    assert!(full.get("earlierChangedFilesSummary").is_none());
 }

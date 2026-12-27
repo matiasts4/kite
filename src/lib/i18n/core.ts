@@ -1,6 +1,10 @@
-import { kitePrefKey, readKitePref, writeKitePref } from '../kitePrefs';
-import { isTauriEnvironment } from '../ipc/core';
-import { setRemoteAppLocale } from '../ipc/remote';
+import { kitePrefKey, readKitePref, resetAgentActivityIndicatorCacheForTest, writeKitePref } from '../kitePrefs';
+
+function isTauriRuntime(): boolean {
+  if (typeof window === 'undefined') return false;
+  const win = window as unknown as Record<string, unknown>;
+  return Boolean(win.__TAURI_INTERNALS__ || win.__TAURI__);
+}
 
 export const SUPPORTED_LOCALES = ['es', 'en'] as const;
 export type AppLocale = (typeof SUPPORTED_LOCALES)[number];
@@ -63,18 +67,13 @@ export function readStoredOrSystemLocale(): AppLocale {
 }
 
 export function getAppLocale(): AppLocale {
-  const direct = readDirectLocaleStorage();
-  if (isAppLocale(direct)) {
-    fallbackMemoryLocale = direct;
-    return direct;
+  const saved = readKitePref('locale');
+  if (isAppLocale(saved)) {
+    fallbackMemoryLocale = saved;
+    return saved;
   }
   if (!storageAvailable && fallbackMemoryLocale !== null) {
     return fallbackMemoryLocale;
-  }
-  const migrated = readKitePref('locale');
-  if (isAppLocale(migrated)) {
-    fallbackMemoryLocale = migrated;
-    return migrated;
   }
   return detectSystemLocale();
 }
@@ -95,10 +94,12 @@ function notifyLocaleListeners(locale: AppLocale): void {
 }
 
 function mirrorLocaleToRemote(locale: AppLocale): void {
-  if (!isTauriEnvironment()) return;
-  void setRemoteAppLocale(locale).catch((err) => {
-    console.warn('[i18n] Failed to mirror app locale to remote gateway:', err);
-  });
+  if (!isTauriRuntime()) return;
+  void import('../ipc/remote')
+    .then(({ setRemoteAppLocale }) => setRemoteAppLocale(locale))
+    .catch((err) => {
+      console.warn('[i18n] Failed to mirror app locale to remote gateway:', err);
+    });
 }
 
 function applyLocaleState(locale: AppLocale, mirror: boolean): void {
@@ -132,6 +133,7 @@ export function preseedLocaleOnBoot(): AppLocale {
 }
 
 export function resetAppLocaleForTests(explicitLocale?: AppLocale): void {
+  resetAgentActivityIndicatorCacheForTest();
   if (isAppLocale(explicitLocale)) {
     setAppLocale(explicitLocale);
     return;

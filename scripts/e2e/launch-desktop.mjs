@@ -90,10 +90,33 @@ export function resolveDesktopBinary() {
 
   if (!fs.existsSync(candidate)) {
     throw new Error(
-      `Kite desktop binary not found at ${candidate}. Run "cargo build --manifest-path src-tauri/Cargo.toml --bin kite-code --bin kite" first.`
+      `Kite desktop binary not found at ${candidate}. Run "cargo build --manifest-path src-tauri/Cargo.toml -p kite-code --bin kite-code" first.`
     );
   }
   return candidate;
+}
+
+let sharedViteReadyPromise = null;
+
+export async function ensureSharedViteDevServer(logs = createLogBuffer(100)) {
+  const probe = await httpGetJsonOrStatus(`${VITE_ORIGIN}/`, 1200);
+  if (probe.ok) {
+    return { viteChild: null, viteOwned: false };
+  }
+  if (!sharedViteReadyPromise) {
+    sharedViteReadyPromise = ensureViteDevServer(logs)
+      .then((state) => {
+        state.viteChild?.once('exit', () => {
+          sharedViteReadyPromise = null;
+        });
+        return state;
+      })
+      .catch((err) => {
+        sharedViteReadyPromise = null;
+        throw err;
+      });
+  }
+  return sharedViteReadyPromise;
 }
 
 async function ensureViteDevServer(logs) {
@@ -282,7 +305,10 @@ export async function launchIsolatedDesktop(options = {}) {
 
   try {
     // 1. Ensure Vite dev server is serving on :1420 for debug builds before booting GUI.
-    const viteState = await ensureViteDevServer(logs);
+    // Serialize startup across concurrent workers when --workers > 1.
+    const viteState = options.sharedViteReady
+      ? { viteChild: null, viteOwned: false }
+      : await ensureSharedViteDevServer(logs);
     viteChild = viteState.viteChild;
     viteOwned = viteState.viteOwned;
 
@@ -320,7 +346,17 @@ export async function launchIsolatedDesktop(options = {}) {
         if (!listProbe.ok) return false;
         try {
           const targets = JSON.parse(listProbe.body);
-          return Array.isArray(targets) && targets.some((t) => t.type === 'page' && t.url && t.url !== 'about:blank');
+          return (
+            Array.isArray(targets) &&
+            targets.some(
+              (t) =>
+                t.type === 'page' &&
+                t.url &&
+                t.url !== 'about:blank' &&
+                t.title &&
+                t.title !== 'about:blank'
+            )
+          );
         } catch {
           return false;
         }

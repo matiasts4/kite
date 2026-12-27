@@ -4193,8 +4193,7 @@ fn parse_string_opt(req: &Value, keys: &[&str]) -> Option<String> {
     })
 }
 
-#[tauri::command]
-pub fn inspect_agent_reconciliation(request: Option<Value>) -> Result<Value, String> {
+pub(crate) fn inspect_agent_reconciliation_sync(request: Option<Value>) -> Result<Value, String> {
     let req = crate::persist::body(&request);
     let opts = match req {
         Some(val) => ReconcileOptions {
@@ -4221,7 +4220,13 @@ pub fn inspect_agent_reconciliation(request: Option<Value>) -> Result<Value, Str
 }
 
 #[tauri::command]
-pub fn run_agent_reconciliation(request: Option<Value>) -> Result<Value, String> {
+pub async fn inspect_agent_reconciliation(request: Option<Value>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || inspect_agent_reconciliation_sync(request))
+        .await
+        .map_err(|e| format!("task join error: {e}"))?
+}
+
+pub(crate) fn run_agent_reconciliation_sync(request: Option<Value>) -> Result<Value, String> {
     let req = crate::persist::body(&request);
     let opts = match req {
         Some(val) => ReconcileOptions {
@@ -4247,6 +4252,13 @@ pub fn run_agent_reconciliation(request: Option<Value>) -> Result<Value, String>
         opts,
     )?;
     serde_json::to_value(report).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn run_agent_reconciliation(request: Option<Value>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || run_agent_reconciliation_sync(request))
+        .await
+        .map_err(|e| format!("task join error: {e}"))?
 }
 
 /// Contract v18 Doctor rule: flag enabled GitHub event routines lacking a bound workspace/repo root.

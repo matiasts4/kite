@@ -8,7 +8,7 @@ import {
   isLiveChatRunsFetchInFlight,
   subscribeLiveChatRuns,
 } from '../../../../lib/liveChatRunsStore';
-import type { ExtendedChatThread, ChatAttachment, LiveChatRun } from '../types';
+import type { ExtendedChatThread, ChatAttachment, LiveChatRun, QueuedRunItem } from '../types';
 import type { PlanActionPayload } from '../ChatPlanPanel';
 import type { ApprovalDecision } from '../ChatApprovalCard';
 import { expandCitations } from '../citationChip';
@@ -84,6 +84,9 @@ export interface UseChatTurnActionsOptions {
   activePollThreadsRef?: MutableRefObject<Map<string, string>>;
   inFlightSendsRef?: MutableRefObject<Map<string, InFlightSendEntry>>;
   sendSeqRef?: MutableRefObject<Record<string, number>>;
+  pendingQueuedRunsRef?: MutableRefObject<Record<string, QueuedRunItem[] | undefined>>;
+  backendDrainingCompactionQueueRef?: MutableRefObject<Set<string>>;
+  compactionSettledFallbackRef?: MutableRefObject<Set<string>>;
   reconcileThread?: (threadId: string) => Promise<void> | void;
   getProtectedThreadIds?: (extraId?: string | null) => string[];
   isThreadVisible?: (threadId: string) => boolean;
@@ -105,6 +108,9 @@ export function useChatTurnActions({
   activePollThreadsRef,
   inFlightSendsRef,
   sendSeqRef,
+  pendingQueuedRunsRef,
+  backendDrainingCompactionQueueRef,
+  compactionSettledFallbackRef,
   reconcileThread,
   getProtectedThreadIds,
   isThreadVisible,
@@ -138,6 +144,8 @@ export function useChatTurnActions({
     markRunning = true
   ) => {
     if (!isMountedRef.current || !runId || activePollRunsRef.current.has(runId)) return;
+    backendDrainingCompactionQueueRef?.current.delete(threadId);
+    compactionSettledFallbackRef?.current.delete(threadId);
     activePollRunsRef.current.add(runId);
     activePollThreadsRef?.current.set(threadId, runId);
     if (markRunning) {
@@ -153,6 +161,9 @@ export function useChatTurnActions({
       activePollThreadsRef,
       setThreadsMap,
       setIsRunning,
+      pendingQueuedRunsRef,
+      backendDrainingCompactionQueueRef,
+      compactionSettledFallbackRef,
       notifyThreadsChanged,
       reconcileThread,
       isThreadVisible: isThreadVisible
@@ -406,7 +417,14 @@ export function useChatTurnActions({
     setIsRunning((prev) => (prev[threadId] ? prev : { ...prev, [threadId]: true }));
 
     try {
-      let res: { schemaVersion: number; runId: string; thread: ExtendedChatThread };
+      let res: {
+        schemaVersion: number;
+        runId: string;
+        thread: ExtendedChatThread;
+        queuedBehindCompaction?: boolean;
+        queuedRunId?: string;
+        compactionAlreadyActive?: boolean;
+      };
 
       const displayPromptField =
         promptText !== expandedPrompt ? { displayPrompt: expandedPrompt } : {};
@@ -446,7 +464,16 @@ export function useChatTurnActions({
       }
 
       if (!isMountedRef.current) return true;
+      const queuedBehindCompaction = Boolean(
+        res.queuedBehindCompaction || res.compactionAlreadyActive
+      );
+      if (queuedBehindCompaction && pendingQueuedRunsRef) {
+        pendingQueuedRunsRef.current[threadId] = res.thread?.queuedRuns;
+      }
       const mergeStartedThread = (existing: ExtendedChatThread | undefined): ExtendedChatThread => {
+        if (queuedBehindCompaction) {
+          return res.thread;
+        }
         const preservedQueue =
           existing?.queuedRuns !== undefined ? existing.queuedRuns : res.thread?.queuedRuns;
         const baseNext =
@@ -471,7 +498,15 @@ export function useChatTurnActions({
             (existing.items?.length ?? 0) > (baseNext.items?.length ?? 0) ||
             existingChars > baseChars
           ) {
-            return { ...baseNext, items: existing.items };
+            return {
+              ...baseNext,
+              items: existing.items,
+              loadedFromIndex: existing.loadedFromIndex,
+              hasEarlierItems: existing.hasEarlierItems,
+              totalItemsCount: existing.totalItemsCount,
+              earlierTurnIndex: existing.earlierTurnIndex,
+              earlierChangedFilesSummary: existing.earlierChangedFilesSummary,
+            };
           }
         }
         return baseNext;

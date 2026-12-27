@@ -1,18 +1,16 @@
 use crate::logger::log_trace;
 use crate::session_resolver::{
-    canonical_agent_engine, choose_restore_provider_id, detect_child_agent_in_shell,
+    canonical_agent_engine, detect_child_agent_in_shell,
     is_generic_shell_engine, read_persisted_terminal_sessions,
-    resolve_provider_session_id_with_context, restore_grok_provider_id,
-    upsert_persisted_terminal_session, upsert_persisted_terminal_session_clearing_provider,
+    resolve_provider_session_id_with_context,
+    upsert_persisted_terminal_session,
     write_persisted_terminal_sessions, PersistedTerminalSession,
 };
 use crate::terminal::{
-    bench_record_activity_event, bench_record_pty_bytes, bench_record_vt_feed,
-    capture_terminal_lifecycle, capture_terminal_output, extract_osc_cwd, get_session_resolve_lock,
+    bench_record_activity_event, bench_record_pty_bytes, bench_record_vt_feed, capture_terminal_output, extract_osc_cwd, get_session_resolve_lock,
     get_terminals, now_unix_ms, snapshot_scrollback_for_attach, write_scrollback_file,
     MAX_SCROLLBACK_BYTES, TerminalInstance,
 };
-use portable_pty::Child as PtyChild;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};

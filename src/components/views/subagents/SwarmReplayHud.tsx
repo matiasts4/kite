@@ -104,6 +104,7 @@ export interface SwarmReplayHudProps {
   hideInactive: boolean;
   expandAll: boolean;
   exportingGif: boolean;
+  activeFrame?: ReplayHudFrame | null;
   onJumpStart: () => void;
   onStepBack: () => void;
   onTogglePlay: () => void;
@@ -142,6 +143,7 @@ export const SwarmReplayHud: React.FC<SwarmReplayHudProps> = ({
   onExportGif,
 }) => {
   const { t } = useMessages(subagentsCampaignsMessages);
+
   return (
   <div className="swarm-graph__hud" data-testid="swarm-graph-controls">
     <div className="swarm-graph__hud-row">

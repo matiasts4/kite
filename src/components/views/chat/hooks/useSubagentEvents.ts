@@ -87,7 +87,27 @@ export function shouldDispatchThreadsChanged(
   seen?: Map<string, string>
 ): boolean {
   if (!payload?.threadId) return false;
-  if (payload.kind === 'swarmStateUpdated') return true;
+  if (payload.kind === 'swarmStateUpdated') {
+    if (!seen) return true;
+    const sw = payload.swarmState;
+    const swarmId = sw?.swarmId ?? '';
+    const members = Array.isArray(sw?.members) ? sw.members : [];
+    const activeCount = members.filter((m) => {
+      const s = (m.state ?? '').toLowerCase();
+      return s === 'working' || s === 'running' || s === 'waiting';
+    }).length;
+    const memberStatuses = members
+      .map((m) => `${m.name ?? ''}:${m.state ?? ''}`)
+      .sort()
+      .join(',');
+    const status = (sw as { status?: string } | undefined)?.status ?? '';
+    const signature = `${swarmId}|${status}|${memberStatuses}|${activeCount}`;
+    const key = `swarm:${payload.threadId}:${swarmId}`;
+    if (seen.get(key) === signature) return false;
+    if (seen.size >= MAX_TRACKED_RUN_SIGNATURES && !seen.has(key)) seen.clear();
+    seen.set(key, signature);
+    return true;
+  }
   if (payload.kind === 'subagentRunRemoved') {
     if (seen) {
       const sid = payload.subagentId?.trim();

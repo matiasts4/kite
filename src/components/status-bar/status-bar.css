@@ -81,15 +81,31 @@ html[data-statusbar-visible='true'] {
   min-height: calc(var(--status-bar-height, 26px) - 4px);
   padding: 0 6px 0 3px;
   gap: 6px;
+  border: 0;
   border-radius: var(--vl-radius-xs);
+  background: transparent;
   color: var(--text-primary);
   font-size: 11px;
+}
+
+.kite-statusbar .sidebar-footer--status-bar .account-row__identity:hover {
+  background: var(--hover-fill);
+}
+
+.kite-statusbar .sidebar-footer--status-bar .account-row__identity:active {
+  background: var(--selected-fill);
+}
+
+.kite-statusbar .sidebar-footer--status-bar .account-row__identity:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
 }
 
 .kite-statusbar .sidebar-footer--status-bar .account-row__avatar {
   width: 18px;
   height: 18px;
   font-size: var(--text-badge, 10px);
+  box-shadow: none;
 }
 
 .kite-statusbar .sidebar-footer--status-bar .account-row__online-dot {
@@ -123,15 +139,102 @@ html[data-statusbar-visible='true'] {
   padding: 0;
   border: 0;
   border-radius: var(--vl-radius-xs);
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.kite-statusbar .sidebar-footer--status-bar .sidebar-footer__icon-btn:hover:not(:disabled) {
+  background: var(--hover-fill);
+  border-color: transparent;
+  color: var(--text-primary);
+}
+
+.kite-statusbar .sidebar-footer--status-bar .sidebar-footer__icon-btn:active:not(:disabled) {
+  background: var(--selected-fill);
+  transform: scale(0.95);
+}
+
+.kite-statusbar .sidebar-footer--status-bar .sidebar-footer__icon-btn:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.kite-statusbar .sidebar-footer--status-bar .sidebar-footer__icon-btn svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* Adapt the app update trigger to the 26px StatusBar rhythm with zero clipping */
+.kite-statusbar .sidebar-footer--status-bar .canto-update-circle,
+.kite-statusbar .sidebar-footer--status-bar .canto-update-circle[data-edition='renewed'] {
+  width: 22px;
+  height: calc(var(--status-bar-height, 26px) - 4px);
+  min-height: calc(var(--status-bar-height, 26px) - 4px);
+  padding: 0;
+  border: 0;
+  border-radius: var(--vl-radius-xs);
+  background: transparent;
+  box-shadow: none;
+  color: var(--accent);
+}
+
+.kite-statusbar .sidebar-footer--status-bar .canto-update-circle[data-status='ready'] {
+  color: var(--success-text, var(--status-running));
+}
+
+.kite-statusbar .sidebar-footer--status-bar .canto-update-circle[data-status='error'] {
+  color: var(--danger-text, var(--danger));
+}
+
+.kite-statusbar .sidebar-footer--status-bar .canto-update-circle:hover {
+  background: var(--hover-fill);
+}
+
+.kite-statusbar .sidebar-footer--status-bar .canto-update-circle:active {
+  background: var(--selected-fill);
+  transform: scale(0.95);
+}
+
+.kite-statusbar .sidebar-footer--status-bar .canto-update-circle:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.kite-statusbar .sidebar-footer--status-bar .canto-update-circle__icon svg {
+  width: 13px;
+  height: 13px;
+}
+
+.kite-statusbar .sidebar-footer--status-bar .canto-update-circle__ring {
+  inset: 1px;
+  width: 20px;
+  height: 20px;
+}
+
+.kite-statusbar .sidebar-footer--status-bar .canto-update-circle__dot {
+  top: 2px;
+  right: 2px;
+  width: 5px;
+  height: 5px;
+  border-radius: var(--pill-radius);
+  background-color: var(--accent);
+  box-shadow: 0 0 0 1.5px var(--sidebar-fill);
+  animation: none;
 }
 
 .sidebar-footer__update-portal {
   position: fixed;
   left: 10px;
   bottom: calc(var(--status-bar-height, 26px) + 8px);
-  width: 280px;
+  width: 320px;
   max-width: calc(100vw - 20px);
   z-index: 60;
+}
+
+.sidebar-footer__update-portal .canto-update-card {
+  width: 100%;
+  max-width: 100%;
+  margin: 0;
 }
 
 .kite-statusbar__right-cluster {

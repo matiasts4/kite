@@ -1,5 +1,4 @@
-use crate::dispatch::address::is_caller_endpoint;
-use crate::dispatch::policy::{ChildrenMode, RunInput, SendInput, Service, WaitInput};
+use crate::dispatch::policy::{RunInput, SendInput, Service, WaitInput};
 use crate::dispatch::port::Port;
 use crate::dispatch::presence::PresenceState;
 use crate::dispatch::types::{exit_code, Caller, DispatchError, Family, Receipt, ReceiptStatus};

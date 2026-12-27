@@ -6,6 +6,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.1.163] - 2026-12-27
+
+> Smooth Chat Scroll, Lag-Free Sidebars, and Clean Command Rows
+
+### Changed
+- Improve long-chat scrolling fluidity with measured-height viewport virtualization (> 40 rows), overscan hysteresis, plain semantic transcript rows, passive rAF-coalesced scroll tracking, an isolated Jump-to-latest control, and resting backdrop-filter suppression on hidden turn actions.
+- Eliminate RightDock opening lag with GPU-composited transitions, cached left-sidebar width tracking, warm SWR and shell-catalog hydration for the default Agents panel, and deferred background IPC calls.
+- Keep the Left Sidebar warm on hide and reopen with GPU transitions and deferred activity polling instead of unmounting and recreating the full sidebar DOM tree.
+- Remove colored status pill badges from standalone command rows in chat transcripts while preserving plain status verbs, muted durations, and expandable output drawers.
+
+### Fixed
+- Keep the lateral Turn Rail aligned with virtualized long transcripts so clicking offscreen user turns jumps accurately without layout thrashing.
+
+---
+
+## [0.1.162] - 2026-12-27
+
+> Chat Tasks HUD, Flat Tool Rows, Full Turn Rail and Stable Diff Totals
+
+### Added
+- Keep Swarm native in the RightDock sidebar with Three.js 3D pedestals and portrait-first spatial layout.
+
+### Changed
+- Dock the chat Tasks HUD to the top-right of wide transcripts with a unified collapsible card header and zero transcript overlap.
+- Restore flat borderless standalone tool and file-edit rows while keeping inline +N -M diff stats, exit status badges, and indented diff/terminal drawers.
+
+### Fixed
+- Show every human user turn dot in the lateral turn rail on collapsed tail-sliced chats and expand and jump directly on click.
+- Keep composer ChangedFilesCard totals accumulated across the full conversation and consistent between collapsed, frame-0, streaming, and expanded states, preserving tail-slice indices across metadata updates and local stubs.
+
+---
+
+## [0.1.161] - 2026-12-26
+
+> Runtime Fluidity & Instant Thread Switching
+
+### Changed
+- perf: eliminate global StatusBar/observer forced layout reflows and isolate left-sidebar AgentStatusIndicator dots on compositor layers with zero localStorage reads
+- perf: decouple App shell subscriptions, gate hidden mod timers, and add O(1) in-memory LRU caching + lazy companion split cold-restore for Workbench
+- perf: remove ChatView DOM doubling, tighten initial transcript window, deduplicate loadChatThread IPCs, and coalesce subagent/swarm events on a 75ms scheduler
+- perf: materialize SQLite summary_json + updated_at index + lossless >64KB cold-blob offloading, decouple persist/projection locks, and migrate 51 blocking Tauri commands to async spawn_blocking
+
+---
+
 ## [0.1.160] - 2026-12-26
 
 > Browser DPI & Warm Switching, Diffs UX, Auto-Archive & Unread Dot Fix

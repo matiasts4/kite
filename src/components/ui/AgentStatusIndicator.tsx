@@ -662,7 +662,6 @@ export const AgentStatusIndicator: React.FC<AgentStatusIndicatorProps> = ({
   useLayoutEffect(() => {
     const el = indicatorRef.current;
     if (!isAnimatedState || !el) return undefined;
-    syncLoopingAnimations(el);
     return registerAnimatedIndicator(el);
   }, [isAnimatedState, visualState, activeVariant, showPing]);
 

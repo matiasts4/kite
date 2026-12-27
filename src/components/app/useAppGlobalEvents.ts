@@ -15,6 +15,7 @@ import {
   openBrowserInWorkbenchIfAvailable,
 } from '../../lib/terminalLinkNav';
 import { openSidecarInRightDock } from '../../lib/sidecarNav';
+import { openMobileEmulatorInRightDock } from '../../lib/mobileEmulatorNav';
 import {
   type DockScopeKey,
   ensureDockScopeTab,
@@ -64,6 +65,21 @@ import type {
   BrowserSurfaceView,
   PendingAutoSwitchConfirmation,
 } from '../../types';
+
+import {
+  THREADS_CHANGED_DEBOUNCE_MS,
+  areThreadSummariesEqual,
+  createThreadsChangedController,
+  preserveEqualThreadSummaries,
+  type ThreadSummaryLike,
+} from './threadSummaryEquality';
+
+export {
+  THREADS_CHANGED_DEBOUNCE_MS,
+  areThreadSummariesEqual,
+  preserveEqualThreadSummaries,
+  type ThreadSummaryLike,
+};
 
 export interface UseAppGlobalEventsOptions {
   setWorkMode: (mode: WorkMode) => void;
@@ -667,25 +683,16 @@ export function useAppGlobalEvents({
   }, [loadBootstrap, selectedAgentId, setAgents, setSelectedAgentId]);
 
   useEffect(() => {
-    let inFlight = false, pending = false, disposed = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const start = () => {
-      if (disposed) return;
-      inFlight = true;
-      if (timer !== null) clearTimeout(timer);
-      timer = setTimeout(() => { timer = null; if (!disposed && pending && !inFlight) { pending = false; start(); } }, 50);
-      void Promise.resolve(loadThreads()).catch(() => undefined).finally(() => {
-        inFlight = false;
-        if (!disposed && pending && timer === null) { pending = false; start(); }
-      });
+    const ctrl = createThreadsChangedController(loadThreads);
+    const handleWorkspacesChanged = () => {
+      void loadBootstrap();
+      ctrl.trigger();
     };
-    const handleThreadsChanged = () => { if (inFlight || timer !== null) pending = true; else start(); };
-    const handleWorkspacesChanged = () => { void loadBootstrap(); handleThreadsChanged(); };
-    window.addEventListener('kite:threads-changed', handleThreadsChanged);
+    window.addEventListener('kite:threads-changed', ctrl.trigger);
     window.addEventListener('kite:workspaces-changed', handleWorkspacesChanged);
     return () => {
-      disposed = true; if (timer !== null) clearTimeout(timer);
-      window.removeEventListener('kite:threads-changed', handleThreadsChanged);
+      ctrl.dispose();
+      window.removeEventListener('kite:threads-changed', ctrl.trigger);
       window.removeEventListener('kite:workspaces-changed', handleWorkspacesChanged);
     };
   }, [loadBootstrap, loadThreads]);
@@ -1241,11 +1248,19 @@ export function useAppGlobalEvents({
           setSettingsOpen(false);
           setRoutinesOpen(false);
           setRightDockVisible(true);
-          openSidecarInRightDock({
-            sidecarId: event?.payload?.namespacedId || 'android-cli-plugin/device-hub',
-          });
+          openMobileEmulatorInRightDock({ deviceSerial: event?.payload?.deviceSerial ?? null });
         });
         register(stopAndroidRevealReq);
+
+        const stopMobileRevealReq = await listen<{
+          deviceSerial?: string | null;
+        }>('mobile:reveal-emulator', (event) => {
+          setSettingsOpen(false);
+          setRoutinesOpen(false);
+          setRightDockVisible(true);
+          openMobileEmulatorInRightDock({ deviceSerial: event?.payload?.deviceSerial ?? null });
+        });
+        register(stopMobileRevealReq);
 
         const stopAndroidSidecarRevealReq = await listen<{
           namespacedId?: string;

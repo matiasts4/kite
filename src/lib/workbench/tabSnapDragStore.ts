@@ -7,6 +7,7 @@ export type SnapDragKind =
   | 'terminal'
   | 'diffs'
   | 'browser'
+  | 'mobile'
   | 'editor'
   | 'files'
   | 'subagent'
@@ -536,6 +537,7 @@ export function mapWorkbenchKindToSnapKind(kind: string): SnapDragKind {
     case 'thread':
     case 'terminal':
     case 'browser':
+    case 'mobile':
     case 'editor':
     case 'subagent':
       return kind;
@@ -554,6 +556,7 @@ export function mapDockKindToSnapKind(kind: string): SnapDragKind {
     case 'files':
     case 'agents':
     case 'browser':
+    case 'mobile':
       return kind;
     default:
       return 'panel';

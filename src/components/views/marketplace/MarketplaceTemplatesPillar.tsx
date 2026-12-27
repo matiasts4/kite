@@ -9,7 +9,7 @@ import type { ModCatalogEntryDto, ModCatalogFetchResult } from '../../../lib/ipc
 import type { ModCategory, ModExtensionSlot, ModIconName, ModRegion, ModRuntimeKind } from '../../../lib/mods/modTypes';
 import type { RegisteredModEntry } from '../../../lib/mods/modRegistry';
 import type { GalleryPreviewImagesMap } from '../../../lib/ipc/galleryPreviews';
-import type { GallerySubTab } from '../settings/ModGalleryToolbar';
+import type { GallerySubTab, ModCategoryFilter, ModRegionFilter } from '../settings/ModGalleryToolbar';
 import { ModsPillarView } from '../settings/ModGalleryCards';
 import {
   DefaultTemplateCard,
@@ -92,6 +92,9 @@ export interface MarketplaceTemplatesPillarProps {
   onModSideloaded: () => void;
   onResetLayoutFilters: () => void;
   onResetModFilters: () => void;
+  query?: string;
+  modRegionFilter?: ModRegionFilter;
+  modCategoryFilter?: ModCategoryFilter;
 }
 
 export const MarketplaceTemplatesPillar: React.FC<MarketplaceTemplatesPillarProps> = (props) => {
@@ -174,6 +177,16 @@ export const MarketplaceTemplatesPillar: React.FC<MarketplaceTemplatesPillarProp
   }
 
   if (pillar === 'layouts' && subTab === 'installed') {
+    const normalizedQuery = (props.query ?? '').trim().toLowerCase();
+    const filteredInstalledLayouts = props.installedLayouts.filter((pack) => {
+      if (!normalizedQuery) return true;
+      const hay = `${pack.name} ${pack.id} ${pack.description} ${pack.tags.join(' ')}`.toLowerCase();
+      return hay.includes(normalizedQuery);
+    });
+    const showDefaultCard =
+      !normalizedQuery ||
+      'default estandar base kite standard'.includes(normalizedQuery) ||
+      DEFAULT_KITE_TEMPLATE.description.toLowerCase().includes(normalizedQuery);
     const legacyPacks = filterLegacyV1InstalledLayouts(props.installedLayouts);
     return (
       <div className="mkt-installed-wrap">
@@ -208,19 +221,21 @@ export const MarketplaceTemplatesPillar: React.FC<MarketplaceTemplatesPillarProp
           workspaceContext={props.workspaceContext}
         />
         <div className="mkt-installed-grid" data-testid="marketplace-installed-layouts-grid">
-          <DefaultTemplateCard
-            applyLabel={
-              props.selectedScope === 'global' ? t('mktResetToDefault') : t('mktApplyDefault')
-            }
-            busy={props.busyPackId !== null}
-            isActive={props.isLayoutActiveForScope(DEFAULT_KITE_TEMPLATE.id)}
-            onApply={() => props.onApplyLayout(DEFAULT_KITE_TEMPLATE.id)}
-            onImageError={props.onMarkImageFailed}
-            onQuickPreview={() =>
-              props.onOpenQuickPreview('layouts-installed', props.installedLayoutIds, DEFAULT_KITE_TEMPLATE.id)
-            }
-          />
-          {props.installedLayouts.map((pack) => (
+          {showDefaultCard && (
+            <DefaultTemplateCard
+              applyLabel={
+                props.selectedScope === 'global' ? t('mktResetToDefault') : t('mktApplyDefault')
+              }
+              busy={props.busyPackId !== null}
+              isActive={props.isLayoutActiveForScope(DEFAULT_KITE_TEMPLATE.id)}
+              onApply={() => props.onApplyLayout(DEFAULT_KITE_TEMPLATE.id)}
+              onImageError={props.onMarkImageFailed}
+              onQuickPreview={() =>
+                props.onOpenQuickPreview('layouts-installed', props.installedLayoutIds, DEFAULT_KITE_TEMPLATE.id)
+              }
+            />
+          )}
+          {filteredInstalledLayouts.map((pack) => (
             <InstalledTemplateCard
               key={pack.id}
               catalogEntry={props.layoutCatalogById.get(pack.id) ?? null}
@@ -245,6 +260,15 @@ export const MarketplaceTemplatesPillar: React.FC<MarketplaceTemplatesPillarProp
               pack={pack}
             />
           ))}
+          {!showDefaultCard && filteredInstalledLayouts.length === 0 && (
+            <div className="mkt-empty">
+              <Sparkles aria-hidden="true" size={18} />
+              <p>{t('mktEmptyLayouts')}</p>
+              <button className="secondary-button" onClick={props.onResetLayoutFilters} type="button">
+                {t('commonResetFilters')}
+              </button>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -290,10 +314,8 @@ export const MarketplaceTemplatesPillar: React.FC<MarketplaceTemplatesPillarProp
               name={item.name}
               onOpenDetail={() =>
                 props.onOpenQuickPreview(
-                  item.kind === 'builtin' ? 'mods-installed' : 'mods-catalog',
-                  item.kind === 'builtin'
-                    ? props.officialBuiltInMods.map((m) => m.manifest.id)
-                    : props.galleryModPreviewIds.filter((id) => props.modCatalogById.has(id)),
+                  'mods-catalog',
+                  props.galleryModPreviewIds,
                   item.id,
                 )
               }
@@ -323,6 +345,12 @@ export const MarketplaceTemplatesPillar: React.FC<MarketplaceTemplatesPillarProp
       <ModsPillarView
         availableMods={props.availableMods}
         busyPackId={props.busyPackId}
+        externalFilters={{
+          query: props.query ?? '',
+          regionFilter: props.modRegionFilter ?? 'all',
+          categoryFilter: props.modCategoryFilter ?? 'all',
+          onReset: props.onResetModFilters,
+        }}
         getModRegion={props.getModRegion}
         installedModSizeById={props.installedModSizeById}
         installedModsLoading={props.installedModsLoading}

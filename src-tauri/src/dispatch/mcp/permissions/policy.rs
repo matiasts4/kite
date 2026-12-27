@@ -5,7 +5,7 @@ use super::super::cwd::{
 };
 use super::super::handlers::memory::validate_mcp_project_key_against_places;
 use super::context::*;
-use super::subsets::{is_mutating_project_memory_action, is_project_memory_action};
+use super::subsets::is_project_memory_action;
 use serde_json::Value;
 
 impl ToolPermissions {

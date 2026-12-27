@@ -4,7 +4,6 @@
 //! `kite_subagent_send`, `kite_subagent_wait`, `kite_subagent_read`, `kite_swarm`)
 //! over both newline-delimited and `Content-Length:` framed JSON-RPC 2.0 streams.
 
-use std::io::{BufRead, BufReader, Write};
 
 use serde_json::{json, Value};
 
@@ -89,26 +88,39 @@ mod stdio;
 #[cfg(test)]
 mod tests;
 
+pub use permissions::{tool_subset_for_role, McpCallContext, ToolPermissions};
+#[cfg(test)]
+#[allow(unused_imports)]
 pub use permissions::{
     strip_schema_compat_keywords, tool_definitions_for, tool_definitions_for_context,
-    tool_definitions_for_with_options, tool_subset_for_role, McpCallContext, ToolPermissions,
-    LEARNING_CURATOR_ROLE_TOOLS, READ_ONLY_ROLE_TOOLS,
+    tool_definitions_for_with_options, LEARNING_CURATOR_ROLE_TOOLS, READ_ONLY_ROLE_TOOLS,
 };
 pub(crate) use permissions::{
-    default_audit_db_path, effective_tool_subset_with_kind, is_mutating_project_memory_action,
-    is_project_memory_action, is_readonly_memory_allowed_action, is_readonly_skill_allowed_action,
-    is_readonly_swarm_allowed_action, record_mcp_policy_denial_with_thread_at,
+    default_audit_db_path, effective_tool_subset_with_kind, is_readonly_memory_allowed_action,
+    is_readonly_skill_allowed_action, is_readonly_swarm_allowed_action,
+    record_mcp_policy_denial_with_thread_at,
 };
+#[cfg(test)]
+#[allow(unused_imports)]
+pub(crate) use permissions::{is_mutating_project_memory_action, is_project_memory_action};
+#[cfg(test)]
+#[allow(unused_imports)]
 pub use schemas::tool_definitions;
+pub use stdio::{handle_jsonrpc_message_with_context_sync, run_mcp_cli};
+#[cfg(test)]
+#[allow(unused_imports)]
 pub use stdio::{
     default_cli_runner, handle_jsonrpc_message, handle_jsonrpc_message_with_context,
-    handle_jsonrpc_message_with_context_sync, handle_jsonrpc_message_with_permissions,
-    read_jsonrpc_message, run_mcp_cli, serve_mcp_stdio, write_jsonrpc_message,
+    handle_jsonrpc_message_with_permissions, read_jsonrpc_message, serve_mcp_stdio,
+    write_jsonrpc_message,
 };
 #[cfg(test)]
 pub(crate) use stdio::handle_jsonrpc_message_with_context_at;
 
+#[cfg(test)]
+#[allow(unused_imports)]
 pub use handlers::subagents::build_subagent_run_argv;
+
 #[cfg(test)]
 pub(crate) use handlers::ops::{call_kite_agent_items_at, call_kite_agent_suggest_at};
 

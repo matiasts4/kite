@@ -70,15 +70,17 @@ export interface WorkspaceSpaceBranchProps {
     nested: boolean,
     folderName: string,
     spaceBranch?: string | null,
+    isSelected?: boolean,
   ) => React.ReactNode;
   renderRemoteRow: (
     item: RemoteRosterEntry,
     nested: boolean,
     folderName: string,
+    isSelected?: boolean,
   ) => React.ReactNode;
 }
 
-export const WorkspaceSpaceBranch: React.FC<WorkspaceSpaceBranchProps> = ({
+const WorkspaceSpaceBranchInner: React.FC<WorkspaceSpaceBranchProps> = ({
   workspace: ws,
   spaceBranch,
   localWsThreads,
@@ -349,8 +351,21 @@ export const WorkspaceSpaceBranch: React.FC<WorkspaceSpaceBranchProps> = ({
                     <React.Fragment key={group.key}>
                       {group.items.map((entry) =>
                         entry.kind === 'local'
-                          ? renderLocalRow(entry.thread, `ws:${ws.id}`, true, ws.displayName, null)
-                          : renderRemoteRow(entry.item, true, ws.displayName),
+                          ? renderLocalRow(
+                              entry.thread,
+                              `ws:${ws.id}`,
+                              true,
+                              ws.displayName,
+                              null,
+                              entry.thread.id === selectedThreadId,
+                            )
+                          : renderRemoteRow(
+                              entry.item,
+                              true,
+                              ws.displayName,
+                              buildRemoteThreadKey(entry.item.node.id, entry.item.summary.id) ===
+                                selectedRemoteThreadKey,
+                            ),
                       )}
                     </React.Fragment>
                   );
@@ -417,8 +432,15 @@ export const WorkspaceSpaceBranch: React.FC<WorkspaceSpaceBranchProps> = ({
                                 true,
                                 ws.displayName,
                                 group.label,
+                                entry.thread.id === selectedThreadId,
                               )
-                            : renderRemoteRow(entry.item, true, ws.displayName),
+                            : renderRemoteRow(
+                                entry.item,
+                                true,
+                                ws.displayName,
+                                buildRemoteThreadKey(entry.item.node.id, entry.item.summary.id) ===
+                                  selectedRemoteThreadKey,
+                              ),
                         )}
                       </div>
                     )}
@@ -433,8 +455,15 @@ export const WorkspaceSpaceBranch: React.FC<WorkspaceSpaceBranchProps> = ({
                       true,
                       ws.displayName,
                       normalizedBranch,
+                      entry.thread.id === selectedThreadId,
                     )
-                  : renderRemoteRow(entry.item, true, ws.displayName),
+                  : renderRemoteRow(
+                      entry.item,
+                      true,
+                      ws.displayName,
+                      buildRemoteThreadKey(entry.item.node.id, entry.item.summary.id) ===
+                        selectedRemoteThreadKey,
+                    ),
               )}
           {hasOverflow && (
             <button
@@ -451,3 +480,6 @@ export const WorkspaceSpaceBranch: React.FC<WorkspaceSpaceBranchProps> = ({
     </div>
   );
 };
+
+export const WorkspaceSpaceBranch = React.memo(WorkspaceSpaceBranchInner);
+WorkspaceSpaceBranch.displayName = 'WorkspaceSpaceBranch';

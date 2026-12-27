@@ -1,11 +1,7 @@
-use crate::chat::{
-    apply_launch_choices, archived_at_ms, cancel_turn, configure_thread, create_thread, history, live_turns,
-    load_thread, parse_attachments, provider_models_for, provider_ok, read_turn_updates, recover_thread,
-    release_staged_attachment, remove_thread, rename_thread, set_agent_model, set_agent_plan, set_pinned,
-    stage_blob_attachment, stage_dropped_path, stage_dropped_paths, start_turn_with_binding, touch,
-    SendBinding, ThreadEventLog,
-};
-use crate::persist::{body, load_grid, persist, save_grid, threads};
+use crate::chat::archived_at_ms;
+#[cfg(test)]
+use crate::chat::remove_thread;
+use crate::persist::{body, load_grid, persist, threads};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -1161,6 +1157,7 @@ pub fn chat_open_native_swarm_conversation(request: Option<Value>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chat::threads::remove_thread;
 
     struct CleanupThread(String);
     impl Drop for CleanupThread {

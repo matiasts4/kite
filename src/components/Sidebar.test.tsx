@@ -456,8 +456,7 @@ describe('Sidebar Quick Navigation integration', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Routines' }));
     expect(onOpenRoutines).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Command palette' }));
-    expect(onOpenCommandPalette).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: 'Command palette' })).not.toBeInTheDocument();
 
     rerender(<Sidebar {...baseProps} mode="code" />);
     expect(screen.getByText('Workspaces')).toBeInTheDocument();
@@ -494,8 +493,7 @@ describe('Sidebar Quick Navigation integration', () => {
     expect(screen.queryByTestId('sidebar-command-search')).not.toBeInTheDocument();
     expect(screen.getByTestId('thread-sidebar-toolbar')).toBeInTheDocument();
     expect(screen.getByTestId('sidebar-footer-running')).toHaveTextContent('2');
-    fireEvent.click(screen.getByRole('button', { name: 'Command palette' }));
-    expect(onOpenCommandPalette).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: 'Command palette' })).not.toBeInTheDocument();
   });
 
   it('forwards project rename, remove, pin, move, and copy path actions in Thread mode', async () => {
@@ -1146,5 +1144,141 @@ describe('Sidebar Phase 1 structural modes (right-edge resize, per-layout persis
     });
     expect(screen.getByText('Conv 4')).toBeInTheDocument();
     expect(screen.getByText('Conv 5')).toBeInTheDocument();
+  });
+
+  it('keeps Sidebar DOM warm across hide/show toggles without remounting and defers post-unhide activity polling', async () => {
+    vi.useFakeTimers();
+    try {
+      const { getCachedVisibleLeftSidebarWidth } = await import('./sidebar/sidebarWidthCache');
+      mockInvokeCommand.mockImplementation(async (cmd: string) => {
+        if (cmd === 'get_agent_availability') {
+          return { hasProbed: true, phase: 'ready', teammates: [{ engine: 'claude', installed: true }] };
+        }
+        if (cmd === 'list_agent_rail_activity') {
+          return [];
+        }
+        return null;
+      });
+
+      const onRailPresenceChange = vi.fn();
+      const baseProps = {
+        mode: 'chat' as const,
+        workspaces: [
+          {
+            id: 'ws-warm',
+            displayName: 'Warm Repo',
+            createdAtUnixMs: 1,
+            lastOpenedAtUnixMs: 2,
+            pinned: false,
+            available: true,
+          },
+        ],
+        agents: [
+          {
+            id: 'a-warm',
+            name: 'Warm Architect',
+            engine: 'claude',
+            purpose: '',
+            avatar: null,
+            createdAtUnixMs: 1,
+            pinned: false,
+            order: 0,
+          },
+        ],
+        threads: [
+          {
+            id: 't-warm-1',
+            title: 'Warm Thread Row',
+            provider: 'claude',
+            status: 'idle' as const,
+            pinned: false,
+            unread: false,
+            workspaceId: 'ws-warm',
+            createdAtUnixMs: 1,
+            updatedAtUnixMs: 2,
+          },
+        ],
+        selectedWorkspaceId: 'ws-warm',
+        onSelectWorkspace: vi.fn(),
+        selectedAgentId: null,
+        onSelectAgent: vi.fn(),
+        selectedThreadId: 't-warm-1',
+        onSelectThread: vi.fn(),
+        accountName: 'Dev',
+        accountTier: 'FREE',
+        accountTierPaid: false,
+        onNewAgent: vi.fn(),
+        onAddWorkspace: vi.fn(),
+        onNewChat: vi.fn(),
+        onNewAgentChat: vi.fn(),
+        onCopyWorkspacePath: vi.fn(),
+        onTogglePinWorkspace: vi.fn(),
+        onTogglePinAgent: vi.fn(),
+        onMoveAgent: vi.fn(),
+        onDeleteAgent: vi.fn(),
+        onOpenAgentSettings: vi.fn(),
+        onRenameWorkspace: vi.fn(),
+        onRemoveWorkspaceFromList: vi.fn(),
+        onMoveWorkspace: vi.fn(),
+        onNewWorkspaceSession: vi.fn(),
+        onOpenSettings: vi.fn(),
+        onOpenArchivedChats: vi.fn(),
+        onConnectSsh: vi.fn(),
+        appearance: 'dark' as const,
+        onToggleAppearance: vi.fn(),
+        onRailPresenceChange,
+      };
+
+      const { rerender } = render(<Sidebar {...baseProps} hidden={false} />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      const initialAside = screen.getByTestId('sidebar');
+      const initialThreadNode = screen.getByText('Warm Thread Row');
+      expect(initialAside.hidden).toBe(false);
+      expect(getCachedVisibleLeftSidebarWidth()).toBe(SIDEBAR_DEFAULT_WIDTH);
+
+      const initialActivityCalls = mockInvokeCommand.mock.calls.filter(
+        ([cmd]) => cmd === 'list_agent_rail_activity'
+      ).length;
+      expect(initialActivityCalls).toBeGreaterThanOrEqual(1);
+
+      // Hide sidebar: exits with GPU class then becomes [hidden] without unmounting DOM subtree.
+      rerender(<Sidebar {...baseProps} hidden={true} />);
+      expect(initialAside).toHaveClass('sidebar--exiting');
+      act(() => {
+        vi.advanceTimersByTime(130);
+      });
+      expect(screen.getByTestId('sidebar')).toBe(initialAside);
+      expect(initialAside.hidden).toBe(true);
+      expect(onRailPresenceChange).toHaveBeenLastCalledWith(false);
+      expect(getCachedVisibleLeftSidebarWidth()).toBe(0);
+
+      // Reopen sidebar: exact same DOM element & ThreadRoster node stay warm (zero remount)
+      // and activity poll defers until after the 160ms GPU slide settles.
+      mockInvokeCommand.mockClear();
+      rerender(<Sidebar {...baseProps} hidden={false} />);
+      expect(screen.getByTestId('sidebar')).toBe(initialAside);
+      expect(screen.getByText('Warm Thread Row')).toBe(initialThreadNode);
+      expect(initialAside.hidden).toBe(false);
+      expect(initialAside).toHaveClass('sidebar--entering');
+      expect(onRailPresenceChange).toHaveBeenLastCalledWith(true);
+      expect(getCachedVisibleLeftSidebarWidth()).toBe(SIDEBAR_DEFAULT_WIDTH);
+      expect(
+        mockInvokeCommand.mock.calls.filter(([cmd]) => cmd === 'list_agent_rail_activity')
+      ).toHaveLength(0);
+
+      await act(async () => {
+        vi.advanceTimersByTime(190);
+        await Promise.resolve();
+      });
+      expect(initialAside).not.toHaveClass('sidebar--entering');
+      expect(
+        mockInvokeCommand.mock.calls.filter(([cmd]) => cmd === 'list_agent_rail_activity')
+      ).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

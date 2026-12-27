@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { readWorkspaceChanges, type WorkspaceChanges } from '../lib/ipc/git';
 
 export const WORKSPACE_GIT_SUMMARY_TTL_MS = 10_000;
@@ -99,13 +99,45 @@ function buildInitialSummaries(workspaceIds: string[]): Record<string, Workspace
   return initial;
 }
 
+function workspaceGitSummaryEqual(
+  a: WorkspaceGitSummary | null | undefined,
+  b: WorkspaceGitSummary | null | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.isRepo === b.isRepo &&
+    a.branch === b.branch &&
+    a.changedCount === b.changedCount &&
+    a.stagedCount === b.stagedCount &&
+    a.ahead === b.ahead &&
+    a.behind === b.behind
+  );
+}
+
+function workspaceGitSummariesEqual(
+  prev: Record<string, WorkspaceGitSummary>,
+  next: Record<string, WorkspaceGitSummary>,
+): boolean {
+  if (prev === next) return true;
+  const prevKeys = Object.keys(prev);
+  const nextKeys = Object.keys(next);
+  if (prevKeys.length !== nextKeys.length) return false;
+  for (const key of nextKeys) {
+    if (!(key in prev)) return false;
+    if (!workspaceGitSummaryEqual(prev[key], next[key])) return false;
+  }
+  return true;
+}
+
 export function useWorkspaceGitSummary(workspaceId: string | null): WorkspaceGitSummary | null {
   const [summary, setSummary] = useState<WorkspaceGitSummary | null>(() =>
     getFreshCachedSummary(workspaceId),
   );
 
   useEffect(() => {
-    setSummary(getFreshCachedSummary(workspaceId));
+    const initial = getFreshCachedSummary(workspaceId);
+    setSummary((prev) => (workspaceGitSummaryEqual(prev, initial) ? prev : initial));
 
     if (!workspaceId) return;
 
@@ -114,7 +146,7 @@ export function useWorkspaceGitSummary(workspaceId: string | null): WorkspaceGit
     const load = async (forceRefresh: boolean) => {
       const next = await fetchWorkspaceGitSummary(workspaceId, forceRefresh);
       if (!cancelled && next) {
-        setSummary(next);
+        setSummary((prev) => (workspaceGitSummaryEqual(prev, next) ? prev : next));
       }
     };
 
@@ -155,14 +187,23 @@ export function useWorkspaceGitSummaries(
   const [summaries, setSummaries] = useState<Record<string, WorkspaceGitSummary>>(() =>
     buildInitialSummaries(cappedIds),
   );
+  const summariesRef = useRef(summaries);
+  summariesRef.current = summaries;
 
   useEffect(() => {
     if (cappedIds.length === 0) {
-      setSummaries({});
+      if (Object.keys(summariesRef.current).length !== 0) {
+        summariesRef.current = {};
+        setSummaries({});
+      }
       return;
     }
 
-    setSummaries(buildInitialSummaries(cappedIds));
+    const initial = buildInitialSummaries(cappedIds);
+    if (!workspaceGitSummariesEqual(summariesRef.current, initial)) {
+      summariesRef.current = initial;
+      setSummaries(initial);
+    }
 
     let cancelled = false;
 
@@ -175,17 +216,19 @@ export function useWorkspaceGitSummaries(
       );
       if (cancelled) return;
 
-      setSummaries((prev) => {
-        const next: Record<string, WorkspaceGitSummary> = {};
-        for (const [id, result] of entries) {
-          if (result) {
-            next[id] = result;
-          } else if (prev[id]) {
-            next[id] = prev[id];
-          }
+      const prev = summariesRef.current;
+      const next: Record<string, WorkspaceGitSummary> = {};
+      for (const [id, result] of entries) {
+        if (result) {
+          next[id] = result;
+        } else if (prev[id]) {
+          next[id] = prev[id];
         }
-        return next;
-      });
+      }
+      if (!workspaceGitSummariesEqual(prev, next)) {
+        summariesRef.current = next;
+        setSummaries(next);
+      }
     };
 
     void loadAll(false);

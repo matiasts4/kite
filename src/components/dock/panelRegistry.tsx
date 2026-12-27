@@ -57,6 +57,11 @@ const ShowPanel = React.lazy(() =>
     default: m.ShowPanel,
   }))
 );
+const MobileEmulatorView = React.lazy(() =>
+  import('../views/mobile/MobileEmulatorView').then((m) => ({
+    default: m.MobileEmulatorView,
+  }))
+);
 
 let subagentInspectorModulePromise: Promise<{
   default: typeof import('../views/subagents/SubagentInspectorView').SubagentInspectorView;
@@ -87,6 +92,7 @@ export interface RightDockPanelRenderContext {
   isOccluded: boolean;
   dragging: boolean;
   isResizingOrGliding: boolean;
+  isClosing?: boolean;
   isFocusedOverride?: boolean;
   workspaces: Workspace[];
   onSelectWorkspace?: (id: string) => void;
@@ -122,6 +128,8 @@ export const PANEL_VIEW_RENDERERS: Record<
         workspaces={ctx.workspaces}
         selectedThreadId={ctx.selectedThreadId}
         requestedTarget={ctx.requestedSubagentTarget}
+        enabled={!ctx.isClosing}
+        deferRefresh={ctx.isResizingOrGliding}
         onClearTarget={ctx.onClearSubagentTarget}
         onStartAgent={ctx.onStartAgent}
       />
@@ -134,6 +142,16 @@ export const PANEL_VIEW_RENDERERS: Record<
       isOccluded={ctx.isOccluded}
       hostKind="right-dock"
     />
+  ),
+  mobile: (ctx) => (
+    <React.Suspense fallback={<DockPanelLoadingFallback />}>
+      <MobileEmulatorView
+        workspaceId={ctx.effectiveWorkspaceId}
+        surfaceRole="right-dock"
+        isActive={ctx.isFocusedOverride ?? true}
+        isOccluded={ctx.isOccluded}
+      />
+    </React.Suspense>
   ),
   files: (ctx) => (
     <React.Suspense fallback={<DockPanelLoadingFallback />}>

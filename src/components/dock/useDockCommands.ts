@@ -43,6 +43,7 @@ import {
   consumePendingSidecarRequest,
   type OpenRightDockSidecarDetail,
 } from '../../lib/sidecarNav';
+import { consumePendingMobileEmulatorReveal } from '../../lib/mobileEmulatorNav';
 import {
   runSidecarAction,
   type McpAppEntrypointDto,
@@ -190,6 +191,13 @@ export function useDockCommands({
     const pendingTranscript = consumePendingVoiceTranscriptRequest();
     if (pendingTranscript) {
       handleOpenVoiceTranscript(pendingTranscript);
+    }
+    const pendingMobile = consumePendingMobileEmulatorReveal();
+    if (pendingMobile) {
+      setTabs((prev) =>
+        prev.some((t) => t.id === 'mobile') ? prev : [...prev, { id: 'mobile', kind: 'mobile' }]
+      );
+      setActiveTabId('mobile');
     }
     window.addEventListener('kite:open-voice-transcript', onOpenVoiceTranscript);
     return () => window.removeEventListener('kite:open-voice-transcript', onOpenVoiceTranscript);
@@ -549,6 +557,9 @@ export function useDockCommands({
       }
 
       const tabId = def.id;
+      if (tabId === 'mobile') {
+        consumePendingMobileEmulatorReveal();
+      }
       setTabs((prev) => {
         if (!prev.some((t) => t.id === tabId)) {
           return [...prev, { id: tabId, kind: def.kind }];

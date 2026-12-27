@@ -880,7 +880,7 @@ fn execute_agent_tool_inner(
             odd_path,
             limit,
         } => {
-            let snap = crate::tickets::ticket_snapshot();
+            let snap = crate::tickets::commands::ticket_snapshot();
             let issues = snap
                 .get("issues")
                 .and_then(Value::as_array)
@@ -897,7 +897,7 @@ fn execute_agent_tool_inner(
             Ok(json!({ "tasks": filtered, "count": filtered.len() }))
         }
         AgentToolCommand::TasksGet { id } => {
-            let snap = crate::tickets::ticket_snapshot();
+            let snap = crate::tickets::commands::ticket_snapshot();
             let found = snap
                 .get("issues")
                 .and_then(Value::as_array)

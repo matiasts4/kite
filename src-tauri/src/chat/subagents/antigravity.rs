@@ -16,7 +16,7 @@ use crate::acp::{
 use crate::chat::runtime::{live_cv, live_turns, push_event};
 use crate::chat::threads::touch;
 use crate::chat::utils::{now_ms, user_home_dir};
-use crate::persist::{persist, threads};
+use crate::persist::threads;
 
 #[derive(Clone, Debug)]
 struct PendingInvoke {
@@ -2242,6 +2242,6 @@ pub fn reconcile_antigravity_subagents_for_thread_with_session(
     }
 
     if outcome.changed {
-        persist();
+        crate::persist::persist_thread_async(thread_id);
     }
 }

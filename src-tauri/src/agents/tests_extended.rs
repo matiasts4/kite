@@ -243,7 +243,7 @@ use serde_json::{json, Value};
         assert_eq!(enabled["continuousEvolutionEnabled"], json!(true));
         assert_eq!(enabled["toolPolicies"]["campaign"], json!("allow"));
 
-        let listed = list_agent_profiles();
+        let listed = list_agent_profiles_sync();
         let entry = listed
             .iter()
             .find(|v| v.get("id").and_then(Value::as_str) == Some(aid.as_str()))
@@ -339,7 +339,7 @@ use serde_json::{json, Value};
         let profile = agent_profile_json(ARGOS_PRIMARY_AGENT_ID);
         assert_eq!(profile["isPrimary"], json!(true));
         assert_eq!(profile["nonDeletable"], json!(true));
-        let listed = list_agent_profiles();
+        let listed = list_agent_profiles_sync();
         let listed_argos = listed
             .iter()
             .find(|v| v["id"] == ARGOS_PRIMARY_AGENT_ID)

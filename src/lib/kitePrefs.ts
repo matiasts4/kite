@@ -37,14 +37,79 @@ export function isValidAgentActivityIndicatorStyle(
   );
 }
 
+const prefCache = new Map<KitePrefName, string | null>();
+let cachedIndicatorStyle: AgentActivityIndicatorStyle | undefined;
+let cachedIndicatorColor: AgentActivityIndicatorColor | undefined;
+let indicatorCacheListenersAttached = false;
+
+function ensureIndicatorCacheListeners(): void {
+  if (indicatorCacheListenersAttached || typeof window === 'undefined') return;
+  indicatorCacheListenersAttached = true;
+  const styleKey = kitePrefKey('agentActivityIndicator');
+  const colorKey = kitePrefKey('agentActivityIndicatorColor');
+
+  window.addEventListener('storage', (e: StorageEvent) => {
+    if (!e.key) {
+      prefCache.clear();
+      cachedIndicatorStyle = undefined;
+      cachedIndicatorColor = undefined;
+      return;
+    }
+    for (const name of KITE_PREF_NAMES) {
+      if (e.key === kitePrefKey(name) || e.key === name || e.key === `${LEGACY_PREFIX}${name}`) {
+        prefCache.delete(name);
+      }
+    }
+    if (e.key === styleKey) {
+      cachedIndicatorStyle = undefined;
+    }
+    if (e.key === colorKey) {
+      cachedIndicatorColor = undefined;
+    }
+  });
+
+  window.addEventListener(AGENT_ACTIVITY_INDICATOR_EVENT, (e: Event) => {
+    const detail = (e as CustomEvent<{ style?: unknown }>).detail;
+    if (detail && isValidAgentActivityIndicatorStyle(detail.style)) {
+      cachedIndicatorStyle = detail.style;
+    } else {
+      cachedIndicatorStyle = undefined;
+    }
+  });
+
+  window.addEventListener(AGENT_ACTIVITY_INDICATOR_COLOR_EVENT, (e: Event) => {
+    const detail = (e as CustomEvent<{ color?: unknown }>).detail;
+    if (detail && isValidAgentActivityIndicatorColor(detail.color)) {
+      cachedIndicatorColor = detail.color;
+    } else {
+      cachedIndicatorColor = undefined;
+    }
+  });
+}
+
+/** Clears cached indicator prefs (used by tests after direct `localStorage.clear()`). */
+export function resetAgentActivityIndicatorCacheForTest(): void {
+  prefCache.clear();
+  cachedIndicatorStyle = undefined;
+  cachedIndicatorColor = undefined;
+}
+
 export function readAgentActivityIndicatorStyle(): AgentActivityIndicatorStyle {
+  ensureIndicatorCacheListeners();
+  if (cachedIndicatorStyle !== undefined) {
+    return cachedIndicatorStyle;
+  }
   const saved = readKitePref('agentActivityIndicator');
-  return isValidAgentActivityIndicatorStyle(saved)
+  const resolved = isValidAgentActivityIndicatorStyle(saved)
     ? saved
     : DEFAULT_AGENT_ACTIVITY_INDICATOR_STYLE;
+  cachedIndicatorStyle = resolved;
+  return resolved;
 }
 
 export function writeAgentActivityIndicatorStyle(style: AgentActivityIndicatorStyle): void {
+  ensureIndicatorCacheListeners();
+  cachedIndicatorStyle = style;
   writeKitePref('agentActivityIndicator', style);
   if (typeof window !== 'undefined') {
     window.dispatchEvent(
@@ -81,14 +146,22 @@ export function isValidAgentActivityIndicatorColor(
 }
 
 export function readAgentActivityIndicatorColor(): AgentActivityIndicatorColor {
+  ensureIndicatorCacheListeners();
+  if (cachedIndicatorColor !== undefined) {
+    return cachedIndicatorColor;
+  }
   const saved = readKitePref('agentActivityIndicatorColor');
-  return isValidAgentActivityIndicatorColor(saved)
+  const resolved = isValidAgentActivityIndicatorColor(saved)
     ? saved
     : DEFAULT_AGENT_ACTIVITY_INDICATOR_COLOR;
+  cachedIndicatorColor = resolved;
+  return resolved;
 }
 
 export function writeAgentActivityIndicatorColor(color: AgentActivityIndicatorColor): void {
   if (!isValidAgentActivityIndicatorColor(color)) return;
+  ensureIndicatorCacheListeners();
+  cachedIndicatorColor = color;
   writeKitePref('agentActivityIndicatorColor', color);
   if (typeof window !== 'undefined') {
     window.dispatchEvent(
@@ -160,22 +233,39 @@ export function kitePrefKey(name: KitePrefName): string {
 }
 
 export function readKitePref(name: KitePrefName): string | null {
+  ensureIndicatorCacheListeners();
+  if (name === 'locale' && prefCache.has(name)) {
+    try {
+      if (typeof localStorage === 'undefined' || localStorage.length > 0) {
+        return prefCache.get(name) ?? null;
+      }
+      prefCache.delete(name);
+    } catch {
+      return prefCache.get(name) ?? null;
+    }
+  }
   const canonical = kitePrefKey(name);
   try {
     const current = localStorage.getItem(canonical);
-    if (current !== null) return current;
+    if (current !== null) {
+      if (name === 'locale') prefCache.set(name, current);
+      return current;
+    }
 
     const legacyPrefixed = localStorage.getItem(`${LEGACY_PREFIX}${name}`);
     if (legacyPrefixed !== null) {
       localStorage.setItem(canonical, legacyPrefixed);
+      if (name === 'locale') prefCache.set(name, legacyPrefixed);
       return legacyPrefixed;
     }
 
     const bare = localStorage.getItem(name);
     if (bare !== null) {
       localStorage.setItem(canonical, bare);
+      if (name === 'locale') prefCache.set(name, bare);
       return bare;
     }
+    if (name === 'locale') prefCache.set(name, null);
     return null;
   } catch {
     return null;
@@ -183,6 +273,17 @@ export function readKitePref(name: KitePrefName): string | null {
 }
 
 export function writeKitePref(name: KitePrefName, value: string): void {
+  if (name === 'locale') {
+    prefCache.set(name, value);
+  } else if (name === 'agentActivityIndicator') {
+    cachedIndicatorStyle = isValidAgentActivityIndicatorStyle(value)
+      ? value
+      : DEFAULT_AGENT_ACTIVITY_INDICATOR_STYLE;
+  } else if (name === 'agentActivityIndicatorColor') {
+    cachedIndicatorColor = isValidAgentActivityIndicatorColor(value)
+      ? value
+      : DEFAULT_AGENT_ACTIVITY_INDICATOR_COLOR;
+  }
   try {
     localStorage.setItem(kitePrefKey(name), value);
   } catch {

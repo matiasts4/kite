@@ -184,4 +184,37 @@ describe('useWorkspaceGitSummary', () => {
 
     warnSpy.mockRestore();
   });
+
+  it('preserves state reference and causes zero re-renders on unchanged focus refresh', async () => {
+    mockReadWorkspaceChanges.mockResolvedValue(makeChanges({ branch: 'main', upstream: { ahead: 1, behind: 0 } }));
+    const ids = ['ws-1'];
+
+    let renderCount = 0;
+    const { result } = renderHook(() => {
+      renderCount += 1;
+      return useWorkspaceGitSummaries(ids);
+    });
+
+    await waitFor(() => {
+      expect(result.current['ws-1']?.branch).toBe('main');
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const initialRef = result.current;
+    const rendersAfterLoad = renderCount;
+
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+    });
+
+    await waitFor(() => {
+      expect(mockReadWorkspaceChanges).toHaveBeenCalledTimes(2);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(result.current).toBe(initialRef);
+    expect(renderCount).toBe(rendersAfterLoad);
+  });
 });

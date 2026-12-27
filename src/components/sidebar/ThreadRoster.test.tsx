@@ -30,6 +30,7 @@ vi.mock('../../lib/remote/remoteNodeStore', async (importOriginal) => {
   return {
     ...actual,
     useAllRemoteThreads: (nodes: unknown[]) => mockUseAllRemoteThreads(nodes),
+    useAllRemoteThreadSummaries: (nodes: unknown[]) => mockUseAllRemoteThreads(nodes),
     remoteNodeStore: {
       ...actual.remoteNodeStore,
       prefetchThread: (...args: unknown[]) => mockPrefetchThread(...args),

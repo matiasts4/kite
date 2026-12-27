@@ -565,7 +565,13 @@ pub fn reset_context_monitor() -> Value {
 }
 
 #[tauri::command]
-pub fn get_browser_cost_metrics(request: Option<Value>) -> Value {
+pub async fn get_browser_cost_metrics(request: Option<Value>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || get_browser_cost_metrics_sync(request))
+        .await
+        .map_err(|e| format!("task join error: {e}"))
+}
+
+pub(crate) fn get_browser_cost_metrics_sync(request: Option<Value>) -> Value {
     let req = crate::persist::body(&request);
     let session_id = req
         .and_then(|r| r.get("sessionId").or_else(|| r.get("session_id")))
@@ -599,7 +605,13 @@ pub fn get_browser_cost_metrics(request: Option<Value>) -> Value {
 }
 
 #[tauri::command]
-pub fn get_android_cost_metrics(request: Option<Value>) -> Value {
+pub async fn get_android_cost_metrics(request: Option<Value>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || get_android_cost_metrics_sync(request))
+        .await
+        .map_err(|e| format!("task join error: {e}"))
+}
+
+pub(crate) fn get_android_cost_metrics_sync(request: Option<Value>) -> Value {
     let req = crate::persist::body(&request);
     let session_id = req
         .and_then(|r| r.get("sessionId").or_else(|| r.get("session_id")))

@@ -458,27 +458,48 @@ describe('SubagentActivityCard and SwarmActivityCard', () => {
     }
   });
 
-  it('uses higher-density translucent card tokens for subagent cards in both main chat and RightDock sidebar', async () => {
+  it('keeps calm flat inline tokens without accent washes or red failure chrome across chat Swarm and RightDock subagent rows', async () => {
     const fsSpecifier = ['node', 'fs'].join(':');
     const fs = (await import(/* @vite-ignore */ fsSpecifier)) as {
       readFileSync: (filePath: string, encoding: 'utf8') => string;
     };
     const chatSubagentsCss = fs.readFileSync('src/components/views/chat/styles/chat-subagents.css', 'utf8');
+    const chatCalmCss = fs.readFileSync('src/components/views/chat/styles/chat-subagents-calm.css', 'utf8');
     const inspectorCss = fs.readFileSync('src/components/views/subagents/inspector.css', 'utf8');
-    const visualLangCss = fs.readFileSync('src/visual-language.css', 'utf8');
+    const allThreadsCss = fs.readFileSync('src/components/views/subagents/all-threads.css', 'utf8');
 
-    const chatCardBlock = chatSubagentsCss.match(/\.chat-subagent-card\s*\{[^}]*\}/)?.[0] ?? '';
-    const chatCardHoverBlock =
-      chatSubagentsCss.match(/\.chat-subagent-card:hover:not\(\.chat-subagent-card--static\)\s*\{[^}]*\}/)?.[0] ?? '';
+    const calmSwarmBlock =
+      chatCalmCss.match(/\.chat-subagent-card\.chat-swarm-card--calm\s*\{[^}]*\}/)?.[0] ?? '';
+    const calmGroupBlock =
+      chatCalmCss.match(/\.chat-subagent-group\.chat-subagent-group--calm\s*\{[^}]*\}/)?.[0] ?? '';
+    const runningCardBlock = chatSubagentsCss.match(/\.chat-subagent-card--running\s*\{[^}]*\}/)?.[0] ?? '';
+    const activeCardBlock = chatSubagentsCss.match(/\.chat-subagent-card--active\s*\{[^}]*\}/)?.[0] ?? '';
+    const userSwarmBadgeBlock = chatSubagentsCss.match(/\.chat-user-row__swarm-badge\s*\{[^}]*\}/)?.[0] ?? '';
     const sidebarCardBlock = inspectorCss.match(/\.subagent-run-card\s*\{[^}]*\}/)?.[0] ?? '';
     const sidebarCardHoverBlock = inspectorCss.match(/\.subagent-run-card:hover\s*\{[^}]*\}/)?.[0] ?? '';
+    const sidebarActiveBlock = inspectorCss.match(/\.subagent-run-card--active\s*\{[^}]*\}/)?.[0] ?? '';
+    const sidebarWaitingBlock = inspectorCss.match(/\.subagent-run-card--waiting\s*\{[^}]*\}/)?.[0] ?? '';
+    const globalGroupBlock = inspectorCss.match(/\.subagent-global__group\s*\{[^}]*\}/)?.[0] ?? '';
+    const globalGroupCurrentBlock = inspectorCss.match(/\.subagent-global__group--current\s*\{[^}]*\}/)?.[0] ?? '';
+    const allThreadsCardBlock = allThreadsCss.match(/\.all-threads-agents__card\s*\{[^}]*\}/)?.[0] ?? '';
 
-    expect(chatCardBlock).toContain('var(--glass-subagent-card-bg');
-    expect(chatCardHoverBlock).toContain('var(--glass-subagent-card-hover-bg');
-    expect(sidebarCardBlock).toContain('var(--glass-subagent-card-bg');
-    expect(sidebarCardHoverBlock).toContain('var(--glass-subagent-card-hover-bg');
-    expect(visualLangCss).toContain('--glass-subagent-card-bg:');
-    expect(visualLangCss).toContain('--glass-subagent-card-hover-bg:');
+    expect(calmSwarmBlock).toContain('background: transparent');
+    expect(calmSwarmBlock).toContain('border: 0');
+    expect(calmGroupBlock).toContain('background: transparent');
+    expect(calmGroupBlock).toContain('border: 0');
+    expect(runningCardBlock).not.toContain('var(--accent)');
+    expect(activeCardBlock).not.toContain('var(--accent)');
+    expect(userSwarmBadgeBlock).toContain('background: transparent');
+    expect(userSwarmBadgeBlock).not.toContain('var(--accent)');
+    expect(sidebarCardBlock).toContain('background: transparent');
+    expect(sidebarCardBlock).toContain('border: 0');
+    expect(sidebarCardHoverBlock).toContain('var(--hover-fill)');
+    expect(sidebarActiveBlock).not.toContain('var(--accent)');
+    expect(sidebarWaitingBlock).toContain('background: transparent');
+    expect(globalGroupBlock).toContain('background: transparent');
+    expect(globalGroupBlock).toContain('border: 0');
+    expect(globalGroupCurrentBlock).not.toContain('var(--accent)');
+    expect(allThreadsCardBlock).toContain('background: transparent');
     // Option 1 non-red failure policy: zero --danger-ink on failed subagent cards/disclosures/overview dots.
     const failedCardBlock = chatSubagentsCss.match(/\.chat-subagent-card--failed\s*\{[^}]*\}/)?.[0] ?? '';
     const failedStateBlock = chatSubagentsCss.match(/\.chat-subagent-card__state--failed\s*\{[^}]*\}/)?.[0] ?? '';
@@ -488,6 +509,46 @@ describe('SubagentActivityCard and SwarmActivityCard', () => {
     expect(failedStateBlock).not.toContain('--danger-ink');
     expect(failedDotBlock).not.toContain('--danger-ink');
     expect(failedToggleBlock).not.toContain('--danger-ink');
+  });
+
+  it('suppresses raw swarm title/uuid protocol echoes from SwarmActivityCard preview while preserving real board posts', () => {
+    const rawItem: ChatItem = {
+      id: 'call_swarm_title_raw',
+      kind: 'tool',
+      text: 'Swarm title set to "Kite Build, Test & Velocity Audit" (swarm_938481dc-12e6-4d01-892f-f797e27c60a0)',
+      title: 'Kite Build, Test & Velocity Audit',
+      detail: '',
+      status: 'running',
+      streaming: true,
+      exitCode: null,
+      createdAtUnixMs: Date.now() - 1000,
+      attachments: [],
+      toolKind: 'swarm',
+      swarmMeta: {
+        swarmId: 'swarm_938481dc-12e6-4d01-892f-f797e27c60a0',
+        action: 'title',
+        swarmTitle: 'Kite Build, Test & Velocity Audit',
+      },
+    };
+
+    const { container } = render(
+      <SwarmActivityCard
+        item={rawItem}
+        threadId="thread-parent"
+        swarmState={{
+          swarmId: 'swarm_938481dc-12e6-4d01-892f-f797e27c60a0',
+          title: 'Kite Build, Test & Velocity Audit',
+          members: [],
+          posts: [],
+          channels: [{ name: 'main' }],
+        }}
+      />,
+    );
+
+    expect(container.querySelector('.chat-swarm-card--calm')).not.toBeNull();
+    expect(screen.getByText('Kite Build, Test & Velocity Audit')).toBeInTheDocument();
+    expect(screen.queryByText(/Swarm title set to/)).toBeNull();
+    expect(screen.queryByText(/swarm_938481dc/)).toBeNull();
   });
 
   it('suppresses hook-blocked / superseded 0-step noise and collapses genuine failures behind a discreet disclosure', () => {

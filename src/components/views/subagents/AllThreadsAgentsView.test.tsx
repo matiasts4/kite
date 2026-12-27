@@ -7,6 +7,7 @@ import {
   setSessionStartedAtMsForTest,
 } from '../../../lib/sessionThreadActivity';
 import { SubagentInspectorView } from './SubagentInspectorView';
+import { resetAllThreadsAgentsCacheForTest } from './allThreadsAgentsCache';
 import type { ExtendedChatThread, LiveChatRun } from '../chat/types';
 import type { ChatThreadSummary } from '../../sidebar/types';
 import type { AgentProfile, Workspace } from '../../../types';
@@ -28,6 +29,7 @@ const getActiveAgentTerminalsMock = vi.fn<() => ActiveAgentTerminal[]>();
 
 vi.mock('../../../lib/ipc/chat', () => ({
   loadChatThread: (...args: unknown[]) => loadChatThreadMock(...args),
+  getThreadOrchestrationSnapshot: (...args: unknown[]) => loadChatThreadMock(...args),
   getThreadSubagentDetail: (...args: unknown[]) => getThreadSubagentDetailMock(...args),
   getThreadSwarmState: (...args: unknown[]) => getThreadSwarmStateMock(...args),
   listAllSubagentRuns: (...args: unknown[]) => listAllSubagentRunsMock(...args),
@@ -134,6 +136,7 @@ describe('Unified Agents Dock Panel (All Threads | Sub-agents | This Thread)', (
     vi.clearAllMocks();
     resetAppLocaleForTests();
     resetSessionThreadActivityForTest();
+    resetAllThreadsAgentsCacheForTest();
     loadChatThreadMock.mockResolvedValue(null);
     getThreadSubagentDetailMock.mockResolvedValue(null);
     getThreadSwarmStateMock.mockResolvedValue(null);

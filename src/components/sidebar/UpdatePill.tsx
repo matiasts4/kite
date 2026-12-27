@@ -225,7 +225,6 @@ export const UpdateDetailCard: React.FC<UpdateDetailCardProps> = ({ isOpen, onCl
       secondaryActionLabel={locale === 'es' ? 'Luego' : 'Later'}
       onAction={isReady ? restart : updateAndRestart}
       onClose={onClose}
-      style={{ margin: '0 8px 8px', width: 'auto' }}
     />
   );
 };

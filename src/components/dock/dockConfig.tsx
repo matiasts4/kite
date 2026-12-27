@@ -9,6 +9,7 @@ import {
 import { builtInPanelRegistry } from '../../lib/panels/builtInPanels';
 import { getAppLocale, translate, type AppLocale } from '../../lib/i18n';
 import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
+import { getCachedVisibleLeftSidebarWidth } from '../sidebar/sidebarWidthCache';
 
 export type {
   RightDockTabKind,
@@ -88,9 +89,12 @@ export function persistTabs(tabs: DockTabItem[], selectedId: string) {
 }
 
 export function readVisibleLeftSidebarWidth(): number | undefined {
+  const cached = getCachedVisibleLeftSidebarWidth();
+  if (cached !== undefined) return cached;
   if (typeof window === 'undefined' || typeof document === 'undefined') return undefined;
   const sidebar = document.querySelector<HTMLElement>('.sidebar');
   if (!sidebar) return undefined;
+  if (sidebar.hidden) return 0;
   const style = window.getComputedStyle(sidebar);
   if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
     return 0;
@@ -172,6 +176,8 @@ export function resolvePanelMenuLabel(
       return translate(rightDockChromeMessages, 'panelAgentsTitle', undefined, locale);
     case 'browser':
       return translate(rightDockChromeMessages, 'panelBrowserTitle', undefined, locale);
+    case 'mobile':
+      return translate(rightDockChromeMessages, 'panelMobileTitle', undefined, locale);
     case 'files':
       return translate(rightDockChromeMessages, 'panelFilesTitle', undefined, locale);
     case 'diffs':
@@ -212,6 +218,8 @@ export function resolveLocalizedTabDef(
       return { ...base, label: tr('panelAgentsTitle'), tooltip: tr('panelAgentsTooltip') };
     case 'browser':
       return { ...base, label: tr('panelBrowserTitle'), tooltip: tr('panelBrowserTooltip') };
+    case 'mobile':
+      return { ...base, label: tr('panelMobileTitle'), tooltip: tr('panelMobileTooltip') };
     case 'files':
       return { ...base, label: tr('panelFilesTitle'), tooltip: tr('panelFilesTooltip') };
     case 'diffs':

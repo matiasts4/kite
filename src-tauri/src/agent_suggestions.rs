@@ -1623,12 +1623,9 @@ pub(crate) fn record_dismissed_suggestion_title_at(
     Ok(())
 }
 
+pub(crate) fn list_agent_suggestions_sync(request: Option<Value>) -> Result<Value, String> { let req = body(&request).cloned().unwrap_or_else(|| json!({})); list_agent_suggestions_at(&crate::agent_mind::agents_root(), &req) }
 #[tauri::command]
-pub fn list_agent_suggestions(request: Option<Value>) -> Result<Value, String> {
-    let req = body(&request).cloned().unwrap_or_else(|| json!({}));
-    let root = crate::agent_mind::agents_root();
-    list_agent_suggestions_at(&root, &req)
-}
+pub async fn list_agent_suggestions(request: Option<Value>) -> Result<Value, String> { tauri::async_runtime::spawn_blocking(move || list_agent_suggestions_sync(request)).await.map_err(|e| format!("task join error: {e}"))? }
 
 #[tauri::command]
 pub fn create_agent_suggestion(request: Option<Value>) -> Result<Value, String> {

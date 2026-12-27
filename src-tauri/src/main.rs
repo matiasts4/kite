@@ -39,7 +39,7 @@ pub mod chat;
 pub mod chat_attachments;
 pub mod chat_commands;
 pub use kite_browser_core::android_policy;
-pub mod android_qa;
+pub mod android_qa; pub mod mobile_emulator;
 pub mod browser;
 pub mod browser_profiles;
 pub use kite_browser_core::policy as browser_policy;
@@ -105,7 +105,7 @@ pub mod quick_notes;
 use logger::{log_fatal, log_trace};
 use tauri::Manager;
 use crate::{acp::*, agent_maintenance::*, odd_tasks::*, show_canvas::commands::*, operator_runtime::*};
-use crate::{audio_ducking::*, agent_inbox::*, connections::*, credentials::*};
+use crate::{audio_ducking::*, agent_inbox::*, connections::*, credentials::*, mobile_emulator::commands::*};
 
 use account_switcher::*;
 use agent_campaigns::*;
@@ -157,7 +157,7 @@ fn register_windows_shutdown_handler() {
 
     unsafe extern "system" fn ctrl_handler(ctrl_type: u32) -> i32 {
         if ctrl_type == 2 || ctrl_type == 5 || ctrl_type == 6 {
-            crate::plugin_runtime::shutdown_plugin_runtime();
+            crate::plugin_runtime::shutdown_plugin_runtime(); crate::mobile_emulator::shutdown_all_mobile_emulators();
             crate::terminal::snapshot_and_shutdown_all_terminals("windows_ctrl_shutdown");
             crate::app_lifecycle::crash_and_launch::clear_running_sentinel();
             crate::dispatch_wire::shutdown();
@@ -319,12 +319,12 @@ fn run_agent_campaign_cli(args: &[String]) -> i32 {
     let cid = parsed.campaign_id.as_deref();
     let sid = parsed.slice_id.as_deref();
     let res = match parsed.action.as_str() {
-        "list" => crate::agent_campaigns::list_agent_campaigns(Some(serde_json::json!({
+        "list" => crate::agent_campaigns::list_agent_campaigns_sync(Some(serde_json::json!({
             "request": { "agentId": parsed.agent_id }
         }))),
         "status" => {
             let id = cid.unwrap_or_default();
-            crate::agent_campaigns::list_agent_campaigns(None).map(|v| {
+            crate::agent_campaigns::list_agent_campaigns_sync(None).map(|v| {
                 let found = v
                     .get("campaigns")
                     .and_then(serde_json::Value::as_array)
@@ -871,6 +871,7 @@ fn main() {
             agents::save_agent_calibration,
             get_chat_session_status,
             get_subscription_quotas,
+            get_thread_orchestration_snapshot,
             get_thread_subagent_detail,
             list_all_subagent_runs,
             get_thread_swarm_state,
@@ -1156,7 +1157,7 @@ fn main() {
             refresh_context_monitor,
             reset_context_monitor,
             get_browser_cost_metrics,
-            get_android_cost_metrics,
+            get_android_cost_metrics, mobile_emulator_availability, mobile_emulator_list_devices, mobile_emulator_attach, mobile_emulator_detach, mobile_emulator_shutdown, mobile_emulator_action, mobile_emulator_get_settings, mobile_emulator_save_settings,
             get_ctx_economy_config,
             set_ctx_economy_config,
             workspace_mods_ipc::list_workspace_scripts, workspace_mods_ipc::list_git_timeline_snapshot,
@@ -1471,11 +1472,8 @@ fn main() {
             mandates::get_free_lane_budget,
             mandates::set_free_lane_budget,
             argos_brief::get_argos_brief,
-            argos_brief::batch_answer_argos_needs_you,
-            argos_brief::create_argos_reminder,
-            argos_brief::list_argos_reminders,
-            argos_brief::cancel_argos_reminder,
-            argos_brief::evaluate_due_argos_reminders,
+            argos_brief::batch_answer_argos_needs_you, argos_brief::create_argos_reminder, argos_brief::list_argos_reminders,
+            argos_brief::cancel_argos_reminder, argos_brief::evaluate_due_argos_reminders,
             app_lifecycle::app_lifecycle_get_settings, app_lifecycle::app_lifecycle_update_settings, app_lifecycle::app_lifecycle_quit_summary, app_lifecycle::app_lifecycle_hide_to_tray, app_lifecycle::app_lifecycle_request_quit,
             app_lifecycle::app_lifecycle_power_state, app_lifecycle::app_lifecycle_crash_report_get, app_lifecycle::app_lifecycle_crash_report_dismiss, app_lifecycle::app_lifecycle_consume_launch_intent, remote::sync_controls::remote_sync_policy_get, remote::sync_controls::remote_sync_policy_set,
         ]);
@@ -1493,7 +1491,7 @@ fn main() {
                 crate::audio_ducking::restore_audio_immediate();
                 crate::voice_audio::offline_stt::shutdown_warm_whisper_server();
                 crate::browser_cdp::shutdown_managed_headless_chromium();
-                crate::plugin_runtime::shutdown_plugin_runtime(); crate::services_hub_ipc::shutdown_all_managed_services(); crate::android_grpc_stream::shutdown_all_android_streams();
+                crate::plugin_runtime::shutdown_plugin_runtime(); crate::services_hub_ipc::shutdown_all_managed_services(); crate::android_grpc_stream::shutdown_all_android_streams(); crate::mobile_emulator::shutdown_all_mobile_emulators();
                 crate::remote::shutdown_remote_node_sessions();
                 crate::remote::shutdown_remote_gateway();
                 crate::operator_runtime::shutdown_warm_operator_sessions();
@@ -1508,7 +1506,7 @@ fn main() {
                 crate::audio_ducking::restore_audio_immediate();
                 crate::voice_audio::offline_stt::shutdown_warm_whisper_server();
                 crate::browser_cdp::shutdown_managed_headless_chromium();
-                crate::plugin_runtime::shutdown_plugin_runtime(); crate::services_hub_ipc::shutdown_all_managed_services(); crate::android_grpc_stream::shutdown_all_android_streams();
+                crate::plugin_runtime::shutdown_plugin_runtime(); crate::services_hub_ipc::shutdown_all_managed_services(); crate::android_grpc_stream::shutdown_all_android_streams(); crate::mobile_emulator::shutdown_all_mobile_emulators();
                 crate::remote::shutdown_remote_node_sessions();
                 crate::remote::shutdown_remote_gateway();
                 crate::operator_runtime::shutdown_warm_operator_sessions();

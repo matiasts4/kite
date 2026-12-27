@@ -19,8 +19,7 @@ pub struct BootstrapResponse {
     pub agents: Vec<AgentProfile>,
 }
 
-#[tauri::command]
-pub fn auth_bootstrap() -> serde_json::Value {
+pub(crate) fn auth_bootstrap_sync() -> serde_json::Value {
     log_trace("Invoked: auth_bootstrap()");
     let (name, email) = if let Some((e, n)) = crate::quota::read_antigravity_credential() {
         (n.unwrap_or_else(|| "Matias Tobar".to_string()), e)
@@ -50,13 +49,20 @@ pub fn auth_bootstrap() -> serde_json::Value {
 }
 
 #[tauri::command]
+pub async fn auth_bootstrap() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(auth_bootstrap_sync)
+        .await
+        .map_err(|e| format!("task join error: {e}"))
+}
+
+#[tauri::command]
 pub fn auth_snapshot() -> serde_json::Value {
-    auth_bootstrap()
+    auth_bootstrap_sync()
 }
 
 #[tauri::command]
 pub fn auth_begin_sign_in() -> serde_json::Value {
-    auth_bootstrap()
+    auth_bootstrap_sync()
 }
 
 #[tauri::command]

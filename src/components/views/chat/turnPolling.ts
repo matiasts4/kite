@@ -1,7 +1,7 @@
 import type React from 'react';
 import type { ChatItem, ContextUsageFacts, SubagentRun } from '../../../types';
 import { invokeCommand } from '../../../lib/ipc';
-import { ExtendedChatThread, ReflectionCandidate } from './types';
+import { ExtendedChatThread, type QueuedRunItem, ReflectionCandidate } from './types';
 import { isInternalDispatchItem } from './chatItemHelpers';
 import { withTimeout } from './chatSessionUtils';
 
@@ -15,6 +15,9 @@ export interface PollTurnOptions {
   activePollThreadsRef?: React.MutableRefObject<Map<string, string>>;
   setThreadsMap: React.Dispatch<React.SetStateAction<Record<string, ExtendedChatThread>>>;
   setIsRunning: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
+  pendingQueuedRunsRef?: React.MutableRefObject<Record<string, QueuedRunItem[] | undefined>>;
+  backendDrainingCompactionQueueRef?: React.MutableRefObject<Set<string>>;
+  compactionSettledFallbackRef?: React.MutableRefObject<Set<string>>;
   notifyThreadsChanged: () => void;
   reconcileThread?: (threadId: string) => Promise<void> | void;
   consecutiveErrors?: number;
@@ -263,6 +266,9 @@ export async function pollTurnUpdates({
   activePollThreadsRef,
   setThreadsMap,
   setIsRunning,
+  pendingQueuedRunsRef,
+  backendDrainingCompactionQueueRef,
+  compactionSettledFallbackRef,
   notifyThreadsChanged,
   reconcileThread,
   consecutiveErrors = 0,
@@ -289,6 +295,9 @@ export async function pollTurnUpdates({
         offset?: number;
         ok?: boolean;
         stoppedByBuilder?: boolean;
+        wasCompaction?: boolean;
+        compactionDrainingQueue?: boolean;
+        queuedRuns?: QueuedRunItem[];
         approval?: any;
         requestId?: string;
         decision?: string;
@@ -361,6 +370,7 @@ export async function pollTurnUpdates({
           let reflectionCandidate = target.reflectionCandidate;
           let stoppedByBuilder = Boolean(target.stoppedByBuilder);
           let contextUsage = target.contextUsage;
+          let queuedRuns = target.queuedRuns;
 
           for (const ev of events) {
             if (ev.kind === 'status' && ev.status) {
@@ -460,6 +470,19 @@ export async function pollTurnUpdates({
             } else if (ev.kind === 'finished') {
               status = ev.ok === false ? 'error' : 'idle';
               stoppedByBuilder = Boolean(ev.stoppedByBuilder);
+              if (Array.isArray(ev.queuedRuns)) {
+                queuedRuns = ev.queuedRuns;
+                if (pendingQueuedRunsRef) {
+                  pendingQueuedRunsRef.current[threadId] = ev.queuedRuns;
+                }
+              }
+              if (ev.compactionDrainingQueue === true) {
+                backendDrainingCompactionQueueRef?.current.add(threadId);
+                compactionSettledFallbackRef?.current.delete(threadId);
+              } else if (ev.wasCompaction === true && !stoppedByBuilder) {
+                backendDrainingCompactionQueueRef?.current.delete(threadId);
+                compactionSettledFallbackRef?.current.add(threadId);
+              }
               items = settleInFlightItems(
                 items,
                 ev.ok === false && !ev.stoppedByBuilder ? 'failed' : 'completed',
@@ -494,6 +517,7 @@ export async function pollTurnUpdates({
               reflectionCandidate,
               stoppedByBuilder,
               contextUsage,
+              ...(queuedRuns !== undefined ? { queuedRuns } : {}),
             },
           };
         });
@@ -533,6 +557,9 @@ export async function pollTurnUpdates({
               activePollThreadsRef,
               setThreadsMap,
               setIsRunning,
+              pendingQueuedRunsRef,
+              backendDrainingCompactionQueueRef,
+              compactionSettledFallbackRef,
               notifyThreadsChanged,
               reconcileThread,
               consecutiveErrors: 0,

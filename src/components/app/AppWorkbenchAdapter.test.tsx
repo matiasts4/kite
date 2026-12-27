@@ -1201,4 +1201,41 @@ describe('AppWorkbenchAdapter', () => {
     expect(screen.getAllByTestId('mock-browser-view')).toHaveLength(1);
     expect(screen.getAllByTestId('workbench-resizer-horizontal')).toHaveLength(1);
   });
+
+  it('routes Swarm inspection to RightDock instead of opening a Center Workbench tab', () => {
+    const rightDockEvents: Array<{ threadId?: string; mode?: string }> = [];
+    const onRightDock = (ev: Event) => {
+      rightDockEvents.push((ev as CustomEvent<{ threadId?: string; mode?: string }>).detail);
+    };
+    window.addEventListener('kite:open-right-dock-subagent', onRightDock);
+    try {
+      render(
+        <AppWorkbenchAdapter
+          {...baseProps}
+          alwaysActive
+          storage={createMemoryStorage()}
+          threads={sampleThreads}
+          selectedThreadId="t-1"
+        />,
+      );
+
+      let claimed = true;
+      act(() => {
+        claimed = openSubagentInWorkbench({
+          threadId: 't-1',
+          swarmId: 'sw-42',
+          mode: 'swarm',
+          workspaceId: 'ws-1',
+        });
+      });
+
+      expect(claimed).toBe(false);
+      expect(rightDockEvents).toContainEqual(
+        expect.objectContaining({ threadId: 't-1', mode: 'swarm' }),
+      );
+      expect(document.querySelectorAll('.workbench-group')).toHaveLength(1);
+    } finally {
+      window.removeEventListener('kite:open-right-dock-subagent', onRightDock);
+    }
+  });
 });

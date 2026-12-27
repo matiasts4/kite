@@ -28,6 +28,7 @@ import {
   Presentation,
   Rows2,
   Search,
+  Smartphone,
   Sparkles,
   SquareTerminal,
   Timer,
@@ -100,3 +101,4 @@ export const PilcrowGlyph = createDockGlyph(Pilcrow, 14, 1.75);
 export const HideTestsGlyph = createDockGlyph(FlaskConicalOff, 14, 1.75);
 export const TerminalGlyph = createDockGlyph(SquareTerminal, 14);
 export const PresentationGlyph = createDockGlyph(Presentation, 14, 1.6);
+export const SmartphoneGlyph = createDockGlyph(Smartphone, 14, 1.6);

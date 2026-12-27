@@ -133,8 +133,8 @@ const SubagentRunCardInner: React.FC<SubagentRunCardProps> = ({
                 status={visualStatus}
                 hasPendingApproval={pendingApprovalFlag}
                 hasPendingUserInput={pendingInputFlag}
-                variant="badge"
-                size={18}
+                variant="plain"
+                size={15}
               />
               <span className="subagent-run-card__role">{roleLabel}</span>
               {roleChip && (

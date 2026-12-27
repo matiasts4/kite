@@ -841,12 +841,14 @@ pub fn run_react_loop(
         let mut stream_error: Option<String> = None;
 
         for retry_attempt in 0..=MAX_RATE_LIMIT_RETRIES {
-            step_text.clear();
-            step_reasoning.clear();
-            pending_calls.clear();
-            call_index_by_id.clear();
-            step_usage = NativeUsage::default();
-            stream_error = None;
+            if retry_attempt > 0 {
+                step_text.clear();
+                step_reasoning.clear();
+                pending_calls.clear();
+                call_index_by_id.clear();
+                step_usage = NativeUsage::default();
+                stream_error = None;
+            }
             let mut rate_limit: Option<(Option<u64>, String)> = None;
             let mut runaway_guard = kite_ctx::loop_guard::StreamRunawayGuard::default();
             let mut runaway_abort: Option<String> = None;

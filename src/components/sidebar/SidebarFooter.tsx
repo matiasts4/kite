@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
-import { Columns, FileDiff, FolderKanban, Radar, Search } from 'lucide-react';
+import { Columns, FileDiff, FolderKanban, Radar } from 'lucide-react';
 import { usePresence } from '../../motion/usePresence';
 import { MOTION_EXIT_MS } from '../../motion/contract';
 import { surfaceMotion } from '../../motion/standard/surfaces';
@@ -49,6 +49,7 @@ export interface SidebarFooterProps {
   onToggleAppearance: () => void;
   onOpenSettings: () => void;
   onOpenRemoteSettings?: () => void;
+  /** @deprecated The command palette trigger button was removed from the footer */
   onOpenCommandPalette?: () => void;
   runningAgentsCount?: number;
   workspaceId?: string | null;
@@ -86,7 +87,6 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({
   appearance,
   onToggleAppearance,
   onOpenSettings,
-  onOpenCommandPalette,
   runningAgentsCount = 0,
   workspaceId,
   effectiveMode,
@@ -135,11 +135,6 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({
     isCustomWorkspaceStageId(stagePreset) && effectiveActiveStage !== stagePreset
       ? getWorkspaceStageDefinition(stagePreset)
       : null;
-
-  const commandShortcut =
-    typeof navigator !== 'undefined' && /Mac OS X|Macintosh/i.test(navigator.userAgent)
-      ? '⌘K'
-      : 'Ctrl+K';
 
   const isStatusBarVariant = variant === 'status-bar';
   const showAccountRow = isStatusBarVariant || !statusBarVisible;
@@ -202,18 +197,6 @@ export const SidebarFooter: React.FC<SidebarFooterProps> = ({
           effectiveMode={effectiveMode}
           onAction={onModAction}
         />
-
-        {onOpenCommandPalette && (
-          <button
-            aria-label={t('commandPalette')}
-            className="chrome-button sidebar-footer__icon-btn"
-            onClick={onOpenCommandPalette}
-            title={t('commandPaletteShortcut', { shortcut: commandShortcut })}
-            type="button"
-          >
-            <Search size={13} aria-hidden="true" />
-          </button>
-        )}
 
         {/* Circular update button */}
         <UpdateCircularButton

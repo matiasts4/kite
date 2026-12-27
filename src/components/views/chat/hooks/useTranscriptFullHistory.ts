@@ -91,12 +91,22 @@ export function useTranscriptFullHistory({
   ]);
 
   const ensureAllVisible = useCallback(() => {
+    scrollAnchorHeightRef.current = null;
     setVisibleLimit(Number.POSITIVE_INFINITY);
     const hydrate = onEnsureFullHydrated ?? onFallbackLoadEarlier;
-    if (hasEarlierItems && hydrate && !loadingEarlierRef.current) {
-      void hydrate();
+    if (!hasEarlierItems || !hydrate || loadingEarlierRef.current) {
+      return;
     }
-  }, [setVisibleLimit, hasEarlierItems, onEnsureFullHydrated, onFallbackLoadEarlier]);
+    const targetThreadId = threadId;
+    loadingEarlierRef.current = true;
+    setLoadingEarlier(true);
+    void Promise.resolve(hydrate()).finally(() => {
+      if (activeThreadIdRef.current === targetThreadId) {
+        loadingEarlierRef.current = false;
+        setLoadingEarlier(false);
+      }
+    });
+  }, [setVisibleLimit, hasEarlierItems, onEnsureFullHydrated, onFallbackLoadEarlier, threadId]);
 
   return {
     loadingEarlier,

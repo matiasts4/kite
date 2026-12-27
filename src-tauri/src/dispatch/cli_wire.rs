@@ -374,23 +374,7 @@ pub fn should_prefer_gui_endpoint_with_thread_mode(
 /// Returns `true` when `path` points inside a provider plugin/config installation directory
 /// (for example `~/.gemini/config/plugins/kite-dispatch`), which must never be treated as a
 /// repository workspace or child subagent working directory.
-pub fn is_plugin_config_directory(path: &Path) -> bool {
-    let norm = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
-    let trimmed = norm.trim_end_matches('/');
-    if trimmed.is_empty() {
-        return false;
-    }
-    trimmed.contains("/.gemini/config/plugins/")
-        || trimmed.ends_with("/.gemini/config/plugins")
-        || trimmed.contains("/.claude/plugins/")
-        || trimmed.ends_with("/.claude/plugins")
-        || trimmed.contains("/.codex/plugins/")
-        || trimmed.ends_with("/.codex/plugins")
-        || trimmed.contains("/.agents/plugins/")
-        || trimmed.ends_with("/.agents/plugins")
-        || trimmed.ends_with("/plugins/kite-dispatch")
-        || trimmed.ends_with("/plugins/kite-ctx")
-}
+pub use kite_dispatch_core::files::is_plugin_config_directory;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LoopbackCallOptions<'a> {

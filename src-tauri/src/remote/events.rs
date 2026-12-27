@@ -648,7 +648,7 @@ impl RemoteEventBus {
         if removed {
             let prev = self
                 .connected_count
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |c| Some(c.saturating_sub(1)));
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |c| Some(c.saturating_sub(1)));
             if prev == Ok(1) {
                 self.activity_notify.notify_one();
             }
@@ -673,7 +673,7 @@ impl RemoteEventBus {
             let _ = tx.send(true);
         }
         if removed_count > 0 {
-            let prev = self.connected_count.fetch_update(
+            let prev = self.connected_count.try_update(
                 Ordering::Relaxed,
                 Ordering::Relaxed,
                 |c| Some(c.saturating_sub(removed_count)),

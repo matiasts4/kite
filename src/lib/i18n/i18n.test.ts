@@ -181,4 +181,30 @@ describe('i18n core engine and message parity', () => {
     expect(getAppLocale()).toBe('es');
     expect(document.documentElement.getAttribute('lang')).toBe('es');
   });
+
+  it('mirrors locale lazily to ipc/remote only when running inside Tauri', async () => {
+    const remoteMod = await import('../ipc/remote');
+    const spy = vi.spyOn(remoteMod, 'setRemoteAppLocale').mockResolvedValue('en');
+    const win = window as unknown as Record<string, unknown>;
+    const prevTauri = win.__TAURI_INTERNALS__;
+    try {
+      delete win.__TAURI_INTERNALS__;
+      setAppLocale('es');
+      await Promise.resolve();
+      expect(spy).not.toHaveBeenCalled();
+
+      win.__TAURI_INTERNALS__ = {};
+      setAppLocale('en');
+      await vi.waitFor(() => {
+        expect(spy).toHaveBeenCalledWith('en');
+      });
+    } finally {
+      if (prevTauri === undefined) {
+        delete win.__TAURI_INTERNALS__;
+      } else {
+        win.__TAURI_INTERNALS__ = prevTauri;
+      }
+      spy.mockRestore();
+    }
+  });
 });

@@ -1,9 +1,9 @@
 use uuid::Uuid;
 use crate::logger::log_trace;
 use crate::session_resolver::{
-    canonical_agent_engine, choose_restore_provider_id, claude_session_file_exists,
-    get_persisted_terminal_session, is_generic_shell_engine, read_persisted_terminal_sessions,
-    remove_persisted_terminal_session, resolve_provider_session_id_with_context,
+    canonical_agent_engine, choose_restore_provider_id,
+    get_persisted_terminal_session, is_generic_shell_engine,
+    remove_persisted_terminal_session,
     restore_grok_provider_id, upsert_persisted_terminal_session_clearing_provider,
     PersistedTerminalSession,
 };
@@ -791,7 +791,7 @@ pub fn write_terminal_local_sync(request: serde_json::Value) -> serde_json::Valu
         map.get(session_id).cloned()
     };
 
-    let mut wrote_ok = false;
+    let wrote_ok;
     if let Some(inst) = instance {
         let mut submitted_line = false;
         if !input.is_empty() {

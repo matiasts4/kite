@@ -154,6 +154,7 @@ export function useBrowserOverlayOcclusion(
     let disposed = false;
     let raf1: number | null = null;
     let raf2: number | null = null;
+    let scheduledRaf: number | null = null;
     let settleTimer: ReturnType<typeof setTimeout> | null = null;
     let observedEl: HTMLElement | null = null;
     let resizeObserver: ResizeObserver | null = null;
@@ -161,17 +162,37 @@ export function useBrowserOverlayOcclusion(
 
     const resolveElement = (): HTMLElement | null => directElement ?? elementRef?.current ?? null;
 
+    const scheduleMeasureAndSync = () => {
+      if (disposed || scheduledRaf !== null) return;
+      if (typeof requestAnimationFrame !== 'function') {
+        measureAndSync();
+        return;
+      }
+      scheduledRaf = requestAnimationFrame(() => {
+        scheduledRaf = null;
+        measureAndSync();
+      });
+    };
+
+    const isRelevantEventTarget = (event: Event): boolean => {
+      const el = resolveElement();
+      if (!el) return false;
+      const target = event.target;
+      if (!(target instanceof Node)) return false;
+      return target === el || target.contains(el) || el.contains(target);
+    };
+
     const attachObservers = (el: HTMLElement) => {
       if (observedEl === el) return;
       resizeObserver?.disconnect();
       mutationObserver?.disconnect();
       observedEl = el;
       if (typeof ResizeObserver !== 'undefined') {
-        resizeObserver = new ResizeObserver(measureAndSync);
+        resizeObserver = new ResizeObserver(scheduleMeasureAndSync);
         resizeObserver.observe(el);
       }
       if (typeof MutationObserver !== 'undefined') {
-        mutationObserver = new MutationObserver(measureAndSync);
+        mutationObserver = new MutationObserver(scheduleMeasureAndSync);
         mutationObserver.observe(el, {
           attributes: true,
           attributeFilter: ['style', 'class'],
@@ -213,20 +234,28 @@ export function useBrowserOverlayOcclusion(
       measureAndSync();
     }, 220);
 
-    const onTransitionEnd = () => measureAndSync();
-    window.addEventListener('resize', measureAndSync);
-    window.addEventListener('scroll', measureAndSync, true);
+    const onScroll = (event: Event) => {
+      if (!isRelevantEventTarget(event)) return;
+      scheduleMeasureAndSync();
+    };
+    const onTransitionEnd = (event: Event) => {
+      if (!isRelevantEventTarget(event)) return;
+      scheduleMeasureAndSync();
+    };
+    window.addEventListener('resize', scheduleMeasureAndSync);
+    window.addEventListener('scroll', onScroll, true);
     window.addEventListener('transitionend', onTransitionEnd, true);
 
     return () => {
       disposed = true;
       if (raf1 !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf1);
       if (raf2 !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf2);
+      if (scheduledRaf !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(scheduledRaf);
       if (settleTimer !== null) clearTimeout(settleTimer);
       resizeObserver?.disconnect();
       mutationObserver?.disconnect();
-      window.removeEventListener('resize', measureAndSync);
-      window.removeEventListener('scroll', measureAndSync, true);
+      window.removeEventListener('resize', scheduleMeasureAndSync);
+      window.removeEventListener('scroll', onScroll, true);
       window.removeEventListener('transitionend', onTransitionEnd, true);
       releaseBrowserCutout(token);
     };

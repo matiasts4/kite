@@ -39,7 +39,7 @@ fn older_layout_revision_does_not_replace_stored_layout() {
             "activeTabId": null,
             "fullscreenLeafId": null
         });
-        save_workspace_layout(json!({ "layout": newer }));
+        save_workspace_layout_sync(json!({ "layout": newer }));
         let older = json!({
             "schemaVersion": 2,
             "workspaceId": workspace_id,
@@ -48,8 +48,8 @@ fn older_layout_revision_does_not_replace_stored_layout() {
             "activeTabId": null,
             "fullscreenLeafId": null
         });
-        save_workspace_layout(json!({ "layout": older }));
-        let loaded = load_workspace_layout(json!({ "workspaceId": workspace_id }));
+        save_workspace_layout_sync(json!({ "layout": older }));
+        let loaded = load_workspace_layout_sync(json!({ "workspaceId": workspace_id }));
         assert_eq!(loaded["layout"]["revision"], 2);
         assert_eq!(loaded["layout"]["tabs"][0]["id"], "new");
     });
@@ -66,13 +66,13 @@ fn kite_layout_round_trip_without_tauri() {
             "activeTabId": "tab-1",
             "fullscreenLeafId": null
         });
-        let saved = save_workspace_layout(json!({ "request": { "layout": layout } }));
+        let saved = save_workspace_layout_sync(json!({ "request": { "layout": layout } }));
         assert!(saved.is_null());
 
         let on_disk: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("layouts.json")).unwrap()).unwrap();
         assert_eq!(on_disk[workspace_id]["tabs"][0]["title"], "Terminal");
 
-        let loaded = load_workspace_layout(json!({ "workspaceId": workspace_id }));
+        let loaded = load_workspace_layout_sync(json!({ "workspaceId": workspace_id }));
         assert_eq!(loaded["layout"]["schemaVersion"], 2);
         assert_eq!(loaded["layout"]["workspaceId"], workspace_id);
         assert_eq!(loaded["layout"]["tabs"], layout["tabs"]);
@@ -81,11 +81,11 @@ fn kite_layout_round_trip_without_tauri() {
         assert_eq!(loaded["recoveryNotices"], json!([]));
         assert_eq!(loaded["readOnly"], false);
 
-        let again = load_workspace_layout(json!({ "request": { "workspaceId": workspace_id } }));
+        let again = load_workspace_layout_sync(json!({ "request": { "workspaceId": workspace_id } }));
         assert_eq!(loaded, again);
 
         let missing_id = "b2222222-2222-4222-8222-222222222222";
-        let missing = load_workspace_layout(json!({ "workspaceId": missing_id }));
+        let missing = load_workspace_layout_sync(json!({ "workspaceId": missing_id }));
         assert_eq!(missing["layout"], empty_layout(missing_id));
         assert_eq!(missing["recoveryNotices"], json!([]));
         assert_eq!(missing["readOnly"], false);
@@ -106,11 +106,11 @@ fn kite_ssh_enrollment_records_endpoint() {
             json!({ "host": "example.com", "username": "alice", "folder": "/work", "port": -1 }),
         ];
         for request in rejected {
-            assert!(connect_ssh_workspace(Some(request)).is_null());
+            assert!(connect_ssh_workspace_sync(Some(request)).is_null());
         }
         assert!(!dir.join("ssh-workspaces.json").exists());
 
-        let created = connect_ssh_workspace(Some(json!({
+        let created = connect_ssh_workspace_sync(Some(json!({
             "request": {
                 "host": "example.com",
                 "username": "alice",
@@ -139,13 +139,13 @@ fn kite_ssh_enrollment_records_endpoint() {
         assert_eq!(on_disk[id]["port"], 22);
         assert_eq!(on_disk[id]["folder"], "/work/app");
 
-        let reconnected = reconnect_ssh_workspace(Some(json!({ "workspaceId": id })));
+        let reconnected = reconnect_ssh_workspace_sync(Some(json!({ "workspaceId": id })));
         assert_eq!(reconnected, created);
-        assert!(reconnect_ssh_workspace(Some(json!({
+        assert!(reconnect_ssh_workspace_sync(Some(json!({
             "workspaceId": "c3333333-3333-4333-8333-333333333333"
         })))
         .is_null());
-        assert!(reconnect_ssh_workspace(None).is_null());
+        assert!(reconnect_ssh_workspace_sync(None).is_null());
     });
 }
 
@@ -177,7 +177,7 @@ fn kite_agent_resume_lifecycle() {
             "activeTabId": "tab-1",
             "fullscreenLeafId": null
         });
-        save_workspace_layout(json!({ "request": { "layout": layout } }));
+        save_workspace_layout_sync(json!({ "request": { "layout": layout } }));
 
         // By default alwaysResume is true so startup resumes automatically without modal
         let prefs_default = agent_resume_preferences_get(None);
@@ -204,7 +204,7 @@ fn kite_agent_resume_lifecycle() {
         agent_resume_preferences_set(Some(json!({ "alwaysResume": false })));
 
         // History starts empty
-        let history_before = agent_pane_history(Some(json!({
+        let history_before = agent_pane_history_sync(Some(json!({
             "workspaceId": workspace_id,
             "paneId": pane_id,
             "engine": "claude"
@@ -231,7 +231,7 @@ fn kite_agent_resume_lifecycle() {
         assert_eq!(choice_fresh["changed"], true);
 
         // History now has the initial conversation archived
-        let history_after = agent_pane_history(Some(json!({
+        let history_after = agent_pane_history_sync(Some(json!({
             "workspaceId": workspace_id,
             "paneId": pane_id,
             "engine": "claude"
@@ -262,7 +262,7 @@ fn add_workspace_by_path_registers_folder_and_adopts_matching_unassigned_threads
     std::fs::create_dir_all(&sibling_dir).unwrap();
 
     // Nonexistent path returns Null cleanly.
-    assert!(add_workspace_by_path(Some(json!({
+    assert!(add_workspace_by_path_sync(Some(json!({
         "path": root_tmp.join("does-not-exist").to_string_lossy().to_string()
     })))
     .is_null());
@@ -290,7 +290,7 @@ fn add_workspace_by_path_registers_folder_and_adopts_matching_unassigned_threads
         list.push(sib_th);
     }
 
-    let created = add_workspace_by_path(Some(json!({
+    let created = add_workspace_by_path_sync(Some(json!({
         "path": mobile_dir.to_string_lossy().to_string()
     })));
     let ws_id = created["id"]

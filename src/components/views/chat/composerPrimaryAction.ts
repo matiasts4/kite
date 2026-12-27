@@ -58,9 +58,11 @@ export function resolvePrimaryAction(input: {
   steerSupported: boolean;
   defaultFollowUp: 'queue' | 'steer';
   flip: boolean;
+  compacting?: boolean;
 }): PrimaryAction {
   if (input.running && input.draftEmpty) return 'interrupt';
   if (input.running && !input.draftEmpty) {
+    if (input.compacting) return 'queue';
     const preferred = input.steerSupported ? input.defaultFollowUp : 'queue';
     const opposite = preferred === 'queue' ? 'steer' : 'queue';
     const flipped = input.flip ? opposite : preferred;

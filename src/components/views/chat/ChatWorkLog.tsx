@@ -1,15 +1,12 @@
 import React, { useId, useState } from 'react';
-import { motion } from 'motion/react';
-import { tweens } from '../../../motion/standard/tokens';
 import { prefersReducedMotion } from '../../../motion/contract';
-import { CheckIcon, ChevronRightIcon, CloseIcon } from './ChatIcons';
+import { ChevronRightIcon, CloseIcon } from './ChatIcons';
 import type { ChatItem } from '../../../types';
 import { ActivityGlyph } from './activityGlyph';
 import {
   activityIconKind,
   activityTraceLabel,
   burstDurationSeconds,
-  commandStatusWord,
   formatDurationLabel,
   interruptedTurnLine,
   liveWorkGroupHeadline,
@@ -176,17 +173,7 @@ export const ChatWorkEntry: React.FC<{
   const meta = parseToolDisplayMeta(item, locale);
   const hasLineStats =
     isFileEdit && ((meta.addedLines ?? 0) > 0 || (meta.removedLines ?? 0) > 0);
-  const commandWord = isTerminalAction ? commandStatusWord(item) : null;
-  const failedMark =
-    commandWord === 'Failed'
-      ? t('cmdFailed')
-      : commandWord === 'Declined'
-        ? t('cmdDeclined')
-        : commandWord === 'Stopped'
-          ? t('cmdStopped')
-          : isFailed
-            ? t('cmdFailed')
-            : null;
+  const failedMark = !isTerminalAction && isFailed ? t('cmdFailed') : null;
   const commandLine = (item.command || (isCommand ? item.title : '') || '').trim();
   const terminalOutputText = (() => {
     if (!isTerminalAction || !commandLine) return bodyText;
@@ -220,13 +207,10 @@ export const ChatWorkEntry: React.FC<{
   const showQuickOpenDiff = Boolean(isFileEdit && openPath && !delegatedThreadId);
 
   return (
-    <motion.div
-      className={className}
+    <div
+      className={`${className}${enter && !prefersReducedMotion() ? ' chat-row-enter' : ''}`}
       data-action-kind={actionKind}
       data-standalone={standalone ? 'true' : 'false'}
-      initial={enter && !prefersReducedMotion() ? { opacity: 0, y: 4 } : false}
-      animate={{ opacity: 1, y: 0 }}
-      transition={tweens.reveal}
     >
       <div className="chat-work-entry__header">
         <button
@@ -314,27 +298,7 @@ export const ChatWorkEntry: React.FC<{
           ) : null}
           {delegatedLabel ? <span className="chat-work-entry__meta">{delegatedLabel}</span> : null}
 
-          {standalone && isTerminalAction ? (
-            isRunning ? (
-              <span className="chat-work-entry__exit-badge chat-work-entry__exit-badge--running">
-                {t('cmdRunning')}
-              </span>
-            ) : failedMark ? (
-              <span className="chat-work-entry__exit-badge chat-work-entry__exit-badge--failed">
-                <CloseIcon aria-hidden="true" size={10} />
-                <span>
-                  {item.exitCode !== null && item.exitCode !== undefined && item.exitCode !== 0
-                    ? t('exitCodeBadge', { code: item.exitCode })
-                    : failedMark}
-                </span>
-              </span>
-            ) : isCompleted ? (
-              <span className="chat-work-entry__exit-badge chat-work-entry__exit-badge--ok">
-                <CheckIcon aria-hidden="true" size={10} />
-                <span className="sr-only">{t('cmdRan')}</span>
-              </span>
-            ) : null
-          ) : failedMark ? (
+          {failedMark ? (
             <span className="chat-work-entry__status chat-work-entry__status--failed">
               <CloseIcon aria-hidden="true" size={12} />
               <span className="sr-only">{failedMark}</span>
@@ -398,7 +362,7 @@ export const ChatWorkEntry: React.FC<{
           </div>
         </div>
       )}
-    </motion.div>
+    </div>
   );
 };
 

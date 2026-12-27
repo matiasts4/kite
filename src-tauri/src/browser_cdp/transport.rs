@@ -2,45 +2,10 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use kite_ctx::browser_cache::{
-    canonicalize_route, extract_origin, redact_sensitive_browser_text, AxNode, BrowserReadMode,
-    BrowserSnapshotInput, BrowserSnapshotOutcome,
-};
-use kite_ctx::browser_recipes::{
-    derive_param_slot_name, is_secret_locator, BrowserActionStep, BrowserRecipe,
-    BrowserRecipeStore, LocatorSpec, RecipeLookupResult,
-};
-use kite_ctx::{
-    compact_lossless, estimate_tokens, BrowserCostOpInput, ContentKind, ContextEngine,
-    ContextScope, LedgerEventInput, SmartCrusher,
-};
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 
-use crate::browser;
-use crate::browser_cdp_dom::{
-    build_controlled_input_fallback_script, build_element_picker_script, build_find_in_page_script,
-    build_fused_actionability_and_box_script, build_host_facts_receipt,
-    build_live_agent_cursor_script, build_live_agent_lock_script,
-    build_live_agent_persistence_script, build_live_agent_shield_passthrough_script,
-    build_som_overlay_script, compute_downscale_factor, deep_query_center_script,
-    deep_select_script, parse_actionability_result, parse_key_combo,
-    reconcile_ax_with_dom_geometry, structured_extract_script, DomInteractiveRect, JsDialogState,
-    SomBox, TabHostFacts, CLEAR_WEB_STORAGE_JS, HIDE_LIVE_AGENT_OVERLAY_FOR_CAPTURE_JS,
-    REACT_SAFE_CLEAR_AND_FOCUS_JS, READ_PAGE_SELECTION_JS, READ_PERFORMANCE_TIMING_JS,
-    READ_WEB_STORAGE_JS, REMOVE_ELEMENT_PICKER_JS, REMOVE_LIVE_AGENT_OVERLAY_JS,
-    REMOVE_SOM_OVERLAY_JS, SCAN_INTERACTIVE_GEOMETRY_JS, SHOW_LIVE_AGENT_OVERLAY_AFTER_CAPTURE_JS,
-};
-use tauri::Emitter;
-use crate::browser_discovery::{self, DiscoveredServer};
-use crate::browser_policy::{
-    self, cancel_pending_approval, enqueue_approval, evaluate_js_eval, evaluate_navigation_url,
-    is_session_approved, load_policy_from_disk, scrub_headers, scrub_text_secrets, ApprovalKind,
-    ApprovalResolution, PolicyDecision,
-};
 #[allow(unused_imports)]
 use super::*;
 

@@ -2126,9 +2126,10 @@ html[data-surface-glass='true'] body.kite-app .workspace-roster__pinned {
   backdrop-filter: none;
 }
 
-/* Compositor isolation for resource popover scrolling without promoting every chat transcript */
+/* Promote chat transcript scroll contents to GPU without creating a fixed-position containing block */
 body.kite-app .chat-transcript {
   contain: layout style;
+  will-change: scroll-position;
 }
 
 body.kite-app .system-resource-popover__scroll {

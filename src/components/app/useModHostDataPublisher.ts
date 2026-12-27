@@ -18,7 +18,8 @@ import type {
   ModHostSliceMap, ModOddSpecItem, ModPortItem, ModQuotasSlice, ModRuntimeDataContext,
   ModSkillItem, ModTaskItem, ModThreadItem, ModTone,
 } from '../../lib/mods/modTypes';
-import { useModHostSnapshot, useRequiredModDataSlices } from '../../lib/mods/useModHostSlice';
+import { useRequiredModDataSlices } from '../../lib/mods/useModHostSlice';
+import { isWindowVisiblyActive, subscribeWindowResume } from './windowVisibility';
 import { ODD_TRACKER_REFRESH_EVENT } from '../../lib/panels/oddTrackerData';
 import { normalizeQuotaSnapshot, type QuotaTone } from '../../lib/panels/quotasPanelData';
 import { BUILT_IN_QUICK_ACTIONS, normalizePluginSkills } from '../../lib/panels/skillsPanelData';
@@ -67,22 +68,53 @@ const mapTicketState = (s: string): ModTaskItem['status'] =>
 const toSkillItems = (list: readonly (typeof BUILT_IN_QUICK_ACTIONS)[number][]): ModSkillItem[] =>
   list.map((i) => ({ id: i.id, name: i.name, description: i.description, trigger: i.triggerText, pinned: i.source === 'builtin' }));
 
-function stripVolatileTs(val: unknown): unknown {
-  if (!val || typeof val !== 'object' || Array.isArray(val)) return val;
-  const { updatedAtMs: _ts, ...rest } = val as Record<string, unknown>;
-  return rest;
+/**
+ * Shallow + array-item structural equality ignoring volatile `updatedAtMs`
+ * timestamps, replacing synchronous `JSON.stringify` diffing on stream ticks.
+ */
+export function areModValuesEqual(a: unknown, b: unknown, depth = 0): boolean {
+  if (Object.is(a, b)) return true;
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') {
+    return false;
+  }
+  if (depth >= 4) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!areModValuesEqual(a[i], b[i], depth + 1)) return false;
+    }
+    return true;
+  }
+  const recA = a as Record<string, unknown>;
+  const recB = b as Record<string, unknown>;
+  const keysA = Object.keys(recA);
+  const keysB = Object.keys(recB);
+  let countA = 0;
+  for (let i = 0; i < keysA.length; i += 1) {
+    const key = keysA[i];
+    if (key === 'updatedAtMs') continue;
+    countA += 1;
+    if (!Object.prototype.hasOwnProperty.call(recB, key)) return false;
+    if (!areModValuesEqual(recA[key], recB[key], depth + 1)) return false;
+  }
+  let countB = 0;
+  for (let i = 0; i < keysB.length; i += 1) {
+    if (keysB[i] !== 'updatedAtMs') countB += 1;
+  }
+  return countA === countB;
 }
 
-function publishSlicesIfChanged(partial: Partial<ModHostSliceMap>): void {
+export function publishSlicesIfChanged(partial: Partial<ModHostSliceMap>): boolean {
   const diff: Partial<ModHostSliceMap> = {};
   let hasDiff = false;
   for (const [k, incoming] of Object.entries(partial) as Array<[ModDataSliceKey, unknown]>) {
     if (incoming === undefined) continue;
-    if (JSON.stringify(stripVolatileTs(getModHostSlice(k))) === JSON.stringify(stripVolatileTs(incoming))) continue;
+    if (areModValuesEqual(getModHostSlice(k), incoming)) continue;
     (diff as Record<ModDataSliceKey, unknown>)[k] = incoming;
     hasDiff = true;
   }
   if (hasDiff) batchPublishModHostSlices(diff);
+  return hasDiff;
 }
 
 function buildQuotasSlice(raw: Record<string, ProviderQuotaStatus>): ModQuotasSlice {
@@ -262,24 +294,36 @@ function useLazyCollector(
     if (!enabled) return undefined;
     let cancelled = false;
     const invoke = () => { void runRef.current(() => cancelled); };
-    invoke();
-    const unbind = events?.length ? bindWindowListeners(events.map((ev) => [ev, invoke])) : undefined;
-    const timer = intervalMs ? window.setInterval(invoke, intervalMs) : undefined;
-    return () => { cancelled = true; unbind?.(); if (timer !== undefined) window.clearInterval(timer); };
+    const invokeIfVisible = () => {
+      if (!isWindowVisiblyActive()) return;
+      invoke();
+    };
+    invokeIfVisible();
+    const unbind = events?.length ? bindWindowListeners(events.map((ev) => [ev, invokeIfVisible])) : undefined;
+    const timer = intervalMs ? window.setInterval(invokeIfVisible, intervalMs) : undefined;
+    const unsubResume = intervalMs ? subscribeWindowResume(invoke) : undefined;
+    return () => {
+      cancelled = true;
+      unbind?.();
+      unsubResume?.();
+      if (timer !== undefined) window.clearInterval(timer);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled, ...deps]);
 }
 
 /**
  * Lazily populates ModHostContext v2 slices ONLY for slices required by enabled mods,
- * wires safe host intent events to App callbacks, and returns live legacy runtime data.
+ * wires safe host intent events to App callbacks, and never subscribes to the full
+ * mod host snapshot so publishing slices cannot trigger parent re-renders.
  */
-export function useModHostDataPublisher(params: UseModHostDataPublisherParams): ModRuntimeDataContext {
+export function useModHostDataPublisher(
+  params: UseModHostDataPublisherParams
+): ModRuntimeDataContext {
   const { locale, t } = useMessages(rightDockChromeMessages);
   const { workspaces, selectedWorkspaceId, effectiveDockWorkspaceId, activeGitSummary, agents, threads, selectedThreadId, workMode, statusRunningCount, statusNeedsYouCount, isStatusBarMounted, workspaceSessions } = params;
 
   const requiredSlices = useRequiredModDataSlices();
-  const snapshot = useModHostSnapshot();
   const activeWorkspace = useMemo(
     () => workspaces.find((w) => w.id === (effectiveDockWorkspaceId ?? selectedWorkspaceId)) ?? workspaces[0] ?? null,
     [workspaces, effectiveDockWorkspaceId, selectedWorkspaceId]
@@ -299,10 +343,17 @@ export function useModHostDataPublisher(params: UseModHostDataPublisherParams): 
   const [sessionMinutes, setSessionMinutes] = useState<number>(0);
   useEffect(() => {
     if (!needsSession && requiredSlices.size === 0) return undefined;
-    const tick = () => setSessionMinutes(Math.max(0, Math.floor((Date.now() - sessionStartRef.current) / 60_000)));
+    const tick = () => {
+      if (!isWindowVisiblyActive()) return;
+      setSessionMinutes(Math.max(0, Math.floor((Date.now() - sessionStartRef.current) / 60_000)));
+    };
     tick();
     const timer = window.setInterval(tick, 30_000);
-    return () => window.clearInterval(timer);
+    const unsubResume = subscribeWindowResume(tick);
+    return () => {
+      window.clearInterval(timer);
+      unsubResume();
+    };
   }, [needsSession, requiredSlices.size]);
 
   const [liveRuns, setLiveRuns] = useState<SharedLiveChatRun[]>([]);
@@ -486,7 +537,20 @@ export function useModHostDataPublisher(params: UseModHostDataPublisherParams): 
   }, []);
 
   return useMemo(() => {
-    const derived = deriveLegacyModRuntimeData(snapshot);
+    const derived = deriveLegacyModRuntimeData({
+      session: getModHostSlice('session'),
+      git: getModHostSlice('git'),
+      agents: getModHostSlice('agents'),
+      threads: getModHostSlice('threads'),
+      asks: getModHostSlice('asks'),
+      quotas: getModHostSlice('quotas'),
+      oddSpecs: getModHostSlice('oddSpecs'),
+      tasks: getModHostSlice('tasks'),
+      skills: getModHostSlice('skills'),
+      ports: getModHostSlice('ports'),
+      mcp: getModHostSlice('mcp'),
+      context: getModHostSlice('context'),
+    });
     return {
       ...derived,
       workspaceName: needsGit || needsSession ? derived.workspaceName : activeWorkspaceName,
@@ -498,5 +562,5 @@ export function useModHostDataPublisher(params: UseModHostDataPublisherParams): 
       threadsActiveTitle: needsSession ? derived.threadsActiveTitle : activeThreadTitle,
       sessionElapsedLabel: needsSession ? derived.sessionElapsedLabel : formatElapsed(sessionMinutes),
     };
-  }, [snapshot, needsGit, needsSession, needsAgents, needsThreads, activeWorkspaceName, gitChangedCount, agents.length, statusRunningCount, statusNeedsYouCount, threads.length, activeThreadTitle, sessionMinutes]);
+  }, [needsGit, needsSession, needsAgents, needsThreads, activeWorkspaceName, gitChangedCount, agents.length, statusRunningCount, statusNeedsYouCount, threads.length, activeThreadTitle, sessionMinutes]);
 }

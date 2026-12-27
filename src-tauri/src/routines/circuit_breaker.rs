@@ -275,7 +275,7 @@ pub(super) fn find_active_approval_item_id_for_routine(
     routine_id: &str,
     thread_id: &str,
 ) -> Option<String> {
-    let listed = crate::agent_items::list_agent_work_items(Some(json!({
+    let listed = crate::agent_items::list_agent_work_items_sync(Some(json!({
         "agentId": agent_id,
         "status": "needs_you",
     })))

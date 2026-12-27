@@ -4,7 +4,9 @@
 @import './chat/styles/chat-markdown-actions.css';
 @import './chat/styles/chat-header-citations.css';
 @import './chat/styles/chat-rail.css';
+@import './chat/styles/chat-thread-hud.css';
 @import './chat/styles/chat-subagents.css';
 @import './chat/styles/chat-split.css';
 @import './chat/styles/chat-approval.css';
 @import './chat/styles/chat-skeleton.css';
+@import './chat/styles/chat-scroll-perf.css';

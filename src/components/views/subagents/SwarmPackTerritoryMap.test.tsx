@@ -88,35 +88,36 @@ describe('SwarmPackTerritoryMap', () => {
     resetAppLocaleForTests();
   });
 
-  it('defaults to Open clearing mode without duplicate title bar and switches cleanly to Hex mode', () => {
+  it('defaults to Concept 2 spatial stage in Open mode without duplicate title bar and switches cleanly to Hex mode', () => {
     render(<SwarmPackTerritoryMap swarmState={baseSwarm} />);
 
     const map = screen.getByTestId('swarm-territory-map');
     expect(map).toHaveAttribute('data-territory-mode', 'open');
+    expect(map).toHaveAttribute('data-orientation', 'vertical');
     expect(screen.getByTestId('swarm-territory-mode-open')).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByTestId('swarm-territory-mode-hex')).toHaveAttribute('aria-pressed', 'false');
 
     // No duplicate swarm title bar inside territory map
     expect(map.textContent).not.toContain('Pack Territory Test');
 
+    // Solid illuminated Concept 2 stage — no random background wavy contour ridges in Open mode
     const svg = screen.getByTestId('swarm-territory-svg');
-    expect(svg.querySelectorAll('.swarm-clearing').length).toBeGreaterThanOrEqual(3);
+    expect(svg.querySelectorAll('.swarm-territory__ridge')).toHaveLength(0);
     expect(svg.querySelectorAll('.swarm-hex')).toHaveLength(0);
+    expect(svg.querySelectorAll('animateMotion')).toHaveLength(0);
 
-    // Circle-free Open clearing: zero <circle> rings in cells or terrain, organic ridge paths & ground pools spaced >= 210px (S17)
-    expect(svg.querySelectorAll('.swarm-clearing circle')).toHaveLength(0);
-    expect(svg.querySelectorAll('.swarm-territory__terrain circle')).toHaveLength(0);
-    expect(svg.querySelectorAll('.swarm-territory__ridge').length).toBeGreaterThanOrEqual(2);
-
-    const coordGround = screen.getByTestId('swarm-territory-cell-__coordinator__').querySelector('ellipse.swarm-clearing__ground');
-    const workingGround = screen.getByTestId('swarm-territory-cell-_working').querySelector('ellipse.swarm-clearing__ground');
-    expect(coordGround).not.toBeNull();
-    expect(workingGround).not.toBeNull();
-    const dist = Math.hypot(
-      Number(workingGround!.getAttribute('cx')) - Number(coordGround!.getAttribute('cx')),
-      Number(workingGround!.getAttribute('cy')) - Number(coordGround!.getAttribute('cy')),
-    );
-    expect(dist).toBeGreaterThanOrEqual(210);
+    // Three.js Studio3DPedestal for Alpha flagship dais + tapered luminous filaments + 3D subagent coasters
+    const alphaDais = screen.getByTestId('swarm-alpha-dais');
+    expect(alphaDais).toBeInTheDocument();
+    expect(alphaDais.querySelector('[data-pedestal-kind="alpha"]')).not.toBeNull();
+    const trackerPedestal = screen.getByTestId('swarm-pedestal-tracker');
+    expect(trackerPedestal).toBeInTheDocument();
+    expect(trackerPedestal.querySelector('[data-pedestal-kind="primary"]')).not.toBeNull();
+    expect(screen.getByTestId('swarm-pedestal-hunter')).toBeInTheDocument();
+    const trackerFilament = screen.getByTestId('swarm-filament-tracker');
+    const ribbonPath = trackerFilament.querySelector('path.swarm-spatial__filament-ribbon');
+    expect(ribbonPath).not.toBeNull();
+    expect(ribbonPath!.getAttribute('d')?.endsWith(' Z')).toBe(true);
 
     // Enlarged stage-tier Pack figures for Alpha and workers
     expect(
@@ -130,7 +131,8 @@ describe('SwarmPackTerritoryMap', () => {
     fireEvent.click(screen.getByTestId('swarm-territory-mode-hex'));
     expect(map).toHaveAttribute('data-territory-mode', 'hex');
     expect(screen.getByTestId('swarm-territory-mode-hex')).toHaveAttribute('aria-pressed', 'true');
-    expect(svg.querySelectorAll('.swarm-hex').length).toBeGreaterThanOrEqual(3);
+    const hexSvg = screen.getByTestId('swarm-territory-svg');
+    expect(hexSvg.querySelectorAll('.swarm-hex').length).toBeGreaterThanOrEqual(3);
     expect(screen.getByTestId('swarm-territory-legend')).toBeInTheDocument();
   });
 
@@ -179,7 +181,7 @@ describe('SwarmPackTerritoryMap', () => {
     expect(trackerToken.querySelector('[data-testid="pack-pose-figure"]')).toBeNull();
   });
 
-  it('renders thread-grouped cells from viewJson.threads, opens/dismisses detail card, and inspects workers', () => {
+  it('renders thread-grouped cells in Hex mode, opens/dismisses detail card, and inspects workers', () => {
     const threadedSwarm: SwarmState = {
       ...baseSwarm,
       viewJson: {
@@ -198,6 +200,12 @@ describe('SwarmPackTerritoryMap', () => {
     const onInspectWorker = vi.fn();
     render(<SwarmPackTerritoryMap swarmState={threadedSwarm} onInspectWorker={onInspectWorker} />);
 
+    // Clicking a pedestal directly in Open mode invokes onInspectWorker
+    fireEvent.click(screen.getByTestId('swarm-territory-member-hunter'));
+    expect(onInspectWorker).toHaveBeenCalledWith(expect.objectContaining({ name: 'hunter' }));
+
+    // Thread-grouped hex cells render in Hex mode
+    fireEvent.click(screen.getByTestId('swarm-territory-mode-hex'));
     const exploreCell = screen.getByTestId('swarm-territory-cell-th-1');
     expect(exploreCell).toBeInTheDocument();
     expect(screen.getByTestId('swarm-territory-cell-th-2')).toBeInTheDocument();
@@ -210,10 +218,6 @@ describe('SwarmPackTerritoryMap', () => {
 
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByTestId('swarm-territory-detail-card')).toBeNull();
-
-    // Clicking a member token directly invokes onInspectWorker
-    fireEvent.click(screen.getByTestId('swarm-territory-member-hunter'));
-    expect(onInspectWorker).toHaveBeenCalledWith(expect.objectContaining({ name: 'hunter' }));
   });
 
   it('supports zoom/pan controls and replaySeq filtering across timeline steps', () => {
@@ -328,12 +332,10 @@ describe('SwarmPackTerritoryMap', () => {
       />,
     );
 
-    // Circle-free Organic Pack Territory: contour ridges, active Alpha ground breath, zero radar circles, and live micro-bubble (S17)
+    // Concept 2 spatial stage: GPU-composited luminous pulse bead, pedestal halo, zero background ridges, and live micro-bubble
     const territorySvg = screen.getByTestId('swarm-territory-svg');
-    expect(territorySvg.querySelectorAll('.swarm-territory__ridge').length).toBeGreaterThanOrEqual(2);
-    expect(territorySvg.querySelector('.swarm-clearing__ground--active')).not.toBeNull();
-    expect(territorySvg.querySelector('.swarm-clearing__sonar')).toBeNull();
-    expect(territorySvg.querySelector('.swarm-territory__contour')).toBeNull();
+    expect(territorySvg.querySelectorAll('.swarm-territory__ridge')).toHaveLength(0);
+    expect(territorySvg.querySelector('.swarm-spatial__filament-pulse-dot')).not.toBeNull();
     expect(territorySvg.querySelector('animateMotion')).toBeNull();
     const trackerBubble = screen.getByTestId('swarm-territory-bubble-tracker');
     expect(trackerBubble).toHaveTextContent('Reading …/components/RightDock.tsx');
@@ -520,5 +522,69 @@ describe('SwarmPackTerritoryMap', () => {
       expect(href.startsWith('data:image/svg+xml;charset=utf-8,')).toBe(true);
       expect(href).not.toContain('/assets/pack/');
     }
+  });
+
+  it('groups 21 workers into 4 primary + 3 secondary 3D pedestals + expandable glass Archive Capsule in sidebar portrait mode', () => {
+    const bigMembers = Array.from({ length: 21 }, (_, idx) => ({
+      name: `w-${idx + 1}`,
+      role: `Task slice ${idx + 1}`,
+      provider: idx % 2 === 0 ? 'claude' : 'gemini',
+      model: 'test-model',
+      state: idx < 2 ? 'working' : 'waiting',
+      channels: ['main'],
+    }));
+    const bigPosts = bigMembers.map((m, idx) => ({
+      seq: idx + 1,
+      author: m.name,
+      channel: 'main',
+      text: idx < 2 ? `Working ${m.name}` : `[done] Completed ${m.name}`,
+      mentions: [],
+      createdAtUnixMs: 1_700_000_000_000 + idx * 1000,
+    }));
+    const bigSwarm: SwarmState = {
+      swarmId: 'swarm-21',
+      title: 'Big Pack',
+      channels: [{ name: 'main' }],
+      members: bigMembers,
+      posts: bigPosts,
+    };
+
+    const onInspectWorker = vi.fn();
+    render(
+      <SwarmPackTerritoryMap
+        swarmState={bigSwarm}
+        onInspectWorker={onInspectWorker}
+      />,
+    );
+
+    const map = screen.getByTestId('swarm-territory-map');
+    expect(map).toHaveAttribute('data-orientation', 'vertical');
+
+    // 4 primary + 3 secondary 3D pedestals rendered cleanly on stage
+    expect(map.querySelectorAll('.swarm-pedestal--primary')).toHaveLength(4);
+    expect(map.querySelectorAll('.swarm-pedestal--secondary')).toHaveLength(3);
+    expect(map.querySelectorAll('[data-pedestal-kind="alpha"]')).toHaveLength(1);
+    expect(map.querySelectorAll('[data-pedestal-kind="primary"]')).toHaveLength(4);
+    expect(map.querySelectorAll('[data-pedestal-kind="secondary"]')).toHaveLength(3);
+
+    // Remaining 14 workers grouped cleanly inside the glass Archive Capsule
+    const capsule = screen.getByTestId('swarm-archive-capsule');
+    expect(capsule).toBeInTheDocument();
+    expect(capsule).toHaveAttribute('aria-expanded', 'false');
+    expect(capsule).toHaveTextContent('Waves · 14 done');
+
+    // Open archive drawer, verify all 14 rows, inspect one, and close via Escape
+    fireEvent.click(capsule);
+    expect(capsule).toHaveAttribute('aria-expanded', 'true');
+    const drawer = screen.getByTestId('swarm-archive-drawer');
+    expect(drawer).toBeInTheDocument();
+    expect(drawer.querySelectorAll('.swarm-archive-drawer__row')).toHaveLength(14);
+
+    const firstArchivedBtn = drawer.querySelector('.swarm-archive-drawer__row') as HTMLButtonElement;
+    fireEvent.click(firstArchivedBtn);
+    expect(onInspectWorker).toHaveBeenCalledTimes(1);
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('swarm-archive-drawer')).toBeNull();
   });
 });

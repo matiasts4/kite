@@ -14,8 +14,10 @@ use crate::agents::{
     load_agent_autonomy_config, save_agent_autonomy_config, strip_bundle_secrets_and_paths,
     AgentAutonomyConfig, KnowledgePackConfig,
 };
+#[cfg(test)]
+use crate::persist::{app_state_get, app_state_set_checked};
 use crate::persist::{
-    app_state_get, app_state_set_checked, db_connection, get_agent_linked_skill_refs,
+    db_connection, get_agent_linked_skill_refs,
     is_daemon_process, list_agents_snapshot, set_agent_linked_skill_refs, state_path, AgentProfile,
 };
 use crate::remote::auth::{host_name, now_unix_ms};
@@ -650,7 +652,7 @@ fn app_data_dir() -> PathBuf {
 fn load_portable_subagent_settings() -> SubagentSettings {
     #[cfg(test)]
     {
-        return app_state_get(SUBAGENT_SETTINGS_KEY)
+        return crate::persist::app_state_get(SUBAGENT_SETTINGS_KEY)
             .map(|raw| parse_subagent_settings_json(&raw))
             .unwrap_or_default();
     }
@@ -666,7 +668,7 @@ fn save_portable_subagent_settings(input: SubagentSettings) -> Result<SubagentSe
         let normalized = normalize_settings(input)?;
         let encoded = serde_json::to_string(&normalized)
             .map_err(|err| format!("Failed to serialize subagent settings: {err}"))?;
-        app_state_set_checked(SUBAGENT_SETTINGS_KEY, &encoded)
+        crate::persist::app_state_set_checked(SUBAGENT_SETTINGS_KEY, &encoded)
             .map_err(|err| format!("Failed to save subagent settings: {err}"))?;
         return Ok(normalized);
     }

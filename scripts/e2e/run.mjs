@@ -1,7 +1,8 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { launchIsolatedDesktop } from './launch-desktop.mjs';
+import { ensureSharedViteDevServer, launchIsolatedDesktop } from './launch-desktop.mjs';
+import { killProcessTree } from './sandbox.mjs';
 import { captureArtifactScreenshot } from './assertions.mjs';
 import { cleanArtifacts, formatBytes } from '../clean-artifacts.mjs';
 
@@ -10,10 +11,14 @@ const __dirname = path.dirname(__filename);
 const SPECS_DIR = path.join(__dirname, 'specs');
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
-function parseArgs(argv) {
+export const MAX_E2E_WORKERS = 4;
+
+export function parseE2eArgs(argv) {
   const specFilters = [];
   let sabotageMode = null;
   let showWindow = false;
+  let workers = null;
+  let noClean = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--spec' && argv[i + 1]) {
@@ -21,15 +26,61 @@ function parseArgs(argv) {
       i += 1;
     } else if (arg.startsWith('--spec=')) {
       specFilters.push(arg.slice('--spec='.length));
+    } else if (arg === '--workers' && argv[i + 1]) {
+      workers = Number.parseInt(argv[i + 1], 10);
+      i += 1;
+    } else if (arg.startsWith('--workers=')) {
+      workers = Number.parseInt(arg.slice('--workers='.length), 10);
     } else if (arg === '--sabotage') {
       sabotageMode = 'overlay';
     } else if (arg.startsWith('--sabotage=')) {
       sabotageMode = arg.slice('--sabotage='.length) || 'overlay';
     } else if (arg === '--show-window' || arg === '--headed') {
       showWindow = true;
+    } else if (arg === '--no-clean') {
+      noClean = true;
     }
   }
-  return { specFilters, sabotageMode, showWindow };
+  return { specFilters, sabotageMode, showWindow, workers, noClean };
+}
+
+export function resolveE2eWorkerCount({
+  specCount,
+  requestedWorkers = null,
+  showWindow = false,
+  sabotageMode = null,
+  envWorkers = process.env.KITE_E2E_WORKERS,
+}) {
+  if (!Number.isFinite(specCount) || specCount <= 1) return 1;
+  if (showWindow || sabotageMode) return 1;
+  let candidate = requestedWorkers;
+  if (!Number.isFinite(candidate) && envWorkers !== undefined && envWorkers !== '') {
+    candidate = Number.parseInt(String(envWorkers), 10);
+  }
+  if (!Number.isFinite(candidate)) {
+    candidate = 2;
+  }
+  return Math.max(1, Math.min(MAX_E2E_WORKERS, Math.min(specCount, candidate)));
+}
+
+export async function runSpecsWithConcurrency(items, workerCount, runner) {
+  const total = items.length;
+  if (total === 0) return [];
+  const concurrency = Math.max(1, Math.min(total, workerCount || 1));
+  const results = new Array(total);
+  let nextIndex = 0;
+
+  async function workerLoop() {
+    while (true) {
+      const idx = nextIndex;
+      nextIndex += 1;
+      if (idx >= total) break;
+      results[idx] = await runner(items[idx], idx);
+    }
+  }
+
+  await Promise.all(Array.from({ length: concurrency }, () => workerLoop()));
+  return results;
 }
 
 async function applySabotageFault(page, mode) {
@@ -136,7 +187,13 @@ async function discoverSpecs(filters) {
   return selected.map((file) => path.join(SPECS_DIR, file));
 }
 
-async function runSingleSpec(specPath, runArtifactsRoot, sabotageMode, showWindow = false) {
+async function runSingleSpec(
+  specPath,
+  runArtifactsRoot,
+  sabotageMode,
+  showWindow = false,
+  sharedViteReady = false,
+) {
   const specModule = await import(pathToFileURL(specPath).href);
   const specId = specModule.meta?.id || path.basename(specPath, '.e2e.mjs');
   const specArtifactsDir = path.join(runArtifactsRoot, specId);
@@ -149,6 +206,7 @@ async function runSingleSpec(specPath, runArtifactsRoot, sabotageMode, showWindo
     session = await launchIsolatedDesktop({
       ...(specModule.launchOptions || {}),
       artifactsDir: specArtifactsDir,
+      sharedViteReady,
       ...(showWindow ? { showWindow: true } : {}),
     });
 
@@ -203,7 +261,7 @@ async function runSingleSpec(specPath, runArtifactsRoot, sabotageMode, showWindo
 }
 
 async function main() {
-  const { specFilters, sabotageMode, showWindow } = parseArgs(process.argv.slice(2));
+  const { specFilters, sabotageMode, showWindow, workers, noClean } = parseE2eArgs(process.argv.slice(2));
   const specPaths = await discoverSpecs(specFilters);
   if (specPaths.length === 0) {
     throw new Error(`No desktop E2E specs matched filters: ${JSON.stringify(specFilters)}`);
@@ -213,26 +271,52 @@ async function main() {
   const runArtifactsRoot = path.join(REPO_ROOT, 'test-results', 'e2e', timestamp);
   await fs.mkdir(runArtifactsRoot, { recursive: true });
 
-  const modeLabel = showWindow ? 'visible window (--show-window)' : 'background non-intrusive mode';
+  const workerCount = resolveE2eWorkerCount({
+    specCount: specPaths.length,
+    requestedWorkers: workers,
+    showWindow,
+    sabotageMode,
+  });
+
+  const modeLabel = showWindow
+    ? 'visible window (--show-window)'
+    : workerCount > 1
+      ? `background non-intrusive mode, ${workerCount} parallel workers`
+      : 'background non-intrusive mode';
   console.log(
     sabotageMode
       ? `Running sabotage check (--sabotage=${sabotageMode}, ${modeLabel}) across ${specPaths.length} desktop E2E spec(s)...`
       : `Running ${specPaths.length} isolated desktop E2E spec(s) (${modeLabel})...`,
   );
-  const results = [];
-  for (const specPath of specPaths) {
-    results.push(await runSingleSpec(specPath, runArtifactsRoot, sabotageMode, showWindow));
+
+  // Pre-warm shared Vite server once when running multiple specs in parallel so workers
+  // never race on port :1420 and reuse the same Vite process across the run.
+  let sharedVite = { viteChild: null, viteOwned: false };
+  let results = [];
+  try {
+    if (workerCount > 1) {
+      sharedVite = await ensureSharedViteDevServer();
+    }
+    results = await runSpecsWithConcurrency(specPaths, workerCount, (specPath) =>
+      runSingleSpec(specPath, runArtifactsRoot, sabotageMode, showWindow, workerCount > 1),
+    );
+  } finally {
+    if (sharedVite.viteOwned && sharedVite.viteChild?.pid) {
+      killProcessTree(sharedVite.viteChild.pid);
+    }
   }
 
-  try {
-    const cleaned = cleanArtifacts({ repoRoot: REPO_ROOT, includeTemp: true, quiet: true });
-    if (cleaned.reclaimedBytes > 0) {
-      console.log(
-        `[clean-artifacts] Pruned ${formatBytes(cleaned.reclaimedBytes)} (${cleaned.removedEntries} stale entries).`,
-      );
+  if (!noClean) {
+    try {
+      const cleaned = cleanArtifacts({ repoRoot: REPO_ROOT, includeTemp: true, quiet: true });
+      if (cleaned.reclaimedBytes > 0) {
+        console.log(
+          `[clean-artifacts] Pruned ${formatBytes(cleaned.reclaimedBytes)} (${cleaned.removedEntries} stale entries).`,
+        );
+      }
+    } catch {
+      // Non-fatal post-E2E artifact hygiene
     }
-  } catch {
-    // Non-fatal post-E2E artifact hygiene
   }
 
   const passed = results.filter((r) => r.ok).length;
@@ -242,7 +326,9 @@ async function main() {
   process.exit(failed > 0 ? 1 : 0);
 }
 
-main().catch((err) => {
-  console.error(err instanceof Error ? err.stack || err.message : String(err));
-  process.exit(1);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
+  main().catch((err) => {
+    console.error(err instanceof Error ? err.stack || err.message : String(err));
+    process.exit(1);
+  });
+}

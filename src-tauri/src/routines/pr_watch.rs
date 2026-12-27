@@ -265,12 +265,18 @@ pub fn pause_pr_watch_at(
     Ok(updated)
 }
 
-#[tauri::command]
-pub fn list_pr_watches(request: Option<Value>) -> Result<Value, String> {
+pub(crate) fn list_pr_watches_sync(request: Option<Value>) -> Result<Value, String> {
     let req = body(&request);
     let agent_id = req.and_then(|r| r.get("agentId")).and_then(Value::as_str);
     let watches = list_pr_watches_at(&crate::agent_mind::agents_root(), agent_id);
     Ok(json!({ "watches": watches }))
+}
+
+#[tauri::command]
+pub async fn list_pr_watches(request: Option<Value>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || list_pr_watches_sync(request))
+        .await
+        .map_err(|e| format!("task join error: {e}"))?
 }
 
 #[tauri::command]

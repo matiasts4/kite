@@ -32,6 +32,8 @@ pub enum ProviderTurnEvent {
         title: String,
         status: String,
         body: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task_list: Option<crate::acp::TaskListMeta>,
     },
     ApprovalRequested {
         request_id: String,
@@ -88,6 +90,8 @@ pub struct ToolCallSnapshot {
     pub subagent_meta: Option<SubagentMeta>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swarm_meta: Option<SwarmMeta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_list: Option<crate::acp::TaskListMeta>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_tool_use_id: Option<String>,
     #[serde(skip)]

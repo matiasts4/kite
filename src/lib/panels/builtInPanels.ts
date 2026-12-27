@@ -13,6 +13,7 @@ import {
   SubagentsGlyph,
   TerminalGlyph,
   PresentationGlyph,
+  SmartphoneGlyph,
 } from '../../components/dockIcons';
 import { PuzzleIcon } from '../../components/views/plugins/pluginIcons';
 import {
@@ -28,6 +29,7 @@ import type { ModIconName } from '../mods/modTypes';
 export type BuiltInPanelId =
   | 'agents'
   | 'browser'
+  | 'mobile'
   | 'files'
   | 'diffs'
   | 'terminal'
@@ -298,6 +300,22 @@ const RAW_BUILT_IN_PANELS: readonly PanelDefinition<BuiltInPanelId>[] = [
       }
       return `${label} (Ctrl+Alt+T)`;
     },
+  },
+  {
+    id: 'mobile',
+    kind: 'mobile',
+    title: 'Mobile',
+    tooltip: 'Mobile Emulator (Ctrl+Alt+M)',
+    iconName: 'smartphone',
+    category: 'tool',
+    allowMultiple: false,
+    allowedRegions: ['right-dock', 'main-stage', 'bottom-drawer'],
+    defaultRegion: 'right-dock',
+    closable: true,
+    shortcut: 'Ctrl+Alt+M',
+    showInNewTabMenu: true,
+    lazyComponent: () => import('../../components/views/mobile/MobileEmulatorView'),
+    renderIcon: () => React.createElement(SmartphoneGlyph),
   },
   {
     id: 'tasks',

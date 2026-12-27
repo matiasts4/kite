@@ -250,9 +250,10 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
     expect(menu.classList.contains('side-panel-add-menu')).toBe(true);
     expect(menu.classList.contains('ui-menu')).toBe(true);
 
-    // Core RightDock menu exposes only Files, Diffs, Terminal (+ Explore mods...)
+    // Core RightDock menu exposes Files, Diffs, Terminal, Mobile (+ Explore mods...)
     const menuItems = screen.getAllByRole('menuitem');
-    expect(menuItems).toHaveLength(4);
+    expect(menuItems).toHaveLength(5);
+    expect(screen.getByRole('menuitem', { name: /Mobile|Móvil/i })).toBeInTheDocument();
     expect(screen.queryByRole('menuitem', { name: /Browser/i })).toBeNull();
     expect(screen.queryByRole('menuitem', { name: /Voice Transcript|Transcripción de voz/i })).toBeNull();
     expect(screen.queryByRole('menuitem', { name: /Tasks/i })).toBeNull();
@@ -893,7 +894,8 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
 
       const closingAside = screen.getByTestId('app-browser-sidebar');
       expect(closingAside).toHaveAttribute('data-dock-motion', 'closing');
-      expect(closingAside).toHaveStyle({ width: '0px' });
+      // GPU-composited close keeps layout width steady and animates transform/opacity only (zero per-frame width reflow)
+      expect(closingAside).toHaveStyle({ width: '540px', opacity: '0', transform: 'translate3d(24px, 0, 0)' });
 
       // Interrupting mid-close by reopening within the same thread restores 'open' smoothly
       rerender(
@@ -1768,6 +1770,59 @@ describe('RightDock - Fullscreen & Maximized Behavior Tests', () => {
     } finally {
       Element.prototype.scrollIntoView = origScrollIntoView;
       globalThis.ResizeObserver = OrigRO;
+      Object.defineProperty(window, 'innerWidth', {
+        value: prevInnerWidth,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
+
+  it('reads cached left sidebar width without DOM getComputedStyle during render and uses GPU transform/opacity on open without width:0 reflow', async () => {
+    const {
+      publishVisibleLeftSidebarWidth,
+      resetSidebarWidthCacheForTest,
+    } = await import('./sidebar/sidebarWidthCache');
+    const getComputedStyleSpy = vi.spyOn(window, 'getComputedStyle');
+    const prevInnerWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { value: 1366, configurable: true, writable: true });
+
+    try {
+      publishVisibleLeftSidebarWidth(252);
+      getComputedStyleSpy.mockClear();
+
+      const { rerender } = render(
+        <RightDock
+          visible={false}
+          onClose={vi.fn()}
+          workspaceId="ws-gpu"
+          selectedThreadId="gpu-1"
+          scopeKey="thread:gpu-1"
+        />
+      );
+
+      rerender(
+        <RightDock
+          visible={true}
+          onClose={vi.fn()}
+          workspaceId="ws-gpu"
+          selectedThreadId="gpu-1"
+          scopeKey="thread:gpu-1"
+        />
+      );
+
+      const aside = screen.getByTestId('app-browser-sidebar');
+      expect(aside).toHaveAttribute('data-dock-motion', 'entering');
+      expect(aside).toHaveClass('app-browser-sidebar--transitioning');
+      expect(aside).not.toHaveClass('app-browser-sidebar--width-gliding');
+      // Width is snapped to target immediately (zero width: 0px -> target layout thrash)
+      expect(aside.style.width).not.toBe('0px');
+      expect(aside.style.transform).toBe('translate3d(24px, 0, 0)');
+      expect(aside.style.opacity).toBe('0');
+      expect(getComputedStyleSpy).not.toHaveBeenCalled();
+    } finally {
+      resetSidebarWidthCacheForTest();
+      getComputedStyleSpy.mockRestore();
       Object.defineProperty(window, 'innerWidth', {
         value: prevInnerWidth,
         configurable: true,

@@ -1,11 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { motion } from 'motion/react';
-import { ChevronDown, Clock, Pin, RotateCcw, ShieldCheck, Sparkles } from 'lucide-react';
+import { ChevronDown, Clock, Pin, ShieldCheck, Sparkles, Waypoints } from 'lucide-react';
 import { useReduceMotion } from '../../../motion/standard/context';
 import { pinThreadItem } from '../../../lib/ipc/learningGovernance';
-import { undoAutonomousAction } from '../../../lib/ipc/chat';
 import { prefersReducedMotion } from '../../../motion/contract';
-import { tweens } from '../../../motion/standard/tokens';
 import {
   AlertCircleIcon,
   FileCodeIcon,
@@ -68,6 +65,12 @@ import {
   type TranscriptRow,
 } from './chatItemHelpers';
 import { ChatWorkEntry, ChatWorkGroup } from './ChatWorkLog';
+import {
+  isTaskListItem,
+  projectThreadTaskLists,
+  type TaskListTimelineEntry,
+} from './taskList/taskListModel';
+import { TaskListTimelineRow } from './taskList/TaskListTimelineRow';
 import { CompactionDividerRow, type CompactionDividerRowProps } from './CompactionDividerRow';
 import { AssistantCitationChip } from './ChatCitationChip';
 import { useSmoothStreamingText } from './useSmoothStreamingText';
@@ -108,108 +111,12 @@ export type ChatItemWithMcpApp = ChatItem & {
   autonomousAction?: AutonomousActionLedgerEntry | null;
 };
 
-export interface AutonomousActionEntryCardProps {
-  entry: AutonomousActionLedgerEntry;
-  threadId?: string;
-  undoneOverride?: boolean;
-  onUndo?: (entryId: string, checkpointRef?: string | null) => void | Promise<void>;
-  onUndone?: (entryId: string, checkpointRef?: string | null) => void;
-}
+import {
+  AutonomousActionEntryCard,
+  type AutonomousActionEntryCardProps,
+} from './AutonomousActionEntryCard';
 
-/** Displays one autonomous D1 action with its autonomy deciding layer ("why") and one-click Undo. */
-export const AutonomousActionEntryCard: React.FC<AutonomousActionEntryCardProps> = ({
-  entry,
-  threadId,
-  undoneOverride = false,
-  onUndo,
-  onUndone,
-}) => {
-  const [busy, setBusy] = useState(false);
-  const [localUndone, setLocalUndone] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  useEffect(() => {
-    setLocalUndone(false);
-    setErrorMsg(null);
-  }, [entry.id, entry.undone]);
-
-  const isUndone = Boolean(entry.undone) || undoneOverride || localUndone;
-
-  const handleUndo = async () => {
-    if (busy || isUndone) return;
-    setBusy(true);
-    setErrorMsg(null);
-    try {
-      if (onUndo) {
-        await onUndo(entry.id, entry.checkpointRef);
-      } else if (threadId) {
-        const res = await undoAutonomousAction(threadId, entry.id, entry.checkpointRef);
-        if (!res?.restored || res.error) {
-          throw new Error(res?.error || 'Could not undo autonomous action.');
-        }
-      } else {
-        throw new Error('Thread id is unavailable for undo.');
-      }
-      setLocalUndone(true);
-      onUndone?.(entry.id, entry.checkpointRef);
-    } catch (err: unknown) {
-      const msg =
-        err instanceof Error && err.message.trim()
-          ? err.message
-          : typeof err === 'string' && err.trim()
-            ? err
-            : 'Could not undo autonomous action.';
-      console.warn('[AutonomousActionEntryCard] Undo failed:', err);
-      setErrorMsg(msg);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div
-      className="chat-autonomous-ledger__item"
-      data-testid="autonomous-action-entry"
-      data-entry-id={entry.id}
-    >
-      <div className="chat-autonomous-ledger__row">
-        <div className="chat-autonomous-ledger__main">
-          <span className="chat-autonomous-ledger__summary">{entry.actionSummary}</span>
-          <span
-            className="chat-autonomous-ledger__why"
-            title={entry.why.decidingLayer}
-          >
-            {entry.why.decidingLabel}
-          </span>
-          {entry.why.reason ? (
-            <span className="chat-autonomous-ledger__reason">{entry.why.reason}</span>
-          ) : null}
-        </div>
-        {isUndone ? (
-          <span className="chat-autonomous-ledger__undone">
-            <CheckIcon size={11} />
-            <span>Undone</span>
-          </span>
-        ) : entry.undoable ? (
-          <button
-            type="button"
-            className="chat-autonomous-ledger__undo-btn"
-            disabled={busy}
-            onClick={() => void handleUndo()}
-          >
-            <RotateCcw size={11} aria-hidden="true" />
-            <span>{busy ? 'Undoing…' : 'Undo'}</span>
-          </button>
-        ) : null}
-      </div>
-      {errorMsg ? (
-        <p className="chat-autonomous-ledger__error" role="alert">
-          {errorMsg}
-        </p>
-      ) : null}
-    </div>
-  );
-};
+export { AutonomousActionEntryCard, type AutonomousActionEntryCardProps };
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -361,6 +268,7 @@ export interface ChatItemRowProps {
   subagentRuns?: SubagentRun[] | null;
   matchedSubagentRun?: SubagentRun | null;
   swarmState?: SwarmState | null;
+  taskListEntry?: TaskListTimelineEntry | null;
   surfaceHomeMeta?: TranscriptSurfaceHome | null;
   liveShowViews?: readonly ShowViewSpec[];
   onShowViewUpdated?: (view: ShowViewSpec) => void;
@@ -383,6 +291,7 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
   subagentRuns = null,
   matchedSubagentRun,
   swarmState = null,
+  taskListEntry = null,
   surfaceHomeMeta = null,
   liveShowViews,
   onShowViewUpdated,
@@ -525,14 +434,11 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
     const workItemAnswer = resolveWorkItemAnswerMeta(item);
     if (workItemAnswer) {
       return (
-        <motion.article
-          className="chat-turn chat-turn--work-item-answer"
+        <article
+          className={`chat-turn chat-turn--work-item-answer${enter && !reduceMotion ? ' chat-row-enter' : ''}`}
           data-testid="chat-work-item-answer-chip"
           data-message-id={item.id}
           data-work-item-id={workItemAnswer.itemId || undefined}
-          initial={enter ? { opacity: 0, y: 4 } : false}
-          animate={{ opacity: 1, y: 0 }}
-          transition={tweens.reveal}
         >
           <div className="chat-work-item-answer-chip">
             <span className="chat-work-item-answer-chip__icon" aria-hidden="true">
@@ -552,7 +458,7 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
               </span>
             )}
           </div>
-        </motion.article>
+        </article>
       );
     }
     const syntheticPrompt = resolveSyntheticBackgroundPromptMeta(item);
@@ -577,15 +483,12 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
             ? ShieldCheck
             : Clock;
       return (
-        <motion.article
-          className="chat-turn chat-turn--routine-prompt"
+        <article
+          className={`chat-turn chat-turn--routine-prompt${enter && !reduceMotion ? ' chat-row-enter' : ''}`}
           data-testid="chat-routine-prompt-chip"
           data-routine-prompt-kind={syntheticPrompt.kind}
           data-message-id={item.id}
           data-turn-user-id={item.id}
-          initial={enter && !reduceMotion ? { opacity: 0, y: 4 } : false}
-          animate={{ opacity: 1, y: 0 }}
-          transition={reduceMotion ? tweens.instant : tweens.reveal}
         >
           <div className="chat-routine-prompt-chip">
             <div className="chat-routine-prompt-chip__header">
@@ -650,7 +553,7 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
               </div>
             ) : null}
           </div>
-        </motion.article>
+        </article>
       );
     }
     const isLong = userMessageFolds(visibleUserProse);
@@ -845,8 +748,8 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
             data-testid="chat-user-swarm-badge"
             title={parsedSwarmCommand.command}
           >
-            <span className="chat-user-row__swarm-dot" aria-hidden="true" />
-            <span>KiteSwarm · La Manada</span>
+            <Waypoints size={11} strokeWidth={1.75} aria-hidden="true" />
+            <span>Swarm</span>
           </span>
         )}
 
@@ -914,13 +817,10 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
 
     if (!item.streaming && isHeartbeatOkText(cleanAssistantText)) {
       return (
-        <motion.div
-          className="chat-turn chat-turn--heartbeat-ok"
+        <div
+          className={`chat-turn chat-turn--heartbeat-ok${enter && !reduceMotion ? ' chat-row-enter' : ''}`}
           data-testid="chat-heartbeat-ok-chip"
           data-message-id={item.id}
-          initial={enter && !reduceMotion ? { opacity: 0, y: 4 } : false}
-          animate={{ opacity: 1, y: 0 }}
-          transition={reduceMotion ? tweens.instant : tweens.reveal}
         >
           <div
             className="chat-heartbeat-ok-chip"
@@ -935,20 +835,17 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
             </span>
             <span className="chat-heartbeat-ok-chip__detail">{t('heartbeatQuietDetail')}</span>
           </div>
-        </motion.div>
+        </div>
       );
     }
 
     return (
-      <motion.div
+      <div
         ref={(node) => {
           assistantRef.current = node;
           if (node) node.dataset.messageId = item.id;
         }}
-        className={`chat-turn chat-turn--assistant chat-assistant-row ${item.streaming ? 'chat-turn--streaming' : ''}`}
-        initial={enter ? { opacity: 0, y: 4 } : false}
-        animate={{ opacity: 1, y: 0 }}
-        transition={tweens.reveal}
+        className={`chat-turn chat-turn--assistant chat-assistant-row ${item.streaming ? 'chat-turn--streaming' : ''}${enter && !reduceMotion ? ' chat-row-enter' : ''}`}
         onMouseUp={() => {
           const selection = window.getSelection();
           const root = assistantRef.current;
@@ -999,7 +896,7 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
         <MarkdownMessage text={displayedAssistantText} workspaceId={effectiveWorkspaceId} streaming={Boolean(item.streaming)} />
         {pinStatusFooter}
         </div>
-      </motion.div>
+      </div>
     );
   }
 
@@ -1010,11 +907,8 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
     const thoughtSummary = liveThoughtLine(item.text);
     const thoughtRemainder = reasoningPreviewRemainder(item.text, thoughtSummary);
     return (
-      <motion.div
-        className={`chat-turn chat-turn--reasoning chat-reasoning-row ${item.streaming ? 'chat-reasoning-row--streaming' : ''}`}
-        initial={enter ? { opacity: 0, y: 4 } : false}
-        animate={{ opacity: 1, y: 0 }}
-        transition={tweens.reveal}
+      <div
+        className={`chat-turn chat-turn--reasoning chat-reasoning-row ${item.streaming ? 'chat-reasoning-row--streaming' : ''}${enter && !reduceMotion ? ' chat-row-enter' : ''}`}
       >
         <button
           type="button"
@@ -1046,7 +940,7 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
             </div>
           </div>
         </div>
-      </motion.div>
+      </div>
     );
   }
 
@@ -1091,6 +985,20 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
           enter={enter}
         />
       );
+    }
+    if (taskListEntry || isTaskListItem(item)) {
+      const resolvedTaskEntry =
+        taskListEntry ?? projectThreadTaskLists([item]).byItemId.get(item.id) ?? null;
+      if (!resolvedTaskEntry) {
+        if (item.taskList?.removed || item.streaming) {
+          return null;
+        }
+      } else {
+        if (resolvedTaskEntry.isHiddenControl || resolvedTaskEntry.isDuplicateNoop) {
+          return null;
+        }
+        return <TaskListTimelineRow entry={resolvedTaskEntry} />;
+      }
     }
     const isSurfaceEntry =
       isStrictShowCanvasInvocation(item) &&
@@ -1279,7 +1187,24 @@ function areChatItemsVisuallyEqual(prev: ChatItemWithMcpApp, next: ChatItemWithM
       return false;
     }
   }
-  if (prev.swarmMeta !== next.swarmMeta) return false;
+  if (prev.swarmMeta !== next.swarmMeta) {
+    if (!prev.swarmMeta || !next.swarmMeta) return false;
+    if (
+      prev.swarmMeta.swarmId !== next.swarmMeta.swarmId ||
+      prev.swarmMeta.engine !== next.swarmMeta.engine ||
+      prev.swarmMeta.swarmTitle !== next.swarmMeta.swarmTitle ||
+      prev.swarmMeta.channel !== next.swarmMeta.channel ||
+      prev.swarmMeta.memberName !== next.swarmMeta.memberName ||
+      prev.swarmMeta.model !== next.swarmMeta.model ||
+      prev.swarmMeta.workspaceMode !== next.swarmMeta.workspaceMode ||
+      prev.swarmMeta.brief !== next.swarmMeta.brief ||
+      prev.swarmMeta.postText !== next.swarmMeta.postText ||
+      prev.swarmMeta.seq !== next.swarmMeta.seq
+    ) {
+      return false;
+    }
+  }
+  if (prev.taskList !== next.taskList) return false;
   if (prev.workItemAnswer !== next.workItemAnswer) {
     if (!prev.workItemAnswer || !next.workItemAnswer) return false;
     if (
@@ -1352,7 +1277,18 @@ function areChatItemRowPropsEqual(prev: ChatItemRowProps, next: ChatItemRowProps
         : matchSubagentRun(next.item, dedupeSubagentRuns(next.subagentRuns));
     if (!areSubagentRunCardsEqual(prevRun, nextRun)) return false;
   }
-  if (usesSwarm && prev.swarmState !== next.swarmState) return false;
+  if (usesSwarm && prev.swarmState !== next.swarmState) {
+    const prevS = prev.swarmState;
+    const nextS = next.swarmState;
+    if (!prevS || !nextS) return false;
+    const rowSwarmId = next.item.swarmMeta?.swarmId;
+    if (rowSwarmId && prevS.swarmId !== rowSwarmId && nextS.swarmId !== rowSwarmId) {
+      // Unrelated swarm update — skip re-rendering this settled row.
+    } else {
+      return false;
+    }
+  }
+  if (prev.taskListEntry !== next.taskListEntry) return false;
   if (isTool && prev.workspacePath !== next.workspacePath) {
     return false;
   }

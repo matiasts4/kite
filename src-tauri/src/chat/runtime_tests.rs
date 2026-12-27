@@ -1878,6 +1878,7 @@
             output: String::new(),
             subagent_meta: None,
             swarm_meta: None,
+            task_list: None,
             parent_tool_use_id: None,
             raw_input: None,
         };

@@ -44,6 +44,7 @@ const ProjectRoadmapPanel = React.lazy(() => import('../views/panels/ProjectRoad
 const ShowPanel = React.lazy(() => import('../mods/show/ShowPanel').then((m) => ({ default: m.ShowPanel })));
 const TicketsView = React.lazy(() => import('../views/TicketsView').then((m) => ({ default: m.TicketsView })));
 const BrowserView = React.lazy(() => import('../views/BrowserView').then((m) => ({ default: m.BrowserView })));
+const MobileEmulatorView = React.lazy(() => import('../views/mobile/MobileEmulatorView').then((m) => ({ default: m.MobileEmulatorView })));
 const SidecarPanelView = React.lazy(() => import('../views/SidecarPanelView').then((m) => ({ default: m.SidecarPanelView })));
 const McpAppFrame = React.lazy(() => import('../views/plugins/McpAppFrame').then((m) => ({ default: m.McpAppFrame })));
 const RegionModHost = React.lazy(() => import('../mods/RegionModHost').then((m) => ({ default: m.RegionModHost })));
@@ -429,6 +430,8 @@ const BottomDrawerHostInner: React.FC<BottomDrawerHostProps> = ({
         return <ShowPanel threadId={selectedThreadId} onOpenBrowserUrl={(url) => openBrowserInRightDock({ threadId: selectedThreadId, url })} />;
       case 'browser':
         return <BrowserView workspaceId={effectiveWorkspaceId} scopeKey={scopeKey} isOccluded={isOccluded} />;
+      case 'mobile':
+        return <MobileEmulatorView workspaceId={effectiveWorkspaceId} surfaceRole="bottom-drawer" isActive={!isOccluded} isOccluded={isOccluded} />;
       case 'sidecar':
         return tab.sidecarId ? <SidecarPanelView key={`bottom-sidecar:${scopeKey}:${tab.id}`} sidecarId={tab.sidecarId} viewPath={tab.viewPath ?? undefined} title={tab.title ?? undefined} workspaceId={effectiveWorkspaceId} isResizing={dragging} selectedThreadId={selectedThreadId} onOpenFileInEditor={openFile} /> : null;
       case 'mcp-app':

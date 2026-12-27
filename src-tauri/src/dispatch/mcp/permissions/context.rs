@@ -1,6 +1,5 @@
 use super::super::cwd::{env_opt_str, is_usable_workspace_dir};
 use super::subsets::{is_learning_curator_role, tool_subset_for_role};
-use super::super::truncate_tail_chars;
 use serde_json::Value;
 
 /// Caller permissions and disabled-plugin policy for MCP `tools/list` and `tools/call`.

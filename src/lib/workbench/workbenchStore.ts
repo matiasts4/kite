@@ -13,6 +13,10 @@ import {
 } from './types';
 
 export const WORKBENCH_STORAGE_KEY_PREFIX = 'kite.workbench.layout.v1';
+export const WORKBENCH_INDEX_STORAGE_KEY = 'kite.workbench.layout.index.v1';
+export const MAX_MEMORY_WORKBENCH_SCOPES = 64;
+export const MAX_PERSISTED_WORKBENCH_SCOPES = 90;
+const WORKBENCH_IDLE_FLUSH_TIMEOUT_MS = 150;
 
 export type WorkbenchStorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
@@ -315,28 +319,299 @@ function getDefaultStorage(): WorkbenchStorageLike | null {
   }
 }
 
+function normalizeScopeId(workspaceId?: string): string {
+  const scope = workspaceId?.trim();
+  return scope || 'default';
+}
+
+function isThreadScopeId(scopeId: string): boolean {
+  return scopeId.startsWith('thread:');
+}
+
+/**
+ * Returns true when the workbench state is a trivial unsplit single-tab
+ * thread view (default layout). For `thread:*` scopes we omit persisting this
+ * state and remove any stale persisted key if collapsed back to default.
+ */
+export function isDefaultSingleThreadLayout(state: WorkbenchState): boolean {
+  if (state.maximizedGroupId !== null) return false;
+  if (state.layout.type !== 'group') return false;
+  if (state.layout.tabs.length > 1) return false;
+  if (state.layout.tabs.length === 0) return true;
+  const tab = state.layout.tabs[0];
+  return tab.kind === 'thread' && !tab.isPinned && !tab.isDirty;
+}
+
+const memoryCache = new Map<string, WorkbenchState>();
+const dirtyScopes = new Set<string>();
+let persistedIndexCache: string[] | null = null;
+let lastFlushedStoragePresent = false;
+let pendingIdleFlushId: number | null = null;
+let pendingIdleFlushKind: 'idle' | 'timeout' | null = null;
+let lifecycleListenersRegistered = false;
+
+function isUsingDefaultStorage(targetStorage: WorkbenchStorageLike | null): boolean {
+  if (!targetStorage) return false;
+  const def = getDefaultStorage();
+  return def !== null && targetStorage === def;
+}
+
+function getDefaultStorageLength(): number | null {
+  try {
+    if (typeof globalThis.localStorage === 'undefined') return null;
+    return globalThis.localStorage.length;
+  } catch {
+    return null;
+  }
+}
+
+function syncExternalStorageClear(): void {
+  if (!lastFlushedStoragePresent) return;
+  const len = getDefaultStorageLength();
+  if (len === 0) {
+    memoryCache.clear();
+    dirtyScopes.clear();
+    persistedIndexCache = null;
+    lastFlushedStoragePresent = false;
+    cancelScheduledFlush();
+  }
+}
+
+function cancelScheduledFlush(): void {
+  if (pendingIdleFlushId === null || pendingIdleFlushKind === null) return;
+  if (typeof window !== 'undefined') {
+    if (pendingIdleFlushKind === 'idle' && typeof window.cancelIdleCallback === 'function') {
+      window.cancelIdleCallback(pendingIdleFlushId);
+    } else {
+      window.clearTimeout(pendingIdleFlushId);
+    }
+  }
+  pendingIdleFlushId = null;
+  pendingIdleFlushKind = null;
+}
+
+function readPersistedIndex(storage: WorkbenchStorageLike): string[] {
+  if (isUsingDefaultStorage(storage) && persistedIndexCache !== null) {
+    return persistedIndexCache;
+  }
+  let parsed: string[] = [];
+  try {
+    const raw = storage.getItem(WORKBENCH_INDEX_STORAGE_KEY);
+    if (raw) {
+      const value = JSON.parse(raw);
+      if (Array.isArray(value)) {
+        parsed = value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
+      }
+    }
+  } catch {
+    parsed = [];
+  }
+  if (isUsingDefaultStorage(storage)) {
+    persistedIndexCache = parsed;
+  }
+  return parsed;
+}
+
+function writePersistedIndex(storage: WorkbenchStorageLike, index: string[]): void {
+  if (isUsingDefaultStorage(storage)) {
+    persistedIndexCache = index;
+  }
+  try {
+    if (index.length === 0) {
+      storage.removeItem(WORKBENCH_INDEX_STORAGE_KEY);
+    } else {
+      storage.setItem(WORKBENCH_INDEX_STORAGE_KEY, JSON.stringify(index));
+    }
+  } catch {
+    // Ignore storage quota or blocked storage errors.
+  }
+}
+
+function removeScopeFromPersistedIndex(storage: WorkbenchStorageLike, scopeId: string): boolean {
+  if (!isThreadScopeId(scopeId)) return false;
+  const index = readPersistedIndex(storage);
+  const pos = index.indexOf(scopeId);
+  if (pos === -1) return false;
+  const next = [...index.slice(0, pos), ...index.slice(pos + 1)];
+  writePersistedIndex(storage, next);
+  return true;
+}
+
+function recordAndEvictPersistedScope(storage: WorkbenchStorageLike, scopeId: string): void {
+  if (!isThreadScopeId(scopeId)) return;
+  const current = readPersistedIndex(storage);
+  const next = current.filter((item) => item !== scopeId);
+  next.push(scopeId);
+  while (next.length > MAX_PERSISTED_WORKBENCH_SCOPES) {
+    const evicted = next.shift();
+    if (!evicted) break;
+    try {
+      storage.removeItem(getWorkbenchStorageKey(evicted));
+    } catch {
+      // Ignore storage errors during eviction.
+    }
+    if (isUsingDefaultStorage(storage) && !dirtyScopes.has(evicted)) {
+      memoryCache.delete(evicted);
+    }
+  }
+  writePersistedIndex(storage, next);
+}
+
+function persistSingleScopeToStorage(
+  scopeId: string,
+  state: WorkbenchState,
+  storage: WorkbenchStorageLike,
+): boolean {
+  try {
+    if (isThreadScopeId(scopeId) && isDefaultSingleThreadLayout(state)) {
+      storage.removeItem(getWorkbenchStorageKey(scopeId));
+      removeScopeFromPersistedIndex(storage, scopeId);
+      return true;
+    }
+    storage.setItem(
+      getWorkbenchStorageKey(scopeId),
+      serializeWorkbenchState(state),
+    );
+    recordAndEvictPersistedScope(storage, scopeId);
+    if (isUsingDefaultStorage(storage)) {
+      lastFlushedStoragePresent = true;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function touchMemoryLru(scopeId: string, state: WorkbenchState): void {
+  if (memoryCache.has(scopeId)) {
+    memoryCache.delete(scopeId);
+  }
+  memoryCache.set(scopeId, state);
+  while (memoryCache.size > MAX_MEMORY_WORKBENCH_SCOPES) {
+    const oldestKey = memoryCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldestState = memoryCache.get(oldestKey);
+    memoryCache.delete(oldestKey);
+    if (dirtyScopes.has(oldestKey)) {
+      dirtyScopes.delete(oldestKey);
+      const def = getDefaultStorage();
+      if (def && oldestState) {
+        persistSingleScopeToStorage(oldestKey, oldestState, def);
+      }
+    }
+  }
+}
+
+function ensureLifecycleListeners(): void {
+  if (lifecycleListenersRegistered || typeof window === 'undefined') return;
+  lifecycleListenersRegistered = true;
+  const onFlush = () => {
+    flushWorkbenchPersistenceNow();
+  };
+  window.addEventListener('pagehide', onFlush);
+  window.addEventListener('beforeunload', onFlush);
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        flushWorkbenchPersistenceNow();
+      }
+    });
+  }
+}
+
+function scheduleIdleFlush(): void {
+  if (pendingIdleFlushId !== null || typeof window === 'undefined') return;
+  ensureLifecycleListeners();
+  const run = () => {
+    pendingIdleFlushId = null;
+    pendingIdleFlushKind = null;
+    flushWorkbenchPersistenceNow();
+  };
+  if (typeof window.requestIdleCallback === 'function') {
+    pendingIdleFlushKind = 'idle';
+    pendingIdleFlushId = window.requestIdleCallback(run, {
+      timeout: WORKBENCH_IDLE_FLUSH_TIMEOUT_MS,
+    });
+  } else {
+    pendingIdleFlushKind = 'timeout';
+    pendingIdleFlushId = window.setTimeout(run, WORKBENCH_IDLE_FLUSH_TIMEOUT_MS);
+  }
+}
+
+/** Synchronously flushes all dirty in-memory workbench scopes to localStorage. */
+export function flushWorkbenchPersistenceNow(
+  storage?: WorkbenchStorageLike | null,
+): number {
+  cancelScheduledFlush();
+  const targetStorage = storage === undefined ? getDefaultStorage() : storage;
+  if (!targetStorage || dirtyScopes.size === 0) return 0;
+  let flushed = 0;
+  const toFlush = Array.from(dirtyScopes);
+  dirtyScopes.clear();
+  for (const scopeId of toFlush) {
+    const cached = memoryCache.get(scopeId);
+    if (!cached) continue;
+    if (persistSingleScopeToStorage(scopeId, cached, targetStorage)) {
+      flushed += 1;
+    }
+  }
+  return flushed;
+}
+
+/** Clears module-level workbench caches and cancels pending idle flushes (for tests). */
+export function resetWorkbenchMemoryCacheForTest(): void {
+  cancelScheduledFlush();
+  memoryCache.clear();
+  dirtyScopes.clear();
+  persistedIndexCache = null;
+  lastFlushedStoragePresent = false;
+}
+
 export function loadWorkbenchState(
   storage?: WorkbenchStorageLike | null,
   workspaceId?: string,
   fallbackTab?: WorkbenchTab
 ): WorkbenchState {
+  const scopeId = normalizeScopeId(workspaceId);
   const targetStorage = storage === undefined ? getDefaultStorage() : storage;
+  const useCache = isUsingDefaultStorage(targetStorage);
+
+  if (useCache) {
+    syncExternalStorageClear();
+    const cached = memoryCache.get(scopeId);
+    if (cached) {
+      touchMemoryLru(scopeId, cached);
+      return cached;
+    }
+  }
+
   if (targetStorage) {
     try {
       const raw = targetStorage.getItem(getWorkbenchStorageKey(workspaceId));
       if (raw) {
         const parsed = deserializeWorkbenchState(raw);
         if (parsed) {
-          return workspaceId && !parsed.workspaceId
-            ? { ...parsed, workspaceId }
-            : parsed;
+          const resolved =
+            workspaceId && !parsed.workspaceId
+              ? { ...parsed, workspaceId }
+              : parsed;
+          if (useCache) {
+            touchMemoryLru(scopeId, resolved);
+            lastFlushedStoragePresent = true;
+          }
+          return resolved;
         }
       }
     } catch {
       // Fall through to a fresh default state if storage is unavailable or corrupted.
     }
   }
-  return createWorkbenchState(fallbackTab, { workspaceId });
+
+  const fresh = createWorkbenchState(fallbackTab, { workspaceId });
+  if (useCache) {
+    touchMemoryLru(scopeId, fresh);
+  }
+  return fresh;
 }
 
 export function saveWorkbenchState(
@@ -345,15 +620,17 @@ export function saveWorkbenchState(
 ): boolean {
   const targetStorage = storage === undefined ? getDefaultStorage() : storage;
   if (!targetStorage) return false;
-  try {
-    targetStorage.setItem(
-      getWorkbenchStorageKey(state.workspaceId),
-      serializeWorkbenchState(state)
-    );
+  const scopeId = normalizeScopeId(state.workspaceId);
+
+  if (isUsingDefaultStorage(targetStorage)) {
+    syncExternalStorageClear();
+    touchMemoryLru(scopeId, state);
+    dirtyScopes.add(scopeId);
+    scheduleIdleFlush();
     return true;
-  } catch {
-    return false;
   }
+
+  return persistSingleScopeToStorage(scopeId, state, targetStorage);
 }
 
 export function clearWorkbenchState(
@@ -362,8 +639,17 @@ export function clearWorkbenchState(
 ): boolean {
   const targetStorage = storage === undefined ? getDefaultStorage() : storage;
   if (!targetStorage) return false;
+  const scopeId = normalizeScopeId(workspaceId);
+  if (isUsingDefaultStorage(targetStorage)) {
+    memoryCache.delete(scopeId);
+    dirtyScopes.delete(scopeId);
+  }
   try {
     targetStorage.removeItem(getWorkbenchStorageKey(workspaceId));
+    removeScopeFromPersistedIndex(targetStorage, scopeId);
+    if (isUsingDefaultStorage(targetStorage) && getDefaultStorageLength() === 0) {
+      lastFlushedStoragePresent = false;
+    }
     return true;
   } catch {
     return false;

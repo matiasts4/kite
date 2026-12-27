@@ -1,23 +1,14 @@
 use std::collections::HashSet;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
-use std::thread;
-use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::*;
-use crate::acp::{
-    build_acp_tool_call, extract_mentions, merge_subagent_meta, AcpStreamEvent, SubagentMeta,
-    SwarmMeta,
-};
-use crate::chat::models::default_mode;
 use crate::chat::runtime::{live_cv, live_turns, push_event};
-use crate::chat::threads::{blank_thread, chat_item, touch, upsert_item};
+use crate::chat::threads::touch;
+#[cfg(test)]
+use crate::chat::threads::blank_thread;
 use crate::chat::utils::now_ms;
-use crate::persist::{persist, threads, workspace_path};
+use crate::persist::{persist, threads};
 
 fn lock_hydrated_threads(
     thread_ids: &[&str],
@@ -337,7 +328,7 @@ pub fn sync_remote_subagent_to_parent(patch: RemoteSubagentSyncPatch) {
         }
     }
 
-    let mut emitted_run: Option<Value> = None;
+    let emitted_run: Option<Value>;
     let mut item_upserts: Vec<Value> = Vec::new();
 
     crate::persist::hydrate_thread(&parent_tid);
@@ -675,7 +666,7 @@ pub fn sync_remote_subagent_to_parent(patch: RemoteSubagentSyncPatch) {
             "subagentId": run.get("subagentId"),
             "run": run,
         }));
-        crate::persist::persist();
+        crate::persist::persist_thread_async(&parent_tid);
     }
 }
 
@@ -1111,7 +1102,11 @@ fn sync_child_thread_to_parent_inner(
         emit_subagent_steps_event(&parent_tid, &sub_id, &steps_run);
     }
     if should_persist {
-        persist();
+        if is_terminal {
+            persist();
+        } else {
+            crate::persist::persist_threads_only_async();
+        }
     }
     if is_terminal {
         crate::agent_items::complete_work_link_for_subagent(child_thread_id);
@@ -1301,7 +1296,7 @@ pub fn send_subagent_message_with_launcher(
         (cid, updated_run, synced_items)
     };
 
-    persist();
+    crate::persist::persist_threads_only_async();
     if !updated_items.is_empty() {
         if let Ok(mut live) = live_turns().lock() {
             if let Some(rid) = live.by_thread.get(thread_id).cloned() {
@@ -1675,6 +1670,7 @@ pub fn cancel_subagent_thread(thread_id: &str, subagent_id: &str) -> Result<Valu
 #[cfg(test)]
 mod unit_tests {
     use super::*;
+    use crate::chat::threads::blank_thread;
 
     struct CleanupThread(String);
     impl Drop for CleanupThread {

@@ -33,6 +33,61 @@ export const settingsRuntimeMessages = defineMessages({
     remoteNodesAllowAutomationsAria: 'Allow background routines and campaigns on {name}',
     remoteNodesAllowAutomationsServerLocked:
       'Server-locked: this node daemon has --no-automations enabled.',
+    mobileEmulatorEnvGroupTitle: 'Android environment',
+    mobileEmulatorRuntimeTitle: 'SDK & streaming runtime',
+    mobileEmulatorCheckingSdk: 'Checking Android SDK, ADB, and emulator binaries…',
+    mobileEmulatorAdbDetected: 'ADB detected',
+    mobileEmulatorHeadlessReady: 'Headless AVD ready',
+    mobileEmulatorUsbOnly: 'USB devices only',
+    mobileEmulatorScrcpyCached: 'scrcpy cached',
+    mobileEmulatorScrcpyAuto: 'scrcpy downloads on first connect',
+    mobileEmulatorSdkNotFound:
+      'Android SDK not found. Set ANDROID_HOME or install Android Studio platform-tools.',
+    mobileEmulatorRefresh: 'Refresh',
+    mobileEmulatorSdkPathTitle: 'Detected SDK path',
+    mobileEmulatorLaunchGroupTitle: 'Launch & presentation',
+    mobileEmulatorOpeningTitle: 'Opening behavior',
+    mobileEmulatorOpeningLastUsedLabel: 'Last used',
+    mobileEmulatorOpeningLastUsedDesc:
+      'Automatically reconnects to your last Android device or AVD when opening the Mobile panel.',
+    mobileEmulatorOpeningAskLabel: 'Ask',
+    mobileEmulatorOpeningAskDesc:
+      'Prompts you to pick an Android device or AVD each time you open the Mobile panel.',
+    mobileEmulatorOpeningSpecificLabel: 'Specific',
+    mobileEmulatorOpeningSpecificDesc:
+      'Always boots and attaches your chosen default Android device or AVD.',
+    mobileEmulatorDefaultDeviceTitle: 'Default device / AVD',
+    mobileEmulatorDefaultDeviceDesc:
+      'Automatically boot and attach this device when the Mobile panel opens.',
+    mobileEmulatorDefaultDevicePlaceholder: 'Select a device…',
+    mobileEmulatorNoDevices: 'No devices found',
+    mobileEmulatorFrameTitle: 'Device frame style',
+    mobileEmulatorFrameBezelLabel: 'Bezel',
+    mobileEmulatorFrameBezelDesc:
+      'Displays a realistic phone frame with hardware chrome around the live Android screen.',
+    mobileEmulatorFrameFramelessLabel: 'Frameless',
+    mobileEmulatorFrameFramelessDesc:
+      'Maximizes visible screen area inside narrow split panes by hiding the outer bezel.',
+    mobileEmulatorPerfGroupTitle: 'Streaming performance & lifecycle',
+    mobileEmulatorProfileTitle: 'Video stream profile',
+    mobileEmulatorPresetLiteLabel: 'Lite',
+    mobileEmulatorPresetLiteDesc:
+      '960px · 30 fps · Lowest CPU and GPU load on laptops while keeping touch instant.',
+    mobileEmulatorPresetBalancedLabel: 'Balanced',
+    mobileEmulatorPresetBalancedDesc:
+      '1280px · 60 fps · Recommended balance of sharpness, fluidity, and efficiency.',
+    mobileEmulatorPresetCrispLabel: 'Crisp',
+    mobileEmulatorPresetCrispDesc:
+      '1600px · 60 fps · Highest visual detail for typography and pixel-level UI review.',
+    mobileEmulatorClipboardTitle: 'Bidirectional clipboard sync',
+    mobileEmulatorClipboardDesc:
+      'Automatically sync clipboard copies between Android and your desktop.',
+    mobileEmulatorShutdownTitle: 'Shut down Kite-booted AVDs on quit',
+    mobileEmulatorShutdownDesc:
+      'Automatically power off emulators launched by Kite Code when exiting, leaving externally started emulators untouched.',
+    mobileEmulatorMultiTitle: 'Allow multiple simultaneous emulators',
+    mobileEmulatorMultiDesc:
+      'Disabled by default to protect host RAM from launching duplicate headless AVDs.',
   },
   es: {
     ...settingsRuntimeEs,
@@ -65,5 +120,60 @@ export const settingsRuntimeMessages = defineMessages({
     remoteNodesAllowAutomationsAria: 'Permitir rutinas y campañas en segundo plano en {name}',
     remoteNodesAllowAutomationsServerLocked:
       'Bloqueado por el servidor: el daemon de este nodo tiene --no-automations habilitado.',
+    mobileEmulatorEnvGroupTitle: 'Entorno Android',
+    mobileEmulatorRuntimeTitle: 'SDK y motor de streaming',
+    mobileEmulatorCheckingSdk: 'Comprobando Android SDK, ADB y binarios del emulador…',
+    mobileEmulatorAdbDetected: 'ADB detectado',
+    mobileEmulatorHeadlessReady: 'AVD headless listo',
+    mobileEmulatorUsbOnly: 'Solo dispositivos USB',
+    mobileEmulatorScrcpyCached: 'scrcpy en caché',
+    mobileEmulatorScrcpyAuto: 'scrcpy se descarga en la primera conexión',
+    mobileEmulatorSdkNotFound:
+      'No se encontró Android SDK. Configura ANDROID_HOME o instala Android Studio platform-tools.',
+    mobileEmulatorRefresh: 'Actualizar',
+    mobileEmulatorSdkPathTitle: 'Ruta del SDK detectada',
+    mobileEmulatorLaunchGroupTitle: 'Inicio y presentación',
+    mobileEmulatorOpeningTitle: 'Comportamiento al abrir',
+    mobileEmulatorOpeningLastUsedLabel: 'Último usado',
+    mobileEmulatorOpeningLastUsedDesc:
+      'Reconecta automáticamente con tu último dispositivo Android o AVD al abrir el panel móvil.',
+    mobileEmulatorOpeningAskLabel: 'Preguntar',
+    mobileEmulatorOpeningAskDesc:
+      'Te permite elegir qué dispositivo Android o AVD conectar cada vez que abres el panel móvil.',
+    mobileEmulatorOpeningSpecificLabel: 'Específico',
+    mobileEmulatorOpeningSpecificDesc:
+      'Inicia y conecta siempre el dispositivo Android o AVD predeterminado que elijas.',
+    mobileEmulatorDefaultDeviceTitle: 'Dispositivo / AVD predeterminado',
+    mobileEmulatorDefaultDeviceDesc:
+      'Inicia y conecta automáticamente este dispositivo cuando se abre el panel móvil.',
+    mobileEmulatorDefaultDevicePlaceholder: 'Seleccionar dispositivo…',
+    mobileEmulatorNoDevices: 'No se encontraron dispositivos',
+    mobileEmulatorFrameTitle: 'Estilo del marco',
+    mobileEmulatorFrameBezelLabel: 'Con marco',
+    mobileEmulatorFrameBezelDesc:
+      'Muestra un marco de dispositivo con bisel alrededor de la pantalla Android en vivo.',
+    mobileEmulatorFrameFramelessLabel: 'Sin marco',
+    mobileEmulatorFrameFramelessDesc:
+      'Maximiza el área visible de pantalla en paneles divididos estrechos ocultando el bisel exterior.',
+    mobileEmulatorPerfGroupTitle: 'Rendimiento de streaming y ciclo de vida',
+    mobileEmulatorProfileTitle: 'Perfil de transmisión de video',
+    mobileEmulatorPresetLiteLabel: 'Ligero',
+    mobileEmulatorPresetLiteDesc:
+      '960px · 30 fps · Menor uso de CPU y GPU en portátiles manteniendo respuesta táctil instantánea.',
+    mobileEmulatorPresetBalancedLabel: 'Balanceado',
+    mobileEmulatorPresetBalancedDesc:
+      '1280px · 60 fps · Equilibrio recomendado entre nitidez, fluidez y eficiencia.',
+    mobileEmulatorPresetCrispLabel: 'Nítido',
+    mobileEmulatorPresetCrispDesc:
+      '1600px · 60 fps · Máximo detalle visual para revisar tipografía e interfaz al píxel.',
+    mobileEmulatorClipboardTitle: 'Sincronización bidireccional del portapapeles',
+    mobileEmulatorClipboardDesc:
+      'Sincroniza automáticamente lo que copias entre Android y tu escritorio.',
+    mobileEmulatorShutdownTitle: 'Apagar AVDs iniciados por Kite al salir',
+    mobileEmulatorShutdownDesc:
+      'Apaga automáticamente los emuladores iniciados por Kite Code al cerrar la app, sin tocar emuladores externos.',
+    mobileEmulatorMultiTitle: 'Permitir múltiples emuladores simultáneos',
+    mobileEmulatorMultiDesc:
+      'Desactivado por defecto para proteger la RAM del equipo y evitar AVDs duplicados.',
   },
 });

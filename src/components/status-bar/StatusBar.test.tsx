@@ -373,7 +373,7 @@ describe('StatusBar suite', () => {
     ];
     remoteNodesMockState.connectedNodes = [remoteNodesMockState.nodes[0]];
 
-    rerender(<StatusBar onOpenHosts={onOpenHosts} onOpenRemoteNodes={onOpenRemoteNodes} />);
+    rerender(<StatusBar key="remote" onOpenHosts={onOpenHosts} onOpenRemoteNodes={onOpenRemoteNodes} />);
 
     const remoteBtn = screen.getByTestId('statusbar-host-segment');
     expect(remoteBtn.getAttribute('data-host-mode')).toBe('remote');
@@ -651,11 +651,57 @@ describe('StatusBar suite', () => {
     expect(footerWrapper.tagName).toBe('DIV');
     expect(footerWrapper.textContent).toContain('Matias Tobar');
     expect(screen.getByTestId('sidebar-footer-running').textContent).toBe('1');
-    fireEvent.click(footerWrapper.querySelector('button[aria-label="Command palette"]')!);
+    expect(footerWrapper.querySelector('button[aria-label="Command palette"]')).toBeNull();
     fireEvent.click(footerWrapper.querySelector('button[aria-label="Use light theme"]')!);
     fireEvent.click(footerWrapper.querySelector('button[aria-label="Settings"]')!);
-    expect(onOpenCommandPalette).toHaveBeenCalledTimes(1);
+    expect(onOpenCommandPalette).not.toHaveBeenCalled();
     expect(onToggleAppearance).toHaveBeenCalledTimes(1);
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it('causes zero sidebar.getBoundingClientRect() calls across 60 streaming DOM mutations inside .workspace-shell', async () => {
+    const { container } = render(
+      <div className="app-frame">
+        <div className="workspace-shell">
+          <aside
+            className="sidebar"
+            data-sidebar-position="left"
+            data-sidebar-mode="full"
+            style={{ '--sidebar-width': '252px', width: '252px' } as React.CSSProperties}
+          />
+          <main className="main-stage">
+            <div className="chat-transcript" />
+          </main>
+        </div>
+        <StatusBar />
+      </div>
+    );
+
+    const sidebar = container.querySelector('.sidebar') as HTMLElement;
+    const transcript = container.querySelector('.chat-transcript') as HTMLElement;
+    const rectSpy = vi.spyOn(sidebar, 'getBoundingClientRect').mockReturnValue({
+      width: 252,
+      height: 800,
+      top: 0,
+      left: 0,
+      right: 252,
+      bottom: 800,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect);
+
+    await act(async () => {
+      for (let i = 0; i < 60; i += 1) {
+        const node = document.createElement('div');
+        node.textContent = `stream-token-${i}`;
+        node.setAttribute('style', `opacity: ${(i % 10) / 10}`);
+        transcript.appendChild(node);
+      }
+      await Promise.resolve();
+    });
+
+    expect(rectSpy).not.toHaveBeenCalled();
+    rectSpy.mockRestore();
   });
 });

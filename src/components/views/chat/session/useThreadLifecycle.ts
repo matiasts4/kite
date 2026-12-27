@@ -31,6 +31,7 @@ import {
   writeLastSelectedAgentThread,
 } from '../hooks/useChatGridPersistence';
 import { buildOptimisticUserTurnPayload } from '../hooks/useChatTurnActions';
+import { mergeThreadMetadataUpdate } from './threadCache';
 import {
   createThreadLeaf,
   findLeafById,
@@ -717,8 +718,7 @@ export function useThreadLifecycle({
           ? {
               ...prev,
               [threadId]: {
-                ...prev[threadId],
-                ...updated,
+                ...mergeThreadMetadataUpdate(prev[threadId], updated),
                 pinned: summaryUpdated.pinned,
               },
             }
@@ -798,7 +798,10 @@ export function useThreadLifecycle({
           });
       if (!isMountedRef.current) return;
       const summaryUpdated = toThreadSummary(updated);
-      setThreadsMap((prev) => ({ ...prev, [threadId]: updated }));
+      setThreadsMap((prev) => ({
+        ...prev,
+        [threadId]: mergeThreadMetadataUpdate(prev[threadId], updated),
+      }));
       setKnownThreadsList((prev) => prev.map((t) => (t.id === threadId ? summaryUpdated : t)));
       setEditingTitleId(null);
       notifyThreadsChanged();
@@ -827,7 +830,7 @@ export function useThreadLifecycle({
         const summaryUpdated = toThreadSummary(updated);
         setThreadsMap((prev) => ({
           ...prev,
-          [threadId]: prev[threadId] ? { ...prev[threadId], ...updated } : updated,
+          [threadId]: mergeThreadMetadataUpdate(prev[threadId], updated),
         }));
         setKnownThreadsList((prev) => prev.map((t) => (t.id === threadId ? summaryUpdated : t)));
         markRecentlyUpdatedTitle(threadId);

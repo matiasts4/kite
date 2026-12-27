@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 const THREAD_PROVIDERS_CACHE_TTL: Duration = Duration::from_secs(60);
 
 use crate::chat::normalize::catalog_cache_key;
-use crate::chat::utils::{binary_exists, resolve_bin};
 use super::*;
 
 pub fn provider_models(provider: &str, force_refresh: bool) -> Value {

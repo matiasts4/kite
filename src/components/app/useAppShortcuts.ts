@@ -3,6 +3,7 @@ import { useGlobalShortcuts } from '../../lib/shortcuts/useGlobalShortcuts';
 import type { SupportedPlatform } from '../../lib/shortcuts/types';
 import type { WorkMode } from '../Sidebar';
 import { openDiffsInRightDock } from '../../lib/diffPreviewNav';
+import { openMobileEmulatorInRightDock } from '../../lib/mobileEmulatorNav';
 import { requestThreadSplit } from '../../lib/threadSplitNav';
 
 export interface UseAppShortcutsOptions {
@@ -123,6 +124,10 @@ export function useAppShortcuts({
       'toggle-diffs': () => {
         setRightDockVisible(true);
         openDiffsInRightDock();
+      },
+      'toggle-mobile': () => {
+        setRightDockVisible(true);
+        openMobileEmulatorInRightDock();
       },
       'toggle-operator': () => {
         setOperatorOpen((prev) => !prev);

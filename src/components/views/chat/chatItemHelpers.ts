@@ -15,6 +15,7 @@ import {
   isShowCanvasToolItem,
   isStrictShowCanvasInvocation,
 } from './showItemHelpers';
+import { isTaskListItem } from './taskList/taskListModel';
 
 export {
   liveThoughtLine,
@@ -49,6 +50,16 @@ export function isInternalDispatchItem(item: ChatItem | null | undefined): boole
 export function isInternalCompactionItem(item: ChatItem | null | undefined): boolean {
   if (!item || item.kind !== 'user') return false;
   return Boolean(item.internalCompaction);
+}
+
+/** Returns true when any compaction divider item in the thread is actively running. */
+export function isThreadCompacting(items: readonly ChatItem[] | null | undefined): boolean {
+  if (!Array.isArray(items) || items.length === 0) return false;
+  return items.some(
+    (item) =>
+      item.kind === 'compaction' &&
+      (Boolean(item.streaming) || item.compaction?.state === 'running')
+  );
 }
 
 const WORK_ITEM_ANSWERED_PREFIX = '[Work Item Answered]';
@@ -541,12 +552,35 @@ function isNonRenderedTranscriptItem(item: ChatItem): boolean {
     return true;
   }
   if (item.kind === 'quotaHandoff' && !item.handoffOffer) return true;
+  if (item.taskList?.removed) return true;
   if (isSubagentItem(item) && isHookBlockedInvokeNoise(item)) return true;
   return false;
 }
 
-const MAX_CACHED_GROUPED_ROWS = 1024;
-const lastGroupedRowsById = new Map<string, TranscriptRow>();
+const MAX_GROUPED_ROW_THREADS = 12;
+const MAX_CACHED_GROUPED_ROWS_PER_THREAD = 1024;
+const DEFAULT_GROUPED_ROWS_BUCKET = '__default__';
+const groupedRowsCacheByThread = new Map<string, Map<string, TranscriptRow>>();
+
+function getGroupedRowsBucket(threadId?: string): Map<string, TranscriptRow> {
+  const key = threadId && threadId.trim().length > 0 ? threadId : DEFAULT_GROUPED_ROWS_BUCKET;
+  let bucket = groupedRowsCacheByThread.get(key);
+  if (bucket) {
+    // Refresh LRU order.
+    groupedRowsCacheByThread.delete(key);
+    groupedRowsCacheByThread.set(key, bucket);
+    return bucket;
+  }
+  if (groupedRowsCacheByThread.size >= MAX_GROUPED_ROW_THREADS) {
+    const oldestKey = groupedRowsCacheByThread.keys().next().value;
+    if (oldestKey !== undefined) {
+      groupedRowsCacheByThread.delete(oldestKey);
+    }
+  }
+  bucket = new Map<string, TranscriptRow>();
+  groupedRowsCacheByThread.set(key, bucket);
+  return bucket;
+}
 
 function areItemRefsEqual(a: readonly ChatItem[], b: readonly ChatItem[]): boolean {
   if (a === b) return true;
@@ -557,13 +591,14 @@ function areItemRefsEqual(a: readonly ChatItem[], b: readonly ChatItem[]): boole
   return true;
 }
 
-function stabilizeTranscriptRows(rows: TranscriptRow[]): TranscriptRow[] {
-  if (lastGroupedRowsById.size > MAX_CACHED_GROUPED_ROWS) {
-    lastGroupedRowsById.clear();
+function stabilizeTranscriptRows(rows: TranscriptRow[], threadId?: string): TranscriptRow[] {
+  const bucket = getGroupedRowsBucket(threadId);
+  if (bucket.size > MAX_CACHED_GROUPED_ROWS_PER_THREAD) {
+    bucket.clear();
   }
   return rows.map((row) => {
     const key = row.kind === 'item' ? `item:${row.item.id}` : row.id;
-    const prev = lastGroupedRowsById.get(key);
+    const prev = bucket.get(key);
     let chosen: TranscriptRow = row;
     if (prev && prev.kind === row.kind) {
       if (row.kind === 'item' && prev.kind === 'item' && prev.item === row.item) {
@@ -577,7 +612,7 @@ function stabilizeTranscriptRows(rows: TranscriptRow[]): TranscriptRow[] {
         chosen = prev;
       }
     }
-    lastGroupedRowsById.set(key, chosen);
+    bucket.set(key, chosen);
     return chosen;
   });
 }
@@ -714,7 +749,7 @@ export function isTimelineActionItem(item: ChatItem): boolean {
   return iconKind === 'edit' || iconKind === 'shell';
 }
 
-export function groupTranscriptRows(items: ChatItem[]): TranscriptRow[] {
+export function groupTranscriptRows(items: ChatItem[], threadId?: string): TranscriptRow[] {
   const supersededNoiseIds = findSupersededTurnNoiseIds(items);
   const resolvedSwarmIds = new Set<string>();
   for (const item of items) {
@@ -838,7 +873,8 @@ export function groupTranscriptRows(items: ChatItem[]): TranscriptRow[] {
       if (
         isShowCanvasToolItem(item) ||
         (isStrictShowCanvasInvocation(item) && Boolean(item.streaming)) ||
-        isTimelineActionItem(item)
+        isTimelineActionItem(item) ||
+        isTaskListItem(item)
       ) {
         flushWork();
         result.push({ kind: 'item', item });
@@ -856,7 +892,7 @@ export function groupTranscriptRows(items: ChatItem[]): TranscriptRow[] {
   }
   flushSubagents();
   flushWork();
-  return stabilizeTranscriptRows(result);
+  return stabilizeTranscriptRows(result, threadId);
 }
 
 /** Index of the trailing action group, so the working caption sits above it. */

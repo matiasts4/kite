@@ -24,6 +24,7 @@ export function QueuedRunsControl({
   rows,
   expanded,
   editingId,
+  isCompacting = false,
   onToggle,
   onSendNow,
   onEdit,
@@ -33,6 +34,7 @@ export function QueuedRunsControl({
   rows: QueuedRunRow[];
   expanded: boolean;
   editingId?: string | null;
+  isCompacting?: boolean;
   onToggle: () => void;
   onSendNow: (id: string) => void;
   onEdit: (id: string) => void;
@@ -49,6 +51,7 @@ export function QueuedRunsControl({
   return (
     <section
       data-slot="queued-runs-card"
+      data-compacting={isCompacting ? 'true' : undefined}
       className={`queued-runs${collapsed ? ' queued-runs--collapsed' : ''}`}
       aria-label={t('queuedMessagesAria')}
     >
@@ -56,7 +59,11 @@ export function QueuedRunsControl({
         <div className="queued-runs__heading">
           <span className="queued-runs__title">{t('queuedMessagesTitle')}</span>
           <span className="queued-runs__count">{rows.length}</span>
-          <span className="queued-runs__subtitle">{t('queuedSendsAfterSubtitle')}</span>
+          <span className="queued-runs__subtitle">
+            {isCompacting
+              ? t('queuedWaitingForCompactionSubtitle')
+              : t('queuedSendsAfterSubtitle')}
+          </span>
         </div>
         <div className="queued-runs__header-controls">
           {!collapsed && canToggleOverflow && (
@@ -134,15 +141,17 @@ export function QueuedRunsControl({
                   )}
                 </div>
                 <div className="queued-runs__actions">
-                  <button
-                    type="button"
-                    className="queued-runs__action queued-runs__action--send"
-                    aria-label={t('sendNow')}
-                    title={t('sendNow')}
-                    onClick={() => onSendNow(row.id)}
-                  >
-                    <ArrowRightIcon size={14} strokeWidth={1.7} />
-                  </button>
+                  {!isCompacting && (
+                    <button
+                      type="button"
+                      className="queued-runs__action queued-runs__action--send"
+                      aria-label={t('sendNow')}
+                      title={t('sendNow')}
+                      onClick={() => onSendNow(row.id)}
+                    >
+                      <ArrowRightIcon size={14} strokeWidth={1.7} />
+                    </button>
+                  )}
                   {isEditing && onCancelEdit ? (
                     <button
                       type="button"

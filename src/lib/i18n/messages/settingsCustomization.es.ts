@@ -454,7 +454,7 @@ export const settingsCustomizationEs: { readonly [K in keyof typeof settingsCust
     filterSidebar: 'Barra lateral',
     filterStatusBar: 'Estado',
     filterComposer: 'Composer',
-    filterTitlebar: 'Barra superior',
+    filterTitlebar: 'Píldora',
 
     // Mod Categories & Runtime
     catTelemetry: 'Telemetría',
@@ -479,7 +479,7 @@ export const settingsCustomizationEs: { readonly [K in keyof typeof settingsCust
     slotAgentBadge: 'Insignia en agentes',
     slotComposerToolbar: 'Barra del compositor',
     slotCommandPalette: 'Paleta de comandos',
-    slotTitlebarPill: 'Píldora en barra superior',
+    slotTitlebarPill: 'Píldora en barra de estado',
     slotCompactDock: 'Dock',
     slotCompactBottomDrawer: 'Drawer inferior',
     slotCompactSidebar: 'Barra lateral',
@@ -492,7 +492,7 @@ export const settingsCustomizationEs: { readonly [K in keyof typeof settingsCust
     slotCompactAgentBadge: 'En agentes',
     slotCompactComposer: 'Compositor',
     slotCompactPalette: 'Paleta',
-    slotCompactTitlebarPill: 'Barra superior',
+    slotCompactTitlebarPill: 'Píldora',
 
     // Mod Data Sources
     srcAgents: 'Agentes',

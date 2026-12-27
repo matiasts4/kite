@@ -376,8 +376,21 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
         effectiveWsId,
         effectiveWorkspaceName,
         activeThread?.subagentRuns,
+        activeThread?.changedFilesSummary,
+        {
+          hasEarlierItems: Boolean(activeThread?.hasEarlierItems),
+          earlierChangedFilesSummary: activeThread?.earlierChangedFilesSummary,
+        },
       ),
-    [timelineItems, effectiveWsId, effectiveWorkspaceName, activeThread?.subagentRuns],
+    [
+      timelineItems,
+      effectiveWsId,
+      effectiveWorkspaceName,
+      activeThread?.subagentRuns,
+      activeThread?.changedFilesSummary,
+      activeThread?.hasEarlierItems,
+      activeThread?.earlierChangedFilesSummary,
+    ],
   );
   const composerWorkspaces = React.useMemo(
     () =>

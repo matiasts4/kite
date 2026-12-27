@@ -438,13 +438,49 @@ export const TerminalCanvasSurface = forwardRef<TerminalSurfaceHandle, TerminalC
     if (observer && el) observer.observe(el);
     const sizeObserver = typeof ResizeObserver !== 'undefined' && el ? new ResizeObserver(() => { if (!isTerminalDividerDragging()) publish(); }) : null;
     if (sizeObserver && el) sizeObserver.observe(el);
-    const mutObserver = typeof MutationObserver !== 'undefined' && el ? new MutationObserver(() => publish()) : null;
+    const modeLayerVisibleState = new WeakMap<Element, boolean>();
+    const seedModeLayerVisibility = () => {
+      let ancestor: HTMLElement | null = el?.parentElement ?? null;
+      while (ancestor && ancestor !== document.documentElement) {
+        if (ancestor.classList.contains('mode-layer')) {
+          modeLayerVisibleState.set(ancestor, ancestor.classList.contains('mode-layer--visible'));
+        }
+        ancestor = ancestor.parentElement;
+      }
+    };
+    const mutObserver =
+      typeof MutationObserver !== 'undefined' && el
+        ? new MutationObserver((mutations) => {
+            let relevant = false;
+            for (let i = 0; i < mutations.length; i += 1) {
+              const m = mutations[i];
+              if (m.type !== 'attributes') continue;
+              const attr = m.attributeName;
+              if (attr === 'aria-hidden' || attr === 'hidden' || attr === 'data-retained-active') {
+                relevant = true;
+                break;
+              }
+              if (attr === 'class' && m.target instanceof Element && m.target.classList.contains('mode-layer')) {
+                const isVisible = m.target.classList.contains('mode-layer--visible');
+                const prevVisible = modeLayerVisibleState.get(m.target);
+                modeLayerVisibleState.set(m.target, isVisible);
+                if (prevVisible !== isVisible) {
+                  relevant = true;
+                  break;
+                }
+              }
+            }
+            if (relevant) publish();
+          })
+        : null;
     observeAncestorsForVisibility(mutObserver, el);
+    seedModeLayerVisibility();
     const onRetainedAttached = (event: Event) => {
       const detailKey = (event as CustomEvent<{ resourceKey?: string }>).detail?.resourceKey;
       const retainedOwnerKey = el?.closest('.workbench-retained-surface')?.getAttribute('data-resource-key');
       if (detailKey && retainedOwnerKey !== detailKey) return;
       observeAncestorsForVisibility(mutObserver, el);
+      seedModeLayerVisibility();
       published = null;
       cachedRectRef.current = null;
       hasFullPaintRef.current = false;

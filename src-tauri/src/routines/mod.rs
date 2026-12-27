@@ -95,41 +95,25 @@ pub use validation::{
     routine_permission_for_agent_mode, sync_agent_routines_permission_mode,
     sync_all_routines_permission_mode,
 };
-pub(crate) use validation::{
-    dispatch_routine_to_remote_node, dispatch_routine_to_remote_node_with,
-    effective_routine_node_id,
-};
 
 pub use notepad::{
     routine_notepad_delete_at, routine_notepad_get_at, routine_notepad_list_at,
     routine_notepad_set_at,
 };
 
-pub(crate) use prompt::{apply_oneshot_disable_in_list, is_routine_expired};
 
 pub use precheck::{
     ARGOS_HEARTBEAT_PRECHECK_CMD, ArgosHeartbeatPrecheckSignals,
     collect_argos_heartbeat_signals_at, evaluate_argos_heartbeat_signals,
     evaluate_argos_heartbeat_signals_with_watermark,
 };
-pub(crate) use precheck::{
-    compute_pending_items_watermark_at, run_precheck_command, run_precheck_command_with_expect,
-};
 
 pub use records::routine_collection_snapshot;
 
-pub(crate) use circuit_breaker::{
-    RoutineCircuitBreakerResult, apply_routine_circuit_breaker_in_record,
-    apply_routine_circuit_breaker_with_error_in_record, evaluate_routine_hard_budget_in_record,
-    record_routine_budget_usage_in_record, record_routine_circuit_breaker_needs_you_at,
-    record_routine_trust_outcome_in_record,
-};
 
-pub(crate) use outcome::sanitize_routine_notification_summary;
 #[cfg(test)]
 pub(crate) use outcome::strip_structured_directives_from_text;
 
-pub(crate) use execution::try_budget_gate_and_remote_dispatch_with;
 
 pub use runs::*;
 pub use commands::*;

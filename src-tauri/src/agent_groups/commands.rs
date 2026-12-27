@@ -25,13 +25,19 @@ fn parse_string_array(value: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-#[tauri::command]
-pub fn list_agent_groups(request: Option<Value>) -> Result<Vec<AgentGroupRoom>, AgentMindError> {
+pub(crate) fn list_agent_groups_sync(request: Option<Value>) -> Result<Vec<AgentGroupRoom>, AgentMindError> {
     let req = request.as_ref().map(request_body);
     let workspace_id = req
         .and_then(|r| r.get("workspaceId").or_else(|| r.get("workspace_id")))
         .and_then(Value::as_str);
     list_agent_groups_at(&agents_root(), workspace_id)
+}
+
+#[tauri::command]
+pub async fn list_agent_groups(request: Option<Value>) -> Result<Vec<AgentGroupRoom>, AgentMindError> {
+    tauri::async_runtime::spawn_blocking(move || list_agent_groups_sync(request))
+        .await
+        .map_err(|e| AgentMindError::new("task_join_error", &format!("task join error: {e}")))?
 }
 
 #[tauri::command]
@@ -112,8 +118,7 @@ pub fn delete_agent_group(request: Value) -> Result<Value, AgentMindError> {
     delete_agent_group_at(&agents_root(), group_id)
 }
 
-#[tauri::command]
-pub fn load_agent_group_messages(request: Value) -> Result<Vec<AgentGroupMessage>, AgentMindError> {
+pub(crate) fn load_agent_group_messages_sync(request: Value) -> Result<Vec<AgentGroupMessage>, AgentMindError> {
     let req = request_body(&request);
     let group_id = req
         .get("groupId")
@@ -122,6 +127,13 @@ pub fn load_agent_group_messages(request: Value) -> Result<Vec<AgentGroupMessage
         .and_then(Value::as_str)
         .unwrap_or("");
     load_agent_group_messages_at(&agents_root(), group_id)
+}
+
+#[tauri::command]
+pub async fn load_agent_group_messages(request: Value) -> Result<Vec<AgentGroupMessage>, AgentMindError> {
+    tauri::async_runtime::spawn_blocking(move || load_agent_group_messages_sync(request))
+        .await
+        .map_err(|e| AgentMindError::new("task_join_error", &format!("task join error: {e}")))?
 }
 
 #[tauri::command]

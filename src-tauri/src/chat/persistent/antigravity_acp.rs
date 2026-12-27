@@ -1124,6 +1124,7 @@ pub fn parse_agy_acp_value(value: &Value, trimmed: &str, prompt_id: Option<u64>)
             | "tool_call_content_chunk"
             | "plan"
             | "plan_update"
+            | "plan_removed"
             | "usage_update" => vec![TransportEvent::Activity(trimmed.to_string())],
             "turn_completed" | "turn_complete" => {
                 let mut out = Vec::new();

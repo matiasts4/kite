@@ -19,14 +19,22 @@ use crate::chat::threads::{blank_thread, chat_item, touch, upsert_item};
 use crate::chat::utils::now_ms;
 use crate::persist::{persist, threads, workspace_path};
 
-pub fn emit_subagent_event(mut payload: Value) {
-    slim_run_update_payload(&mut payload);
+pub(super) fn emit_raw_event(channel: super::event_scheduler::EventChannel, payload: Value) {
+    let event_name = match channel {
+        super::event_scheduler::EventChannel::Subagent => "chat-subagent-event",
+        super::event_scheduler::EventChannel::Swarm => "chat-swarm-event",
+    };
     if let Some(app) = crate::get_app_handle() {
         use tauri::Emitter;
-        let _ = app.emit("chat-subagent-event", payload);
+        let _ = app.emit(event_name, payload);
     } else {
-        crate::core_daemon::broadcast_daemon_ui_event("chat-subagent-event", payload);
+        crate::core_daemon::broadcast_daemon_ui_event(event_name, payload);
     }
+}
+
+pub fn emit_subagent_event(mut payload: Value) {
+    slim_run_update_payload(&mut payload);
+    super::event_scheduler::enqueue_event(super::event_scheduler::EventChannel::Subagent, payload);
 }
 
 pub fn emit_swarm_event(thread_id: &str, state: &SwarmState) {
@@ -35,13 +43,7 @@ pub fn emit_swarm_event(thread_id: &str, state: &SwarmState) {
         "threadId": thread_id,
         "swarmState": state,
     });
-    if let Some(app) = crate::get_app_handle() {
-        use tauri::Emitter;
-        let _ = app.emit("chat-swarm-event", payload.clone());
-    } else {
-        crate::core_daemon::broadcast_daemon_ui_event("chat-swarm-event", payload.clone());
-    }
-    emit_subagent_event(payload);
+    super::event_scheduler::enqueue_event(super::event_scheduler::EventChannel::Swarm, payload);
 }
 
 
@@ -71,13 +73,6 @@ fn step_fingerprints() -> &'static Mutex<StepFingerprints> {
     CELL.get_or_init(|| Mutex::new(StepFingerprints::new()))
 }
 
-fn step_item_fingerprint(item: &Value) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    item.to_string().hash(&mut hasher);
-    hasher.finish()
-}
-
 /// Returns only the step items that are new or changed since the previous emission for
 /// this run, so each progress event stops re-serializing the whole accumulated transcript.
 /// Settled runs drop their fingerprints so the cache stays bounded.
@@ -100,7 +95,7 @@ pub(super) fn delta_step_items(
             .and_then(Value::as_str)
             .map(str::to_string)
             .unwrap_or_else(|| format!("#{idx}"));
-        let fingerprint = step_item_fingerprint(item);
+        let fingerprint = super::event_scheduler::json_value_fingerprint(item);
         if seen.get(&id) != Some(&fingerprint) {
             seen.insert(id, fingerprint);
             delta.push(item.clone());
@@ -404,6 +399,12 @@ pub fn acp_tool_to_chat_item(tool: &crate::acp::AcpToolCall) -> Value {
     if let Some(ref meta) = tool.swarm_meta {
         if let Ok(val) = serde_json::to_value(meta) {
             item["swarmMeta"] = val;
+        }
+    }
+    if let Some(ref meta) = tool.task_list {
+        item["toolKind"] = json!("taskList");
+        if let Ok(val) = serde_json::to_value(meta) {
+            item["taskList"] = val;
         }
     }
     if let Some(ref pid) = tool.parent_tool_use_id {
@@ -980,5 +981,10 @@ pub(super) fn sync_run_changed_files_summary(
     } else if let Some(obj) = run.as_object_mut() {
         obj.remove("changedFilesSummary");
     }
+}
+
+#[cfg(test)]
+pub(crate) fn delta_step_items_for_bench(thread_id: &str, subagent_id: &str, items: &[Value], settled: bool) -> Vec<Value> {
+    delta_step_items(thread_id, subagent_id, items, settled)
 }
 

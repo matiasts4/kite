@@ -4,29 +4,29 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
-  margin: 14px auto;
-  padding: 2px 12px;
+  gap: 4px;
+  margin: -8px auto 10px;
+  padding: 0 8px;
   width: 100%;
-  max-width: 560px;
+  max-width: 440px;
 }
 
 .compaction-divider__bar {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  gap: 8px;
   width: 100%;
 }
 
 .compaction-divider__rule {
-  flex: 1 1 36px;
-  max-width: 88px;
+  flex: 1 1 20px;
+  max-width: 44px;
   height: 1px;
   background: linear-gradient(
     90deg,
     transparent,
-    color-mix(in srgb, var(--line, var(--vl-stroke)) 85%, transparent)
+    color-mix(in srgb, var(--line, var(--vl-stroke)) 55%, transparent)
   );
 }
 
@@ -34,7 +34,7 @@
   background: linear-gradient(
     270deg,
     transparent,
-    color-mix(in srgb, var(--line, var(--vl-stroke)) 85%, transparent)
+    color-mix(in srgb, var(--line, var(--vl-stroke)) 55%, transparent)
   );
 }
 
@@ -42,7 +42,7 @@
   background: linear-gradient(
     90deg,
     transparent,
-    color-mix(in srgb, var(--danger, var(--status-error)) 45%, transparent)
+    color-mix(in srgb, var(--danger, var(--status-error)) 40%, transparent)
   );
 }
 
@@ -50,46 +50,47 @@
   background: linear-gradient(
     270deg,
     transparent,
-    color-mix(in srgb, var(--danger, var(--status-error)) 45%, transparent)
+    color-mix(in srgb, var(--danger, var(--status-error)) 40%, transparent)
   );
 }
 
 .compaction-divider__pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
   color: var(--text-tertiary, var(--text-muted));
   font-family: var(--font-sans);
-  font-size: var(--text-meta, 11.5px);
-  line-height: var(--leading-meta, 15px);
-  letter-spacing: 0.005em;
+  font-size: var(--text-badge, 10.5px);
+  line-height: 14px;
+  letter-spacing: 0.01em;
+  opacity: 0.78;
   white-space: nowrap;
 }
 
 .compaction-divider__icon {
   flex-shrink: 0;
-  opacity: 0.85;
+  opacity: 0.72;
 }
 
 .compaction-divider--failed .compaction-divider__pill,
 .compaction-divider--failed .compaction-divider__icon {
   color: var(--danger-text, var(--danger));
-  opacity: 1;
+  opacity: 0.92;
 }
 
 .compaction-divider__label {
-  font-weight: 500;
+  font-weight: 450;
 }
 
 .compaction-divider__tokens {
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
-  opacity: 0.8;
+  opacity: 0.75;
 }
 
 .compaction-divider__sep {
-  opacity: 0.45;
+  opacity: 0.4;
 }
 
 @keyframes compaction-shimmer {

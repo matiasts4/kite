@@ -1,5 +1,5 @@
 use super::types::is_argos_primary_agent_id;
-use crate::persist::{agents, db_connection, persist};
+use crate::persist::agents;
 use std::path::{Component, Path, PathBuf};
 
 pub fn normalize_lexical_path(path: &Path) -> PathBuf {

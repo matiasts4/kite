@@ -165,6 +165,35 @@ describe('workbenchTabTransfer', () => {
     expect(listAllGroups(wbState.layout)).toHaveLength(2);
     expect(listAllTabs(wbState.layout).some((t) => t.kind === 'diff')).toBe(true);
     expect(getDockScopeState('thread:t-1').tabs.some((t) => t.id === 'diffs')).toBe(false);
+
+    // Mobile Emulator bidirectional transfer across RightDock split <-> Center Workbench split
+    ensureDockScopeTab('thread:t-1', { id: 'mobile', kind: 'mobile' }, { activate: true });
+    expect(
+      transferDockTabToWorkbench({
+        payload: { kind: 'mobile', sourceSurface: 'right-dock', title: 'Mobile', tabId: 'mobile' },
+        target: { surface: 'center', zone: 'right', groupId: 'grp-1', previewRect: dummyRect, allowed: true, label: 'Split Right' },
+        sourceScopeKey: 'thread:t-1',
+        fallbackWorkspaceId: 'ws-1',
+        layout: wbState.layout,
+        dispatch,
+      }),
+    ).toBe(true);
+    expect(listAllTabs(wbState.layout).some((t) => t.kind === 'mobile')).toBe(true);
+    expect(getDockScopeState('thread:t-1').tabs.some((t) => t.id === 'mobile')).toBe(false);
+
+    const mobileTab = listAllTabs(wbState.layout).find((t) => t.kind === 'mobile')!;
+    const mobileGroup = listAllGroups(wbState.layout).find((g) => g.tabs.some((t) => t.id === mobileTab.id))!;
+    expect(
+      transferWorkbenchTabToRightDock({
+        payload: { kind: 'mobile', sourceSurface: 'center', title: 'Mobile', tabId: mobileTab.id, groupId: mobileGroup.id },
+        target: { surface: 'right-dock', zone: 'dock-split-bottom', scopeKey: 'thread:t-1', previewRect: dummyRect, allowed: true, label: 'Move & Split Right Dock' },
+        fallbackScopeKey: 'thread:t-1',
+        dispatch,
+      }),
+    ).toBe(true);
+    expect(listAllTabs(wbState.layout).some((t) => t.kind === 'mobile')).toBe(false);
+    expect(getDockScopeState('thread:t-1').tabs.some((t) => t.id === 'mobile')).toBe(true);
+    expect(getDockScopeState('thread:t-1').sideDockSplit.secondaryTabId).toBe('mobile');
   });
 
   it('rejects disallowed cross-surface transfers (thread, browser, editor, files, agents)', () => {

@@ -99,9 +99,9 @@ export function CompactionDividerRow({
         <span className="compaction-divider__rule" aria-hidden="true" />
         <span className="compaction-divider__pill" title={tooltip}>
           {state === 'failed' ? (
-            <AlertCircle className="compaction-divider__icon" size={12} aria-hidden="true" />
+            <AlertCircle className="compaction-divider__icon" size={10} strokeWidth={1.75} aria-hidden="true" />
           ) : (
-            <Minimize2 className="compaction-divider__icon" size={12} aria-hidden="true" />
+            <Minimize2 className="compaction-divider__icon" size={10} strokeWidth={1.75} aria-hidden="true" />
           )}
           <span className="compaction-divider__label">{displayLabel}</span>
           {tokenText && (

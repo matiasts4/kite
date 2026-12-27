@@ -13,6 +13,81 @@ export interface UseSidebarAgentActivityOptions {
   onRailActivitySummaryChange?: SidebarProps['onRailActivitySummaryChange'];
 }
 
+function stringArraysEqual(a?: string[], b?: string[]): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function childRunsEqual(
+  a?: NonNullable<SidebarProps['agentActivity']>[string]['childRuns'],
+  b?: NonNullable<SidebarProps['agentActivity']>[string]['childRuns'],
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i];
+    const y = b[i];
+    if (
+      x.id !== y.id ||
+      x.title !== y.title ||
+      x.status !== y.status ||
+      x.threadId !== y.threadId ||
+      x.attention !== y.attention ||
+      x.unread !== y.unread ||
+      x.pinned !== y.pinned ||
+      x.pendingApproval !== y.pendingApproval ||
+      x.pendingUserInput !== y.pendingUserInput ||
+      x.routineId !== y.routineId ||
+      x.provider !== y.provider ||
+      x.createdAtUnixMs !== y.createdAtUnixMs ||
+      x.updatedAtUnixMs !== y.updatedAtUnixMs ||
+      x.latestActivity !== y.latestActivity
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function railActivityMapsEqual(
+  prev: NonNullable<SidebarProps['agentActivity']>,
+  next: NonNullable<SidebarProps['agentActivity']>,
+): boolean {
+  if (prev === next) return true;
+  const prevKeys = Object.keys(prev);
+  const nextKeys = Object.keys(next);
+  if (prevKeys.length !== nextKeys.length) return false;
+  for (const key of nextKeys) {
+    if (!(key in prev)) return false;
+    const a = prev[key];
+    const b = next[key];
+    if (
+      a.runningCount !== b.runningCount ||
+      a.needsYou !== b.needsYou ||
+      a.needsYouCount !== b.needsYouCount ||
+      a.sensitiveApprovalCount !== b.sensitiveApprovalCount ||
+      a.activeItemCount !== b.activeItemCount ||
+      a.pendingSuggestionsCount !== b.pendingSuggestionsCount ||
+      a.unreadCount !== b.unreadCount ||
+      a.usageLimited !== b.usageLimited ||
+      a.usageLimitReason !== b.usageLimitReason ||
+      a.totalConversationCount !== b.totalConversationCount ||
+      a.atUnixMs !== b.atUnixMs ||
+      a.line !== b.line ||
+      !stringArraysEqual(a.runningSources, b.runningSources) ||
+      !stringArraysEqual(a.sensitiveModules, b.sensitiveModules) ||
+      !childRunsEqual(a.childRuns, b.childRuns)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function useSidebarAgentActivity({
   effectiveMode,
   hidden,
@@ -25,6 +100,7 @@ export function useSidebarAgentActivity({
   const [probedAvailability, setProbedAvailability] = useState<SidebarProps['availability']>();
   const [railActivity, setRailActivity] = useState<NonNullable<SidebarProps['agentActivity']>>({});
   const availabilityProbedRef = useRef(false);
+  const hasLoadedActivityOnceRef = useRef(false);
 
   // Listen for agent creation events
   useEffect(() => {
@@ -182,7 +258,8 @@ export function useSidebarAgentActivity({
             line: row.line ?? undefined,
           };
         }
-        setRailActivity(next);
+        hasLoadedActivityOnceRef.current = true;
+        setRailActivity((prev) => (railActivityMapsEqual(prev, next) ? prev : next));
       } catch (err) {
         console.warn('[Sidebar] list_agent_rail_activity notice:', err);
       }
@@ -233,8 +310,19 @@ export function useSidebarAgentActivity({
       }
     };
 
+    let initialDeferTimer: number | null = null;
     if (wasVisible) {
-      void loadActivity();
+      if (hasLoadedActivityOnceRef.current) {
+        // Defer warm-unhide IPC until the 160ms GPU sidebar slide completes.
+        initialDeferTimer = window.setTimeout(() => {
+          initialDeferTimer = null;
+          if (!cancelled && isPageVisible()) {
+            void loadActivity();
+          }
+        }, 180);
+      } else {
+        void loadActivity();
+      }
       startPolling();
     }
 
@@ -250,6 +338,10 @@ export function useSidebarAgentActivity({
 
     return () => {
       cancelled = true;
+      if (initialDeferTimer !== null) {
+        window.clearTimeout(initialDeferTimer);
+        initialDeferTimer = null;
+      }
       stopPolling();
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleVisibilityChange);

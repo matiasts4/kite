@@ -5318,6 +5318,7 @@ fn upsert_tool_snapshot_live_acp_call_supersedes_earlier_fallback_twin_and_emits
             parent_tool_use_id: None,
             subagent_meta: None,
             swarm_meta: None,
+            task_list: None,
         },
     );
     upsert_tool_snapshot(
@@ -5354,6 +5355,7 @@ fn upsert_tool_snapshot_live_acp_call_supersedes_earlier_fallback_twin_and_emits
                 latest_activity: Some("Reading files".into()),
             }),
             swarm_meta: None,
+            task_list: None,
         },
     );
 

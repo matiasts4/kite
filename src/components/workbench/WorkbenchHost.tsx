@@ -37,10 +37,15 @@ export interface WorkbenchHostProps
   renderEditor?: WorkbenchSurfaceRenderer;
   renderDiff?: WorkbenchSurfaceRenderer;
   renderBrowser?: WorkbenchSurfaceRenderer;
+  renderMobile?: WorkbenchSurfaceRenderer;
   renderSubagent?: WorkbenchSurfaceRenderer;
   renderPanel?: WorkbenchSurfaceRenderer;
   /** Optional override mapping a tab to its persistent portal host key. */
   resolveRetainedKey?: (tab: WorkbenchTab) => string;
+  /** Keys that must mount immediately in frame 1 (e.g. primary chat surface). */
+  prioritySurfaceKeys?: ReadonlyArray<string>;
+  /** Defer active non-priority companion panes until post-paint and keep background tabs unmounted. */
+  deferSecondarySurfaces?: boolean;
   renderFloatingTerminal?: (tab: FloatingTerminalTab) => React.ReactNode;
   enableFloatingTerminal?: boolean;
   workspaceId?: string;
@@ -90,9 +95,12 @@ const WorkbenchHostView: React.FC<WorkbenchHostViewProps> = ({
   renderEditor,
   renderDiff,
   renderBrowser,
+  renderMobile,
   renderSubagent,
   renderPanel,
   resolveRetainedKey,
+  prioritySurfaceKeys,
+  deferSecondarySurfaces,
   renderFloatingTerminal,
   enableFloatingTerminal = true,
   className,
@@ -156,6 +164,10 @@ const WorkbenchHostView: React.FC<WorkbenchHostViewProps> = ({
           return renderBrowser ? renderBrowser(tab, isActive) : (
             <div data-testid={`workbench-fallback-browser-${tab.id}`}>{tab.title}</div>
           );
+        case 'mobile':
+          return renderMobile ? renderMobile(tab, isActive) : (
+            <div data-testid={`workbench-fallback-mobile-${tab.id}`}>{tab.title}</div>
+          );
         case 'subagent':
           return renderSubagent ? renderSubagent(tab, isActive) : (
             <div data-testid={`workbench-fallback-subagent-${tab.id}`}>{tab.title}</div>
@@ -166,7 +178,7 @@ const WorkbenchHostView: React.FC<WorkbenchHostViewProps> = ({
           );
       }
     },
-    [renderBrowser, renderDiff, renderEditor, renderPanel, renderSubagent, renderTerminal, renderThread],
+    [renderBrowser, renderDiff, renderEditor, renderMobile, renderPanel, renderSubagent, renderTerminal, renderThread],
   );
 
   const renderSurface = useCallback(
@@ -212,6 +224,8 @@ const WorkbenchHostView: React.FC<WorkbenchHostViewProps> = ({
         <RetainedSurfaceHost
           resourceKeys={mountedSurfaceKeys}
           activeResourceKeys={activeSurfaceKeys}
+          priorityKeys={prioritySurfaceKeys}
+          deferSecondary={deferSecondarySurfaces}
           renderSurface={renderSurface}
         />
         {enableFloatingTerminal ? (
@@ -262,9 +276,11 @@ const ManagedWorkbenchHost: React.FC<ManagedWorkbenchHostProps> = ({
 };
 
 /** Ready-to-mount Center Workbench host uniting splits, retained surfaces, nav events, and the floating terminal. */
-export const WorkbenchHost: React.FC<WorkbenchHostProps> = ({ controller, ...rest }) => {
+const WorkbenchHostInner: React.FC<WorkbenchHostProps> = ({ controller, ...rest }) => {
   if (controller) {
     return <WorkbenchHostView {...rest} controller={controller} workspaceId={rest.workspaceId} />;
   }
   return <ManagedWorkbenchHost {...rest} />;
 };
+export const WorkbenchHost = React.memo(WorkbenchHostInner);
+WorkbenchHost.displayName = 'WorkbenchHost';

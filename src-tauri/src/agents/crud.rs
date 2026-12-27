@@ -4,15 +4,15 @@ use super::autonomy::{
     sanitize_autonomy_config_patch, save_agent_autonomy_config,
     sync_autonomy_knowledge_packs_to_mind,
 };
-use super::availability::{availability_snapshot, now_ms, teammate_engine};
+use super::availability::{now_ms, teammate_engine};
 use super::paths::{
-    find_matching_workspace_id_for_place, is_workspace_allowed_for_agent_places,
-    normalize_comparable_path, path_within_or_equal, paths_equal_fs, plain_display_path,
-    resolve_agent_authorized_roots, resolve_agent_place_roots_only, resolve_place_entry_path,
+    find_matching_workspace_id_for_place,
+    normalize_comparable_path, path_within_or_equal, plain_display_path,
+    resolve_agent_authorized_roots, resolve_agent_place_roots_only,
 };
 use super::profile::update_agent_profile;
 use super::types::*;
-use crate::persist::{agents, db_connection, persist, threads, AgentProfile};
+use crate::persist::{agents, persist, threads, AgentProfile};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -86,8 +86,7 @@ pub fn update_agent(agent_id: &str, name: &str, brief: &str, engine: Option<&str
     update_agent_profile(Some(req))
 }
 
-#[tauri::command]
-pub fn list_agent_profiles() -> Vec<Value> {
+pub(crate) fn list_agent_profiles_sync() -> Vec<Value> {
     let cloned = agents().lock().unwrap().clone();
     cloned
         .into_iter()
@@ -102,6 +101,13 @@ pub fn list_agent_profiles() -> Vec<Value> {
             decorate_agent_profile_json(merge_autonomy_into_json(base, &agent.id), &agent.id)
         })
         .collect()
+}
+
+#[tauri::command]
+pub async fn list_agent_profiles() -> Result<Vec<Value>, String> {
+    tauri::async_runtime::spawn_blocking(list_agent_profiles_sync)
+        .await
+        .map_err(|e| format!("task join error: {e}"))
 }
 
 #[tauri::command]

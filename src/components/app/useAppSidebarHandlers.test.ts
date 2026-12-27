@@ -10,6 +10,7 @@ import {
 
 const releaseTerminalMock = vi.fn();
 const deleteChatThreadMock = vi.fn().mockResolvedValue(undefined);
+const archiveChatThreadMock = vi.fn().mockResolvedValue(undefined);
 const regenerateChatThreadTitleMock = vi.fn();
 const toastInfoMock = vi.fn();
 const closeBrowserScopeSurfacesMock = vi.fn().mockResolvedValue(undefined);
@@ -34,7 +35,7 @@ vi.mock('../../lib/ipc/chat', () => ({
   saveChatThread: vi.fn(),
   loadChatThread: vi.fn(),
   createChatThread: vi.fn(),
-  archiveChatThread: vi.fn(),
+  archiveChatThread: (...args: unknown[]) => archiveChatThreadMock(...args),
 }));
 
 vi.mock('../views/browser/browserSurfaceRegistry', () => ({
@@ -47,6 +48,7 @@ describe('useAppSidebarHandlers — RightDock terminal teardown on thread deleti
     resetDockScopeStoreForTest();
     releaseTerminalMock.mockClear();
     deleteChatThreadMock.mockClear();
+    archiveChatThreadMock.mockClear();
     regenerateChatThreadTitleMock.mockReset();
     toastInfoMock.mockClear();
     closeBrowserScopeSurfacesMock.mockClear();
@@ -100,6 +102,40 @@ describe('useAppSidebarHandlers — RightDock terminal teardown on thread deleti
     expect(releaseTerminalMock).toHaveBeenCalledWith('dock-term-del-2');
     expect(releaseTerminalMock).not.toHaveBeenCalledWith('dock-term-keep-1');
     expect(getDockScopeState(scopeB).tabs.some((t) => t.terminalSessionId === 'dock-term-keep-1')).toBe(true);
+  });
+
+  it('runs full scope cleanup parity when archiving a thread', async () => {
+    const scopeArc = resolveDockScopeKey('chat', 'thread-arc-a');
+    openOrCreateDockTerminalTab(scopeArc, { alwaysCreate: true, sessionId: 'dock-term-arc-1' });
+
+    const { result } = renderHook(() =>
+      useAppSidebarHandlers({
+        setWorkspaces: vi.fn(),
+        agents: [],
+        setAgents: vi.fn(),
+        loadBootstrap: vi.fn().mockResolvedValue(undefined),
+        loadThreads: vi.fn().mockResolvedValue(undefined),
+        selectedWorkspaceId: null,
+        setSelectedWorkspaceId: vi.fn(),
+        selectedAgentId: null,
+        setSelectedAgentId: vi.fn(),
+        selectedThreadId: 'thread-arc-a',
+        setSelectedThreadId: vi.fn(),
+        workMode: 'chat',
+        setWorkMode: vi.fn(),
+        setSettingsOpen: vi.fn(),
+        setNewSessionRequest: vi.fn(),
+      }),
+    );
+
+    await act(async () => {
+      await result.current.handleArchiveThread('thread-arc-a');
+    });
+
+    expect(archiveChatThreadMock).toHaveBeenCalledWith('thread-arc-a');
+    expect(releaseTerminalMock).toHaveBeenCalledWith('dock-term-arc-1');
+    expect(closeBrowserScopeSurfacesMock).toHaveBeenCalledWith(null, scopeArc);
+    expect(getDockScopeState(scopeArc).tabs.some((t) => t.terminalSessionId === 'dock-term-arc-1')).toBe(false);
   });
 
   it('tracks per-thread regeneratingThreadIds and shows fallback info toast when titleOrigin is generated', async () => {

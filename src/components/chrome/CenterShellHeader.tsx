@@ -32,7 +32,7 @@ export interface CenterShellHeaderProps {
  * Supports native window dragging across empty space, respects collapsed-sidebar
  * and right window-caption insets, and hosts the trailing RightDock toggle.
  */
-export const CenterShellHeader: React.FC<CenterShellHeaderProps> = ({
+const CenterShellHeaderInner: React.FC<CenterShellHeaderProps> = ({
   activeViewTitle,
   children,
   platform = 'windows',
@@ -103,3 +103,5 @@ export const CenterShellHeader: React.FC<CenterShellHeaderProps> = ({
     </header>
   );
 };
+export const CenterShellHeader = React.memo(CenterShellHeaderInner);
+CenterShellHeader.displayName = 'CenterShellHeader';

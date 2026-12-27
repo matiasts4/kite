@@ -29,7 +29,9 @@ const WORKSPACE_CODE_CRATES = new Set([
   'kite_code',
   'kite',
   'kite_ctx',
+  'kite_ctx_cli',
   'kite_ctx_qa',
+  'kite_graph',
   'kite_exec',
   'kite_acp',
   'kite_show',
@@ -39,6 +41,9 @@ const WORKSPACE_CODE_CRATES = new Set([
   'kite_native_agent',
   'kite_browser_core',
   'kite_cli_core',
+  'kite_cli',
+  'kite_dispatch_core',
+  'kite_odd',
   'kite_gpui',
   'kite_ondemand',
 ]);
@@ -46,7 +51,9 @@ const WORKSPACE_CODE_CRATES = new Set([
 const WORKSPACE_BUILD_CRATES = new Set([
   'kite-code',
   'kite-ctx',
+  'kite-ctx-cli',
   'kite-ctx-qa',
+  'kite-graph',
   'kite-exec',
   'kite-acp',
   'kite-show',
@@ -56,6 +63,9 @@ const WORKSPACE_BUILD_CRATES = new Set([
   'kite-native-agent',
   'kite-browser-core',
   'kite-cli-core',
+  'kite-cli',
+  'kite-dispatch-core',
+  'kite-odd',
   'kite-gpui',
   'kite-ondemand',
 ]);
@@ -724,7 +734,7 @@ export function cleanArtifacts(options = {}) {
   const repoRealRoot = safeRealpath(repoRootInput);
   const tempDir = options.tempDir !== undefined ? options.tempDir : os.tmpdir();
   const includeTemp = options.includeTemp !== false;
-  const targetProfiles = options.targetProfiles || ['debug', 'release'];
+  const targetProfiles = options.targetProfiles || ['debug', 'release', 'release-local'];
   const dryRun = Boolean(options.dryRun);
   const verbose = Boolean(options.verbose);
   const nowMs = typeof options.nowMs === 'number' ? options.nowMs : Date.now();

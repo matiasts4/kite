@@ -12,8 +12,17 @@ use std::sync::Mutex;
 #[path = "persist_pool.rs"]
 mod persist_pool;
 
+#[path = "persist_blobs.rs"]
+mod persist_blobs;
+
+pub use persist_blobs::{
+    hydrate_thread_blobs, offload_large_thread_blobs, parse_blob_ref,
+    run_background_cold_blob_compaction, BLOB_REF_PREFIX, COLD_BLOB_THRESHOLD_BYTES,
+    SUMMARY_BACKFILL_BATCH_SIZE,
+};
 pub use persist_pool::{
-    mark_all_domains_dirty, mark_app_state_dirty, persist_app_state_async,
+    mark_all_domains_dirty, mark_app_state_dirty, mark_thread_dirty,
+    mark_threads_structural_dirty, persist_app_state_async, persist_thread_async,
     persist_threads_only_async,
 };
 
@@ -170,7 +179,7 @@ pub(crate) fn resolve_test_roaming_app_dir(appdata: Option<&str>, fallback: &Pat
 
 #[path = "persist_fs_perms.rs"]
 mod fs_perms;
-pub(crate) use fs_perms::{set_private_dir_perms, set_private_file_perms, write_private_file};
+pub(crate) use fs_perms::write_private_file;
 
 pub fn roaming_app_dir() -> PathBuf {
     #[cfg(test)]
@@ -393,8 +402,17 @@ CREATE TABLE IF NOT EXISTS agents (
 CREATE TABLE IF NOT EXISTS threads (
     id TEXT PRIMARY KEY,
     data TEXT NOT NULL,
+    summary_json TEXT,
     created_at_unix_ms INTEGER NOT NULL,
     updated_at_unix_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_threads_updated_at
+    ON threads (updated_at_unix_ms);
+CREATE TABLE IF NOT EXISTS thread_blobs (
+    hash TEXT PRIMARY KEY,
+    content BLOB NOT NULL,
+    byte_len INTEGER NOT NULL,
+    created_at_unix_ms INTEGER NOT NULL
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS thread_search_fts USING fts5(
     thread_id UNINDEXED,
@@ -625,6 +643,9 @@ fn open_connection() -> Connection {
         let _ = conn.execute(&format!("ALTER TABLE agents ADD COLUMN {col}"), []);
     }
     crate::usage_ledger::ensure_turn_usage_effort_column(&conn);
+    if let Err(error) = persist_blobs::ensure_threads_summary_and_blobs_schema(&conn) {
+        log_trace(&format!("Failed to initialize threads summary_json/blobs schema: {error}"));
+    }
     load_agent_provenance_cache_from_conn(&conn);
     if let Err(error) = crate::chat::search_fts::ensure_fts_schema_and_backfill(&conn) {
         log_trace(&format!("Failed to initialize thread FTS5 schema/backfill: {error}"));
@@ -908,14 +929,17 @@ pub(crate) fn find_thread_from_conn(conn: &Connection, thread_id: &str) -> Optio
     if thread_id.trim().is_empty() {
         return None;
     }
-    conn.query_row(
-        "SELECT data FROM threads WHERE id = ?1 LIMIT 1",
-        params![thread_id],
-        |row| row.get::<_, String>(0),
-    )
-    .ok()
-    .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-    .filter(|v| !v.is_null())
+    let mut thread = conn
+        .query_row(
+            "SELECT data FROM threads WHERE id = ?1 LIMIT 1",
+            params![thread_id],
+            |row| row.get::<_, String>(0),
+        )
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .filter(|v| !v.is_null())?;
+    persist_blobs::hydrate_thread_blobs(conn, &mut thread);
+    Some(thread)
 }
 
 pub fn find_thread_direct(thread_id: &str) -> Option<Value> {
@@ -1029,19 +1053,51 @@ pub fn resolve_dock_owner_thread_id(thread_id: &str) -> String {
 }
 
 pub(crate) fn list_threads_summaries_from_conn(conn: &Connection) -> Vec<Value> {
-    let Ok(mut stmt) = conn.prepare("SELECT data FROM threads ORDER BY updated_at_unix_ms ASC") else {
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT summary_json, CASE WHEN summary_json IS NULL OR summary_json = '' THEN data ELSE NULL END
+         FROM threads ORDER BY updated_at_unix_ms ASC",
+    ) else {
         return Vec::new();
     };
+    let mut needs_backfill = false;
     let Ok(rows) = stmt.query_map([], |row| {
-        let data: String = row.get(0)?;
-        Ok(serde_json::from_str::<Value>(&data).unwrap_or(Value::Null))
+        let summary_opt: Option<String> = row.get(0)?;
+        let fallback_opt: Option<String> = row.get(1)?;
+        Ok((summary_opt, fallback_opt))
     }) else {
         return Vec::new();
     };
-    rows.flatten()
-        .filter(|v| !v.is_null())
-        .map(|v| to_thread_stub(&v))
-        .collect()
+    let mut out = Vec::new();
+    for row in rows.flatten() {
+        match row {
+            (Some(summary_str), _) if !summary_str.is_empty() => {
+                if let Ok(v) = serde_json::from_str::<Value>(&summary_str) {
+                    if !v.is_null() {
+                        out.push(v);
+                    }
+                }
+            }
+            (_, Some(data_str)) => {
+                needs_backfill = true;
+                if let Ok(v) = serde_json::from_str::<Value>(&data_str) {
+                    if !v.is_null() {
+                        out.push(to_thread_stub(&v));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    drop(stmt);
+    if needs_backfill {
+        let query_only: i64 = conn
+            .query_row("PRAGMA query_only", [], |r| r.get(0))
+            .unwrap_or(0);
+        if query_only == 0 {
+            let _ = persist_blobs::backfill_summary_json_batch(conn, SUMMARY_BACKFILL_BATCH_SIZE);
+        }
+    }
+    out
 }
 
 pub fn list_threads_direct_summaries() -> Vec<Value> {
@@ -2496,12 +2552,98 @@ pub(crate) fn collect_dirty_threads(
     (dirty, live_ids)
 }
 
+pub(crate) struct PreparedThreadRow {
+    pub id: String,
+    pub created_at_unix_ms: i64,
+    pub updated_at_unix_ms: i64,
+    pub data_json: String,
+    pub summary_json: String,
+    pub thread: Value,
+    pub stamp: Option<(String, i64)>,
+}
+
+pub(crate) fn prepare_thread_rows(threads: &[Value]) -> Vec<PreparedThreadRow> {
+    let mut rows = Vec::with_capacity(threads.len());
+    for thread in threads {
+        let Some(id) = json_row_id(thread) else {
+            continue;
+        };
+        if is_thread_stub(thread) {
+            continue;
+        }
+        let created_at_unix_ms = thread.get("createdAtUnixMs").and_then(Value::as_i64).unwrap_or(0);
+        let updated_at_unix_ms = thread.get("updatedAtUnixMs").and_then(Value::as_i64).unwrap_or(0);
+        let data_json = serde_json::to_string(thread).unwrap_or_default();
+        let summary_json = serde_json::to_string(&to_thread_stub(thread)).unwrap_or_default();
+        let stamp = thread_sync_stamp(thread);
+        rows.push(PreparedThreadRow {
+            id: id.to_string(),
+            created_at_unix_ms,
+            updated_at_unix_ms,
+            data_json,
+            summary_json,
+            thread: thread.clone(),
+            stamp,
+        });
+    }
+    rows
+}
+
+pub(crate) fn upsert_prepared_threads_into_tx(
+    tx: &Transaction<'_>,
+    rows: &[PreparedThreadRow],
+    mut rev_cache: Option<&mut ThreadRevCache>,
+) -> Result<usize, rusqlite::Error> {
+    let mut stmt = tx.prepare(
+        "INSERT INTO threads (id, data, summary_json, created_at_unix_ms, updated_at_unix_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(id) DO UPDATE SET
+             data = excluded.data,
+             summary_json = excluded.summary_json,
+             created_at_unix_ms = excluded.created_at_unix_ms,
+             updated_at_unix_ms = excluded.updated_at_unix_ms
+         WHERE threads.data IS NOT excluded.data
+            OR threads.summary_json IS NOT excluded.summary_json
+            OR threads.created_at_unix_ms IS NOT excluded.created_at_unix_ms
+            OR threads.updated_at_unix_ms IS NOT excluded.updated_at_unix_ms",
+    )?;
+    let mut serialized_count = 0usize;
+    for row in rows {
+        if let (Some(cache), Some(stamp_val)) = (rev_cache.as_deref(), row.stamp.as_ref()) {
+            if cache.get(row.id.as_str()) == Some(stamp_val) {
+                continue;
+            }
+        }
+        stmt.execute(params![
+            row.id,
+            row.data_json,
+            row.summary_json,
+            row.created_at_unix_ms,
+            row.updated_at_unix_ms
+        ])?;
+        crate::chat::search_fts::upsert_thread_fts_in_tx(tx, &row.thread)?;
+        serialized_count += 1;
+        if let Some(cache) = rev_cache.as_deref_mut() {
+            if let Some(stamp_val) = row.stamp.clone() {
+                cache.insert(row.id.clone(), stamp_val);
+            } else {
+                cache.remove(&row.id);
+            }
+        }
+    }
+    Ok(serialized_count)
+}
+
 pub(crate) struct DirtyDiskSnapshot {
     pub workspaces: Vec<Workspace>,
     pub paths: HashMap<String, String>,
     pub agents: Vec<AgentProfile>,
     pub dirty_threads: Vec<Value>,
     pub live_thread_ids: Vec<String>,
+    pub prepared_threads: Vec<PreparedThreadRow>,
+    pub prune_absent: bool,
+    pub dirty_thread_ids_taken: Option<HashSet<String>>,
+    pub structural_dirty_taken: bool,
     pub last_provider: String,
     pub last_model: Option<String>,
     pub last_effort: Option<String>,
@@ -2518,13 +2660,15 @@ fn upsert_threads_into_tx(
     live_ids_out: Option<&mut Vec<String>>,
 ) -> Result<usize, rusqlite::Error> {
     let mut stmt = tx.prepare(
-        "INSERT INTO threads (id, data, created_at_unix_ms, updated_at_unix_ms)
-         VALUES (?1, ?2, ?3, ?4)
+        "INSERT INTO threads (id, data, summary_json, created_at_unix_ms, updated_at_unix_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT(id) DO UPDATE SET
              data = excluded.data,
+             summary_json = excluded.summary_json,
              created_at_unix_ms = excluded.created_at_unix_ms,
              updated_at_unix_ms = excluded.updated_at_unix_ms
          WHERE threads.data IS NOT excluded.data
+            OR threads.summary_json IS NOT excluded.summary_json
             OR threads.created_at_unix_ms IS NOT excluded.created_at_unix_ms
             OR threads.updated_at_unix_ms IS NOT excluded.updated_at_unix_ms",
     )?;
@@ -2549,7 +2693,8 @@ fn upsert_threads_into_tx(
         let created = thread.get("createdAtUnixMs").and_then(Value::as_i64).unwrap_or(0);
         let updated = thread.get("updatedAtUnixMs").and_then(Value::as_i64).unwrap_or(0);
         let data = serde_json::to_string(thread).unwrap_or_default();
-        stmt.execute(params![id, data, created, updated])?;
+        let summary_json = serde_json::to_string(&to_thread_stub(thread)).unwrap_or_default();
+        stmt.execute(params![id, data, summary_json, created, updated])?;
         crate::chat::search_fts::upsert_thread_fts_in_tx(tx, thread)?;
         serialized_count += 1;
         if let Some(cache) = rev_cache.as_deref_mut() {
@@ -3189,15 +3334,18 @@ fn sync_threads(
     Ok(serialized_count)
 }
 
-fn sync_dirty_threads(
+fn sync_dirty_threads_with_prune(
     tx: &Transaction<'_>,
     dirty_threads: &[Value],
     live_thread_ids: &[String],
+    prune_absent: bool,
     mut rev_cache: Option<&mut ThreadRevCache>,
 ) -> Result<usize, rusqlite::Error> {
     let serialized_count =
         upsert_threads_into_tx(tx, dirty_threads, rev_cache.as_deref_mut(), None)?;
-    prune_absent_threads(tx, live_thread_ids, rev_cache)?;
+    if prune_absent {
+        prune_absent_threads(tx, live_thread_ids, rev_cache)?;
+    }
     Ok(serialized_count)
 }
 
@@ -3384,20 +3532,51 @@ pub fn save_disk_to_sqlite(state: &DiskState) {
 }
 
 fn save_dirty_disk_to_sqlite_with_mask(snapshot: &DirtyDiskSnapshot, mask: u8) -> bool {
-    let mut conn_guard = db_connection().lock().unwrap();
-    let mut rev_guard = persisted_thread_revs().lock().unwrap();
-    if let Err(error) = write_dirty_disk_state_with_mask(
-        &mut conn_guard,
-        snapshot,
-        Some(&mut rev_guard),
-        mask,
-    ) {
-        log_trace(&format!("Failed to commit sqlite transaction: {error}"));
-        false
-    } else {
-        maybe_checkpoint_wal(&conn_guard);
-        true
+    let commit_ok = {
+        let mut conn_guard = db_connection().lock().unwrap();
+        let tx = match conn_guard.transaction() {
+            Ok(tx) => tx,
+            Err(error) => {
+                log_trace(&format!("Failed to begin sqlite transaction: {error}"));
+                return false;
+            }
+        };
+        let apply_res =
+            persist_pool::apply_dirty_disk_snapshot_with_mask(&tx, snapshot, None, mask);
+        match apply_res.and_then(|_| tx.commit()) {
+            Ok(()) => {
+                maybe_checkpoint_wal(&conn_guard);
+                true
+            }
+            Err(error) => {
+                log_trace(&format!("Failed to commit sqlite transaction: {error}"));
+                false
+            }
+        }
+        // conn_guard is strictly dropped here before locking persisted_thread_revs()!
+    };
+    if !commit_ok {
+        return false;
     }
+    if mask & persist_pool::DOMAIN_THREADS != 0 {
+        let mut rev_guard = persisted_thread_revs().lock().unwrap();
+        if snapshot.prune_absent {
+            let live_set: HashSet<&str> = snapshot
+                .live_thread_ids
+                .iter()
+                .map(String::as_str)
+                .collect();
+            rev_guard.retain(|k, _| live_set.contains(k.as_str()));
+        }
+        for row in &snapshot.prepared_threads {
+            if let Some(stamp_val) = row.stamp.clone() {
+                rev_guard.insert(row.id.clone(), stamp_val);
+            } else {
+                rev_guard.remove(&row.id);
+            }
+        }
+    }
+    true
 }
 
 struct PersistStores {
@@ -3497,6 +3676,10 @@ pub(crate) fn persist_dirty_now() {
     PERSIST_CALLS.fetch_add(1, Ordering::Relaxed);
     let snapshot = persist_pool::snapshot_dirty_disk_state_with_mask(mask);
     if !save_dirty_disk_to_sqlite_with_mask(&snapshot, mask) {
+        persist_pool::restore_dirty_thread_ids(
+            snapshot.dirty_thread_ids_taken,
+            snapshot.structural_dirty_taken,
+        );
         persist_pool::restore_dirty_domains(mask);
     }
 }
@@ -3506,8 +3689,16 @@ pub fn persist() {
     persist_dirty_now();
 }
 
-/// Schedules a coalesced background SQLite flush for high-frequency mid-turn updates.
+/// Schedules a coalesced background SQLite flush for thread updates.
+/// Defaults strictly to `DOMAIN_THREADS`; use `persist_all_async()` for
+/// workspace/agent/routine/notification/app-state mutations.
 pub fn persist_async() {
+    persist_pool::mark_threads_dirty();
+    persist_pool::schedule_persist_async();
+}
+
+/// Schedules a coalesced background SQLite flush across all domains.
+pub fn persist_all_async() {
     persist_pool::mark_all_domains_dirty();
     persist_pool::schedule_persist_async();
 }

@@ -116,7 +116,7 @@ export interface SidebarAgentsBandProps {
   resizableSplit?: boolean;
 }
 
-export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
+const SidebarAgentsBandInner: React.FC<SidebarAgentsBandProps> = ({
   agents,
   createdAgents = [],
   selectedAgentId,
@@ -922,5 +922,8 @@ export const SidebarAgentsBand: React.FC<SidebarAgentsBandProps> = ({
     </section>
   );
 };
+
+export const SidebarAgentsBand = React.memo(SidebarAgentsBandInner);
+SidebarAgentsBand.displayName = 'SidebarAgentsBand';
 
 export default SidebarAgentsBand;

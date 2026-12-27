@@ -21,7 +21,7 @@ pub(crate) fn verify_campaign_owner(campaign_id: &str, caller_agent_id: Option<&
     let Some(caller) = caller_agent_id.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(());
     };
-    let listed = crate::agent_campaigns::list_agent_campaigns(None)?;
+    let listed = crate::agent_campaigns::list_agent_campaigns_sync(None)?;
     let campaigns = listed
         .get("campaigns")
         .and_then(Value::as_array)
@@ -53,7 +53,7 @@ pub(crate) fn verify_slice_owner(slice_id: &str, caller_agent_id: Option<&str>) 
     let Some(caller) = caller_agent_id.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(());
     };
-    let listed = crate::agent_campaigns::list_campaign_slices(None)?;
+    let listed = crate::agent_campaigns::list_campaign_slices_sync(None)?;
     let slices = listed
         .get("slices")
         .and_then(Value::as_array)
@@ -149,7 +149,7 @@ pub(crate) fn call_kite_campaign(args: &Value, perms: &ToolPermissions) -> Value
     let res = match action {
         "list" => {
             if let Some(caller) = caller_agent_id {
-                crate::agent_campaigns::list_agent_campaigns(None).map(|v| {
+                crate::agent_campaigns::list_agent_campaigns_sync(None).map(|v| {
                     let filtered: Vec<Value> = v
                         .get("campaigns")
                         .and_then(Value::as_array)
@@ -167,7 +167,7 @@ pub(crate) fn call_kite_campaign(args: &Value, perms: &ToolPermissions) -> Value
                     json!({ "campaigns": filtered })
                 })
             } else {
-                crate::agent_campaigns::list_agent_campaigns(Some(json!({
+                crate::agent_campaigns::list_agent_campaigns_sync(Some(json!({
                     "request": { "agentId": aid }
                 })))
             }
@@ -327,7 +327,7 @@ pub(crate) fn call_kite_campaign(args: &Value, perms: &ToolPermissions) -> Value
             if let Err(err) = verify_campaign_owner(id, caller_agent_id) {
                 return tool_result(err, true);
             }
-            crate::agent_campaigns::list_agent_campaigns(None).map(|v| {
+            crate::agent_campaigns::list_agent_campaigns_sync(None).map(|v| {
                 let found = v
                     .get("campaigns")
                     .and_then(Value::as_array)
@@ -443,7 +443,7 @@ pub(crate) fn call_kite_campaign(args: &Value, perms: &ToolPermissions) -> Value
                     true,
                 );
             }
-            crate::agent_campaigns::list_campaign_slices(Some(json!({
+            crate::agent_campaigns::list_campaign_slices_sync(Some(json!({
                 "request": { "campaignId": cid }
             })))
         }

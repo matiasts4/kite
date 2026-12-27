@@ -496,6 +496,11 @@ pub(crate) fn format_compact_android_mcp_output(action: &str, parsed: &Value) ->
             append_android_host_facts_line(&mut out, parsed);
             Some(out)
         }
+        "rotate" | "permissions" | "shake" | "open_url" | "button" => {
+            let via = parsed.get("via").and_then(Value::as_str).unwrap_or("adb");
+            let msg = parsed.get("message").and_then(Value::as_str).unwrap_or("ok");
+            Some(format!("[android:{action}] device={serial} via={via} {msg}"))
+        }
         "takeover" | "resume" | "receipt" => {
             let mut out = format!("[android:{action}] device={serial}");
             append_android_host_facts_line(&mut out, parsed);
@@ -552,6 +557,11 @@ pub(crate) fn handle_android(
         "logs",
         "errors",
         "preview",
+        "rotate",
+        "permissions",
+        "shake",
+        "open_url",
+        "button",
         "takeover",
         "resume",
         "receipt",

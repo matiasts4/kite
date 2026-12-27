@@ -147,11 +147,17 @@ pub fn list_agent_work_items_at(root: &Path, req: &Value) -> Result<Value, Strin
     }))
 }
 
-#[tauri::command]
-pub fn list_agent_work_items(request: Option<Value>) -> Result<Value, String> {
+pub(crate) fn list_agent_work_items_sync(request: Option<Value>) -> Result<Value, String> {
     let req = body(&request).cloned().unwrap_or_else(|| json!({}));
     let root = crate::agent_mind::agents_root();
     list_agent_work_items_at(&root, &req)
+}
+
+#[tauri::command]
+pub async fn list_agent_work_items(request: Option<Value>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || list_agent_work_items_sync(request))
+        .await
+        .map_err(|e| format!("task join error: {e}"))?
 }
 
 pub fn agent_cockpit_summary_at(
@@ -211,7 +217,7 @@ fn count_upcoming_routines_for_agent(agent_id: &str) -> usize {
     if cfg!(test) || !crate::persist::stores_initialized() {
         return 0;
     }
-    let val = crate::routines::list_routines(None);
+    let val = crate::routines::list_routines_sync(None);
     val.get("routines")
         .and_then(Value::as_array)
         .map(|arr| {
@@ -225,14 +231,20 @@ fn count_upcoming_routines_for_agent(agent_id: &str) -> usize {
         .unwrap_or(0)
 }
 
-#[tauri::command]
-pub fn agent_cockpit_summary(request: Option<Value>) -> Result<Value, String> {
+pub(crate) fn agent_cockpit_summary_sync(request: Option<Value>) -> Result<Value, String> {
     let req = body(&request).cloned().unwrap_or_else(|| json!({}));
     let agent_id = extract_agent_id(&req)?;
     let root = crate::agent_mind::agents_root();
     let upcoming_count = count_upcoming_routines_for_agent(&agent_id);
     let pr_watch_count = crate::routines::active_pr_watch_count_for_agent(&agent_id);
     agent_cockpit_summary_at(&root, &agent_id, now_ms(), upcoming_count, pr_watch_count)
+}
+
+#[tauri::command]
+pub async fn agent_cockpit_summary(request: Option<Value>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || agent_cockpit_summary_sync(request))
+        .await
+        .map_err(|e| format!("task join error: {e}"))?
 }
 
 fn contains_negative_decision_token(raw: &str) -> bool {

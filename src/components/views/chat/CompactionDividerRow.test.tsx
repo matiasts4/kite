@@ -115,4 +115,27 @@ describe('CompactionDividerRow', () => {
     expect(fadeBlock).toContain('min-width: 0;');
     expect(fadeBlock).toContain('min-height: 0;');
   });
+
+  it('uses compact subtle editorial density (10px icon, short hairlines, tight vertical rhythm)', async () => {
+    const { container } = render(
+      <CompactionDividerRow state="compacted" tokensBefore={152000} tokensAfter={9800} />
+    );
+    const icon = container.querySelector('.compaction-divider__icon');
+    expect(icon?.getAttribute('width')).toBe('10');
+    expect(icon?.getAttribute('height')).toBe('10');
+
+    const fsSpecifier = ['node', 'fs'].join(':');
+    const fs = (await import(/* @vite-ignore */ fsSpecifier)) as {
+      readFileSync: (filePath: string, encoding: 'utf8') => string;
+    };
+    const css = fs.readFileSync('src/components/views/chat/compaction-divider.css', 'utf8');
+    const dividerBlock = css.match(/\.compaction-divider\s*\{[^}]*\}/)?.[0] ?? '';
+    const ruleBlock = css.match(/\.compaction-divider__rule\s*\{[^}]*\}/)?.[0] ?? '';
+    const pillBlock = css.match(/\.compaction-divider__pill\s*\{[^}]*\}/)?.[0] ?? '';
+
+    expect(dividerBlock).toMatch(/margin:\s*-?\d+px\s+auto\s+\d+px/);
+    const ruleMaxMatch = ruleBlock.match(/max-width:\s*(\d+)px/);
+    expect(Number(ruleMaxMatch?.[1] ?? 999)).toBeLessThanOrEqual(48);
+    expect(pillBlock).toMatch(/font-size:\s*10\.5px|font-size:\s*11px|var\(--text-badge/);
+  });
 });

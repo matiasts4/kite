@@ -5,13 +5,13 @@ use super::autonomy::{
 };
 use super::availability::{availability_snapshot, now_ms, studio_dir, teammate_engine};
 use super::crud::{
-    agent_profile_json, create_agent, load_agent_profile, parse_create_options, parse_string_list,
-    plain_text, push_agent_with_options, request_body,
+    create_agent, load_agent_profile, parse_string_list,
+    plain_text, request_body,
 };
 use super::drafts::{installs_path, read_json_array, write_json_array};
 use super::paths::resolve_agent_authorized_roots;
 use super::types::*;
-use crate::persist::{agents, db_connection, persist, threads};
+use crate::persist::{agents, threads};
 use crate::terminal::engine_installed;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};

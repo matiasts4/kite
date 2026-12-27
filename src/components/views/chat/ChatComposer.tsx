@@ -153,6 +153,7 @@ export interface ChatComposerProps {
   onAddFolderAsProject?: (folderPath: string) => void | Promise<void>;
   declaration: DriverDeclaration;
   running: boolean;
+  compacting?: boolean;
   paused?: boolean;
   prompt: string;
   attachments: ChatAttachment[];
@@ -268,6 +269,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   onAddFolderAsProject,
   declaration,
   running,
+  compacting = false,
   paused = false,
   prompt,
   attachments,
@@ -852,6 +854,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   };
 
   const deliverDraft = (mode: 'send' | 'queue' | 'steer') => {
+    const effectiveMode = mode === 'steer' && compacting && onQueue ? 'queue' : mode;
     if (isVoiceModeActive && (draftProse.trim() || hasBrowserContext)) {
       const text = expandBrowserContext(expandMentions(expandCitations(prompt))).trim();
       const mappedAttachments = attachments.map((att) => ({
@@ -901,7 +904,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       return;
     }
     if (command.kind === 'learn') {
-      if (mode === 'steer' && (onSteer || onQueue)) {
+      if (effectiveMode === 'steer' && (onSteer || onQueue)) {
         const steerTarget = onSteer ?? onQueue!;
         const result = steerTarget(command.prompt, attachments);
         if (result != null && typeof (result as PromiseLike<unknown>).then === 'function') {
@@ -918,7 +921,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
         }
         return;
       }
-      if (mode === 'queue' && onQueue) {
+      if (effectiveMode === 'queue' && onQueue) {
         onQueue(command.prompt, attachments);
         onChangePrompt('');
         return;
@@ -1018,7 +1021,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       onQueue(expandBrowserContext(expandMentions(expandCitations(prompt))), attachments);
       return;
     }
-    if (mode === 'steer' && (onSteer || onQueue) && hasDraftPayload) {
+    if (effectiveMode === 'steer' && (onSteer || onQueue) && hasDraftPayload) {
       const steerTarget = onSteer ?? onQueue!;
       const result = steerTarget(expandBrowserContext(expandMentions(expandCitations(prompt))), attachments);
       if (result != null && typeof (result as PromiseLike<unknown>).then === 'function') {
@@ -1033,7 +1036,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       }
       return;
     }
-    if (mode === 'queue' && onQueue && hasDraftPayload) {
+    if (effectiveMode === 'queue' && onQueue && hasDraftPayload) {
       onQueue(expandBrowserContext(expandMentions(expandCitations(prompt))), attachments);
       onChangePrompt('');
       return;
@@ -1402,16 +1405,17 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       resetPromptHistory();
       const keyAction = resolvePrimaryAction({
         running,
+        compacting,
         draftEmpty: !draftProse.trim() && !hasBrowserContext && attachments.length === 0,
         paused,
-        steerSupported: Boolean(onSteer),
+        steerSupported: Boolean(onSteer) && !compacting,
         defaultFollowUp,
         flip: Boolean(event.ctrlKey || event.metaKey),
       });
       deliverDraft(
         editingQueuedId && onQueue
           ? 'queue'
-          : keyAction === 'steer' && onSteer
+          : keyAction === 'steer' && onSteer && !compacting
           ? 'steer'
           : keyAction === 'queue' && onQueue
           ? 'queue'
@@ -1860,6 +1864,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
               {/* Send / Interrupt / Queue / Steer / Resume */}
               <ComposerPrimaryActionButton
                 running={running}
+                compacting={compacting}
                 prompt={draftProse}
                 attachmentsCount={attachments.length + browserContextItems.length}
                 paused={paused}

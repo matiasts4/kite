@@ -1,23 +1,17 @@
-use std::collections::HashSet;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
-use std::thread;
-use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::*;
 use crate::acp::{
-    build_acp_tool_call, extract_mentions, merge_subagent_meta, AcpStreamEvent, SubagentMeta,
+    extract_mentions, merge_subagent_meta, SubagentMeta,
     SwarmMeta,
 };
-use crate::chat::models::default_mode;
 use crate::chat::runtime::{live_cv, live_turns, push_event};
-use crate::chat::threads::{blank_thread, chat_item, touch, upsert_item};
+use crate::chat::threads::touch;
+#[cfg(test)]
+use crate::chat::threads::blank_thread;
 use crate::chat::utils::now_ms;
-use crate::persist::{persist, threads, workspace_path};
+use crate::persist::threads;
 
 pub(super) fn resolve_effective_subagent_model(
     raw_model: Option<&str>,
@@ -1342,6 +1336,7 @@ pub fn record_swarm_tool_call(thread_id: &str, tool_item: &Value) -> Option<Valu
 mod tests {
     use super::*;
     use crate::acp::build_acp_tool_call;
+    use crate::chat::threads::blank_thread;
 
     struct CleanupThread(String);
     impl Drop for CleanupThread {

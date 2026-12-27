@@ -1734,6 +1734,96 @@ describe('SingleThreadPane component', () => {
     expect(screen.queryByRole('button', { name: /Show earlier messages/i })).not.toBeInTheDocument();
   });
 
+  it('shows all user turn dots in ThreadTurnRail on a collapsed tail-sliced thread and expands + scrolls to a clicked earlier dot', () => {
+    const makePair = (n: number): ChatItem[] => [
+      {
+        id: `rail-u-${n}`,
+        kind: 'user',
+        text: `User prompt #${n}`,
+        title: null,
+        detail: null,
+        status: 'completed',
+        streaming: false,
+        exitCode: null,
+        createdAtUnixMs: 1_762_900_000_000 + n * 1000,
+        attachments: [],
+      },
+      {
+        id: `rail-a-${n}`,
+        kind: 'assistant',
+        text: `Assistant reply #${n}`,
+        title: null,
+        detail: null,
+        status: 'completed',
+        streaming: false,
+        exitCode: null,
+        createdAtUnixMs: 1_762_900_000_500 + n * 1000,
+        attachments: [],
+      },
+    ];
+
+    const onEnsureFullHydrated = vi.fn().mockResolvedValue(undefined);
+    const tailThread = createThread({
+      id: 'thread-turn-rail-collapsed-tail',
+      items: [...makePair(4), ...makePair(5)],
+      hasEarlierItems: true,
+      loadedFromIndex: 6,
+      totalItemsCount: 10,
+      earlierTurnIndex: [
+        { userItemId: 'rail-u-1', promptText: 'User prompt #1', assistantPreview: 'Assistant reply #1', createdAtUnixMs: 1_762_900_001_000 },
+        { userItemId: 'rail-u-2', promptText: 'User prompt #2', assistantPreview: 'Assistant reply #2', createdAtUnixMs: 1_762_900_002_000 },
+        { userItemId: 'rail-u-3', promptText: 'User prompt #3', assistantPreview: 'Assistant reply #3', createdAtUnixMs: 1_762_900_003_000 },
+      ],
+    });
+
+    const { container, rerender } = render(
+      <SingleThreadPane
+        {...defaultProps}
+        thread={tailThread}
+        onEnsureFullHydrated={onEnsureFullHydrated}
+      />,
+    );
+
+    const railDots = container.querySelectorAll('.chat-turn-rail__dot');
+    expect(railDots).toHaveLength(5);
+
+    fireEvent.mouseEnter(railDots[0]!);
+    const tooltip = screen.getByRole('tooltip');
+    expect(tooltip).toHaveTextContent('User prompt #1');
+    expect(tooltip).toHaveTextContent('Assistant reply #1');
+    expect(tooltip).toHaveTextContent('1 of 5');
+
+    // Click first collapsed dot -> triggers full hydration once (guarded on rapid second click)
+    fireEvent.click(railDots[0]!);
+    expect(onEnsureFullHydrated).toHaveBeenCalledTimes(1);
+
+    const scrollSpy = vi.fn();
+    const origScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollSpy;
+    try {
+      rerender(
+        <SingleThreadPane
+          {...defaultProps}
+          thread={createThread({
+            id: 'thread-turn-rail-collapsed-tail',
+            items: [...makePair(1), ...makePair(2), ...makePair(3), ...makePair(4), ...makePair(5)],
+            hasEarlierItems: false,
+            loadedFromIndex: 0,
+            totalItemsCount: 10,
+          })}
+          onEnsureFullHydrated={onEnsureFullHydrated}
+        />,
+      );
+
+      expect(container.querySelector('[data-turn-user-id="rail-u-1"]')).not.toBeNull();
+      expect(scrollSpy).toHaveBeenCalledWith({ behavior: 'smooth', block: 'start' });
+      expect(container.querySelectorAll('.chat-turn-rail__dot')).toHaveLength(5);
+      expect(screen.queryByRole('button', { name: /Show earlier messages/i })).not.toBeInTheDocument();
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView;
+    }
+  });
+
   it('pins to the bottom when switching to an older thread whose tail hydrates after an optimistic empty shell', () => {
     const baseItem = (id: string, kind: ChatItem['kind'], text: string): ChatItem => ({
       id,
@@ -1909,6 +1999,83 @@ describe('SingleThreadPane component', () => {
     expect(screen.getByTestId('context-ring-hero-pct')).toHaveTextContent('~3.7%');
     expect(screen.getByTestId('context-ring-summary')).toHaveTextContent('38.4k / 1M tokens');
     expect(screen.queryByRole('button', { name: /toggle checkpoint summary/i })).toBeNull();
+  });
+
+  it('suppresses duplicate Working status, protects QueuedRunsControl, and forces queue over steer while compaction is active', () => {
+    const runningDivider: ChatItem = {
+      id: 'cmp-active-protect-1',
+      kind: 'compaction',
+      text: 'Compacting context…',
+      title: null,
+      detail: null,
+      status: null,
+      streaming: true,
+      exitCode: null,
+      createdAtUnixMs: 25,
+      attachments: [],
+      compaction: {
+        state: 'running',
+        tokensBefore: 210_000,
+        mode: 'native',
+        auto: true,
+      },
+    };
+    const baseUser: ChatItem = {
+      id: 'u-protect-1',
+      kind: 'user',
+      text: 'Earlier turn',
+      title: null,
+      detail: null,
+      status: null,
+      streaming: false,
+      exitCode: null,
+      createdAtUnixMs: 10,
+      attachments: [],
+    };
+    const threadCompacting = createThread({
+      id: 'thread-compacting-protect',
+      status: 'running',
+      items: [baseUser, runningDivider],
+      queuedRuns: [{ id: 'q-wait-1', text: 'Next message after compaction', createdAtUnixMs: 30 }],
+    });
+
+    const onQueuePrompt = vi.fn();
+    const onSteerPrompt = vi.fn();
+    const onSendNowQueuedRun = vi.fn();
+
+    window.localStorage.setItem('kite_default_follow_up', 'steer');
+    try {
+      const { container } = render(
+        <SingleThreadPane
+          {...defaultProps}
+          thread={threadCompacting}
+          running={true}
+          prompt="Queue me safely"
+          onQueuePrompt={onQueuePrompt}
+          onSteerPrompt={onSteerPrompt}
+          onSendNowQueuedRun={onSendNowQueuedRun}
+        />
+      );
+
+      // Duplicate TurnActivityStatus ("Working…") is suppressed while CompactionDividerRow is running.
+      expect(screen.getByText('Compacting context…')).toBeInTheDocument();
+      expect(container.querySelector('.chat-turn-activity')).toBeNull();
+
+      // QueuedRunsControl explains it is waiting for compaction and blocks destructive Send now.
+      expect(screen.getByText('Waiting for compaction to finish…')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Send now' })).toBeNull();
+      expect(screen.getByRole('button', { name: 'Edit' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Remove' })).toBeInTheDocument();
+
+      // Even with defaultFollowUp === 'steer' and Ctrl+Enter flip, composer queues instead of steering.
+      const textbox = screen.getByRole('textbox');
+      fireEvent.keyDown(textbox, { key: 'Enter', ctrlKey: true });
+      expect(onSteerPrompt).not.toHaveBeenCalled();
+      expect(onQueuePrompt).toHaveBeenCalledWith('Queue me safely', []);
+      expect(onSendNowQueuedRun).not.toHaveBeenCalled();
+    } finally {
+      window.localStorage.removeItem('kite_default_follow_up');
+    }
   });
 });
 

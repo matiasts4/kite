@@ -229,16 +229,21 @@ impl ToolCallTracker {
             | "item/reasoning/summaryTextDelta" => reasoning_delta(update),
             "plan"
             | "plan_update"
+            | "plan_removed"
             | "x.ai/exit_plan_mode"
             | "_x.ai/exit_plan_mode"
             | "cursor/create_plan"
             | "turn/plan/updated"
             | "item/plan/delta" => {
-                let ev = plan_event(update);
+                let ev = plan_event(kind, update);
                 if matches!(
                     &ev,
-                    ProviderTurnEvent::PlanUpdated { body, title, .. }
-                        if body.is_empty() && title == "Plan"
+                    ProviderTurnEvent::PlanUpdated {
+                        body,
+                        title,
+                        task_list: None,
+                        ..
+                    } if body.is_empty() && title == "Plan"
                 ) {
                     Vec::new()
                 } else {
@@ -363,6 +368,7 @@ impl ToolCallTracker {
             output: String::new(),
             subagent_meta: None,
             swarm_meta: None,
+            task_list: None,
             parent_tool_use_id: None,
             raw_input: None,
         });
@@ -617,8 +623,26 @@ impl ToolCallTracker {
                 entry.title = classified_title;
             }
             entry.swarm_meta = Some(merge_swarm_meta(entry.swarm_meta.as_ref(), meta));
+        } else if let Some(meta) =
+            crate::acp::extract_task_list_meta(eval_name, stored_input, Some(entry.output.as_str()))
+        {
+            entry.kind = "taskList".into();
+            if entry.title.is_empty() || entry.title == eval_name {
+                entry.title = classified_title;
+            }
+            entry.task_list = Some(crate::acp::merge_task_list_meta(
+                entry.task_list.as_ref(),
+                meta,
+            ));
+        } else if let Some(prev_task_list) = entry.task_list.as_ref() {
+            entry.kind = "taskList".into();
+            entry.task_list = Some(crate::acp::enrich_task_list_from_output(
+                prev_task_list,
+                Some(entry.output.as_str()),
+            ));
         } else if classified_kind == "subagent"
             || classified_kind == "swarm"
+            || classified_kind == "taskList"
             || (classified_kind == "fileChange"
                 && matches!(entry.kind.as_str(), "tool" | "other" | ""))
         {
@@ -652,6 +676,7 @@ impl ToolCallTracker {
             output: String::new(),
             subagent_meta: None,
             swarm_meta: None,
+            task_list: None,
             parent_tool_use_id: None,
             raw_input: None,
         });

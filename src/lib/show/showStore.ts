@@ -9,7 +9,9 @@ import {
 } from '../ipc/showCanvas';
 import type { ShowViewSpec } from './types';
 
+const SHOW_VIEWS_SWR_TTL_MS = 10_000;
 const viewsCache = new Map<string, ShowViewSpec[]>();
+const viewsFetchedAt = new Map<string, number>();
 
 function sortViewsNewestFirst(views: readonly ShowViewSpec[]): ShowViewSpec[] {
   return [...views].sort((a, b) => {
@@ -30,9 +32,12 @@ function upsertViewInList(
 /** Clears the in-memory Show views cache (primarily for tests). */
 export function clearShowViewsCache(threadId?: string): void {
   if (threadId) {
-    viewsCache.delete(threadId.trim());
+    const key = threadId.trim();
+    viewsCache.delete(key);
+    viewsFetchedAt.delete(key);
   } else {
     viewsCache.clear();
+    viewsFetchedAt.clear();
   }
 }
 
@@ -73,6 +78,7 @@ export function useThreadShowViews(
       const sorted = sortViewsNewestFirst(next);
       if (activeThreadRef.current) {
         viewsCache.set(activeThreadRef.current, sorted);
+        viewsFetchedAt.set(activeThreadRef.current, Date.now());
       }
       setViews(sorted);
       setActivePane((prev) => {
@@ -131,6 +137,10 @@ export function useThreadShowViews(
       setActivePane((prev) =>
         prev && cached.some((v) => v.pane === prev) ? prev : cached[0]?.pane ?? null
       );
+      const lastFetched = viewsFetchedAt.get(normalizedThreadId) ?? 0;
+      if (Date.now() - lastFetched < SHOW_VIEWS_SWR_TTL_MS) {
+        return;
+      }
     } else {
       setViews([]);
       setActivePane(null);

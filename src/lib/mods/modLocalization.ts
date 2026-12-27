@@ -89,11 +89,11 @@ const MOD_LOCALIZED_COPY: Readonly<Record<string, Record<AppLocale, LocalizedMod
   'context-radar': {
     en: {
       name: 'Context Radar',
-      description: 'Compact TitleBar pill and popover tracking active thread context occupancy, token savings, and one-click compaction.',
+      description: 'Compact status bar pill and popover tracking active thread context occupancy, token savings, and one-click compaction.',
     },
     es: {
       name: 'Radar de Contexto',
-      description: 'Píldora compacta en la barra de título con ocupación de contexto del hilo activo, ahorro de tokens y compactación en un clic.',
+      description: 'Píldora compacta en la barra de estado con ocupación de contexto del hilo activo, ahorro de tokens y compactación en un clic.',
     },
   },
   'focus-timer': {
@@ -118,12 +118,12 @@ const MOD_LOCALIZED_COPY: Readonly<Record<string, Record<AppLocale, LocalizedMod
   },
   'kite-verse': {
     en: {
-      name: 'KiteVerse (Showcase)',
-      description: 'Live interactive studio diorama reflecting active agents, subagents, approvals, and workspace activity.',
+      name: 'KiteVerse Studio',
+      description: 'Living tiled pixel engineering studio with coordinator desks, intern subagent stools, 7-slot escalation states, search dimming, and an optional 72px ambient companion strip.',
     },
     es: {
-      name: 'KiteVerse (Showcase)',
-      description: 'Diorama interactivo en vivo que refleja agentes activos, subagentes, aprobaciones y actividad del workspace.',
+      name: 'KiteVerse Studio',
+      description: 'Estudio pixel interactivo en vivo con escritorios de coordinadores, taburetes de subagentes, estados de escalado y franja ambiental opcional de 72px.',
     },
   },
   'local-ports-watcher': {
@@ -139,11 +139,11 @@ const MOD_LOCALIZED_COPY: Readonly<Record<string, Record<AppLocale, LocalizedMod
   'mcp-hub': {
     en: {
       name: 'MCP Hub',
-      description: 'Compact TitleBar pill and popover showing active MCP servers, real tool counts, live connection tests, and quick custom MCP setup.',
+      description: 'Compact status bar pill and popover showing active MCP servers, real tool counts, live connection tests, and quick custom MCP setup.',
     },
     es: {
       name: 'Centro MCP',
-      description: 'Píldora compacta en la barra de título con servidores MCP activos, herramientas reales, prueba de conexión y alta rápida.',
+      description: 'Píldora compacta en la barra de estado con servidores MCP activos, herramientas reales, prueba de conexión y alta rápida.',
     },
   },
   'prompt-deck': {
@@ -159,11 +159,91 @@ const MOD_LOCALIZED_COPY: Readonly<Record<string, Record<AppLocale, LocalizedMod
   'quick-notes': {
     en: {
       name: 'Quick Notes & Ideas',
-      description: 'Fast TitleBar and Dock idea-capture inbox synced with Kite Mobile and visible to Evolution Architect & Argos for investigation and suggestion handoff.',
+      description: 'Fast status bar and Dock idea-capture inbox synced with Kite Mobile and visible to Evolution Architect & Argos for investigation and suggestion handoff.',
     },
     es: {
       name: 'Notas Rápidas e Ideas',
-      description: 'Bandeja rápida en la barra superior y dock sincronizada con Kite Mobile y visible para Evolution y Argos para investigar y devolver sugerencias.',
+      description: 'Bandeja rápida en la barra de estado y dock sincronizada con Kite Mobile y visible para Evolution y Argos para investigar y devolver sugerencias.',
+    },
+  },
+  'git-workbench': {
+    en: {
+      name: 'Git Graph & PR Workbench',
+      description: 'Multi-lane SVG commit graph, pinned working tree card, commit search, guarded git actions, GitHub PR review & CI workbench, and compact status bar popover.',
+    },
+    es: {
+      name: 'Git Graph y PR Workbench',
+      description: 'Grafo SVG multicarril, árbol de trabajo fijado, búsqueda de commits, acciones Git protegidas, revisión de PR/CI y popover compacto en barra de estado.',
+    },
+  },
+  'plan-blueprint-map': {
+    en: {
+      name: 'Live Plan & Blueprint Map',
+      description: 'Interactive pan/zoom ODD plan DAG with git-inferred fallback, live agent editing arcs, dashed recent trails, and Mermaid architecture blueprint node edit dispatch.',
+    },
+    es: {
+      name: 'Mapa de Planes y Arquitectura',
+      description: 'DAG interactivo de planes ODD con zoom/paneo, arcos de edición de agentes en vivo y plano Mermaid con envío directo al agente.',
+    },
+  },
+  'decisions-inbox': {
+    en: {
+      name: 'Decisions & Findings Inbox',
+      description: 'Structured 3-tab supervision console for agent approvals, non-blocking findings, and PR reviews with 1-9 instant keys and snooze persistence.',
+    },
+    es: {
+      name: 'Bandeja de Decisiones y Hallazgos',
+      description: 'Consola de supervisión en 3 pestañas para aprobaciones, hallazgos no bloqueantes y PRs con atajos 1-9 y posposición persistente.',
+    },
+  },
+  'browser-annotator': {
+    en: {
+      name: 'Browser DOM Annotator',
+      description: 'Inspect live browser elements, drop numbered DOM notes with intent and priority, track agent-inspected bounding boxes, and dispatch annotations directly to the active thread.',
+    },
+    es: {
+      name: 'Anotador DOM del Navegador',
+      description: 'Inspecciona elementos en vivo, agrega pines numerados con intención y prioridad, y envía selectores y notas directo al hilo activo.',
+    },
+  },
+  'interactive-docs': {
+    en: {
+      name: 'Interactive Docs & Guided Tour',
+      description: 'Floating Markdown, Mermaid, and Math viewer with double-click inline block editing, agent-conflict protection, agent notes, and stop-by-stop Guided Code Tours.',
+    },
+    es: {
+      name: 'Docs Interactivos y Tour Guiado',
+      description: 'Visor flotante de Markdown, Mermaid y fórmulas con edición inline por bloque, protección ante conflictos y tours guiados de código.',
+    },
+  },
+  'usage-insights': {
+    en: {
+      name: 'Usage Insights & Cache Radar',
+      description: '53-week local token activity heatmap, 26-week stacked model chart, pace-ticked quota bars, cost leaderboard, and status bar prompt-cache expiry countdown.',
+    },
+    es: {
+      name: 'Métricas de Uso y Radar de Caché',
+      description: 'Mapa de calor de tokens de 53 semanas, gráfico apilado de modelos, cuotas por ritmo, costos y cuenta regresiva de caché en barra de estado.',
+    },
+  },
+  'database-explorer': {
+    en: {
+      name: 'Database Explorer',
+      description: 'Auto-discovers local SQLite, DuckDB, and redacted Postgres config databases with schema inspection, safe read-only SQL queries, and a crisp monospace data grid.',
+    },
+    es: {
+      name: 'Explorador de Bases de Datos',
+      description: 'Detecta bases SQLite, DuckDB y configuraciones Postgres con inspector de esquema, consultas SQL de solo lectura y tabla monoespaciada.',
+    },
+  },
+  'services-hub': {
+    en: {
+      name: 'Services & Process Hub',
+      description: 'Unified workspace service runner and live port monitor with start/stop/restart controls, exit codes, one-click Browser launch, and inline stdout/stderr log streaming.',
+    },
+    es: {
+      name: 'Centro de Servicios y Procesos',
+      description: 'Ejecutor unificado de servicios y monitor de puertos con start/stop/restart, códigos de salida, apertura en navegador y logs en vivo.',
     },
   },
   scratchpad: {

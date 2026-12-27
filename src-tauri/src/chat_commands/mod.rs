@@ -3,10 +3,10 @@ use serde_json::Value;
 mod attachments_cmd;
 mod background_tasks_cmd;
 mod subagents_ui;
-mod threads_cmd;
+pub(crate) mod threads_cmd;
 mod turns_cmd;
 
-pub(crate) use threads_cmd::forget_thread;
+#[cfg(test)]
 pub(crate) use threads_cmd::mark_chat_thread_read as mark_chat_thread_read_direct;
 pub(crate) use threads_cmd::{
     create_agent_chat as create_agent_chat_sync,
@@ -42,6 +42,15 @@ pub async fn load_chat_thread(request: Option<Value>) -> Value {
     tokio::task::spawn_blocking(move || threads_cmd::load_chat_thread(request))
         .await
         .unwrap_or(Value::Null)
+}
+
+#[tauri::command]
+pub async fn get_thread_orchestration_snapshot(request: Option<Value>) -> Value {
+    tauri::async_runtime::spawn_blocking(move || {
+        threads_cmd::get_thread_orchestration_snapshot(request)
+    })
+    .await
+    .unwrap_or(Value::Null)
 }
 
 #[tauri::command]

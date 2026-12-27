@@ -16,6 +16,7 @@ import {
   buildThreadContextSnapshot,
   resolveModelContextWindow,
 } from '../contextUsageModel';
+import { isThreadCompacting } from '../chatItemHelpers';
 import { resolveCompactionCapability } from '../threadInteraction';
 
 const CONTEXT_MONITOR_EVENT = 'kite:context-monitor-updated';
@@ -190,15 +191,7 @@ export const ComposerContextRing: React.FC<ComposerContextRingProps> = ({
     ]
   );
 
-  const isCompacting = useMemo(
-    () =>
-      items.some(
-        (item) =>
-          item.kind === 'compaction' &&
-          (item.streaming || item.compaction?.state === 'running')
-      ),
-    [items]
-  );
+  const isCompacting = useMemo(() => isThreadCompacting(items), [items]);
 
   const postCompaction = useMemo(
     () =>

@@ -15,7 +15,7 @@ use crate::chat::threads::{
 };
 use crate::chat::utils::{chat_log, now_ms, resolve_agy_bin};
 use crate::hidden_exec::{self, HiddenChild};
-use crate::persist::{hydrate_thread, is_thread_stub, next_revision, persist, threads};
+use crate::persist::{hydrate_thread, is_thread_stub, next_revision, threads};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -3238,7 +3238,7 @@ pub fn apply_provider_title_if_eligible(thread_id: &str, raw_title: &str) -> boo
         updated_at
     };
 
-    persist();
+    crate::persist::persist_thread_async(thread_id);
     emit_title_updated_event(thread_id, &clean, "provider", updated);
     true
 }
@@ -3312,7 +3312,7 @@ fn apply_title_update(
         }
     };
 
-    persist();
+    crate::persist::persist_thread_async(thread_id);
     if emitted_title_change {
         emit_title_updated_event(thread_id, new_title, new_origin, updated.1);
     }
@@ -3393,7 +3393,7 @@ fn apply_keep_evolution_checkpoint(thread_id: &str) -> bool {
     };
 
     if applied {
-        persist();
+        crate::persist::persist_thread_async(thread_id);
     }
     applied
 }

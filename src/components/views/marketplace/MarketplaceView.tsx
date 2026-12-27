@@ -614,6 +614,9 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({ onClose }) => 
               onUninstallLayout={(id) => void state.handleUninstallLayout(id)}
               onUninstallMod={(id) => void state.handleUninstallMod(id)}
               pillar={state.pillar}
+              query={query}
+              modCategoryFilter={modCategoryFilter}
+              modRegionFilter={modRegionFilter}
               resolveLayoutName={state.resolveLayoutName}
               scopeBindings={state.scopeBindings}
               selectedScope={state.selectedScope}

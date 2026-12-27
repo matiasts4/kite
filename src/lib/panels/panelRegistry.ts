@@ -27,11 +27,13 @@ export type PanelIconName =
   | 'gauge'
   | 'puzzle'
   | 'terminal'
-  | 'presentation';
+  | 'presentation'
+  | 'smartphone';
 
 export type RightDockTabKind =
   | 'agents'
   | 'browser'
+  | 'mobile'
   | 'files'
   | 'diffs'
   | 'terminal'

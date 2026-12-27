@@ -1,19 +1,14 @@
 use std::path::Path;
 
 use crate::dispatch::address::is_alias_name;
-use crate::dispatch::envelope::{last_lines, wrap_envelope};
-use crate::dispatch::files::read_workspace_file;
-use crate::dispatch::keys::encode_key;
 use crate::dispatch::policy::service::Service;
 use crate::dispatch::policy::types::*;
-use crate::dispatch::port::{Port, StartRequest, StartThreadRequest, SubmitMeta};
-use crate::dispatch::presence::{choose_effective, is_ready, BlockKind, Presence, PresenceState};
+use crate::dispatch::port::{Port, StartRequest, StartThreadRequest};
+use crate::dispatch::presence::PresenceState;
 use crate::dispatch::programs;
-use crate::dispatch::role::load_role;
 use crate::dispatch::trace::{handoff_event, record, Fields};
 use crate::dispatch::types::{
-    Caller, DispatchError, Family, Receipt, ReceiptStatus, BODY_LIMIT, DEFAULT_READ_LINES,
-    QUEUE_DEPTH, STALL_MS, THREAD_BODY_LIMIT,
+    Caller, DispatchError, Family, Receipt, ReceiptStatus, BODY_LIMIT, THREAD_BODY_LIMIT,
 };
 
 impl<P: Port> Service<P> {

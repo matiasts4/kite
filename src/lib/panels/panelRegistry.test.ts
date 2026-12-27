@@ -17,6 +17,7 @@ describe('PanelRegistry & builtInPanels', () => {
       'files',
       'diffs',
       'terminal',
+      'mobile',
       'tasks',
       'prompts',
       'voice-transcript',
@@ -29,7 +30,7 @@ describe('PanelRegistry & builtInPanels', () => {
       'mcp-app',
       'mod',
     ]);
-    expect(BUILT_IN_PANELS).toHaveLength(16);
+    expect(BUILT_IN_PANELS).toHaveLength(17);
   });
 
   it('enforces a closed, frozen first-party trust boundary', () => {
@@ -85,6 +86,7 @@ describe('PanelRegistry & builtInPanels', () => {
       'files',
       'diffs',
       'terminal',
+      'mobile',
     ]);
 
     const pinned = builtInPanelRegistry.getPinnedPanels();
@@ -294,7 +296,8 @@ describe('PanelRegistry & builtInPanels', () => {
     expect(builtInPanelRegistry.isAllowedInRegion('skills', 'bottom-drawer')).toBe(false);
 
     const bottomPanels = builtInPanelRegistry.getPanelsForRegion('bottom-drawer').map((p) => p.id);
-    expect(bottomPanels).toHaveLength(13);
+    expect(bottomPanels).toHaveLength(14);
+    expect(bottomPanels).toContain('mobile');
     expect(bottomPanels).toContain('terminal');
     expect(bottomPanels).toContain('mod');
     expect(bottomPanels).not.toContain('prompts');

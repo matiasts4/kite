@@ -2,7 +2,7 @@ use super::super::{
     bounded_mcp_timeout_ms, extract_text_from_cli_output, normalize_thread_target,
     normalize_workspace_arg, tool_result, truncate_tail_chars, MAX_MCP_READ_CHARS,
 };
-use serde_json::{json, Value};
+use serde_json::Value;
 
 pub(crate) fn extract_timeout_address(raw: &str) -> Option<String> {
     let val = serde_json::from_str::<Value>(raw.trim()).ok()?;

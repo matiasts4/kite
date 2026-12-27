@@ -27,6 +27,21 @@ describe('remoteThreadAdapter', () => {
         status: 'running',
         truncated: true,
         totalItems: 18,
+        earlierTurnIndex: [
+          {
+            userItemId: 'u0',
+            promptText: 'Earlier remote question',
+            assistantPreview: 'Earlier remote answer',
+            createdAtUnixMs: 1_762_900_000_000,
+          },
+        ],
+        changedFilesSummary: [
+          { path: 'src/earlier.ts', additions: 4, deletions: 1 },
+          { path: 'src/tail.ts', additions: 2, deletions: 0 },
+        ],
+        earlierChangedFilesSummary: [
+          { path: 'src/earlier.ts', additions: 4, deletions: 1 },
+        ],
         items: [
           { id: 'u1', kind: 'user', text: 'Run release build' },
           { id: 'a1', kind: 'assistant', text: 'Building ', streaming: true },
@@ -66,6 +81,21 @@ describe('remoteThreadAdapter', () => {
     expect(adapted.status).toBe('running');
     expect(adapted.hasEarlierItems).toBe(true);
     expect(adapted.totalItemsCount).toBe(18);
+    expect(adapted.earlierTurnIndex).toEqual([
+      {
+        userItemId: 'u0',
+        promptText: 'Earlier remote question',
+        assistantPreview: 'Earlier remote answer',
+        createdAtUnixMs: 1_762_900_000_000,
+      },
+    ]);
+    expect(adapted.changedFilesSummary).toEqual([
+      { path: 'src/earlier.ts', additions: 4, deletions: 1 },
+      { path: 'src/tail.ts', additions: 2, deletions: 0 },
+    ]);
+    expect(adapted.earlierChangedFilesSummary).toEqual([
+      { path: 'src/earlier.ts', additions: 4, deletions: 1 },
+    ]);
     expect(adapted.items).toHaveLength(2);
     expect(adapted.items[1]?.text).toBe('Building kite-code...');
     expect(adapted.pendingApproval?.id).toBe('req-42');

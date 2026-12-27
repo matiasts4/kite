@@ -6,10 +6,11 @@ use crate::chat::utils::{clip_title, now_ms};
 use crate::persist::{last_provider, persist_async, routines, threads};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub const MAX_PROJECTION_ENTRIES: usize = 64;
 pub const MAX_PROJECTION_BYTES: usize = 24 * 1024 * 1024;
+pub const MAX_CHANGED_FILES_CACHE_ENTRIES: usize = 512;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ProjectionKey {
@@ -23,7 +24,7 @@ pub struct ProjectionKey {
 }
 
 struct CachedProjection {
-    value: Value,
+    value: Arc<Value>,
     bytes: usize,
 }
 
@@ -35,8 +36,8 @@ struct ProjectionCache {
 }
 
 impl ProjectionCache {
-    fn get(&mut self, key: &ProjectionKey) -> Option<Value> {
-        let value = self.entries.get(key)?.value.clone();
+    fn get(&mut self, key: &ProjectionKey) -> Option<Arc<Value>> {
+        let value = Arc::clone(&self.entries.get(key)?.value);
         if let Some(pos) = self.order.iter().position(|k| k == key) {
             self.order.remove(pos);
             self.order.push_back(key.clone());
@@ -44,7 +45,7 @@ impl ProjectionCache {
         Some(value)
     }
 
-    fn insert(&mut self, key: ProjectionKey, value: Value) {
+    fn insert(&mut self, key: ProjectionKey, value: Arc<Value>) {
         let bytes = estimate_value_bytes(&value);
         if bytes > MAX_PROJECTION_BYTES {
             return;
@@ -77,6 +78,47 @@ impl ProjectionCache {
     }
 }
 
+#[derive(Default)]
+struct ChangedFilesSummaryCache {
+    entries: HashMap<(String, String), Arc<Value>>,
+    order: VecDeque<(String, String)>,
+}
+
+impl ChangedFilesSummaryCache {
+    fn snapshot(&self) -> HashMap<(String, String), Arc<Value>> {
+        self.entries.clone()
+    }
+
+    fn insert(&mut self, thread_id: String, revision: String, summary: Value) {
+        let key = (thread_id, revision);
+        let arc_val = Arc::new(summary);
+        if self.entries.contains_key(&key) {
+            if let Some(pos) = self.order.iter().position(|k| k == &key) {
+                self.order.remove(pos);
+                self.order.push_back(key.clone());
+            }
+            self.entries.insert(key, arc_val);
+            return;
+        }
+        self.order.push_back(key.clone());
+        self.entries.insert(key, arc_val);
+        while self.entries.len() > MAX_CHANGED_FILES_CACHE_ENTRIES {
+            let Some(oldest) = self.order.pop_front() else { break };
+            self.entries.remove(&oldest);
+        }
+    }
+
+    fn invalidate_thread(&mut self, thread_id: &str) {
+        self.order.retain(|(id, _)| id != thread_id);
+        self.entries.retain(|(id, _), _| id != thread_id);
+    }
+}
+
+fn changed_files_cache() -> &'static Mutex<ChangedFilesSummaryCache> {
+    static CELL: OnceLock<Mutex<ChangedFilesSummaryCache>> = OnceLock::new();
+    CELL.get_or_init(|| Mutex::new(ChangedFilesSummaryCache::default()))
+}
+
 fn projection_cache() -> &'static Mutex<ProjectionCache> {
     static CELL: OnceLock<Mutex<ProjectionCache>> = OnceLock::new();
     CELL.get_or_init(|| Mutex::new(ProjectionCache::default()))
@@ -104,6 +146,7 @@ fn estimate_value_bytes(val: &Value) -> usize {
 pub fn invalidate_thread_projection_cache(thread_id: &str) {
     if !thread_id.trim().is_empty() {
         if let Ok(mut cache) = projection_cache().lock() { cache.invalidate_thread(thread_id); }
+        if let Ok(mut cf_cache) = changed_files_cache().lock() { cf_cache.invalidate_thread(thread_id); }
     }
 }
 
@@ -324,6 +367,172 @@ pub fn load_thread_fast(thread_id: &str, profile_id: Option<&str>, title: &str) 
 
 const MIN_INITIAL_TAIL_USER_TURNS: usize = 2;
 const INITIAL_TAIL_WIDEN_THRESHOLD: usize = 32;
+const MAX_TURN_INDEX_PROMPT_CHARS: usize = 480;
+const MAX_TURN_INDEX_ASSISTANT_CHARS: usize = 420;
+const MAX_TURN_INDEX_WORK_CHARS: usize = 120;
+
+fn clip_preview_chars(raw: &str, max_chars: usize) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || max_chars == 0 {
+        return String::new();
+    }
+    let mut out = String::new();
+    for ch in trimmed.chars().take(max_chars) {
+        out.push(ch);
+    }
+    out.trim_end().to_string()
+}
+
+fn is_protocol_only_assistant_line(trimmed: &str) -> bool {
+    trimmed.starts_with('{')
+        && trimmed.ends_with('}')
+        && trimmed.contains("\"type\"")
+        && (trimmed.contains("\"step-finish\"")
+            || trimmed.contains("\"step_finish\"")
+            || trimmed.contains("\"tool-call\"")
+            || trimmed.contains("\"tokens\"")
+            || trimmed.contains("\"sessionID\""))
+}
+
+fn append_assistant_preview(buf: &mut String, buf_chars: &mut usize, raw_text: &str) {
+    if *buf_chars >= MAX_TURN_INDEX_ASSISTANT_CHARS {
+        return;
+    }
+    for line in raw_text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || is_protocol_only_assistant_line(trimmed) {
+            continue;
+        }
+        if !buf.is_empty() {
+            if *buf_chars >= MAX_TURN_INDEX_ASSISTANT_CHARS {
+                return;
+            }
+            buf.push(' ');
+            *buf_chars += 1;
+        }
+        for ch in trimmed.chars() {
+            if *buf_chars >= MAX_TURN_INDEX_ASSISTANT_CHARS {
+                return;
+            }
+            buf.push(ch);
+            *buf_chars += 1;
+        }
+    }
+}
+
+/// Builds lightweight turn summaries for genuine human user turns occurring before `start`
+/// so collapsed/tail-sliced threads still render the full lateral turn rail without sending
+/// full historical item payloads.
+pub fn build_earlier_turn_index(full_items: &[Value], start: usize) -> Vec<Value> {
+    let slice_start = start.min(full_items.len());
+    if slice_start == 0 {
+        return Vec::new();
+    }
+    let user_indices: Vec<usize> = full_items
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, item)| is_human_user_item(item).then_some(idx))
+        .collect();
+    if user_indices.is_empty() {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    for (t_idx, &user_idx) in user_indices.iter().enumerate() {
+        if user_idx >= slice_start {
+            break;
+        }
+        let user_item = &full_items[user_idx];
+        let Some(user_id) = non_empty_str(user_item, "id") else {
+            continue;
+        };
+        let end_idx = user_indices
+            .get(t_idx + 1)
+            .copied()
+            .unwrap_or(full_items.len());
+
+        let prompt_text = clip_preview_chars(
+            str_field(user_item, "text").unwrap_or(""),
+            MAX_TURN_INDEX_PROMPT_CHARS,
+        );
+        let has_attachments = user_item
+            .get("attachments")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| !arr.is_empty());
+        let created_at = i64_field(user_item, "createdAtUnixMs").unwrap_or(0);
+
+        let mut assistant_buf = String::new();
+        let mut assistant_chars = 0usize;
+        let mut work_count = 0usize;
+        let mut last_work_label: Option<&str> = None;
+
+        for next in &full_items[(user_idx + 1)..end_idx] {
+            match str_field(next, "kind") {
+                Some("assistant") => {
+                    if let Some(txt) = str_field(next, "text") {
+                        append_assistant_preview(&mut assistant_buf, &mut assistant_chars, txt);
+                    }
+                }
+                Some("tool" | "command" | "reasoning") => {
+                    work_count += 1;
+                    if let Some(label) = non_empty_str(next, "title")
+                        .or_else(|| non_empty_str(next, "summary"))
+                        .or_else(|| non_empty_str(next, "filePath"))
+                    {
+                        last_work_label = Some(label);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let assistant_preview = assistant_buf.trim().to_string();
+        let mut entry = serde_json::Map::new();
+        entry.insert("userItemId".into(), json!(user_id));
+        entry.insert("promptText".into(), json!(prompt_text));
+        if !assistant_preview.is_empty() {
+            entry.insert("assistantPreview".into(), json!(assistant_preview));
+        }
+        if has_attachments {
+            entry.insert("hasAttachments".into(), json!(true));
+        }
+        if assistant_preview.is_empty() && work_count > 0 {
+            entry.insert("hasWorkItems".into(), json!(true));
+            if let Some(work_label) = last_work_label {
+                let clipped = clip_preview_chars(work_label, MAX_TURN_INDEX_WORK_CHARS);
+                if !clipped.is_empty() {
+                    entry.insert("workPreview".into(), json!(clipped));
+                }
+            }
+        }
+        if created_at > 0 {
+            entry.insert("createdAtUnixMs".into(), json!(created_at));
+        }
+        out.push(Value::Object(entry));
+    }
+    out
+}
+
+pub fn summarize_changed_file_entries(items: &[Value], runs: &[Value]) -> Value {
+    crate::chat::subagents::summarize_changed_files_from_items_and_runs(items, runs)
+        .and_then(|v| v.get("files").cloned())
+        .unwrap_or_else(|| json!([]))
+}
+
+pub fn extract_tail_slice_projections(
+    obj: &serde_json::Map<String, Value>,
+    start: usize,
+) -> (Vec<Value>, Value, Value) {
+    let empty: &[Value] = &[];
+    let items = obj.get("items").and_then(Value::as_array).map_or(empty, Vec::as_slice);
+    let runs = obj.get("subagentRuns").and_then(Value::as_array).map_or(empty, Vec::as_slice);
+    let prefix_end = start.min(items.len());
+    (
+        build_earlier_turn_index(items, prefix_end),
+        summarize_changed_file_entries(items, runs),
+        summarize_changed_file_entries(&items[..prefix_end], &[]),
+    )
+}
 
 pub fn apply_tail_slice(thread: Value, tail_limit: Option<usize>, before_index: Option<usize>) -> Value {
     apply_tail_slice_with_min_turns(thread, tail_limit, before_index, 0)
@@ -354,20 +563,24 @@ pub fn apply_tail_slice_with_min_turns(
             }
         }
     }
-    let (changed_files, last_turn_at) = if start > 0 {
+    let empty_runs: &[Value] = &[];
+    let runs_slice = thread
+        .get("subagentRuns")
+        .and_then(Value::as_array)
+        .map_or(empty_runs, Vec::as_slice);
+    let (changed_files, earlier_changed_files, last_turn_at, earlier_turns) = if start > 0 {
         full_items
             .map(|items| {
                 let turn_idx = items.iter().rposition(is_human_user_item);
-                let turn_start = turn_idx.unwrap_or(0);
-                let files = crate::chat::subagents::summarize_changed_files_from_items_and_runs(&items[turn_start..], &[])
-                    .and_then(|v| v.get("files").cloned())
-                    .unwrap_or_else(|| json!([]));
+                let files = summarize_changed_file_entries(items, runs_slice);
+                let earlier_files = summarize_changed_file_entries(&items[..start], &[]);
                 let ts = turn_idx.and_then(|i| items[i].get("createdAtUnixMs").and_then(Value::as_i64));
-                (Some(files), ts)
+                let earlier = build_earlier_turn_index(items, start);
+                (Some(files), Some(earlier_files), ts, earlier)
             })
-            .unwrap_or((None, None))
+            .unwrap_or((None, None, None, Vec::new()))
     } else {
-        (None, None)
+        (None, None, None, Vec::new())
     };
     let sliced = full_items.map(|items| items[start..end].to_vec()).unwrap_or_default();
     if let Some(obj) = thread.as_object_mut() {
@@ -378,7 +591,17 @@ pub fn apply_tail_slice_with_min_turns(
         obj.insert("hasEarlierItems".into(), json!(start > 0));
         obj.insert("truncated".into(), json!(start > 0));
         if let Some(files) = changed_files { obj.insert("changedFilesSummary".into(), files); }
+        if let Some(earlier_files) = earlier_changed_files {
+            obj.insert("earlierChangedFilesSummary".into(), earlier_files);
+        } else {
+            obj.remove("earlierChangedFilesSummary");
+        }
         if let Some(ts) = last_turn_at { obj.insert("lastTurnAtUnixMs".into(), json!(ts)); }
+        if !earlier_turns.is_empty() {
+            obj.insert("earlierTurnIndex".into(), Value::Array(earlier_turns));
+        } else {
+            obj.remove("earlierTurnIndex");
+        }
     }
     thread
 }
@@ -463,22 +686,27 @@ pub fn load_chat_thread_projected(
     let norm_tail = tail_limit.filter(|&l| l > 0);
     let norm_before = norm_tail.and(before_index);
     let (is_warm, session_state) = query_session_status(thread_id);
-    if let Ok(items) = threads().lock() {
-        if let Some(stored) = items.iter().find(|t| str_field(t, "id") == Some(thread_id)) {
-            if !crate::persist::is_thread_stub(stored) {
-                let key = ProjectionKey {
-                    thread_id: thread_id.to_string(),
-                    revision: str_field(stored, "revision").unwrap_or("").to_string(),
-                    session_state: session_state.clone(),
-                    is_warm,
-                    status: str_field(stored, "status").unwrap_or("idle").to_string(),
-                    tail_limit: norm_tail,
-                    before_index: norm_before,
-                };
-                if let Ok(mut cache) = projection_cache().lock() {
-                    if let Some(hit) = cache.get(&key) { return hit; }
-                }
-            }
+    // Strict lock order: acquire threads(), copy lightweight key fields, DROP threads(),
+    // and only then touch projection_cache(). Never nest these mutexes.
+    let maybe_key = threads().lock().ok().and_then(|items| {
+        items
+            .iter()
+            .find(|t| str_field(t, "id") == Some(thread_id))
+            .filter(|stored| !crate::persist::is_thread_stub(stored))
+            .map(|stored| ProjectionKey {
+                thread_id: thread_id.to_string(),
+                revision: str_field(stored, "revision").unwrap_or("").to_string(),
+                session_state: session_state.clone(),
+                is_warm,
+                status: str_field(stored, "status").unwrap_or("idle").to_string(),
+                tail_limit: norm_tail,
+                before_index: norm_before,
+            })
+    });
+    if let Some(key) = maybe_key {
+        let hit = projection_cache().lock().ok().and_then(|mut cache| cache.get(&key));
+        if let Some(arc) = hit {
+            return (*arc).clone();
         }
     }
 
@@ -505,7 +733,8 @@ pub fn load_chat_thread_projected(
         tail_limit: norm_tail,
         before_index: norm_before,
     };
-    if let Ok(mut cache) = projection_cache().lock() { cache.insert(key, sliced.clone()); }
+    let arc_val = Arc::new(sliced.clone());
+    if let Ok(mut cache) = projection_cache().lock() { cache.insert(key, arc_val); }
     sliced
 }
 
@@ -537,7 +766,15 @@ pub fn list_filtered_summaries(scope: SummaryScope<'_>, is_agent_chat: bool) -> 
         .map(|mgr| mgr.snapshot_warm_states())
         .unwrap_or_default();
 
-    let (mut summaries, mutated): (Vec<Value>, bool) = {
+    // Snapshot memoized changedFilesSummary BEFORE acquiring threads().lock()
+    // so list_filtered_summaries avoids re-scanning items of unchanged hydrated threads
+    // while holding the global threads mutex.
+    let cached_changed_files = changed_files_cache()
+        .lock()
+        .map(|c| c.snapshot())
+        .unwrap_or_default();
+
+    let (mut summaries, newly_computed_files, mutated): (Vec<Value>, Vec<(String, String, Value)>, bool) = {
         let mut items = threads().lock().unwrap();
         let mut mutated = false;
         for thread in items.iter_mut() {
@@ -551,6 +788,7 @@ pub fn list_filtered_summaries(scope: SummaryScope<'_>, is_agent_chat: bool) -> 
         let parent_info: HashMap<&str, (bool, Option<&str>)> = items.iter().filter_map(|t| {
             Some((str_field(t, "id")?, (archived_at_ms(t).is_some(), non_empty_str(t, "parentThreadId"))))
         }).collect();
+        let mut pending_files: Vec<(String, String, Value)> = Vec::new();
         let out = items.iter().filter(|t| {
             if !matches_scope(t) || archived_at_ms(t).is_some() { return false; }
             let parent_id = non_empty_str(t, "parentThreadId");
@@ -566,13 +804,35 @@ pub fn list_filtered_summaries(scope: SummaryScope<'_>, is_agent_chat: bool) -> 
             has_parent && (started_by_agent || side_chat)
                 && (matches!(status, "running" | "waiting" | "pendingApproval") || has_approval || has_input)
         }).filter_map(|t| {
-            let session = str_field(t, "id")
-                .and_then(|id| warm_states.get(id).cloned())
-                .unwrap_or_else(|| (false, "sleeping".to_string()));
-            summary_of_with_session(t, session)
+            let tid = str_field(t, "id")?;
+            let rev = str_field(t, "revision").unwrap_or("");
+            let session = warm_states.get(tid).cloned().unwrap_or_else(|| (false, "sleeping".to_string()));
+            if !crate::persist::is_thread_stub(t) && !rev.is_empty() {
+                if let Some(cached_cf) = cached_changed_files.get(&(tid.to_string(), rev.to_string())) {
+                    let mut stub = crate::persist::to_thread_stub(t);
+                    if let Some(obj) = stub.as_object_mut() {
+                        obj.insert("changedFilesSummary".into(), (**cached_cf).clone());
+                    }
+                    return summary_of_with_session(&stub, session);
+                }
+            }
+            let summary = summary_of_with_session(t, session)?;
+            if !crate::persist::is_thread_stub(t) && !rev.is_empty() {
+                if let Some(cf) = summary.get("changedFilesSummary") {
+                    pending_files.push((tid.to_string(), rev.to_string(), cf.clone()));
+                }
+            }
+            Some(summary)
         }).collect();
-        (out, mutated)
+        (out, pending_files, mutated)
     };
+    if !newly_computed_files.is_empty() {
+        if let Ok(mut cf_cache) = changed_files_cache().lock() {
+            for (tid, rev, cf) in newly_computed_files {
+                cf_cache.insert(tid, rev, cf);
+            }
+        }
+    }
     if mutated { persist_async(); }
     if matches!(scope, SummaryScope::TopLevel | SummaryScope::AllAgents) {
         summaries.sort_by(|a, b| {

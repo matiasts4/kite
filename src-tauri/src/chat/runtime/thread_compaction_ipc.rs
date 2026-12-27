@@ -240,11 +240,15 @@ pub fn merge_transfer_and_checkpoint(transfer: Option<String>, thread: &Value) -
 /// compactor, stores the checkpoint, invalidates the live provider session, and appends
 /// a structured `compaction` divider item to the thread transcript.
 #[tauri::command]
-pub fn compact_thread_context(
+pub async fn compact_thread_context(
     thread_id: String,
     instructions: Option<String>,
 ) -> Result<Value, String> {
-    compact_thread_context_with_trigger(thread_id, instructions, CompactionTrigger::Manual)
+    tauri::async_runtime::spawn_blocking(move || {
+        compact_thread_context_with_trigger(thread_id, instructions, CompactionTrigger::Manual)
+    })
+    .await
+    .map_err(|e| format!("task join error: {e}"))?
 }
 
 pub(crate) fn compact_thread_context_with_trigger(

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   clearWorkbenchState, createThreadTerminalHandoffTab, createWorkbenchState,
   findGroup, findTabLocation, getWorkbenchStorageKey, loadWorkbenchState,
@@ -6,6 +6,14 @@ import {
   selectGroupCount, selectIsGroupEmpty, selectMountedResourceKeysByKind, workbenchReducer,
   type WorkbenchStorageLike, type WorkbenchTab,
 } from './index';
+import {
+  MAX_MEMORY_WORKBENCH_SCOPES,
+  MAX_PERSISTED_WORKBENCH_SCOPES,
+  WORKBENCH_INDEX_STORAGE_KEY,
+  flushWorkbenchPersistenceNow,
+  isDefaultSingleThreadLayout,
+  resetWorkbenchMemoryCacheForTest,
+} from './workbenchStore';
 
 function createMemoryStorage(): WorkbenchStorageLike & { dump(): Map<string, string> } {
   const data = new Map<string, string>();
@@ -227,5 +235,111 @@ describe('createThreadTerminalHandoffTab', () => {
         handoffFromId: 'pty-9',
       },
     });
+  });
+});
+
+describe('S4 persistence hygiene & in-memory LRU cache', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    resetWorkbenchMemoryCacheForTest();
+    localStorage.clear();
+  });
+
+  it('serves warm A<->B thread switches from memory with 0 sync localStorage ops', () => {
+    const stateA = createWorkbenchState(makeTab('a', { resourceKey: 'thread:a' }), {
+      workspaceId: 'thread:a',
+      groupId: 'g-a',
+    });
+    const stateB = createWorkbenchState(makeTab('b', { resourceKey: 'thread:b' }), {
+      workspaceId: 'thread:b',
+      groupId: 'g-b',
+    });
+    saveWorkbenchState(stateA);
+    saveWorkbenchState(stateB);
+
+    const getSpy = vi.spyOn(globalThis.localStorage, 'getItem');
+    const setSpy = vi.spyOn(globalThis.localStorage, 'setItem');
+
+    for (let i = 0; i < 10; i += 1) {
+      const loadedA = loadWorkbenchState(undefined, 'thread:a');
+      saveWorkbenchState({ ...loadedA, revision: loadedA.revision + 1 });
+      const loadedB = loadWorkbenchState(undefined, 'thread:b');
+      saveWorkbenchState({ ...loadedB, revision: loadedB.revision + 1 });
+    }
+
+    expect(getSpy).not.toHaveBeenCalled();
+    expect(setSpy).not.toHaveBeenCalled();
+  });
+
+  it('omits persisting default 1-tab thread layouts and removes stale keys on collapse', () => {
+    const storage = createMemoryStorage();
+    const defaultThread = createWorkbenchState(makeTab('t1', { resourceKey: 'thread:t1' }), {
+      workspaceId: 'thread:t1',
+      groupId: 'g1',
+    });
+    expect(isDefaultSingleThreadLayout(defaultThread)).toBe(true);
+    saveWorkbenchState(defaultThread, storage);
+    expect(storage.getItem(getWorkbenchStorageKey('thread:t1'))).toBeNull();
+
+    // Split layout IS persisted.
+    const splitThread = workbenchReducer(defaultThread, {
+      type: 'SPLIT_GROUP',
+      direction: 'horizontal',
+      newTab: makeTab('ed1', { kind: 'editor', title: 'a.ts', resourceKey: 'editor:a.ts' }),
+      newGroupId: 'g2',
+    });
+    expect(isDefaultSingleThreadLayout(splitThread)).toBe(false);
+    saveWorkbenchState(splitThread, storage);
+    expect(storage.getItem(getWorkbenchStorageKey('thread:t1'))).not.toBeNull();
+
+    // Collapsing back to default removes the stale key and clears the index entry.
+    const collapsed = workbenchReducer(splitThread, { type: 'CLOSE_GROUP', groupId: 'g2' });
+    expect(isDefaultSingleThreadLayout(collapsed)).toBe(true);
+    saveWorkbenchState(collapsed, storage);
+    expect(storage.getItem(getWorkbenchStorageKey('thread:t1'))).toBeNull();
+    expect(storage.getItem(WORKBENCH_INDEX_STORAGE_KEY)).toBeNull();
+  });
+
+  it('enforces the 90-scope persisted LRU index and evicts oldest thread layouts', () => {
+    const storage = createMemoryStorage();
+    const total = MAX_PERSISTED_WORKBENCH_SCOPES + 5;
+    for (let i = 0; i < total; i += 1) {
+      const ws = `thread:lru-${i}`;
+      let state = createWorkbenchState(makeTab(`t-${i}`, { resourceKey: ws }), { workspaceId: ws });
+      state = workbenchReducer(state, {
+        type: 'SPLIT_GROUP',
+        direction: 'horizontal',
+        newTab: makeTab(`e-${i}`, { kind: 'editor', resourceKey: `editor:${i}` }),
+      });
+      saveWorkbenchState(state, storage);
+    }
+
+    const index = JSON.parse(storage.getItem(WORKBENCH_INDEX_STORAGE_KEY) || '[]') as string[];
+    expect(index).toHaveLength(MAX_PERSISTED_WORKBENCH_SCOPES);
+    expect(storage.getItem(getWorkbenchStorageKey('thread:lru-0'))).toBeNull();
+    expect(storage.getItem(getWorkbenchStorageKey('thread:lru-4'))).toBeNull();
+    expect(storage.getItem(getWorkbenchStorageKey(`thread:lru-${total - 1}`))).not.toBeNull();
+  });
+
+  it('flushes dirty scopes when evicted from the 64-scope memory cache and on explicit flush', () => {
+    for (let i = 0; i < MAX_MEMORY_WORKBENCH_SCOPES + 2; i += 1) {
+      const ws = `thread:mem-${i}`;
+      let state = createWorkbenchState(makeTab(`m-${i}`, { resourceKey: ws }), { workspaceId: ws });
+      state = workbenchReducer(state, {
+        type: 'SPLIT_GROUP',
+        direction: 'horizontal',
+        newTab: makeTab(`e-${i}`, { kind: 'editor', resourceKey: `editor:m-${i}` }),
+      });
+      saveWorkbenchState(state);
+    }
+
+    // Oldest dirty scope was flushed synchronously upon memory LRU eviction.
+    expect(localStorage.getItem(getWorkbenchStorageKey('thread:mem-0'))).not.toBeNull();
+    // Explicit flush persists the rest.
+    const flushed = flushWorkbenchPersistenceNow();
+    expect(flushed).toBeGreaterThan(0);
+    expect(
+      localStorage.getItem(getWorkbenchStorageKey(`thread:mem-${MAX_MEMORY_WORKBENCH_SCOPES + 1}`)),
+    ).not.toBeNull();
   });
 });

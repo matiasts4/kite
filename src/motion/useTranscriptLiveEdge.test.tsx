@@ -656,4 +656,80 @@ describe('useTranscriptLiveEdge', () => {
     observers[0]!.cb();
     expect(scrollTop).toBe(1500);
   });
+
+  it('supports passive native scroll listeners, coalesces multi-tick frames, and deduplicates onPauseChange transitions', async () => {
+    const {
+      createTranscriptPauseChannel,
+      JumpToLatestButton,
+    } = await import('../components/views/chat/pane/JumpToLatestButton');
+
+    const onPauseChange = vi.fn();
+    const channel = createTranscriptPauseChannel(false);
+    let parentRenderCount = 0;
+
+    let scrollHeight = 1200;
+    const clientHeight = 300;
+    let scrollTop = 900;
+
+    function PassiveHarness() {
+      parentRenderCount += 1;
+      const transcriptRef = useRef<HTMLDivElement>(null);
+      const atLiveEdgeRef = useRef(true);
+      const { scrollToBottom } = useTranscriptLiveEdge(
+        transcriptRef,
+        'thread-passive',
+        atLiveEdgeRef,
+        {
+          contentKey: 'p-1',
+          passiveScroll: true,
+          onPauseChange: (paused) => {
+            onPauseChange(paused);
+            channel.setPaused(paused);
+          },
+        },
+      );
+      return (
+        <div>
+          <div data-testid="passive-scroller" className="chat-transcript" ref={transcriptRef}>
+            <div className="chat-transcript__column" />
+          </div>
+          <JumpToLatestButton channel={channel} label="Jump to latest" onClick={scrollToBottom} />
+        </div>
+      );
+    }
+
+    const { getByTestId, queryByTestId } = render(<PassiveHarness />);
+    const scroller = getByTestId('passive-scroller');
+    Object.defineProperty(scroller, 'scrollHeight', { get: () => scrollHeight, configurable: true });
+    Object.defineProperty(scroller, 'clientHeight', { get: () => clientHeight, configurable: true });
+    Object.defineProperty(scroller, 'scrollTop', {
+      get: () => scrollTop,
+      set: (val: number) => {
+        scrollTop = Math.min(val, Math.max(0, scrollHeight - clientHeight));
+      },
+      configurable: true,
+    });
+
+    const initialRenders = parentRenderCount;
+    expect(queryByTestId('thread-jump-latest')).toBeNull();
+
+    // Scroll away multiple times -> JumpToLatestButton mounts, onPauseChange fires ONCE, parent renders ZERO extra times
+    scrollTop = 200;
+    fireEvent.scroll(scroller);
+    scrollTop = 180;
+    fireEvent.scroll(scroller);
+    scrollTop = 150;
+    fireEvent.scroll(scroller);
+
+    expect(onPauseChange).toHaveBeenCalledTimes(1);
+    expect(onPauseChange).toHaveBeenLastCalledWith(true);
+    expect(getByTestId('thread-jump-latest')).toBeInTheDocument();
+    expect(parentRenderCount).toBe(initialRenders);
+
+    // Clicking Jump to latest scrolls to bottom and unmounts JumpToLatestButton without re-rendering parent
+    fireEvent.click(getByTestId('thread-jump-latest'));
+    expect(scrollTop).toBe(900);
+    expect(queryByTestId('thread-jump-latest')).toBeNull();
+    expect(parentRenderCount).toBe(initialRenders);
+  });
 });

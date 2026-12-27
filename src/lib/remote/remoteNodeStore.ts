@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import * as remoteIpc from '../ipc/remote';
 import {
   callRemoteNodeRpc,
@@ -1518,6 +1518,48 @@ export function useRemoteRepoFreshness(
   );
 }
 
+function remoteLiveRunsEqual(a: RemoteLiveRunInfo[], b: RemoteLiveRunInfo[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i].threadId !== b[i].threadId || a[i].status !== b[i].status) return false;
+  }
+  return true;
+}
+
+function remoteThreadSummariesEqual(a: RemoteThreadSummary[], b: RemoteThreadSummary[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i];
+    const y = b[i];
+    if (
+      x.id !== y.id ||
+      x.title !== y.title ||
+      x.status !== y.status ||
+      x.updatedAtUnixMs !== y.updatedAtUnixMs ||
+      x.unread !== y.unread ||
+      x.workspaceId !== y.workspaceId ||
+      x.provider !== y.provider ||
+      x.pendingApproval !== y.pendingApproval
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function remoteEntriesSummaryEqual(a: RemoteNodeCacheEntry, b: RemoteNodeCacheEntry): boolean {
+  if (a === b) return true;
+  return (
+    a.hostProfile?.os === b.hostProfile?.os &&
+    a.pendingApprovals.length === b.pendingApprovals.length &&
+    a.workspaces === b.workspaces &&
+    remoteLiveRunsEqual(a.liveRuns, b.liveRuns) &&
+    remoteThreadSummariesEqual(a.threads, b.threads)
+  );
+}
+
 /**
  * Subscribes to cached entries for all provided nodes and triggers background hydration
  * for connected nodes.
@@ -1538,5 +1580,62 @@ export function useAllRemoteThreads(
         entry: caches[node.id] ?? createEmptyEntry(node.id),
       })),
     [caches, nodes]
+  );
+}
+
+const EMPTY_REMOTE_ENTRIES: Array<{ node: RemoteNodeInfo; entry: RemoteNodeCacheEntry }> = [];
+
+/**
+ * Narrowed subscription for sidebar/roster consumers: ignores streaming deltas on
+ * `threadDetails` / `lastEventSeq` so remote thread body updates do NOT re-render
+ * `ThreadRoster` when summary/status fields are unchanged.
+ */
+export function useAllRemoteThreadSummaries(
+  nodes: RemoteNodeInfo[]
+): Array<{ node: RemoteNodeInfo; entry: RemoteNodeCacheEntry }> {
+  const nodesRef = useRef(nodes);
+  nodesRef.current = nodes;
+  const cachedSnapshotRef = useRef<Array<{ node: RemoteNodeInfo; entry: RemoteNodeCacheEntry }>>(
+    EMPTY_REMOTE_ENTRIES
+  );
+
+  const getSnapshot = useRef(() => {
+    const currentNodes = nodesRef.current;
+    const caches = remoteNodeStore.getSnapshot();
+    const prev = cachedSnapshotRef.current;
+    if (currentNodes.length === 0 && prev.length === 0) {
+      return prev;
+    }
+    if (
+      prev.length === currentNodes.length &&
+      currentNodes.every((node, i) => {
+        const entry = caches[node.id] ?? createEmptyEntry(node.id);
+        return (
+          prev[i].node.id === node.id &&
+          prev[i].node.name === node.name &&
+          prev[i].node.status === node.status &&
+          prev[i].node.hostProfile?.os === node.hostProfile?.os &&
+          remoteEntriesSummaryEqual(prev[i].entry, entry)
+        );
+      })
+    ) {
+      return prev;
+    }
+    const next = currentNodes.map((node) => ({
+      node,
+      entry: caches[node.id] ?? createEmptyEntry(node.id),
+    }));
+    cachedSnapshotRef.current = next;
+    return next;
+  }).current;
+
+  useEffect(() => {
+    remoteNodeStore.syncConnectedNodes(nodes);
+  }, [nodes]);
+
+  return useSyncExternalStore(
+    remoteNodeStore.subscribe,
+    getSnapshot,
+    () => EMPTY_REMOTE_ENTRIES
   );
 }

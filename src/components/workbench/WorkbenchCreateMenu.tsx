@@ -8,6 +8,7 @@ import {
   Globe,
   MessageSquare,
   Search,
+  Smartphone,
   Terminal,
   Waypoints,
 } from 'lucide-react';
@@ -62,6 +63,7 @@ const SECTION_LABELS: Record<CreateMenuCategory, string> = {
 function iconForKind(kind?: WorkbenchTabKind, category?: CreateMenuCategory) {
   if (category === 'command') return Command;
   if (category === 'url' || kind === 'browser') return Globe;
+  if (kind === 'mobile') return Smartphone;
   if (category === 'shell' || kind === 'terminal') return Terminal;
   if (kind === 'thread') return MessageSquare;
   if (kind === 'diff') return GitCompareArrows;

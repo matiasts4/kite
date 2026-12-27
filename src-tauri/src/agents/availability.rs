@@ -1,8 +1,7 @@
 use super::crud::request_body;
-use super::paths::plain_display_path;
 use super::types::*;
 use crate::chat::live_turns;
-use crate::persist::{agents, db_connection, persist, threads};
+use crate::persist::{agents, threads};
 use crate::terminal::engine_installed;
 use serde_json::{json, Value};
 use std::path::PathBuf;

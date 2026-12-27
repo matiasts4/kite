@@ -1,11 +1,10 @@
 use crate::terminal::{
-    bench_record_snapshot_poll, decode_base64, emit_terminal_activity, get_terminals,
-    has_local_terminal_instance, instance_exists, is_bench_active, log_dec2026_timeouts,
+    bench_record_snapshot_poll, decode_base64, emit_terminal_activity, get_terminals, instance_exists, is_bench_active, log_dec2026_timeouts,
     maybe_bind_provider_session, should_proxy_to_core_daemon, to_base64, TerminalInstance,
 };
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 fn take_terminal_output_buffer(inst: &TerminalInstance) -> Vec<u8> {
     inst.buffer

@@ -110,7 +110,6 @@ export const MOD_REGION_FILTERS: ReadonlyArray<{
   labelKey: BrowserMarketplacePanelsMessageKey;
 }> = [
   { id: 'all', labelKey: 'mktFilterModRegionAll' },
-  { id: 'titlebar', labelKey: 'mktFilterModRegionTitlebar' },
   { id: 'dock', labelKey: 'mktFilterModRegionDock' },
   { id: 'sidebar', labelKey: 'mktFilterModRegionSidebar' },
   { id: 'status-bar', labelKey: 'mktFilterModRegionStatusBar' },

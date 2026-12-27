@@ -500,7 +500,7 @@ fn compute_module_odd_metrics(odds: &[RoadmapLinkedOddDto], module_status: &str)
 }
 
 fn load_ticket_document_best_effort() -> TicketDocument {
-    let val = crate::tickets::ticket_snapshot();
+    let val = crate::tickets::commands::ticket_snapshot();
     serde_json::from_value::<TicketDocument>(val).unwrap_or(TicketDocument {
         schema_version: 1,
         revision: 1,
@@ -791,10 +791,7 @@ pub fn scan_project_roadmap_at(workspace_root: &Path) -> ProjectRoadmapSnapshotD
 }
 
 #[tauri::command]
-pub fn scan_project_roadmap(cwd: Option<String>) -> Result<ProjectRoadmapSnapshotDto, String> {
-    let root = resolve_workspace_root(cwd.as_deref());
-    Ok(scan_project_roadmap_at(&root))
-}
+pub async fn scan_project_roadmap(cwd: Option<String>) -> Result<ProjectRoadmapSnapshotDto, String> { tauri::async_runtime::spawn_blocking(move || scan_project_roadmap_at(&resolve_workspace_root(cwd.as_deref()))).await.map_err(|e| format!("task join error: {e}")) }
 
 #[cfg(test)]
 mod tests {

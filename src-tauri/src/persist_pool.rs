@@ -1,7 +1,8 @@
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -21,17 +22,65 @@ pub(crate) const DOMAIN_ALL: u8 = DOMAIN_WORKSPACES
     | DOMAIN_THREADS;
 
 static DIRTY_DOMAINS: AtomicU8 = AtomicU8::new(DOMAIN_ALL);
+static THREADS_STRUCTURAL_DIRTY: AtomicBool = AtomicBool::new(true);
+
+fn dirty_thread_ids() -> &'static Mutex<HashSet<String>> {
+    static CELL: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    CELL.get_or_init(|| Mutex::new(HashSet::new()))
+}
 
 pub fn mark_app_state_dirty() {
     DIRTY_DOMAINS.fetch_or(DOMAIN_APP_STATE, Ordering::Release);
 }
 
 pub fn mark_all_domains_dirty() {
+    THREADS_STRUCTURAL_DIRTY.store(true, Ordering::Release);
     DIRTY_DOMAINS.fetch_or(DOMAIN_ALL, Ordering::Release);
 }
 
-pub(crate) fn mark_threads_dirty() {
+pub fn mark_thread_dirty(thread_id: &str) {
+    if !thread_id.trim().is_empty() {
+        if let Ok(mut set) = dirty_thread_ids().lock() {
+            set.insert(thread_id.to_string());
+        }
+    }
     DIRTY_DOMAINS.fetch_or(DOMAIN_THREADS, Ordering::Release);
+}
+
+pub fn mark_threads_structural_dirty() {
+    THREADS_STRUCTURAL_DIRTY.store(true, Ordering::Release);
+    DIRTY_DOMAINS.fetch_or(DOMAIN_THREADS, Ordering::Release);
+}
+
+pub(crate) fn mark_threads_dirty() {
+    THREADS_STRUCTURAL_DIRTY.store(true, Ordering::Release);
+    DIRTY_DOMAINS.fetch_or(DOMAIN_THREADS, Ordering::Release);
+}
+
+pub(crate) fn take_dirty_thread_ids() -> (Option<HashSet<String>>, bool) {
+    let structural = THREADS_STRUCTURAL_DIRTY.swap(false, Ordering::AcqRel);
+    let ids = dirty_thread_ids()
+        .lock()
+        .map(|mut set| std::mem::take(&mut *set))
+        .unwrap_or_default();
+    if structural || ids.is_empty() {
+        (None, structural)
+    } else {
+        (Some(ids), false)
+    }
+}
+
+pub(crate) fn restore_dirty_thread_ids(ids: Option<HashSet<String>>, structural: bool) {
+    if structural {
+        THREADS_STRUCTURAL_DIRTY.store(true, Ordering::Release);
+    }
+    if let Some(set) = ids {
+        if !set.is_empty() {
+            if let Ok(mut guard) = dirty_thread_ids().lock() {
+                guard.extend(set);
+            }
+        }
+    }
 }
 
 pub(crate) fn take_dirty_domains() -> u8 {
@@ -187,6 +236,11 @@ pub fn persist_threads_only_async() {
     schedule_persist_async();
 }
 
+pub fn persist_thread_async(thread_id: &str) {
+    mark_thread_dirty(thread_id);
+    schedule_persist_async();
+}
+
 pub(crate) fn flush_persist_async_impl() {
     if !super::stores_initialized() {
         return;
@@ -329,7 +383,7 @@ pub(crate) fn schedule_background_eviction(keep_thread_id: &str) {
 pub(crate) fn apply_dirty_disk_snapshot_with_mask(
     tx: &rusqlite::Transaction<'_>,
     snapshot: &super::DirtyDiskSnapshot,
-    rev_cache: Option<&mut super::ThreadRevCache>,
+    mut rev_cache: Option<&mut super::ThreadRevCache>,
     mask: u8,
 ) -> Result<usize, rusqlite::Error> {
     if mask & DOMAIN_WORKSPACES != 0 {
@@ -339,12 +393,25 @@ pub(crate) fn apply_dirty_disk_snapshot_with_mask(
         super::sync_agents(tx, &snapshot.agents)?;
     }
     let serialized_threads = if mask & DOMAIN_THREADS != 0 {
-        super::sync_dirty_threads(
-            tx,
-            &snapshot.dirty_threads,
-            &snapshot.live_thread_ids,
-            rev_cache,
-        )?
+        if !snapshot.prepared_threads.is_empty() {
+            let count = super::upsert_prepared_threads_into_tx(
+                tx,
+                &snapshot.prepared_threads,
+                rev_cache.as_deref_mut(),
+            )?;
+            if snapshot.prune_absent {
+                super::prune_absent_threads(tx, &snapshot.live_thread_ids, rev_cache)?;
+            }
+            count
+        } else {
+            super::sync_dirty_threads_with_prune(
+                tx,
+                &snapshot.dirty_threads,
+                &snapshot.live_thread_ids,
+                snapshot.prune_absent,
+                rev_cache,
+            )?
+        }
     } else {
         0
     };
@@ -382,13 +449,36 @@ pub(crate) fn snapshot_dirty_disk_state_with_mask(mask: u8) -> super::DirtyDiskS
     } else {
         Vec::new()
     };
-    let (dirty_threads, live_thread_ids) = if mask & DOMAIN_THREADS != 0 {
-        let known_revs = super::persisted_thread_revs().lock().unwrap().clone();
-        let threads_guard = super::threads().lock().unwrap();
-        super::collect_dirty_threads(&threads_guard, &known_revs)
-    } else {
-        (Vec::new(), Vec::new())
-    };
+    let (dirty_threads, live_thread_ids, prepared_threads, prune_absent, dirty_thread_ids_taken, structural_dirty_taken) =
+        if mask & DOMAIN_THREADS != 0 {
+            let (dirty_ids_opt, structural) = take_dirty_thread_ids();
+            let (raw_dirty, live_ids, do_prune) = if let Some(ref id_set) = dirty_ids_opt {
+                // Targeted fast path: lock threads(), clone ONLY dirty IDs, drop immediately.
+                let threads_guard = super::threads().lock().unwrap();
+                let mut dirty = Vec::with_capacity(id_set.len());
+                for thread in threads_guard.iter() {
+                    if let Some(id) = super::json_row_id(thread) {
+                        if id_set.contains(id) && !super::is_thread_stub(thread) {
+                            dirty.push(thread.clone());
+                        }
+                    }
+                }
+                drop(threads_guard);
+                (dirty, Vec::new(), false)
+            } else {
+                // Full/structural path: lock persisted_thread_revs() and threads() separately.
+                let known_revs = super::persisted_thread_revs().lock().unwrap().clone();
+                let threads_guard = super::threads().lock().unwrap();
+                let (dirty, live_ids) = super::collect_dirty_threads(&threads_guard, &known_revs);
+                drop(threads_guard);
+                (dirty, live_ids, true)
+            };
+            // Pre-serialize data_json + summary_json with ZERO locks held!
+            let prepared = super::prepare_thread_rows(&raw_dirty);
+            (raw_dirty, live_ids, prepared, do_prune, dirty_ids_opt, structural)
+        } else {
+            (Vec::new(), Vec::new(), Vec::new(), false, None, false)
+        };
     let (last_provider, last_model, last_effort, grid, revision) = if mask & DOMAIN_APP_STATE != 0
     {
         let lp = super::last_provider().lock().unwrap().clone();
@@ -416,6 +506,10 @@ pub(crate) fn snapshot_dirty_disk_state_with_mask(mask: u8) -> super::DirtyDiskS
         agents,
         dirty_threads,
         live_thread_ids,
+        prepared_threads,
+        prune_absent,
+        dirty_thread_ids_taken,
+        structural_dirty_taken,
         last_provider,
         last_model,
         last_effort,

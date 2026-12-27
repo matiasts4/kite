@@ -1,11 +1,10 @@
 mod project;
 mod project_write;
 
-use super::super::cwd::resolve_mcp_default_cwd_with_context;
 use super::super::handlers::ctx::open_mcp_ctx_engine;
 use super::super::permissions::{
-    canonicalize_or_lexical, is_mutating_project_memory_action, is_project_memory_action,
-    is_readonly_memory_allowed_action, lexical_normalize_path, lookup_workspace_place_in_sqlite,
+    is_mutating_project_memory_action, is_project_memory_action,
+    is_readonly_memory_allowed_action,
     record_mcp_policy_denial_with_thread_at, McpCallContext, ToolPermissions,
 };
 use super::super::{extract_text_from_cli_output, tool_result};

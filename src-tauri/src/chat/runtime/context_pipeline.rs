@@ -3,7 +3,6 @@
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
 
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -18,14 +17,14 @@ pub use super::auto_compaction::{
     maybe_schedule_post_turn_auto_compaction, start_idle_compaction_watcher,
 };
 use crate::chat::runtime::prompt_cache_clock::idle_compaction_registry;
-use crate::chat::runtime::state::{is_thread_runtime_active, live_cv, live_turns};
+use crate::chat::runtime::state::{live_cv, live_turns};
 use crate::chat::runtime::thread_compaction_ipc::{
     emit_thread_repaired_event, CompactionTrigger,
 };
 use crate::chat::thread_cache::invalidate_thread_projection_cache;
 use crate::chat::threads::{touch, upsert_item};
 use crate::chat::utils::now_ms;
-use crate::persist::{persist, threads};
+use crate::persist::threads;
 
 #[derive(Debug, Clone)]
 struct ActiveCompactionRun {
@@ -54,6 +53,14 @@ pub fn active_compaction_trigger_for_thread(thread_id: &str) -> Option<&'static 
                 CompactionTrigger::Idle => "idle",
                 CompactionTrigger::Auto => "auto",
             })
+    })
+}
+
+pub fn active_compaction_run_id_for_thread(thread_id: &str) -> Option<String> {
+    active_compaction_runs().lock().ok().and_then(|runs| {
+        runs.iter()
+            .find(|(_, r)| r.thread_id == thread_id)
+            .map(|(run_id, _)| run_id.clone())
     })
 }
 
@@ -257,7 +264,7 @@ fn merge_and_persist_thread_context(
         }
     }
     if persist_disk {
-        persist();
+        crate::persist::persist_thread_async(thread_id);
     }
     merged_out
 }
@@ -563,7 +570,7 @@ fn upsert_compaction_divider_item(
         }
     }
     invalidate_thread_projection_cache(thread_id);
-    persist();
+    crate::persist::persist_thread_async(thread_id);
 }
 
 fn resolve_post_tokens_for_thread(
@@ -812,15 +819,16 @@ pub fn observe_provider_frame(thread_id: &str, run_id: &str, frame: &Value) {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CompactionSettleOutcome { pub was_compaction: bool, pub needs_auto_fallback: bool, pub tokens_before_hint: Option<u64> }
+
 /// Flushes throttled live context facts on turn settlement, finalizes active native
-/// compaction runs (including Antigravity and ACP providers without native boundary frames),
-/// and arms idle compaction. Returns `true` when `run_id` was itself a compaction run.
-pub fn on_turn_settled(
-    thread_id: &str,
-    run_id: &str,
-    succeeded: bool,
-    error_detail: Option<&str>,
-) -> bool {
+/// compaction runs, and arms idle compaction. Returns `true` when `run_id` was a compaction run.
+pub fn on_turn_settled(thread_id: &str, run_id: &str, succeeded: bool, error_detail: Option<&str>) -> bool {
+    on_turn_settled_with_handoff(thread_id, run_id, succeeded, error_detail, false).was_compaction
+}
+
+pub(crate) fn on_turn_settled_with_handoff(thread_id: &str, run_id: &str, succeeded: bool, error_detail: Option<&str>, defer_auto_fallback_to_caller: bool) -> CompactionSettleOutcome {
     let active_compact = active_compaction_runs()
         .lock()
         .ok()
@@ -890,32 +898,24 @@ pub fn on_turn_settled(
             );
             idle_compaction_registry().clear_auto_compaction_in_flight(thread_id);
             if matches!(active.trigger, CompactionTrigger::Auto) {
-                let tid = thread_id.to_string();
-                let before_hint = active.tokens_before;
-                let _ = std::thread::Builder::new()
-                    .name("kite-auto-compact-fallback".to_string())
-                    .spawn(move || {
-                        std::thread::sleep(Duration::from_millis(250));
-                        if is_thread_runtime_active(&tid) {
-                            return;
-                        }
-                        if let Ok(res) = super::thread_compaction_ipc::compact_thread_context_with_trigger_and_engine(
-                            tid.clone(),
-                            None,
-                            CompactionTrigger::Auto,
-                            "native_fallback_kite_ctx",
-                        ) {
-                            let post = res
-                                .get("tokensAfter")
-                                .and_then(Value::as_u64)
-                                .or(before_hint);
-                            idle_compaction_registry()
-                                .record_compaction_completed(&tid, post, now_ms());
-                        }
-                    });
+                if defer_auto_fallback_to_caller {
+                    return CompactionSettleOutcome {
+                        was_compaction: true,
+                        needs_auto_fallback: true,
+                        tokens_before_hint: active.tokens_before,
+                    };
+                }
+                super::compaction_queue::spawn_delayed_auto_fallback(
+                    thread_id.to_string(),
+                    active.tokens_before,
+                );
             }
         }
-        return true;
+        return CompactionSettleOutcome {
+            was_compaction: true,
+            needs_auto_fallback: false,
+            tokens_before_hint: active.tokens_before,
+        };
     }
 
     if let Ok(mut pending) = pending_live_facts().lock() {
@@ -958,7 +958,7 @@ pub fn on_turn_settled(
     } else {
         idle_compaction_registry().mark_turn_started(thread_id);
     }
-    false
+    CompactionSettleOutcome::default()
 }
 
 /// Tags a Claude `result` JSON frame with `billingOnly: true` when it carries cumulative

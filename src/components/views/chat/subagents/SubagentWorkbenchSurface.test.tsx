@@ -4,6 +4,7 @@ import type { SubagentRun } from '../../../../types';
 import { SubagentWorkbenchSurface } from './SubagentWorkbenchSurface';
 
 const chatIpcMocks = vi.hoisted(() => ({
+  getThreadOrchestrationSnapshot: vi.fn(),
   loadChatThread: vi.fn(),
   getThreadSubagentDetail: vi.fn(),
   respondChatApproval: vi.fn(async () => undefined),
@@ -19,6 +20,7 @@ vi.mock('@tauri-apps/api/event', () => ({
 }));
 
 vi.mock('../../../../lib/ipc/chat', () => ({
+  getThreadOrchestrationSnapshot: chatIpcMocks.getThreadOrchestrationSnapshot,
   loadChatThread: chatIpcMocks.loadChatThread,
   getThreadSubagentDetail: chatIpcMocks.getThreadSubagentDetail,
   respondChatApproval: chatIpcMocks.respondChatApproval,
@@ -93,9 +95,11 @@ describe('SubagentWorkbenchSurface', () => {
       items: [],
       completedAtUnixMs: null,
     });
-    chatIpcMocks.loadChatThread.mockResolvedValue({
-      id: 't-main',
+    chatIpcMocks.getThreadOrchestrationSnapshot.mockResolvedValue({
+      threadId: 't-main',
+      status: 'running',
       subagentRuns: [parentRun, nestedRun],
+      swarmState: null,
     });
     chatIpcMocks.getThreadSubagentDetail.mockImplementation(async (_tid: string, sid: string) =>
       sid === 'sub-2' ? nestedRun : parentRun,
@@ -132,6 +136,7 @@ describe('SubagentWorkbenchSurface', () => {
 
     fireEvent.click(screen.getByTestId('subagent-sheet-close'));
     expect(onClose).toHaveBeenCalledTimes(1);
+    expect(chatIpcMocks.loadChatThread).not.toHaveBeenCalled();
   });
 
   it('uses an opaque --menu-plate surface with no backdrop blur on the switcher dropdown', async () => {
@@ -171,9 +176,11 @@ describe('SubagentWorkbenchSurface', () => {
       prompt: 'Audit IPC handler schemas.',
       childThreadId: 'child-s1',
     });
-    chatIpcMocks.loadChatThread.mockResolvedValue({
-      id: 't-main',
+    chatIpcMocks.getThreadOrchestrationSnapshot.mockResolvedValue({
+      threadId: 't-main',
+      status: 'running',
       subagentRuns: [hunterRun, sentinelRun],
+      swarmState: null,
     });
     chatIpcMocks.getThreadSubagentDetail.mockImplementation(async (_tid: string, sid: string) =>
       sid === 'sub-s1' ? sentinelRun : hunterRun,

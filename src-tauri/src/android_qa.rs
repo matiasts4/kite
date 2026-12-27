@@ -521,7 +521,7 @@ fn reveal_sidecar_if_needed(
 }
 
 fn reveal_device_hub_if_needed(app: Option<&tauri::AppHandle>, background: bool, device_serial: Option<&str>) {
-    reveal_sidecar_if_needed(app, background, DEVICE_HUB_SIDECAR_ID, device_serial);
+    if !background { if let Some(handle) = app { let _ = handle.emit("mobile:reveal-emulator", json!({ "deviceSerial": device_serial })); } }
 }
 
 async fn ensure_sidecar_http_base(namespaced_id: &str) -> Result<String, String> {
@@ -1187,28 +1187,14 @@ async fn execute_single_android_step(
 
     match op.as_str() {
         "tap" | "click" => {
-            let (x, y, elem) = resolve_step_target(
-                serial, step, session_id, thread_id, agent, provider, model,
-            )
-            .await?;
-            let (code, _, stderr) = run_tool_hidden(
-                adb,
-                vec![
-                    "-s".into(),
-                    serial.into(),
-                    "shell".into(),
-                    "input".into(),
-                    "tap".into(),
-                    x.to_string(),
-                    y.to_string(),
-                ],
-                Duration::from_secs(10),
-            )
-            .await?;
-            if code != 0 {
-                return Err(format!("adb tap failed: {stderr}"));
+            let (x, y, elem) = resolve_step_target(serial, step, session_id, thread_id, agent, provider, model).await?;
+            let (nat_w, nat_h) = sessions_map().lock().ok().and_then(|m| m.get(serial).map(|s| (s.screen_width.max(320), s.screen_height.max(480)))).unwrap_or((1080, 2400));
+            if crate::mobile_emulator::manager().try_live_tap_native_px(serial, x, y, nat_w, nat_h) {
+                return Ok((json!({ "ok": true, "op": "tap", "x": x, "y": y, "via": "scrcpy" }), elem));
             }
-            Ok((json!({ "ok": true, "op": "tap", "x": x, "y": y }), elem))
+            let (code, _, stderr) = run_tool_hidden(adb, vec!["-s".into(), serial.into(), "shell".into(), "input".into(), "tap".into(), x.to_string(), y.to_string()], Duration::from_secs(10)).await?;
+            if code != 0 { return Err(format!("adb tap failed: {stderr}")); }
+            Ok((json!({ "ok": true, "op": "tap", "x": x, "y": y, "via": "adb" }), elem))
         }
         "long_press" => {
             let (x, y, elem) = resolve_step_target(
@@ -1306,64 +1292,26 @@ async fn execute_single_android_step(
                 )
                 .await;
             }
-            let encoded = encode_adb_input_text(text_val);
-            let (code, _, stderr) = run_tool_hidden(
-                adb.clone(),
-                vec![
-                    "-s".into(),
-                    serial.into(),
-                    "shell".into(),
-                    "input".into(),
-                    "text".into(),
-                    encoded,
-                ],
-                Duration::from_secs(10),
-            )
-            .await?;
-            if code != 0 {
-                return Err(format!("adb text input failed: {stderr}"));
+            let via = if crate::mobile_emulator::manager().try_live_type_text(serial, text_val) { "scrcpy" } else {
+                let encoded = encode_adb_input_text(text_val);
+                let (code, _, stderr) = run_tool_hidden(adb.clone(), vec!["-s".into(), serial.into(), "shell".into(), "input".into(), "text".into(), encoded], Duration::from_secs(10)).await?;
+                if code != 0 { return Err(format!("adb text input failed: {stderr}")); }
+                "adb"
+            };
+            if step.get("submit").and_then(Value::as_bool) == Some(true) && !crate::mobile_emulator::manager().try_live_keycode(serial, 66) {
+                let _ = run_tool_hidden(adb, vec!["-s".into(), serial.into(), "shell".into(), "input".into(), "keyevent".into(), "66".into()], Duration::from_secs(5)).await;
             }
-            if step.get("submit").and_then(Value::as_bool) == Some(true) {
-                let _ = run_tool_hidden(
-                    adb,
-                    vec![
-                        "-s".into(),
-                        serial.into(),
-                        "shell".into(),
-                        "input".into(),
-                        "keyevent".into(),
-                        "66".into(),
-                    ],
-                    Duration::from_secs(5),
-                )
-                .await;
-            }
-            Ok((json!({ "ok": true, "op": op, "typedChars": text_val.chars().count() }), elem))
+            Ok((json!({ "ok": true, "op": op, "typedChars": text_val.chars().count(), "via": via }), elem))
         }
         "key" | "press" => {
-            let key_raw = step
-                .get("key")
-                .or_else(|| step.get("value"))
-                .and_then(Value::as_str)
-                .ok_or_else(|| "Step `key` requires `key` name or keycode.".to_string())?;
+            let key_raw = step.get("key").or_else(|| step.get("value")).and_then(Value::as_str).ok_or_else(|| "Step `key` requires `key` name or keycode.".to_string())?;
             let keycode = resolve_android_keycode(key_raw)?;
-            let (code, _, stderr) = run_tool_hidden(
-                adb,
-                vec![
-                    "-s".into(),
-                    serial.into(),
-                    "shell".into(),
-                    "input".into(),
-                    "keyevent".into(),
-                    keycode.to_string(),
-                ],
-                Duration::from_secs(10),
-            )
-            .await?;
-            if code != 0 {
-                return Err(format!("adb keyevent failed: {stderr}"));
+            if crate::mobile_emulator::manager().try_live_keycode(serial, keycode as i32) {
+                return Ok((json!({ "ok": true, "op": "key", "keycode": keycode, "via": "scrcpy" }), None));
             }
-            Ok((json!({ "ok": true, "op": "key", "keycode": keycode }), None))
+            let (code, _, stderr) = run_tool_hidden(adb, vec!["-s".into(), serial.into(), "shell".into(), "input".into(), "keyevent".into(), keycode.to_string()], Duration::from_secs(10)).await?;
+            if code != 0 { return Err(format!("adb keyevent failed: {stderr}")); }
+            Ok((json!({ "ok": true, "op": "key", "keycode": keycode, "via": "adb" }), None))
         }
         "swipe" | "scroll" => {
             let (w, h) = {
@@ -1392,33 +1340,13 @@ async fn execute_single_android_step(
                     _ => (w / 2, (h * 3) / 4, w / 2, h / 4),
                 },
             };
-            let dur_ms = step
-                .get("durationMs")
-                .or_else(|| step.get("duration_ms"))
-                .and_then(Value::as_u64)
-                .unwrap_or(500)
-                .clamp(100, 2000);
-            let (code, _, stderr) = run_tool_hidden(
-                adb,
-                vec![
-                    "-s".into(),
-                    serial.into(),
-                    "shell".into(),
-                    "input".into(),
-                    "swipe".into(),
-                    x1.to_string(),
-                    y1.to_string(),
-                    x2.to_string(),
-                    y2.to_string(),
-                    dur_ms.to_string(),
-                ],
-                Duration::from_secs(10),
-            )
-            .await?;
-            if code != 0 {
-                return Err(format!("adb swipe failed: {stderr}"));
+            let dur_ms = step.get("durationMs").or_else(|| step.get("duration_ms")).and_then(Value::as_u64).unwrap_or(500).clamp(100, 2000);
+            if crate::mobile_emulator::manager().try_live_swipe_native_px(serial, x1, y1, x2, y2, w, h, dur_ms) {
+                return Ok((json!({ "ok": true, "op": "swipe", "direction": dir, "from": [x1, y1], "to": [x2, y2], "via": "scrcpy" }), None));
             }
-            Ok((json!({ "ok": true, "op": "swipe", "direction": dir, "from": [x1, y1], "to": [x2, y2] }), None))
+            let (code, _, stderr) = run_tool_hidden(adb, vec!["-s".into(), serial.into(), "shell".into(), "input".into(), "swipe".into(), x1.to_string(), y1.to_string(), x2.to_string(), y2.to_string(), dur_ms.to_string()], Duration::from_secs(10)).await?;
+            if code != 0 { return Err(format!("adb swipe failed: {stderr}")); }
+            Ok((json!({ "ok": true, "op": "swipe", "direction": dir, "from": [x1, y1], "to": [x2, y2], "via": "adb" }), None))
         }
         "scroll_to" => {
             let needle = step
@@ -3397,6 +3325,12 @@ pub async fn execute_android_action(app: Option<&tauri::AppHandle>, request: &Va
                 other => json!({ "ok": false, "action": "preview", "error": format!("Unknown preview op '{other}'. Expected: list, session, render, state, settings.") }),
             }
         }
+        "rotate" | "permissions" | "shake" | "open_url" | "button" => {
+            match resolve_target_serial(request).await {
+                Ok(serial) => crate::mobile_emulator::manager().dispatch_qa_action(&serial, &action, request).await,
+                Err(err) => json!({ "ok": false, "error": err }),
+            }
+        }
         "takeover" | "resume" | "receipt" => {
             let serial = match resolve_target_serial(request).await {
                 Ok(s) => s,
@@ -3446,14 +3380,18 @@ pub async fn execute_android_action(app: Option<&tauri::AppHandle>, request: &Va
 
 /// Returns current in-memory Android QA session state for RightDock & SidecarPanelView.
 #[tauri::command]
-pub fn get_android_qa_state(_request: Option<Value>) -> Value {
-    let (sessions, active_count, paused_count) = collect_android_qa_session_summary();
-    json!({
-        "ok": true,
-        "sessions": sessions,
-        "activeCount": active_count,
-        "pausedCount": paused_count,
+pub async fn get_android_qa_state(_request: Option<Value>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let (sessions, active_count, paused_count) = collect_android_qa_session_summary();
+        json!({
+            "ok": true,
+            "sessions": sessions,
+            "activeCount": active_count,
+            "pausedCount": paused_count,
+        })
     })
+    .await
+    .map_err(|e| format!("task join error: {e}"))
 }
 
 /// Marks a target Android device session (or all active sessions when omitted) as user-taken-over

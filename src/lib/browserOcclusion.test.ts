@@ -1,4 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+// @vitest-environment jsdom
+import React from 'react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, cleanup } from '@testing-library/react';
 import {
   acquireBrowserOcclusion,
   getActiveBrowserCutouts,
@@ -7,6 +10,7 @@ import {
   releaseBrowserOcclusion,
   resetBrowserOcclusionForTests,
   upsertBrowserCutout,
+  useBrowserOverlayOcclusion,
 } from './browserOcclusion';
 
 const { mockSetBrowserGlobalOcclusion } = vi.hoisted(() => ({
@@ -110,5 +114,92 @@ describe('browserOcclusion ref-counted store', () => {
 
     releaseBrowserCutout('resource-popover');
     expect(mockSetBrowserGlobalOcclusion).toHaveBeenLastCalledWith(false, []);
+  });
+
+  describe('useBrowserOverlayOcclusion rAF coalescing and target filtering', () => {
+    let rafQueue: FrameRequestCallback[];
+    let nextRafId: number;
+    let origRaf: typeof window.requestAnimationFrame;
+    let origCancelRaf: typeof window.cancelAnimationFrame;
+
+    beforeEach(() => {
+      rafQueue = [];
+      nextRafId = 1;
+      origRaf = window.requestAnimationFrame;
+      origCancelRaf = window.cancelAnimationFrame;
+      window.requestAnimationFrame = vi.fn((cb: FrameRequestCallback) => {
+        rafQueue.push(cb);
+        return nextRafId++;
+      });
+      window.cancelAnimationFrame = vi.fn();
+    });
+
+    afterEach(() => {
+      cleanup();
+      window.requestAnimationFrame = origRaf;
+      window.cancelAnimationFrame = origCancelRaf;
+    });
+
+    it('ignores unrelated scroll/transitionend events and coalesces relevant events to one rAF', () => {
+      const popoverRef = { current: null as HTMLElement | null };
+      const unrelatedEl = document.createElement('div');
+      document.body.appendChild(unrelatedEl);
+
+      const Harness = () => {
+        const ref = React.useRef<HTMLDivElement | null>(null);
+        React.useEffect(() => {
+          popoverRef.current = ref.current;
+        }, []);
+        useBrowserOverlayOcclusion(true, 'test-popover', { elementRef: ref, radius: 8 });
+        return React.createElement(
+          'div',
+          { 'data-testid': 'popover-wrapper' },
+          React.createElement('div', { ref, 'data-testid': 'popover-el' }),
+        );
+      };
+
+      const { getByTestId } = render(React.createElement(Harness));
+      const popoverEl = getByTestId('popover-el');
+      const rectSpy = vi.spyOn(popoverEl, 'getBoundingClientRect').mockReturnValue({
+        left: 10,
+        top: 20,
+        width: 200,
+        height: 120,
+        right: 210,
+        bottom: 140,
+        x: 10,
+        y: 20,
+        toJSON: () => ({}),
+      } as DOMRect);
+
+      // Drain initial mount rAF1/rAF2
+      while (rafQueue.length > 0) {
+        const cb = rafQueue.shift()!;
+        cb(16);
+      }
+      rectSpy.mockClear();
+      mockSetBrowserGlobalOcclusion.mockClear();
+
+      // Unrelated scroll and transitionend events must NOT schedule a rAF or measure
+      unrelatedEl.dispatchEvent(new Event('scroll', { bubbles: false }));
+      unrelatedEl.dispatchEvent(new Event('transitionend', { bubbles: false }));
+      expect(rafQueue).toHaveLength(0);
+      expect(rectSpy).not.toHaveBeenCalled();
+
+      // Multiple relevant events in the same frame coalesce to a single rAF callback
+      popoverEl.dispatchEvent(new Event('scroll', { bubbles: false }));
+      popoverEl.dispatchEvent(new Event('transitionend', { bubbles: false }));
+      document.body.dispatchEvent(new Event('scroll', { bubbles: false }));
+      expect(rafQueue).toHaveLength(1);
+      expect(rectSpy).not.toHaveBeenCalled();
+
+      // Flushing the single coalesced rAF executes exactly one measurement
+      const pending = rafQueue.shift()!;
+      pending(32);
+      expect(rectSpy).toHaveBeenCalledTimes(1);
+
+      rectSpy.mockRestore();
+      unrelatedEl.remove();
+    });
   });
 });

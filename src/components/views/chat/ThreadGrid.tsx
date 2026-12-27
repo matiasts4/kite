@@ -1,8 +1,4 @@
 import React from 'react';
-import { AnimatePresence, motion, useIsPresent } from 'motion/react';
-import { useReduceMotion } from '../../../motion/standard/context';
-import { prefersReducedMotion } from '../../../motion/contract';
-import { tweens } from '../../../motion/standard/tokens';
 import { SpinnerIcon } from './ChatIcons';
 import { SingleThreadPane } from './SingleThreadPane';
 import { ThreadSplitPickerPane } from './pane/ThreadSplitPickerPane';
@@ -258,67 +254,6 @@ function getTopLeftLeafId(root: ThreadSplitNode | null | undefined): string | nu
   return node?.id ?? null;
 }
 
-interface ThreadGridCellMotionProps {
-  threadId: string;
-  className: string;
-  style: React.CSSProperties;
-  reducedMotion: boolean;
-  onDragOver?: React.DragEventHandler<HTMLDivElement>;
-  onDragLeave?: React.DragEventHandler<HTMLDivElement>;
-  onDrop?: React.DragEventHandler<HTMLDivElement>;
-  children: React.ReactNode;
-}
-
-const ThreadGridCellMotion: React.FC<ThreadGridCellMotionProps> = ({
-  threadId,
-  className,
-  style,
-  reducedMotion,
-  onDragOver,
-  onDragLeave,
-  onDrop,
-  children,
-}) => {
-  const isPresent = useIsPresent();
-  const cellRef = React.useRef<HTMLDivElement>(null);
-
-  React.useLayoutEffect(() => {
-    const node = cellRef.current as (HTMLDivElement & { inert?: boolean }) | null;
-    if (node) {
-      node.inert = !isPresent;
-    }
-  }, [isPresent]);
-
-  return (
-    <motion.div
-      ref={cellRef}
-      className={className}
-      data-thread-grid-cell={threadId}
-      data-motion-present={isPresent ? 'true' : 'false'}
-      aria-hidden={!isPresent || undefined}
-      style={{
-        ...style,
-        zIndex: isPresent ? 1 : 0,
-        pointerEvents: isPresent ? undefined : 'none',
-      }}
-      initial={{ opacity: 0 }}
-      animate={{
-        opacity: 1,
-        transition: reducedMotion ? tweens.instant : tweens.fade,
-      }}
-      exit={{
-        opacity: 0,
-        transition: reducedMotion ? tweens.instant : tweens.swap,
-      }}
-      onDragOver={onDragOver}
-      onDragLeave={onDragLeave}
-      onDrop={onDrop}
-    >
-      {children}
-    </motion.div>
-  );
-};
-
 const EMPTY_ATTACHMENTS: ChatAttachment[] = [];
 const EMPTY_DYNAMIC_MODELS: ModelOption[] = [];
 const EMPTY_DYNAMIC_AGENTS: OrchestratorSelection[] = [];
@@ -461,8 +396,6 @@ const ThreadGridInner: React.FC<ThreadGridProps> = ({
   const rightDockToggleLeafId = activeMaximizedLeafId ?? getRightmostTopLeafId(effectiveTree);
   const topLeftLeafId = activeMaximizedLeafId ?? getTopLeftLeafId(effectiveTree);
   const canSplit = !embedded && leaves.length < MAX_THREAD_SPLIT_PANES;
-  const contextReduceMotion = useReduceMotion();
-  const reducedMotion = contextReduceMotion || prefersReducedMotion();
   const effectiveTreeRef = React.useRef(effectiveTree);
   effectiveTreeRef.current = effectiveTree;
 
@@ -670,15 +603,9 @@ const ThreadGridInner: React.FC<ThreadGridProps> = ({
         latestCallbacksRef.current.onApprovalDecision(tid, decision, reqId),
       onChildApprovalDecision: (childTid, decision, reqId) =>
         latestCallbacksRef.current.onApprovalDecision(childTid, decision, reqId),
-      onRewindThread: latestCallbacksRef.current.onRewindThread
-        ? (messageId) => latestCallbacksRef.current.onRewindThread!(tid, messageId)
-        : undefined,
-      onLoadEarlierItems: latestCallbacksRef.current.onLoadEarlierItems
-        ? () => latestCallbacksRef.current.onLoadEarlierItems!(tid)
-        : undefined,
-      onEnsureFullHydrated: latestCallbacksRef.current.onEnsureFullHydrated
-        ? () => latestCallbacksRef.current.onEnsureFullHydrated!(tid)
-        : undefined,
+      onRewindThread: (messageId) => latestCallbacksRef.current.onRewindThread?.(tid, messageId),
+      onLoadEarlierItems: () => latestCallbacksRef.current.onLoadEarlierItems?.(tid),
+      onEnsureFullHydrated: () => latestCallbacksRef.current.onEnsureFullHydrated?.(tid),
     };
     leafPaneCallbacksRef.current.set(cacheKey, created);
     return created;
@@ -811,7 +738,7 @@ const ThreadGridInner: React.FC<ThreadGridProps> = ({
         onUpdateConfig={paneCb.onUpdateConfig}
         onApprovalDecision={paneCb.onApprovalDecision}
         onChildApprovalDecision={paneCb.onChildApprovalDecision}
-        onRewindThread={paneCb.onRewindThread}
+        onRewindThread={onRewindThread ? paneCb.onRewindThread : undefined}
         onLoadEarlierItems={onLoadEarlierItems ? paneCb.onLoadEarlierItems : undefined}
         onEnsureFullHydrated={onEnsureFullHydrated ? paneCb.onEnsureFullHydrated : undefined}
       />
@@ -950,28 +877,26 @@ const ThreadGridInner: React.FC<ThreadGridProps> = ({
         style={{ width: '100%', height: '100%', position: 'relative' }}
       >
         {singleLeaf ? (
-          <AnimatePresence initial={false}>
-            <ThreadGridCellMotion
-              key={singleLeaf.id}
-              threadId={singleLeaf.threadId!}
-              className="thread-grid__cell thread-grid__cell--focused"
-              reducedMotion={reducedMotion}
-              style={{
-                position: 'absolute',
-                inset: 0,
-                width: '100%',
-                height: '100%',
-              }}
-              onDragOver={(e) => handleDragOverLeaf(e, singleLeaf.id)}
-              onDragLeave={(e) => handleDragLeaveLeaf(e, singleLeaf.id)}
-              onDrop={(e) => handleDropLeaf(e, singleLeaf)}
-            >
-              <div className="thread-split-leaf thread-split-leaf--focused">
-                {renderDropOverlay(singleLeaf)}
-                {renderLeafBody(singleLeaf)}
-              </div>
-            </ThreadGridCellMotion>
-          </AnimatePresence>
+          <div
+            className="thread-grid__cell thread-grid__cell--focused"
+            data-thread-grid-cell={singleLeaf.threadId!}
+            data-motion-present="true"
+            style={{
+              position: 'absolute',
+              inset: 0,
+              width: '100%',
+              height: '100%',
+              zIndex: 1,
+            }}
+            onDragOver={(e) => handleDragOverLeaf(e, singleLeaf.id)}
+            onDragLeave={(e) => handleDragLeaveLeaf(e, singleLeaf.id)}
+            onDrop={(e) => handleDropLeaf(e, singleLeaf)}
+          >
+            <div className="thread-split-leaf thread-split-leaf--focused">
+              {renderDropOverlay(singleLeaf)}
+              {renderLeafBody(singleLeaf)}
+            </div>
+          </div>
         ) : effectiveTree ? (
           renderSplitNode(effectiveTree)
         ) : null}

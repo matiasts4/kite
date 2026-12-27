@@ -142,6 +142,7 @@
 }
 
 .workbench-tab__icon { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; color: var(--text-muted, var(--text-secondary)); }
+.workbench-tab[data-tab-kind='swarm'] .workbench-tab__icon { color: color-mix(in srgb, var(--accent) 82%, var(--text-primary)); }
 .workbench-tab--active .workbench-tab__icon { color: var(--accent); }
 .workbench-tab__label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .workbench-tab--preview .workbench-tab__label { font-style: italic; }

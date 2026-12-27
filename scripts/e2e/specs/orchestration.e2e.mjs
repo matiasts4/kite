@@ -517,7 +517,12 @@ export async function run(ctx) {
   await failedDisclosureToggle.click();
 
   await page.waitForFunction(
-    () => Boolean(document.querySelector('.chat-subagent-card.chat-subagent-card--failed')),
+    () =>
+      Boolean(
+        document.querySelector(
+          '.chat-subagent-row.chat-subagent-row--failed, .chat-subagent-card.chat-subagent-card--failed',
+        ),
+      ),
     null,
     { timeout: 10_000 },
   );
@@ -533,8 +538,12 @@ export async function run(ctx) {
       return r >= 180 && r - Math.max(g, b) >= 60;
     };
     const toggle = document.querySelector('[data-testid="subagent-failed-disclosure"] .chat-subagent-failed-disclosure__toggle');
-    const card = document.querySelector('.chat-subagent-card.chat-subagent-card--failed');
-    const state = document.querySelector('.chat-subagent-card__state--failed');
+    const card = document.querySelector(
+      '.chat-subagent-row.chat-subagent-row--failed, .chat-subagent-card.chat-subagent-card--failed',
+    );
+    const state = document.querySelector(
+      '.chat-subagent-row__state--failed, .chat-subagent-card__state--failed',
+    );
     const samples = [
       toggle && ['toggle.color', getComputedStyle(toggle).color],
       toggle && ['toggle.border', getComputedStyle(toggle).borderColor],

@@ -197,7 +197,10 @@ export function useStreamSubscriptions({
           if (cancelled || !isMountedRef.current) return;
           const targetId = event.payload?.threadId;
           if (!targetId) return;
-          if (event.payload?.reason === 'compacting') {
+          if (
+            event.payload?.reason === 'compacting' ||
+            event.payload?.reason === 'queued_turn_started'
+          ) {
             void checkLiveRunsRef.current();
             return;
           }

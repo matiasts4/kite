@@ -4,7 +4,8 @@ param (
     [switch]$Rebuild = $false,
     [switch]$NativeDeck = $false,
     [switch]$KillDaemon = $false,
-    [switch]$Background = $false
+    [switch]$Background = $false,
+    [switch]$WithCli = $false
 )
 
 $ErrorActionPreference = "Stop"
@@ -39,18 +40,23 @@ $env:WEBVIEW2_USER_DATA_FOLDER = "$env:LOCALAPPDATA\dev.kite.code.dev\EBWebView"
 
 # 1. Clean up old DEV GUI processes and locks (preserves installed production app and live kite-core --daemon)
 Write-Host "[1/4] Limpiando instancias GUI de desarrollo previas y bloqueos WebView2..." -ForegroundColor Cyan
-Get-CimInstance Win32_Process -Filter "Name = 'kite-code.exe' OR Name = 'kite-gpui.exe'" -ErrorAction SilentlyContinue | Where-Object {
-    $isDevPath = $_.ExecutablePath -and (($_.ExecutablePath -like "*\target\debug\*") -or ($_.ExecutablePath -like "*\crates\kite-gpui\target\*"))
-    $isDaemon = $_.CommandLine -and ($_.CommandLine -like "*--daemon*")
-    $isDevPath -and ($KillDaemon -or (-not $isDaemon))
-} | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+$stoppedAnyProcess = $false
+Get-CimInstance Win32_Process -Filter "Name = 'kite-code.exe' OR Name = 'kite-gpui.exe' OR Name = 'msedgewebview2.exe'" -ErrorAction SilentlyContinue | Where-Object {
+    if ($_.Name -ieq 'msedgewebview2.exe') {
+        $_.CommandLine -and ($_.CommandLine -like "*dev.kite.code.dev*")
+    } else {
+        $isDevPath = $_.ExecutablePath -and (($_.ExecutablePath -like "*\target\debug\*") -or ($_.ExecutablePath -like "*\crates\kite-gpui\target\*"))
+        $isDaemon = $_.CommandLine -and ($_.CommandLine -like "*--daemon*")
+        $isDevPath -and ($KillDaemon -or (-not $isDaemon))
+    }
+} | ForEach-Object {
+    $stoppedAnyProcess = $true
+    Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+}
 
-# Also terminate orphaned dev WebView2 processes to release EBWebView files
-Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" -ErrorAction SilentlyContinue | Where-Object {
-    $_.CommandLine -and ($_.CommandLine -like "*dev.kite.code.dev*")
-} | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-
-Start-Sleep -Milliseconds 600
+if ($stoppedAnyProcess) {
+    Start-Sleep -Milliseconds 400
+}
 
 $devLockPath = "$env:LOCALAPPDATA\dev.kite.code.dev\EBWebView\Default\LOCK"
 if (Test-Path $devLockPath) {
@@ -343,8 +349,35 @@ public class DesktopManager {
 "@
 $script:desktopLauncherReady = $false
 try {
-    Add-Type -TypeDefinition $csharpSource -ErrorAction Stop
-    $script:desktopLauncherReady = $true
+    if ("DesktopManager" -as [type]) {
+        $script:desktopLauncherReady = $true
+    } else {
+        $cacheDir = Join-Path $env:LOCALAPPDATA "Kite Code\cache"
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $hashBytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($csharpSource))
+            $hashHex = ([System.BitConverter]::ToString($hashBytes) -replace '-', '').Substring(0, 12).ToLowerInvariant()
+        } finally {
+            $sha.Dispose()
+        }
+        $cachedDll = Join-Path $cacheDir "KiteDesktopManager-$hashHex.dll"
+        if (-not (Test-Path -LiteralPath $cachedDll)) {
+            try {
+                New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
+                $tmpDll = "$cachedDll.$PID.tmp.dll"
+                Add-Type -TypeDefinition $csharpSource -OutputAssembly $tmpDll -ErrorAction Stop
+                Move-Item -LiteralPath $tmpDll -Destination $cachedDll -Force -ErrorAction SilentlyContinue
+            } catch {
+                # Fall back to direct in-memory compile below if disk cache write fails
+            }
+        }
+        if (Test-Path -LiteralPath $cachedDll) {
+            Add-Type -Path $cachedDll -ErrorAction Stop
+        } else {
+            Add-Type -TypeDefinition $csharpSource -ErrorAction Stop
+        }
+        $script:desktopLauncherReady = $true
+    }
 } catch {
     Write-Host "No se pudo preparar el lanzador de escritorio ($($_.Exception.Message)). Se usará Start-Process." -ForegroundColor Yellow
 }
@@ -378,12 +411,13 @@ if ($NativeDeck) {
         $needsBuild = $true
     } else {
         $binTime = (Get-Item $binary).LastWriteTime
-        $newerSrc = Get-ChildItem (Join-Path $SrcTauriDir "src") -Recurse -Filter "*.rs" | Where-Object { $_.LastWriteTime -gt $binTime }
-        $newerIcons = Get-ChildItem (Join-Path $SrcTauriDir "icons") -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $binTime }
-        $newerMeta = @("Cargo.toml", "build.rs", "tauri.conf.json") |
+        $newerSrc = Get-ChildItem (Join-Path $SrcTauriDir "src") -Recurse -Filter "*.rs" -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $binTime } | Select-Object -First 1
+        $newerCrateSrc = Get-ChildItem (Join-Path $SrcTauriDir "crates") -Recurse -Include "*.rs","Cargo.toml" -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $binTime } | Select-Object -First 1
+        $newerIcons = Get-ChildItem (Join-Path $SrcTauriDir "icons") -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $binTime } | Select-Object -First 1
+        $newerMeta = @("Cargo.toml", "Cargo.lock", "build.rs", "tauri.conf.json") |
             ForEach-Object { Join-Path $SrcTauriDir $_ } |
-            Where-Object { (Test-Path $_) -and ((Get-Item $_).LastWriteTime -gt $binTime) }
-        if ($newerSrc -or $newerIcons -or $newerMeta) {
+            Where-Object { (Test-Path $_) -and ((Get-Item $_).LastWriteTime -gt $binTime) } | Select-Object -First 1
+        if ($newerSrc -or $newerCrateSrc -or $newerIcons -or $newerMeta) {
             $needsBuild = $true
         }
     }
@@ -393,11 +427,15 @@ if ($NativeDeck) {
         Get-Process -Name "*kite*" -ErrorAction SilentlyContinue | Where-Object {
             $_.Path -and ($_.Path -like "*\target\debug\*")
         } | Stop-Process -Force -ErrorAction SilentlyContinue
-        Start-Sleep -Milliseconds 300
+        Start-Sleep -Milliseconds 250
 
         Write-Host "Compilando backend en modo desarrollo en tiempo real (Vite devUrl activo, cfg(dev) por defecto)..." -ForegroundColor Yellow
         Push-Location $SrcTauriDir
-        cargo build --bin kite-code --bin kite
+        if ($WithCli) {
+            cargo build -p kite-code --bin kite-code -p kite-cli --bin kite
+        } else {
+            cargo build -p kite-code --bin kite-code
+        }
         Pop-Location
         if (-not (Test-Path $binary)) {
             Write-Error "No se pudo compilar el ejecutable $binary."
@@ -408,7 +446,15 @@ if ($NativeDeck) {
         $cleanScript = Join-Path $ProjectRoot "scripts\clean-artifacts.mjs"
         if (Test-Path -LiteralPath $cleanScript) {
             try {
-                & node $cleanScript --quiet --temp-dir "$originalTemp"
+                $nodeCmd = Get-Command node.exe -ErrorAction SilentlyContinue
+                if ($nodeCmd) {
+                    $cleanArgs = '"{0}" --quiet --temp-dir "{1}"' -f $cleanScript, $originalTemp
+                    if ($script:desktopLauncherReady) {
+                        [void][DesktopManager]::LaunchHidden($nodeCmd.Source, $cleanArgs, $ProjectRoot)
+                    } else {
+                        Start-Process -FilePath $nodeCmd.Source -ArgumentList $cleanArgs -WorkingDirectory $ProjectRoot -WindowStyle Hidden
+                    }
+                }
             } catch {
                 # Non-fatal post-build artifact pruning
             }
@@ -418,7 +464,7 @@ if ($NativeDeck) {
     }
 }
 
-if (-not $NativeDeck) {
+if ((-not $NativeDeck) -and $needsBuild) {
     Write-Host "Reconfirmando Vite antes de abrir la ventana..." -ForegroundColor Cyan
     Ensure-KiteVite
 }

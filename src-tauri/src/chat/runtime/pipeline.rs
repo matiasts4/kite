@@ -493,7 +493,7 @@ pub fn is_mutating_tool_action_in_cwd(
     }
     if matches!(
         kind,
-        "read" | "search" | "webSearch" | "planUpdate" | "think" | "reasoning" | "subagent" | "swarm"
+        "read" | "search" | "webSearch" | "planUpdate" | "taskList" | "think" | "reasoning" | "subagent" | "swarm"
     ) {
         return false;
     }
@@ -2507,8 +2507,13 @@ pub fn apply_known_turn_pipeline(thread_id: &str, run_id: &str, assistant_id: &s
                 set_thread_field(thread_id, "pendingUserInput", value);
                 set_thread_field(thread_id, "status", json!("waiting"));
             }
-            ProviderTurnEvent::PlanUpdated { title, status, body } => {
-                project_plan(thread_id, run_id, &title, &status, &body);
+            ProviderTurnEvent::PlanUpdated {
+                title,
+                status,
+                body,
+                task_list,
+            } => {
+                project_plan(thread_id, run_id, &title, &status, &body, task_list.as_ref());
                 if matches!(
                     frame.get("method").and_then(Value::as_str),
                     Some("x.ai/exit_plan_mode") | Some("_x.ai/exit_plan_mode")
@@ -2871,6 +2876,7 @@ pub fn upsert_tool_snapshot(thread_id: &str, run_id: &str, snap: &ToolCallSnapsh
     let runtime_active = super::state::is_thread_runtime_active(thread_id);
     let mut sub_meta = snap.subagent_meta.clone();
     let mut swarm_meta = snap.swarm_meta.clone();
+    let mut task_list_meta = snap.task_list.clone();
     let mut thread_active = false;
     {
         let items = threads().lock().unwrap();
@@ -2911,6 +2917,18 @@ pub fn upsert_tool_snapshot(thread_id: &str, run_id: &str, snap: &ToolCallSnapsh
                 swarm_meta = Some(match swarm_meta.take() {
                     Some(m) => crate::acp::merge_swarm_meta(Some(&ex_swarm), m),
                     None => ex_swarm,
+                });
+            }
+            if let Some(ex_tasks) = existing
+                .get("taskList")
+                .and_then(|v| serde_json::from_value::<crate::acp::TaskListMeta>(v.clone()).ok())
+            {
+                task_list_meta = Some(match task_list_meta.take() {
+                    Some(m) => crate::acp::merge_task_list_meta(Some(&ex_tasks), m),
+                    None => crate::acp::enrich_task_list_from_output(
+                        &ex_tasks,
+                        Some(snap.output.as_str()),
+                    ),
                 });
             }
             for key in ["toolName", "toolKind", "title", "detail"] {
@@ -3043,6 +3061,12 @@ pub fn upsert_tool_snapshot(thread_id: &str, run_id: &str, snap: &ToolCallSnapsh
         item["toolKind"] = json!("swarm");
         if let Ok(v) = serde_json::to_value(m) {
             item["swarmMeta"] = v;
+        }
+    }
+    if let Some(ref m) = task_list_meta {
+        item["toolKind"] = json!("taskList");
+        if let Ok(v) = serde_json::to_value(m) {
+            item["taskList"] = v;
         }
     }
     register_or_finish_in_flight_dispatch(thread_id, snap, &item, streaming);
@@ -3476,7 +3500,92 @@ pub fn project_approval(thread_id: &str, run_id: &str, request_id: &str, tool_na
     );
 }
 
-pub fn project_plan(thread_id: &str, run_id: &str, title: &str, status: &str, body: &str) {
+pub fn project_plan(
+    thread_id: &str,
+    run_id: &str,
+    title: &str,
+    status: &str,
+    body: &str,
+    task_list: Option<&crate::acp::TaskListMeta>,
+) {
+    if let Some(meta) = task_list {
+        let meta_json = match serde_json::to_value(meta) {
+            Ok(val) => val,
+            Err(_) => return,
+        };
+        let item_id = {
+            let items = threads().lock().unwrap();
+            let prefix = format!("tasklist_{run_id}_");
+            if let Some(thread) = items
+                .iter()
+                .find(|thread| thread.get("id").and_then(|v| v.as_str()) == Some(thread_id))
+            {
+                let thread_items = thread.get("items").and_then(Value::as_array);
+                if let Some(arr) = thread_items {
+                    // Avoid emitting an identical back-to-back task-list item in the current turn.
+                    let last_turn_task_item = arr
+                        .iter()
+                        .rev()
+                        .take_while(|it| it.get("kind").and_then(Value::as_str) != Some("user"))
+                        .find(|it| {
+                            it.get("toolKind").and_then(Value::as_str) == Some("taskList")
+                                && it.get("taskList").is_some()
+                        });
+                    if let Some(prev) = last_turn_task_item {
+                        if prev.get("taskList") == Some(&meta_json) {
+                            return;
+                        }
+                    }
+                    let existing_count = arr
+                        .iter()
+                        .filter(|it| {
+                            it.get("id")
+                                .and_then(Value::as_str)
+                                .is_some_and(|id| id.starts_with(&prefix))
+                        })
+                        .count();
+                    format!("{prefix}{}", existing_count + 1)
+                } else {
+                    format!("{prefix}1")
+                }
+            } else {
+                format!("{prefix}1")
+            }
+        };
+        let mut plan_item = chat_item(&item_id, "tool", body, false);
+        plan_item["title"] = json!(if meta.removed {
+            "Tasks cleared".to_string()
+        } else if title.trim().is_empty() || title == "Plan" {
+            "Tasks".to_string()
+        } else {
+            title.to_string()
+        });
+        plan_item["status"] = json!("completed");
+        plan_item["toolKind"] = json!("taskList");
+        plan_item["taskList"] = meta_json;
+        if let Some(ref src) = meta.source_tool {
+            plan_item["toolName"] = json!(src);
+        }
+        {
+            let mut live = live_turns().lock().unwrap();
+            if let Some(run) = live.runs.get_mut(run_id) {
+                push_event(run, json!({ "kind": "upsert", "item": plan_item.clone() }));
+            }
+        }
+        live_cv().notify_all();
+        let mut items = threads().lock().unwrap();
+        if let Some(thread) = items
+            .iter_mut()
+            .find(|thread| thread.get("id").and_then(|v| v.as_str()) == Some(thread_id))
+        {
+            upsert_item(thread, &plan_item);
+            touch(thread);
+        }
+        drop(items);
+        persist_async();
+        return;
+    }
+
     let plan_item_id = format!("plan_{run_id}");
     let streaming = status == "running" || status == "pending";
     let mut plan_item = chat_item(&plan_item_id, "tool", body, streaming);

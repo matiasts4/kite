@@ -2227,10 +2227,12 @@ fn apply_thread_load_projections(
         .and_then(Value::as_array)
         .map_or(0, Vec::len);
     let mut truncated = false;
+    let mut tail_meta: Option<(Vec<Value>, Value, Value)> = None;
     if let Some(tail) = tail_items.filter(|&n| n > 0) {
         if total_items > tail {
+            let start = total_items - tail;
+            tail_meta = Some(crate::chat::thread_cache::extract_tail_slice_projections(obj, start));
             if let Some(items) = obj.get_mut("items").and_then(Value::as_array_mut) {
-                let start = total_items - tail;
                 *items = items.split_off(start);
                 truncated = true;
             }
@@ -2238,6 +2240,11 @@ fn apply_thread_load_projections(
     }
     obj.insert("truncated".to_string(), json!(truncated));
     obj.insert("totalItems".to_string(), json!(total_items));
+    if let Some((earlier_turns, changed_files, earlier_changed)) = tail_meta {
+        if !earlier_turns.is_empty() { obj.insert("earlierTurnIndex".to_string(), Value::Array(earlier_turns)); }
+        obj.insert("changedFilesSummary".to_string(), changed_files);
+        obj.insert("earlierChangedFilesSummary".to_string(), earlier_changed);
+    }
 
     if !obj.contains_key("actionLedger") {
         if let Some(tid) = obj.get("id").and_then(Value::as_str) {
@@ -2324,7 +2331,7 @@ fn resolve_routine_request_defaults(mut req: Value, routine_id: &str, with_reque
     let need_agent = opt_str(&req, "agentId").is_none();
     let need_rev = opt_str(&req, "expectedRevision").is_none();
     if need_agent || need_rev {
-        let snap = crate::routines::list_routines(None);
+        let snap = crate::routines::list_routines_sync(None);
         let resolved_aid = opt_str(&req, "agentId").or_else(|| {
             snap.get("routines")
                 .and_then(Value::as_array)
@@ -2365,7 +2372,7 @@ async fn handle_routines_rpc(method: &str, params: Value) -> Result<Value, RpcEr
         "routine.list" => {
             let agent_filter = opt_str(&params, "agentId").or_else(|| opt_str(&params, "agent_id"));
             blocking(move || {
-                let mut snap = crate::routines::list_routines(Some(params));
+                let mut snap = crate::routines::list_routines_sync(Some(params));
                 if let Some(ref aid) = agent_filter {
                     if let Some(arr) = snap.get_mut("routines").and_then(Value::as_array_mut) {
                         arr.retain(|r| r.get("agentId").and_then(Value::as_str) == Some(aid.as_str()));
@@ -2648,11 +2655,11 @@ async fn handle_agents_swarms(ctx: &RpcContext, method: &str, params: Value) -> 
                 .map(|v| json!({ "ok": true, "run": v.get("run").cloned().unwrap_or(Value::Null) }))
                 .map_err(|e| RpcError::new("playbook_error", e))).await?
         }
-        "agent.suggestions.list" => blocking(move || crate::agent_suggestions::list_agent_suggestions(Some(params)).map_err(|e| RpcError::new("agent_error", e))).await?,
+        "agent.suggestions.list" => blocking(move || crate::agent_suggestions::list_agent_suggestions_sync(Some(params)).map_err(|e| RpcError::new("agent_error", e))).await?,
         "agent.suggestions.accept" => blocking(move || crate::agent_suggestions::accept_agent_suggestion(Some(params)).map_err(|e| RpcError::new("agent_error", e))).await?,
         "agent.suggestions.dismiss" => blocking(move || crate::agent_suggestions::dismiss_agent_suggestion(Some(params)).map_err(|e| RpcError::new("agent_error", e))).await?,
         "agent.suggestions.dismiss_all" => blocking(move || crate::agent_suggestions::dismiss_all_agent_suggestions(Some(params)).map_err(|e| RpcError::new("agent_error", e))).await?,
-        "agent.items.list" => blocking(move || crate::agent_items::list_agent_work_items(Some(params)).map_err(|e| RpcError::new("agent_error", e))).await?,
+        "agent.items.list" => blocking(move || crate::agent_items::list_agent_work_items_sync(Some(params)).map_err(|e| RpcError::new("agent_error", e))).await?,
         "agent.items.answer" => blocking(move || crate::agent_items::answer_agent_work_item(Some(params)).map_err(|e| RpcError::new("agent_error", e))).await?,
         "agent.skills.list" => {
             let agent_id = req_str(&params, "agentId")?;
@@ -3431,7 +3438,7 @@ async fn handle_campaigns(method: &str, params: Value) -> Result<Value, RpcError
     let method_owned = method.to_string();
     blocking(move || {
         let res = match method_owned.as_str() {
-            "campaign.list" => crate::agent_campaigns::list_agent_campaigns(Some(params)),
+            "campaign.list" => crate::agent_campaigns::list_agent_campaigns_sync(Some(params)),
             "campaign.save" => crate::agent_campaigns::save_agent_campaign(Some(params)),
             "campaign.draft_from_roadmap" => {
                 crate::agent_campaigns::draft_campaign_from_roadmap(Some(params))

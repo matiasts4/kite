@@ -331,11 +331,13 @@ export const ComposerVoiceGlow: React.FC<ComposerVoiceGlowProps> = ({
   }, [mounted]);
 
   useLayoutEffect(() => {
-    if (!mounted || !wrapperRef.current) {
+    if (!mounted || !active || !wrapperRef.current) {
       setPushedDown(false);
       return;
     }
     const wrapperEl = wrapperRef.current;
+    let measureRafId = 0;
+
     const measure = () => {
       const transcriptEl = findTranscriptElement(wrapperEl, containerRef);
       const msgRect = transcriptEl ? findLatestVisibleMessageRect(transcriptEl, wrapperEl) : null;
@@ -348,39 +350,34 @@ export const ComposerVoiceGlow: React.FC<ComposerVoiceGlowProps> = ({
       setPushedDown(hasMetrics && glowRect.top - msgRect.bottom < VOICE_GLOW_PUSH_THRESHOLD_PX);
     };
 
+    const scheduleMeasure = () => {
+      if (measureRafId !== 0) return;
+      measureRafId = window.requestAnimationFrame(() => {
+        measureRafId = 0;
+        measure();
+      });
+    };
+
     measure();
     const transcriptEl = findTranscriptElement(wrapperEl, containerRef);
-    let mutationTimer: ReturnType<typeof setTimeout> | null = null;
-    const debouncedMutationMeasure = () => {
-      if (mutationTimer !== null) clearTimeout(mutationTimer);
-      mutationTimer = setTimeout(() => {
-        mutationTimer = null;
-        measure();
-      }, 180);
-    };
-    const mutationObserver =
-      transcriptEl && typeof MutationObserver !== 'undefined'
-        ? new MutationObserver(debouncedMutationMeasure)
-        : null;
-    if (mutationObserver && transcriptEl) {
-      mutationObserver.observe(transcriptEl, { childList: true, subtree: true });
-    }
-    const resizeObserver = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    const resizeObserver = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleMeasure) : null;
     resizeObserver?.observe(wrapperEl);
     if (transcriptEl) resizeObserver?.observe(transcriptEl);
 
-    transcriptEl?.addEventListener('scroll', measure, { passive: true });
-    window.addEventListener('scroll', measure, { passive: true });
-    window.addEventListener('resize', measure, { passive: true });
+    transcriptEl?.addEventListener('scroll', scheduleMeasure, { passive: true });
+    window.addEventListener('scroll', scheduleMeasure, { passive: true });
+    window.addEventListener('resize', scheduleMeasure, { passive: true });
     return () => {
-      if (mutationTimer !== null) clearTimeout(mutationTimer);
-      mutationObserver?.disconnect();
+      if (measureRafId !== 0) {
+        window.cancelAnimationFrame(measureRafId);
+        measureRafId = 0;
+      }
       resizeObserver?.disconnect();
-      transcriptEl?.removeEventListener('scroll', measure);
-      window.removeEventListener('scroll', measure);
-      window.removeEventListener('resize', measure);
+      transcriptEl?.removeEventListener('scroll', scheduleMeasure);
+      window.removeEventListener('scroll', scheduleMeasure);
+      window.removeEventListener('resize', scheduleMeasure);
     };
-  }, [mounted, containerRef]);
+  }, [mounted, active, containerRef]);
 
   useEffect(() => {
     if (!mounted) return;

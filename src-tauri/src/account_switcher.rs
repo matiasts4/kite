@@ -11,7 +11,7 @@ mod tests;
 
 pub use auto_switch::*;
 pub use commands::*;
-pub use quota::*;
+pub(crate) use quota::get_cached_live_quota;
 pub use registry::*;
 pub use storage::*;
 

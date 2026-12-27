@@ -214,4 +214,430 @@ html[data-theme='light'] .canto-kite-scope,
 .canto-kite-scope.canto-update-card,
 [data-canto-root] .canto-update-card {
   background-color: var(--p-glass-overlay, var(--menu-plate, var(--pane)));
+  border: 1px solid var(--vl-stroke, var(--p-border));
+  border-radius: var(--card-radius, 12px);
+  box-shadow: var(--vl-shadow-overlay, var(--glass-shadow, 0 14px 28px -12px oklch(0 0 0 / 0.48)));
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+  max-width: 340px;
+}
+
+.sidebar__footer.sidebar-footer:not(.sidebar-footer--status-bar) .canto-update-card {
+  margin: 0 0 8px;
+  width: auto;
+  max-width: 100%;
+}
+
+/* Flatten Canto update trigger in sidebar fallback footer to match sibling controls */
+.canto-kite-scope.canto-update-circle,
+.canto-kite-scope.canto-update-circle[data-edition='renewed'],
+[data-canto-root] .canto-update-circle,
+[data-canto-root] .canto-update-circle[data-edition='renewed'] {
+  width: var(--vl-control-sm, 26px);
+  height: var(--vl-control-sm, 26px);
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--control-radius, 8px);
+  background: transparent;
+  color: var(--accent, var(--p-accent));
+  box-shadow: none;
+}
+
+.canto-kite-scope.canto-update-circle:hover,
+[data-canto-root] .canto-update-circle:hover {
+  background: var(--hover-fill, var(--p-surface-hover));
+  border-color: var(--shell-seam, var(--p-border));
+}
+
+.canto-kite-scope.canto-update-circle[data-status='ready'],
+[data-canto-root] .canto-update-circle[data-status='ready'] {
+  color: var(--success-text, var(--status-running, var(--p-accent)));
+}
+
+.canto-kite-scope.canto-update-circle[data-status='error'],
+[data-canto-root] .canto-update-circle[data-status='error'] {
+  color: var(--danger-text, var(--danger, var(--p-accent)));
+}
+
+.canto-kite-scope.canto-update-circle .canto-update-circle__dot,
+[data-canto-root] .canto-update-circle .canto-update-circle__dot {
+  top: 3px;
+  right: 3px;
+  width: 5px;
+  height: 5px;
+  border-radius: var(--pill-radius, 9999px);
+  background-color: var(--accent, var(--p-accent));
+  box-shadow: 0 0 0 1.5px var(--sidebar-fill, var(--p-surface));
+  animation: none;
+}
+
+/* Desktop polish for UpdateDetailCard: quiet neutral surfaces, single hairline, matched 28px controls */
+.canto-kite-scope.canto-update-card .canto-update-card__header,
+[data-canto-root] .canto-update-card .canto-update-card__header,
+.canto-kite-scope.canto-update-card[data-edition='renewed'][data-status='ready'] .canto-update-card__header,
+.canto-kite-scope.canto-update-card[data-edition='renewed'][data-status='uptodate'] .canto-update-card__header,
+.canto-kite-scope.canto-update-card[data-edition='renewed'][data-status='error'] .canto-update-card__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px;
+  background: transparent;
+  box-shadow: none;
+  border-bottom: 1px solid var(--shell-seam, var(--p-border));
+}
+
+.canto-kite-scope.canto-update-card .canto-update-card__head-left,
+[data-canto-root] .canto-update-card .canto-update-card__head-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.canto-kite-scope.canto-update-card .canto-update-card__badge-icon,
+[data-canto-root] .canto-update-card .canto-update-card__badge-icon {
+  position: relative;
+  width: var(--vl-control-md, 32px);
+  height: var(--vl-control-md, 32px);
+  flex-shrink: 0;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid color-mix(in srgb, var(--accent, var(--p-accent)) 22%, transparent);
+  background: var(--p-accent-soft);
+  color: var(--accent, var(--p-accent));
+  box-shadow: none;
+}
+
+.canto-kite-scope.canto-update-card .canto-update-card__badge-icon svg:not(.canto-update-card__icon-ring),
+[data-canto-root] .canto-update-card .canto-update-card__badge-icon svg:not(.canto-update-card__icon-ring) {
+  width: 15px;
+  height: 15px;
+}
+
+.canto-kite-scope.canto-update-card .canto-update-card__icon-ring,
+[data-canto-root] .canto-update-card .canto-update-card__icon-ring {
+  display: none;
+}
+
+.canto-kite-scope.canto-update-card .canto-update-card__badge-icon[data-status='ready'],
+.canto-kite-scope.canto-update-card .canto-update-card__badge-icon[data-status='uptodate'],
+[data-canto-root] .canto-update-card .canto-update-card__badge-icon[data-status='ready'],
+[data-canto-root] .canto-update-card .canto-update-card__badge-icon[data-status='uptodate'] {
+  border-color: color-mix(in srgb, var(--status-running, var(--success)) 28%, transparent);
+  background: var(--running-tint, var(--success-tint));
+  color: var(--running-text, var(--success-text));
+}
+
+.canto-kite-scope.canto-update-card .canto-update-card__badge-icon[data-status='error'],
+[data-canto-root] .canto-update-card .canto-update-card__badge-icon[data-status='error'] {
+  border-color: color-mix(in srgb, var(--danger) 28%, transparent);
+  background: var(--danger-tint);
+  color: var(--danger-text, var(--danger));
+}
+
+.canto-kite-scope.canto-update-card .canto-update-card__titles,
+[data-canto-root] .canto-update-card .canto-update-card__titles {
+  gap: 2px;
+  min-width: 0;
+}
+
+.canto-kite-scope.canto-update-card .canto-update-card__title-row,
+[data-canto-root] .canto-update-card .canto-update-card__title-row {
+  gap: 6px;
+}
+
+.canto-kite-scope.canto-update-card .canto-update-card__title,
+[data-canto-root] .canto-update-card .canto-update-card__title {
+  font-size: var(--text-row, 13px);
+  font-weight: 600;
+  line-height: var(--leading-row, 18px);
+  letter-spacing: -0.01em;
+  color: var(--text-primary, var(--p-ink));
+}
+
+.canto-kite-scope.canto-update-card .canto-update-card__channel,
+[data-canto-root] .canto-update-card .canto-update-card__channel {
+  padding: 1px 6px;
+  border-radius: var(--vl-radius-xs, 4px);
+  border: 1px solid var(--vl-stroke, var(--p-border));
+  background: color-mix(in srgb, var(--text-primary, var(--p-ink)) 4%, transparent);
+  color: var(--text-secondary, var(--p-ink-muted));
+  font-size: var(--text-badge, 10.5px);
+  font-weight: 500;
+  line-height: 1.3;
+  letter-spacing: 0;
+}
+
+.canto-kite-scope.canto-update-card .canto-update-card__progression,
+[data-canto-root] .canto-update-card .canto-update-card__progression {
+  padding: 0;
+  gap: 4px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-family: var(--canto-font-mono);
+  font-size: var(--text-meta, 11.5px);
+  line-height: var(--leading-meta, 15px);
+  font-weight: 400;
+}
+
+.canto-kite-scope.canto-update-card .canto-update-card__progression-from,
+[data-canto-root] .canto-update-card .canto-update-card__progression-from {
+  color: var(--text-secondary, var(--p-ink-muted));
+  font-weight: 400;
+}
+
+.canto-kite-scope.canto-update-card .canto-update-card__progression-arrow,
+[data-canto-root] .canto-update-card .canto-update-card__progression-arrow {
+  color: var(--text-faint, var(--text-secondary, var(--p-ink-muted)));
+}
+
+.canto-kite-scope.canto-update-card .canto-update-card__progression-to,
+[data-canto-root] .canto-update-card .canto-update-card__progression-to {
+  color: var(--text-primary, var(--p-ink));
+  font-weight: 500;
+}
+
+.canto-kite-scope.canto-update-card [data-slot='update-card-close'],
+[data-canto-root] .canto-update-card [data-slot='update-card-close'] {
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--vl-radius-sm, 6px);
+  background: transparent;
+  color: var(--text-secondary, var(--p-ink-muted));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  align-self: center;
+  box-shadow: none;
+}
+
+.canto-kite-scope.canto-update-card [data-slot='update-card-close'] svg,
+[data-canto-root] .canto-update-card [data-slot='update-card-close'] svg {
+  width: 14px;
+  height: 14px;
+}
+
+.canto-kite-scope.canto-update-card [data-slot='update-card-close']:hover,
+[data-canto-root] .canto-update-card [data-slot='update-card-close']:hover {
+  background: var(--hover-fill, var(--p-surface-hover));
+  color: var(--text-primary, var(--p-ink));
+}
+
+.canto-kite-scope.canto-update-card .canto-update-card__body,
+[data-canto-root] .canto-update-card .canto-update-card__body {
+  padding: 12px;
+  gap: 12px;
+}
+
+.canto-kite-scope.canto-update-card .canto-update-card__notes,
+[data-canto-root] .canto-update-card .canto-update-card__notes {
+  max-height: 148px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  border-radius: var(--control-radius, 8px);
+  background: color-mix(in srgb, var(--text-primary, var(--p-ink)) 3.5%, transparent);
+  border: 1px solid var(--shell-seam, var(--p-border));
+  font-size: var(--text-caption, 12px);
+  line-height: 1.5;
+  color: var(--text-secondary, var(--p-ink-muted));
+  scrollbar-width: thin;
+  scrollbar-color: var(--vl-stroke-strong, var(--p-border-strong)) transparent;
+}
+
+.canto-kite-scope.canto-update-card .canto-update-card__notes::-webkit-scrollbar,
+[data-canto-root] .canto-update-card .canto-update-card__notes::-webkit-scrollbar {
+  width: 6px;
+}
+
+.canto-kite-scope.canto-update-card .canto-update-card__notes::-webkit-scrollbar-track,
+[data-canto-root] .canto-update-card .canto-update-card__notes::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.canto-kite-scope.canto-update-card .canto-update-card__notes::-webkit-scrollbar-thumb,
+[data-canto-root] .canto-update-card .canto-update-card__notes::-webkit-scrollbar-thumb {
+  border-radius: var(--pill-radius, 9999px);
+  background: var(--vl-stroke-strong, var(--p-border-strong));
+}
+
+.canto-kite-scope.canto-update-card .canto-update-card__changelog,
+[data-canto-root] .canto-update-card .canto-update-card__changelog {
+  border-radius: var(--control-radius, 8px);
+  background: color-mix(in srgb, var(--text-primary, var(--p-ink)) 3.5%, transparent);
+  border: 1px solid var(--shell-seam, var(--p-border));
+}
+
+.canto-kite-scope.canto-update-card .canto-update-card__changelog-head,
+[data-canto-root] .canto-update-card .canto-update-card__changelog-head {
+  padding: 6px 10px;
+  background: transparent;
+  border-bottom: 1px solid var(--shell-seam, var(--p-border));
+}
+
+.canto-kite-scope.canto-update-card .canto-update-card__changelog-title,
+[data-canto-root] .canto-update-card .canto-update-card__changelog-title {
+  font-size: var(--text-meta, 11.5px);
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--text-secondary, var(--p-ink-muted));
+}
+
+.canto-kite-scope.canto-update-card .canto-update-card__changelog-count,
+[data-canto-root] .canto-update-card .canto-update-card__changelog-count {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-family: var(--canto-font-mono);
+  font-size: var(--text-badge, 10.5px);
+  font-weight: 500;
+  color: var(--text-faint, var(--text-secondary, var(--p-ink-muted)));
+}
+
+.canto-kite-scope.canto-update-card .canto-update-card__highlights,
+[data-canto-root] .canto-update-card .canto-update-card__highlights {
+  padding: 8px 10px;
+  gap: 8px;
+}
+
+.canto-kite-scope.canto-update-card .canto-update-card__kind-chip,
+[data-canto-root] .canto-update-card .canto-update-card__kind-chip {
+  padding: 1px 5px;
+  border-radius: var(--vl-radius-xs, 4px);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.canto-kite-scope.canto-update-card .canto-update-card__changelog-toggle,
+[data-canto-root] .canto-update-card .canto-update-card__changelog-toggle {
+  padding: 6px 10px;
+  background: transparent;
+  border-top: 1px solid var(--shell-seam, var(--p-border));
+  font-size: var(--text-meta, 11.5px);
+  font-weight: 500;
+}
+
+.canto-kite-scope.canto-update-card .canto-update-card__pipeline,
+[data-canto-root] .canto-update-card .canto-update-card__pipeline {
+  padding: 10px;
+  gap: 8px;
+  border-radius: var(--control-radius, 8px);
+  background: color-mix(in srgb, var(--text-primary, var(--p-ink)) 3.5%, transparent);
+  border: 1px solid var(--shell-seam, var(--p-border));
+  box-shadow: none;
+}
+
+.canto-kite-scope.canto-update-card .canto-update-card__progress-track,
+[data-canto-root] .canto-update-card .canto-update-card__progress-track {
+  height: 6px;
+}
+
+.canto-kite-scope.canto-update-card[data-edition='renewed'] .canto-update-card__progress-fill,
+[data-canto-root] .canto-update-card[data-edition='renewed'] .canto-update-card__progress-fill {
+  background-color: var(--accent, var(--p-accent));
+  background-image: none;
+  animation: none;
+}
+
+.canto-kite-scope.canto-update-card .canto-update-card__strip,
+[data-canto-root] .canto-update-card .canto-update-card__strip {
+  padding: 8px 10px;
+  border-radius: var(--control-radius, 8px);
+  font-size: var(--text-meta, 11.5px);
+  line-height: 1.4;
+}
+
+.canto-kite-scope.canto-update-card .canto-update-card__footer,
+[data-canto-root] .canto-update-card .canto-update-card__footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.canto-kite-scope.canto-update-card .canto-update-card__later,
+[data-canto-root] .canto-update-card .canto-update-card__later {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--control-row, 28px);
+  padding: 0 12px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--vl-stroke, var(--p-border));
+  background: transparent;
+  color: var(--text-secondary, var(--p-ink-muted));
+  font-size: var(--text-caption, 12px);
+  font-weight: 500;
+  line-height: 1;
+  box-shadow: none;
+}
+
+.canto-kite-scope.canto-update-card .canto-update-card__later:hover,
+[data-canto-root] .canto-update-card .canto-update-card__later:hover {
+  background: var(--hover-fill, var(--p-surface-hover));
+  border-color: var(--vl-stroke-strong, var(--p-border-strong));
+  color: var(--text-primary, var(--p-ink));
+}
+
+.canto-kite-scope.canto-update-card .canto-update-card__cta.canto-stadium-btn,
+[data-canto-root] .canto-update-card .canto-update-card__cta.canto-stadium-btn {
+  flex: 1 1 auto;
+  height: var(--control-row, 28px);
+  padding: 0 12px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid transparent;
+  background: var(--accent-fill, var(--p-accent));
+  background-image: none;
+  color: var(--accent-on-fill, var(--p-accent-fg));
+  font-size: var(--text-caption, 12px);
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: -0.005em;
+  box-shadow: none;
+  transition: background-color var(--canto-dur-fast) ease, transform var(--canto-dur-fast) var(--canto-ease-taut);
+}
+
+.canto-kite-scope.canto-update-card .canto-update-card__cta.canto-stadium-btn::after,
+[data-canto-root] .canto-update-card .canto-update-card__cta.canto-stadium-btn::after {
+  display: none;
+}
+
+.canto-kite-scope.canto-update-card .canto-update-card__cta.canto-stadium-btn:hover:not(:disabled),
+[data-canto-root] .canto-update-card .canto-update-card__cta.canto-stadium-btn:hover:not(:disabled) {
+  background: var(--accent-fill-hover, var(--p-accent-hover));
+}
+
+.canto-kite-scope.canto-update-card .canto-update-card__cta.canto-stadium-btn:active:not(:disabled),
+[data-canto-root] .canto-update-card .canto-update-card__cta.canto-stadium-btn:active:not(:disabled) {
+  background: var(--accent-fill-active, var(--accent-fill, var(--p-accent)));
+  transform: scale(0.985);
+}
+
+.canto-kite-scope.canto-update-card .canto-update-card__cta.canto-stadium-btn:disabled,
+[data-canto-root] .canto-update-card .canto-update-card__cta.canto-stadium-btn:disabled {
+  background: color-mix(in srgb, var(--text-primary, var(--p-ink)) 8%, transparent);
+  border-color: var(--shell-seam, var(--p-border));
+  color: var(--text-secondary, var(--p-ink-muted));
+  opacity: 1;
+}
+
+.canto-kite-scope.canto-update-card .canto-update-card__cta.canto-stadium-btn[data-variant='secondary'],
+[data-canto-root] .canto-update-card .canto-update-card__cta.canto-stadium-btn[data-variant='secondary'] {
+  background: transparent;
+  border-color: var(--vl-stroke, var(--p-border));
+  color: var(--text-primary, var(--p-ink));
+}
+
+.canto-kite-scope.canto-update-card .canto-update-card__cta.canto-stadium-btn[data-variant='secondary']:hover:not(:disabled),
+[data-canto-root] .canto-update-card .canto-update-card__cta.canto-stadium-btn[data-variant='secondary']:hover:not(:disabled) {
+  background: var(--hover-fill, var(--p-surface-hover));
+  border-color: var(--vl-stroke-strong, var(--p-border-strong));
 }

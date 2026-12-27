@@ -23,6 +23,26 @@ export type {
 /** Official historical and current releases for Kite Code Desktop */
 export const KITE_RELEASES: RawReleaseNote[] = [
   {
+    version: '0.1.164',
+    tag: 'v0.1.164',
+    date: 'Dec 27, 2026',
+    title: 'Safe Send-While-Compacting, Subtle Compaction Divider, and Aligned Tasks HUD',
+    items: [
+      {
+        kind: 'added',
+        description: 'Queue prompts sent during active context compaction without cancelling compaction, disable Steer and destructive Send now while keeping Edit and Remove available, and automatically dispatch queued prompts once compaction settles (including across thread switches and compaction fallback).',
+      },
+      {
+        kind: 'changed',
+        description: 'Make the inline compaction divider more compact and subtle in chat transcripts and suppress the duplicate Working activity indicator while compaction is running.',
+      },
+      {
+        kind: 'fixed',
+        description: 'Keep the chat transcript scrollbar flush against the right edge when the top-right Tasks HUD is open, and align the transcript, composer, and Jump-to-latest control along a shared gutter column.',
+      },
+    ],
+  },
+  {
     version: '0.1.163',
     tag: 'v0.1.163',
     date: 'Dec 27, 2026',

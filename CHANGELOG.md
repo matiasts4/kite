@@ -6,6 +6,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.1.164] - 2026-12-27
+
+> Safe Send-While-Compacting, Subtle Compaction Divider, and Aligned Tasks HUD
+
+### Added
+- Queue prompts sent during active context compaction without cancelling compaction, disable Steer and destructive Send now while keeping Edit and Remove available, and automatically dispatch queued prompts once compaction settles (including across thread switches and compaction fallback).
+
+### Changed
+- Make the inline compaction divider more compact and subtle in chat transcripts and suppress the duplicate Working activity indicator while compaction is running.
+
+### Fixed
+- Keep the chat transcript scrollbar flush against the right edge when the top-right Tasks HUD is open, and align the transcript, composer, and Jump-to-latest control along a shared gutter column.
+
+---
+
 ## [0.1.163] - 2026-12-27
 
 > Smooth Chat Scroll, Lag-Free Sidebars, and Clean Command Rows

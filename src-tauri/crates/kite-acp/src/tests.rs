@@ -877,3 +877,107 @@ fn extracts_and_preserves_mission_title_separately_from_role_slug() {
     assert_eq!(merged.role, "hunter");
     assert_eq!(merged.title.as_deref(), Some("Fix draft tab spinner"));
 }
+
+#[test]
+fn task_list_tools_and_plan_frames_normalize_across_providers() {
+    // 1. TodoWrite must classify as taskList (NOT fileChange despite containing "write").
+    let todo_params = serde_json::json!({
+        "todos": [
+            { "content": "Inspect protocol", "status": "completed" },
+            { "content": "Wire HUD", "status": "in_progress", "activeForm": "Wiring HUD" },
+            { "content": "Run tests", "status": "pending" }
+        ]
+    });
+    let (kind, _, title, ..) = classify_tool_metadata("TodoWrite", &todo_params);
+    assert_eq!(kind, "taskList");
+    assert_eq!(title, "Tasks");
+    let todo_meta = extract_task_list_meta("TodoWrite", &todo_params, None).expect("todo meta");
+    assert_eq!(todo_meta.tasks.len(), 3);
+    assert_eq!(todo_meta.tasks[1].status, "in_progress");
+    assert_eq!(todo_meta.tasks[1].active_form.as_deref(), Some("Wiring HUD"));
+
+    // 2. update_steps supports JSON-encoded `steps` string and maps `done` -> `completed`.
+    let steps_params = serde_json::json!({
+        "planId": "acp-plan:main",
+        "steps": "[{\"title\":\"Parse frames\",\"status\":\"done\"},{\"title\":\"Skip legacy\",\"status\":\"skipped\"},{\"title\":\"Verify\",\"status\":\"failed\"}]"
+    });
+    let steps_meta = extract_task_list_meta("update_steps", &steps_params, None).expect("steps meta");
+    assert_eq!(steps_meta.plan_id.as_deref(), Some("acp-plan:main"));
+    assert_eq!(steps_meta.tasks[0].status, "completed");
+    assert_eq!(steps_meta.tasks[1].status, "skipped");
+    assert_eq!(steps_meta.tasks[2].status, "failed");
+
+    // 3. update_plan supports explanation and camelCase inProgress.
+    let plan_params = serde_json::json!({
+        "explanation": "Ship responsive HUD",
+        "plan": [{ "step": "Add styles", "status": "inProgress" }]
+    });
+    let plan_meta = extract_task_list_meta("update_plan", &plan_params, None).expect("plan meta");
+    assert_eq!(plan_meta.explanation.as_deref(), Some("Ship responsive HUD"));
+    assert_eq!(plan_meta.tasks[0].status, "in_progress");
+
+    // 4. Incremental TaskCreate & TaskUpdate preserve op metadata and enrich ID from output.
+    let create_meta = extract_task_list_meta(
+        "TaskCreate",
+        &serde_json::json!({ "subject": "Add E2E check", "activeForm": "Adding E2E check" }),
+        None,
+    )
+    .expect("create meta");
+    assert_eq!(create_meta.op.as_ref().unwrap().kind, "create");
+    assert!(create_meta.op.as_ref().unwrap().task_id.is_none());
+    let enriched = enrich_task_list_from_output(&create_meta, Some("Task #4 created successfully."));
+    assert_eq!(enriched.op.as_ref().unwrap().task_id.as_deref(), Some("4"));
+
+    let update_meta = extract_task_list_meta(
+        "TaskUpdate",
+        &serde_json::json!({ "taskId": "4", "status": "completed" }),
+        None,
+    )
+    .expect("update meta");
+    assert_eq!(update_meta.op.as_ref().unwrap().kind, "update");
+    assert_eq!(update_meta.op.as_ref().unwrap().task_id.as_deref(), Some("4"));
+    assert_eq!(update_meta.op.as_ref().unwrap().status.as_deref(), Some("completed"));
+
+    // 5. ACP plan / plan_update / plan_removed frames.
+    let acp_std = extract_task_list_from_plan_frame(
+        "plan",
+        &serde_json::json!({
+            "entries": [{ "content": "Audit layout", "status": "in_progress" }]
+        }),
+    )
+    .expect("acp plan");
+    assert_eq!(acp_std.plan_id.as_deref(), Some(ACP_STANDARD_PLAN_ID));
+    assert!(!acp_std.removed);
+
+    let acp_named = extract_task_list_from_plan_frame(
+        "plan_update",
+        &serde_json::json!({
+            "plan": {
+                "planId": "build-1",
+                "type": "items",
+                "entries": [{ "content": "Build", "status": "completed" }]
+            }
+        }),
+    )
+    .expect("acp plan_update");
+    assert_eq!(acp_named.plan_id.as_deref(), Some("acp-plan:build-1"));
+    assert!(!acp_named.removed);
+
+    let acp_md_clear = extract_task_list_from_plan_frame(
+        "plan_update",
+        &serde_json::json!({
+            "plan": { "planId": "build-1", "type": "markdown", "content": "# Plan" }
+        }),
+    )
+    .expect("acp markdown clear");
+    assert_eq!(acp_md_clear.plan_id.as_deref(), Some("acp-plan:build-1"));
+    assert!(acp_md_clear.removed);
+
+    let acp_removed = extract_task_list_from_plan_frame(
+        "plan_removed",
+        &serde_json::json!({ "planId": "build-1" }),
+    )
+    .expect("acp plan_removed");
+    assert_eq!(acp_removed.plan_id.as_deref(), Some("acp-plan:build-1"));
+    assert!(acp_removed.removed);
+}

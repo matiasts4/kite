@@ -158,6 +158,8 @@ pub fn classify_tool_metadata(raw_name: &str, params: &Value) -> (String, Option
         && (is_subagent_tool_name(&clean_name) || matches!(cli_kind, Some(DispatchCliCommand::Run(_))))
     {
         "subagent"
+    } else if is_task_list_tool_name(&clean_name) {
+        "taskList"
     } else if server_name.is_some()
         || lower.contains("mcp")
         || clean_name.to_ascii_lowercase().starts_with("kite_subagent_")
@@ -176,7 +178,9 @@ pub fn classify_tool_metadata(raw_name: &str, params: &Value) -> (String, Option
     let explicit_action = lookup_text(params, &["toolAction", "toolSummary", "Instruction", "Description"])
         .filter(|action| !generic_tool_action(action));
 
-    let title = if tool_kind == "subagent" {
+    let title = if tool_kind == "taskList" {
+        "Tasks".to_string()
+    } else if tool_kind == "subagent" {
         if let Some(meta) = extract_subagent_meta(raw_name, "", params, None, "running") {
             format!("Subagent · {}", meta.role)
         } else if let Some(action) = explicit_action {
@@ -273,6 +277,12 @@ pub fn build_acp_tool_call(
     let detail = detail_override.unwrap_or_else(|| summarize_tool_detail(&params, &output, &command, &file_path));
     let subagent_meta = extract_subagent_meta(raw_name, &id, &params, output.as_deref(), &status);
     let swarm_meta = extract_swarm_meta(raw_name, &params, output.as_deref());
+    let task_list = extract_task_list_meta(raw_name, &params, output.as_deref());
+    let tool_kind = if task_list.is_some() {
+        "taskList".to_string()
+    } else {
+        tool_kind
+    };
     AcpToolCall {
         id,
         name: raw_name.to_string(),
@@ -290,6 +300,7 @@ pub fn build_acp_tool_call(
         duration_seconds,
         subagent_meta,
         swarm_meta,
+        task_list,
         parent_tool_use_id,
     }
 }

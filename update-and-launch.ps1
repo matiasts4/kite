@@ -1,8 +1,22 @@
 # Kite Code - Automated Silent Update and Launch Script
+param (
+    [switch]$Fast = $false,
+    [switch]$SkipIconRefresh = $false
+)
+
 Write-Host "Stopping running Kite Code instances..." -ForegroundColor Cyan
-Stop-Process -Name "*kite-code*" -Force -ErrorAction SilentlyContinue
-Get-CimInstance Win32_Process -Filter "Name like '%webview2%'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like "*dev.kite.code*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-Start-Sleep -Seconds 1
+$stoppedAny = $false
+Get-Process -Name "*kite-code*" -ErrorAction SilentlyContinue | ForEach-Object {
+    $stoppedAny = $true
+    Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
+}
+Get-CimInstance Win32_Process -Filter "Name like '%webview2%'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like "*dev.kite.code*" } | ForEach-Object {
+    $stoppedAny = $true
+    Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+}
+if ($stoppedAny) {
+    Start-Sleep -Milliseconds 600
+}
 
 # Clean up stale WebView2 locks if present
 foreach ($lockPath in @(
@@ -132,7 +146,30 @@ public class KiteDesktopLauncher {
 }
 "@
         try {
-            Add-Type -TypeDefinition $launcherSource -ErrorAction Stop
+            $cacheDir = Join-Path $env:LOCALAPPDATA "Kite Code\cache"
+            $sha = [System.Security.Cryptography.SHA256]::Create()
+            try {
+                $hashBytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($launcherSource))
+                $hashHex = ([System.BitConverter]::ToString($hashBytes) -replace '-', '').Substring(0, 12).ToLowerInvariant()
+            } finally {
+                $sha.Dispose()
+            }
+            $cachedDll = Join-Path $cacheDir "KiteUpdateLauncher-$hashHex.dll"
+            if (-not (Test-Path -LiteralPath $cachedDll)) {
+                try {
+                    New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
+                    $tmpDll = "$cachedDll.$PID.tmp.dll"
+                    Add-Type -TypeDefinition $launcherSource -OutputAssembly $tmpDll -ErrorAction Stop
+                    Move-Item -LiteralPath $tmpDll -Destination $cachedDll -Force -ErrorAction SilentlyContinue
+                } catch {
+                    # Fallback to in-memory compile below
+                }
+            }
+            if (Test-Path -LiteralPath $cachedDll) {
+                Add-Type -Path $cachedDll -ErrorAction Stop
+            } else {
+                Add-Type -TypeDefinition $launcherSource -ErrorAction Stop
+            }
         } catch {
             Write-Warning "Failed to compile desktop launcher helper ($($_.Exception.Message)); falling back to Start-Process."
             Start-Process -FilePath $FilePath -WorkingDirectory $workDir
@@ -144,15 +181,6 @@ public class KiteDesktopLauncher {
 }
 
 $ProjectRoot = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
-$installer = Get-ChildItem -Path (Join-Path $ProjectRoot "src-tauri\target\release\bundle\nsis"), (Join-Path $ProjectRoot "dist") -Filter "*setup*.exe" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-if (-not $installer) {
-    Write-Error "Installer not found. Run 'npm run build:installer' first."
-    exit 1
-}
-$installerPath = $installer.FullName
-
-Write-Host "Installing silently without user prompts (/S) from: $installerPath" -ForegroundColor Cyan
-Start-Process -FilePath $installerPath -ArgumentList "/S" -Wait
 
 $candidateInstalled = @(
     "$env:LOCALAPPDATA\Programs\Kite Code\kite-code.exe",
@@ -161,9 +189,59 @@ $candidateInstalled = @(
 )
 $installedApp = $candidateInstalled | Where-Object { Test-Path $_ } | Select-Object -First 1
 
+$fastSwapped = $false
+if ($Fast) {
+    $releaseBinCandidates = @(
+        (Join-Path $ProjectRoot "src-tauri\target\release-local\kite-code.exe"),
+        (Join-Path $ProjectRoot "src-tauri\target\release\kite-code.exe")
+    ) | Where-Object { Test-Path -LiteralPath $_ } | Sort-Object { (Get-Item -LiteralPath $_).LastWriteTime } -Descending
+    $releaseBin = $releaseBinCandidates | Select-Object -First 1
+    if ($releaseBin -and $installedApp) {
+        $installDir = Split-Path -Parent $installedApp
+        Write-Host "Fast binary update (-Fast): swapping kite-code.exe directly from $releaseBin -> $installedApp ..." -ForegroundColor Cyan
+        $tmpExe = "$installedApp.new.tmp"
+        Copy-Item -LiteralPath $releaseBin -Destination $tmpExe -Force
+        Move-Item -LiteralPath $tmpExe -Destination $installedApp -Force
+        $cliCandidates = @(
+            (Join-Path (Split-Path -Parent $releaseBin) "kite.exe"),
+            (Join-Path $ProjectRoot "src-tauri\target\release\kite.exe")
+        ) | Where-Object { Test-Path -LiteralPath $_ } | Sort-Object { (Get-Item -LiteralPath $_).LastWriteTime } -Descending
+        $cliSrc = $cliCandidates | Select-Object -First 1
+        if ($cliSrc) {
+            $cliDst = Join-Path $installDir "kite.exe"
+            try {
+                $tmpCli = "$cliDst.new.tmp"
+                Copy-Item -LiteralPath $cliSrc -Destination $tmpCli -Force
+                Move-Item -LiteralPath $tmpCli -Destination $cliDst -Force
+                Write-Host "Synced companion CLI: $cliDst" -ForegroundColor Green
+            } catch {
+                Write-Warning "Could not swap companion kite.exe ($($_.Exception.Message)); continuing."
+            }
+        }
+        $fastSwapped = $true
+        $SkipIconRefresh = $true
+    } else {
+        Write-Host "Fast binary swap unavailable (missing installed app or release binary); falling back to NSIS installer..." -ForegroundColor Yellow
+    }
+}
+
+if (-not $fastSwapped) {
+    $installer = Get-ChildItem -Path (Join-Path $ProjectRoot "src-tauri\target\release\bundle\nsis"), (Join-Path $ProjectRoot "src-tauri\target\release-local\bundle\nsis"), (Join-Path $ProjectRoot "dist") -Filter "*setup*.exe" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if (-not $installer) {
+        Write-Error "Installer not found. Run 'npm run build:installer' first."
+        exit 1
+    }
+    $installerPath = $installer.FullName
+
+    Write-Host "Installing silently without user prompts (/S) from: $installerPath" -ForegroundColor Cyan
+    Start-Process -FilePath $installerPath -ArgumentList "/S" -Wait
+
+    $installedApp = $candidateInstalled | Where-Object { Test-Path $_ } | Select-Object -First 1
+}
+
 # Refresh Windows Shell / Taskbar icon cache using a versioned .ico path so Windows 11
 # never serves a stale cached iIcon slot for the same kite-code.exe target path.
-if ($installedApp) {
+if ($installedApp -and (-not $SkipIconRefresh)) {
     try {
         $installDir = Split-Path -Parent $installedApp
         $appVer = (Get-Item -LiteralPath $installedApp).VersionInfo.ProductVersion

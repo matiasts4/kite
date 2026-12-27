@@ -1,0 +1,38 @@
+{
+  "capturedAt": "2026-12-26T23:48:00Z",
+  "phase": "after",
+  "mode": "debug",
+  "dbBytes": 36016128,
+  "threadCount": 400,
+  "summariesRowCount": 400,
+  "summariesExplainQueryPlan": [
+    "SCAN threads USING INDEX idx_threads_updated_at"
+  ],
+  "deltaItemCount": 400,
+  "deltaTicks": 20,
+  "deltaEmittedPerTrial": 419,
+  "errors": 0,
+  "metrics": {
+    "list_threads_summaries_400": {
+      "trials": 7,
+      "medianMs": 82.191,
+      "p95Ms": 118.414,
+      "minMs": 47.304,
+      "maxMs": 118.414
+    },
+    "single_dirty_thread_save_400": {
+      "trials": 7,
+      "medianMs": 8.022,
+      "p95Ms": 10.601,
+      "minMs": 7.77,
+      "maxMs": 10.601
+    },
+    "delta_step_items_400x20": {
+      "trials": 7,
+      "medianMs": 98.096,
+      "p95Ms": 181.15,
+      "minMs": 66.558,
+      "maxMs": 181.15
+    }
+  }
+}

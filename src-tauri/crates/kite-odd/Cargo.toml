@@ -1,0 +1,12 @@
+[package]
+name = "kite-odd"
+version = "0.1.0"
+edition = "2021"
+description = "Pure zero-Tauri Organic Driven Development (ODD) spec parser, scanner, and task file store for Kite Code"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+uuid = { workspace = true, features = ["v4"] }

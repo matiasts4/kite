@@ -274,7 +274,7 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
     {
       "id": "browser-annotator",
       "name": "Browser DOM Annotator",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "description": "Inspect live browser elements, drop numbered DOM notes with intent and priority, track agent-inspected bounding boxes, and dispatch annotations directly to the active thread.",
       "author": "Kite Code",
       "minKiteVersion": "0.1.0",
@@ -314,19 +314,19 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/mods/browser-annotator.json",
       "downloadSizeBytes": 3490,
-      "sha256": "391da579dd117f21524a5d0ebf3ad714e4fc4d36682738d80ba1db310f973507",
+      "sha256": "4f6a84fa0c80077a55372f09c00db93f8601dc11ad383255687fab8d3c5ee695",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/mods/browser-annotator.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/mods/browser-annotator.webp",
         "sidebar": "https://templates.kitecode.dev/v1/previews/mods/browser-annotator--sidebar.webp",
         "context": "https://templates.kitecode.dev/v1/previews/mods/browser-annotator--context.webp"
       },
-      "previewImageSha256": "b3d0f32703e529e86598e32517c2ffd770136e6fca7053d869699994fac9753e"
+      "previewImageSha256": "a83e357c863d8eb859949235d5eb7f37a9d9a85777d2cd85d3b6760b34d96f2b"
     },
     {
       "id": "database-explorer",
       "name": "Database Explorer",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "description": "Auto-discovers local SQLite, DuckDB, and redacted Postgres config databases with schema inspection, safe read-only SQL queries, and a crisp monospace data grid.",
       "author": "Kite Code",
       "minKiteVersion": "0.1.0",
@@ -363,19 +363,19 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/mods/database-explorer.json",
       "downloadSizeBytes": 2473,
-      "sha256": "72b6d756ebae9492df2ca7a181362e43e0dc4912cf104e75b8f7afd43c1cbdf7",
+      "sha256": "762cb33f9343d08ed4fa5b4cc888ddedea87d21e321b92ddfab402bd77680e76",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/mods/database-explorer.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/mods/database-explorer.webp",
         "sidebar": "https://templates.kitecode.dev/v1/previews/mods/database-explorer--sidebar.webp",
         "context": "https://templates.kitecode.dev/v1/previews/mods/database-explorer--context.webp"
       },
-      "previewImageSha256": "d7aab92e4c4de91f1ebd859b17a40f3e039f1d3966aebc63c20e5f7e7fef4947"
+      "previewImageSha256": "055f21ca7c81d97919ba05f717b5252faa9cf1ed8bbc575f9ad62e6ea00f854b"
     },
     {
       "id": "decisions-inbox",
       "name": "Decisions & Findings Inbox",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "description": "Structured 3-tab supervision console for agent approvals, non-blocking findings, and PR reviews with 1-9 instant keys and snooze persistence.",
       "author": "Kite Code",
       "minKiteVersion": "0.1.0",
@@ -420,7 +420,7 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/mods/decisions-inbox.json",
       "downloadSizeBytes": 4328,
-      "sha256": "4abc55df91b861c04f61fdf499de8b3921686dff42adb463b34e5d55daecea09",
+      "sha256": "905b9ef4ed5ba773f798aeb65ca321a1e5820b38c39f275dda1fe7f3f165536b",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/mods/decisions-inbox.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/mods/decisions-inbox.webp",
@@ -429,13 +429,13 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
         "titlebar": "https://templates.kitecode.dev/v1/previews/mods/decisions-inbox--titlebar.webp",
         "context": "https://templates.kitecode.dev/v1/previews/mods/decisions-inbox--context.webp"
       },
-      "previewImageSha256": "1381d607ee22aa0ea76475468bab58e911cbcbbe656d1abd6a7c9cddaf711b09"
+      "previewImageSha256": "2a80138ebae75b4890da40c3a62a0336833becdc3a35b00106f5372da8bfdcc9"
     },
     {
       "id": "git-workbench",
       "name": "Git Graph & PR Workbench",
-      "version": "1.0.0",
-      "description": "Multi-lane SVG commit graph, split commit inspector, confirmation-guarded git actions, and GitHub PR review and CI workbench with direct DiffsView handoff.",
+      "version": "1.1.0",
+      "description": "Multi-lane SVG commit graph, pinned working tree card, commit search, guarded git actions, GitHub PR review & CI workbench, and compact status bar popover.",
       "author": "Kite Code",
       "minKiteVersion": "0.1.0",
       "category": "workflow",
@@ -451,7 +451,8 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
         "right-dock",
         "bottom-drawer",
         "sidebar.mod-dock",
-        "status-bar"
+        "status-bar",
+        "titlebar.pill"
       ],
       "defaultSlots": [
         "right-dock"
@@ -475,25 +476,26 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
       ],
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/mods/git-workbench.json",
-      "downloadSizeBytes": 3720,
-      "sha256": "a3badf6db49d378834e96dfc9ef783e9f8f13250311564da0cbc4d3a4c5466c8",
+      "downloadSizeBytes": 3803,
+      "sha256": "af9b59f2a9bc35b86f5a316b0a53a78128b77a781d86cc70a41915b0dd9fb294",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/mods/git-workbench.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/mods/git-workbench.webp",
         "sidebar": "https://templates.kitecode.dev/v1/previews/mods/git-workbench--sidebar.webp",
         "status-bar": "https://templates.kitecode.dev/v1/previews/mods/git-workbench--status-bar.webp",
+        "titlebar": "https://templates.kitecode.dev/v1/previews/mods/git-workbench--titlebar.webp",
         "context": "https://templates.kitecode.dev/v1/previews/mods/git-workbench--context.webp"
       },
-      "previewImageSha256": "ba80401012cf13d8aabc9be8ef606d835739c64575bc80690617abeefe8ceeab"
+      "previewImageSha256": "6ab6b0c14de6d8a2854a376edc5ca13808095c515c6ff7e2408898e43dff4142"
     },
     {
       "id": "interactive-docs",
       "name": "Interactive Docs & Guided Tour",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "description": "Floating Markdown, Mermaid, and Math viewer with double-click inline block editing, agent-conflict protection, agent notes, and stop-by-stop Guided Code Tours.",
       "author": "Kite Code",
       "minKiteVersion": "0.1.0",
-      "category": "workflow",
+      "category": "navigation",
       "runtimeKind": "declarative",
       "iconName": "notebook-pen",
       "allowedRegions": [
@@ -529,20 +531,20 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
       ],
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/mods/interactive-docs.json",
-      "downloadSizeBytes": 3721,
-      "sha256": "9a7ce454971b2fc6661d95d770c8f4781fc2508a575ea64a13bec712e28c4b7a",
+      "downloadSizeBytes": 3723,
+      "sha256": "389d214e30230384eebfec7f005d636f731a9ecf22c2b642a74cc8667e2b6e5d",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/mods/interactive-docs.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/mods/interactive-docs.webp",
         "sidebar": "https://templates.kitecode.dev/v1/previews/mods/interactive-docs--sidebar.webp",
         "context": "https://templates.kitecode.dev/v1/previews/mods/interactive-docs--context.webp"
       },
-      "previewImageSha256": "e6305d2c2ca9501f00754e4d3fbeac4ced89ad94eadb78d782012ceee600db4c"
+      "previewImageSha256": "bd564a6f9cf6f3cc72c55560ed6a4d0602bc0bcb24eb9ea8903901dcee18e64f"
     },
     {
       "id": "kite-verse",
       "name": "KiteVerse Studio",
-      "version": "3.0.0",
+      "version": "3.1.0",
       "description": "Living tiled pixel engineering studio with coordinator desks, intern subagent stools, 7-slot escalation states, search dimming, and an optional 72px ambient companion strip.",
       "author": "Kite Code",
       "minKiteVersion": "0.1.0",
@@ -588,7 +590,7 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/mods/kite-verse.json",
       "downloadSizeBytes": 3167,
-      "sha256": "b35106637b74896ba540047fd4c184fe7c5c6913f177dd3392bd35dcf16c5fd4",
+      "sha256": "ce32809599e5faf25df425d87101630cf7bf16d58ac23e41e3e01d780ef12e6c",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/mods/kite-verse.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/mods/kite-verse.webp",
@@ -596,13 +598,13 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
         "status-bar": "https://templates.kitecode.dev/v1/previews/mods/kite-verse--status-bar.webp",
         "context": "https://templates.kitecode.dev/v1/previews/mods/kite-verse--context.webp"
       },
-      "previewImageSha256": "8d3df3344e71cf0d0b48af3e3a9569b11cb36d9e3355a8c012e51d04e3bc6add"
+      "previewImageSha256": "2229765b185be5a34a52aa22bb225817e571d499078d13c87e4c79fd20060624"
     },
     {
       "id": "mcp-hub",
       "name": "MCP Hub",
-      "version": "1.0.0",
-      "description": "Compact TitleBar pill and popover showing active MCP servers, real tool counts, live connection tests, and quick custom MCP setup.",
+      "version": "1.1.0",
+      "description": "Compact status bar pill and popover showing active MCP servers, real tool counts, live connection tests, and quick custom MCP setup.",
       "author": "Kite Code",
       "minKiteVersion": "0.1.0",
       "category": "extension",
@@ -636,8 +638,8 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
       ],
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/mods/mcp-hub.json",
-      "downloadSizeBytes": 2814,
-      "sha256": "06d843edb1177f964b66149d4317b9802fa31ac929a0abd2b72bad554a665707",
+      "downloadSizeBytes": 2816,
+      "sha256": "b6be316759f1200020be871ed2ca0aafea41a989c6ad20a366923fac96bee095",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/mods/mcp-hub.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/mods/mcp-hub.webp",
@@ -646,16 +648,16 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
         "titlebar": "https://templates.kitecode.dev/v1/previews/mods/mcp-hub--titlebar.webp",
         "context": "https://templates.kitecode.dev/v1/previews/mods/mcp-hub--context.webp"
       },
-      "previewImageSha256": "7b3471631d82a1b03611d885ff2f3599240bf87d1f9837b8578438898383d34f"
+      "previewImageSha256": "bd9dd9ec5aec189dc935470aaa0bee665df558d05dee2eb4ca3abd98ee908675"
     },
     {
       "id": "plan-blueprint-map",
       "name": "Live Plan & Blueprint Map",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "description": "Interactive pan/zoom ODD plan DAG with git-inferred fallback, live agent editing arcs, dashed recent trails, and Mermaid architecture blueprint node edit dispatch.",
       "author": "Kite Code",
       "minKiteVersion": "0.1.0",
-      "category": "workflow",
+      "category": "navigation",
       "runtimeKind": "declarative",
       "iconName": "layers",
       "allowedRegions": [
@@ -697,8 +699,8 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
       ],
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/mods/plan-blueprint-map.json",
-      "downloadSizeBytes": 3367,
-      "sha256": "dc91bc2b4efbec16eefa2125e0c221415c19e204eb50c8ed73b8e5c4ad7496c8",
+      "downloadSizeBytes": 3369,
+      "sha256": "0db220b257da2e97cd297e1a3ffc177b2370bdbe2422f99e47b10233c80b64a3",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/mods/plan-blueprint-map.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/mods/plan-blueprint-map.webp",
@@ -706,13 +708,13 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
         "status-bar": "https://templates.kitecode.dev/v1/previews/mods/plan-blueprint-map--status-bar.webp",
         "context": "https://templates.kitecode.dev/v1/previews/mods/plan-blueprint-map--context.webp"
       },
-      "previewImageSha256": "f33e2eb658912027a5c47c1f8ce4dc048bfa097a07a96d492e142f5817f20e08"
+      "previewImageSha256": "50b7ada958c8f0b4857be6c5103d66af8889db39668369ae23fbbfbd41ad46f5"
     },
     {
       "id": "quick-notes",
       "name": "Quick Notes & Ideas",
-      "version": "1.0.0",
-      "description": "Fast TitleBar and Dock idea-capture inbox synced with Kite Mobile and visible to Evolution Architect & Argos for investigation and suggestion handoff.",
+      "version": "1.1.0",
+      "description": "Fast status bar and Dock idea-capture inbox synced with Kite Mobile and visible to Evolution Architect & Argos for investigation and suggestion handoff.",
       "author": "Kite Code",
       "minKiteVersion": "0.1.0",
       "category": "workflow",
@@ -755,8 +757,8 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
       ],
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/mods/quick-notes.json",
-      "downloadSizeBytes": 3524,
-      "sha256": "afd3cec5b9e4b358936f8df21609ca04eadd5017c5dc1e8851afba0a878987f3",
+      "downloadSizeBytes": 3526,
+      "sha256": "1871c47db25343af0d8e9113a2dc347e794f63c5520b9cdaa837bb5d2d7bd156",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/mods/quick-notes.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/mods/quick-notes.webp",
@@ -765,12 +767,12 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
         "titlebar": "https://templates.kitecode.dev/v1/previews/mods/quick-notes--titlebar.webp",
         "context": "https://templates.kitecode.dev/v1/previews/mods/quick-notes--context.webp"
       },
-      "previewImageSha256": "540c9cbc8a032d1520d16423f2d2a89c3335aed532821375728cf46cf3122b01"
+      "previewImageSha256": "212946b053638cee51accdc13995975556122ad8343b3a9c2a2c05eeebfbcfb2"
     },
     {
       "id": "services-hub",
       "name": "Services & Process Hub",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "description": "Unified workspace service runner and live port monitor with start/stop/restart controls, exit codes, 1-click Browser launch, and inline stdout/stderr log streaming.",
       "author": "Kite Code",
       "minKiteVersion": "0.1.0",
@@ -811,7 +813,7 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/mods/services-hub.json",
       "downloadSizeBytes": 2602,
-      "sha256": "604b77ca6839db37f2847cfc6a678a6e267156d19c2dca32151e5f1f23f280ac",
+      "sha256": "5d31c01c1d32644fef9b19f4adff1eb7c33ed99e7fa0cce169bdeb9d8e62011c",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/mods/services-hub.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/mods/services-hub.webp",
@@ -819,13 +821,13 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
         "status-bar": "https://templates.kitecode.dev/v1/previews/mods/services-hub--status-bar.webp",
         "context": "https://templates.kitecode.dev/v1/previews/mods/services-hub--context.webp"
       },
-      "previewImageSha256": "191771189e1825153a19d1a43353c8ad679cdb7b5004751cb55534fc1d9f8368"
+      "previewImageSha256": "06f9edcec1b00988df90eb7795ed26ec5c1b248740f7c148cc44ff3294c93c02"
     },
     {
       "id": "usage-insights",
       "name": "Usage Insights & Cache Radar",
-      "version": "1.0.0",
-      "description": "53-week local token activity heatmap, 26-week stacked model chart, pace-ticked quota bars, cost leaderboard, and TitleBar prompt-cache expiry countdown.",
+      "version": "1.1.0",
+      "description": "53-week local token activity heatmap, 26-week stacked model chart, pace-ticked quota bars, cost leaderboard, and status bar prompt-cache expiry countdown.",
       "author": "Kite Code",
       "minKiteVersion": "0.1.0",
       "category": "telemetry",
@@ -870,8 +872,8 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
       ],
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/mods/usage-insights.json",
-      "downloadSizeBytes": 4003,
-      "sha256": "94548e9f0398f372ac7fd2e1e4683dbd5c80732d42b6b156bad37293aab7be15",
+      "downloadSizeBytes": 4007,
+      "sha256": "25a2158a8ee737b387f5c7e09758ab0537c7031b9fb5d489b89422a8b14ea3a6",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/mods/usage-insights.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/mods/usage-insights.webp",
@@ -880,7 +882,7 @@ const BUNDLED_OFFLINE_MOD_CATALOG_JSON: &str = r#"{
         "titlebar": "https://templates.kitecode.dev/v1/previews/mods/usage-insights--titlebar.webp",
         "context": "https://templates.kitecode.dev/v1/previews/mods/usage-insights--context.webp"
       },
-      "previewImageSha256": "4e5a4378ef462fbb318eebaf8dc2a573e47f7d9024c0bb1e0d09dfe7df6fd57a"
+      "previewImageSha256": "9d3512d85a1f2c8211e0e3530dd048ee106f2b3a6b59aeead641c97e4e9226b3"
     }
   ]
 }"#;

@@ -6,8 +6,8 @@ description = "Browser actuation policy, CDP DOM helpers, local dev-server disco
 
 [dependencies]
 kite-ctx = { path = "../kite-ctx" }
-regex = "1"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-tokio = { version = "1", features = ["sync"] }
-uuid = { version = "1", features = ["v4"] }
+regex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["sync"] }
+uuid = { workspace = true, features = ["v4"] }

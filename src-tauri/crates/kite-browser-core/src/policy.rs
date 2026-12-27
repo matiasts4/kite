@@ -731,7 +731,7 @@ fn find_highest_priority_rule<'a>(
 pub fn evaluate_navigation_url(
     url: &str,
     policy: &BrowserActuationPolicy,
-    discovered_loopback_ports: &[u16],
+    _discovered_loopback_ports: &[u16],
 ) -> PolicyDecision {
     if is_ssrf_or_metadata_target(url) {
         return PolicyDecision::Deny {

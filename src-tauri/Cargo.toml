@@ -14,11 +14,28 @@ members = [
     "crates/kite-native-agent",
     "crates/kite-browser-core",
     "crates/kite-cli-core",
+    "crates/kite-cli",
+    "crates/kite-dispatch-core",
+    "crates/kite-odd",
 ]
+
+[workspace.dependencies]
+base64 = "0.22"
+regex = "1"
+reqwest = "0.13"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = "1"
+uuid = "1"
+vt100 = "0.15"
+windows = "0.62"
+windows-sys = "0.61"
 
 [package]
 name = "kite-code"
-version = "0.1.160"
+version = "0.1.163"
 description = "Kite Code Desktop Application"
 authors = ["Kite Code Authors"]
 edition = "2021"
@@ -28,28 +45,24 @@ default-run = "kite-code"
 name = "kite-code"
 path = "src/main.rs"
 
-[[bin]]
-name = "kite"
-path = "src/bin/kite.rs"
-
 [dependencies]
 tauri = { version = "2", features = ["unstable", "tray-icon"] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-uuid = { version = "1", features = ["v4", "v5"] }
-tokio = { version = "1", features = ["full"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true, features = ["v4", "v5"] }
+tokio = { workspace = true, features = ["full"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 portable-pty = "0.9.0"
-sha2 = "0.10"
-rusqlite = { version = "0.32", features = ["bundled"] }
-reqwest = { version = "0.12", features = ["json", "blocking", "multipart"] }
+sha2 = { workspace = true }
+rusqlite = { workspace = true }
+reqwest = { workspace = true, features = ["json", "blocking", "multipart"] }
 dotenvy = "0.15"
-regex = "1"
-vt100 = "0.15"
+regex = { workspace = true }
+vt100 = { workspace = true }
 kite-ctx = { path = "crates/kite-ctx" }
 kite-ctx-qa = { path = "crates/kite-ctx-qa" }
 kite-graph = { path = "crates/kite-graph" }
@@ -62,17 +75,19 @@ kite-templates = { path = "crates/kite-templates" }
 kite-native-agent = { path = "crates/kite-native-agent" }
 kite-browser-core = { path = "crates/kite-browser-core" }
 kite-cli-core = { path = "crates/kite-cli-core" }
+kite-dispatch-core = { path = "crates/kite-dispatch-core" }
+kite-odd = { path = "crates/kite-odd" }
 kite-space-core = { path = "../../kite-space/crates/kite-space-core" }
 cpal = "0.15"
 tokio-tungstenite = { version = "0.24", features = ["native-tls"] }
 futures-util = "0.3"
-base64 = "0.22"
+base64 = { workspace = true }
 ring = "0.17"
 subtle = "2.6"
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"
-windows = { version = "0.62", features = [
+windows = { workspace = true, features = [
     "Data_Xml_Dom",
     "UI_Notifications",
     "Win32_Foundation",
@@ -112,11 +127,20 @@ incremental = false
 strip = "symbols"
 overflow-checks = false
 
+# Incremental release profile for fast local dev-feed releases (never used for public/GitHub builds).
+[profile.release-local]
+inherits = "release"
+incremental = true
+
 [profile.release.package."*"]
 opt-level = 2
 overflow-checks = false
 
 [profile.release.package.kite-ctx]
+opt-level = 2
+overflow-checks = false
+
+[profile.release.package.kite-ctx-qa]
 opt-level = 2
 overflow-checks = false
 
@@ -153,6 +177,18 @@ opt-level = 2
 overflow-checks = false
 
 [profile.release.package.kite-cli-core]
+opt-level = 2
+overflow-checks = false
+
+[profile.release.package.kite-cli]
+opt-level = 2
+overflow-checks = false
+
+[profile.release.package.kite-dispatch-core]
+opt-level = 2
+overflow-checks = false
+
+[profile.release.package.kite-odd]
 opt-level = 2
 overflow-checks = false
 

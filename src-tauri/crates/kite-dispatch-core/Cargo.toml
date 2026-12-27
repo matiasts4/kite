@@ -1,0 +1,9 @@
+[package]
+name = "kite-dispatch-core"
+version = "0.1.0"
+edition = "2021"
+description = "Pure zero-Tauri dispatch types, addressing, presence, port traits, and CLI argument parser for Kite Code"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }

@@ -59,6 +59,15 @@
                 "type": "object",
                 "additionalProperties": { "type": "integer", "minimum": 1 }
               },
+              "maxFileBytes": { "type": "integer", "minimum": 1 },
+              "forbiddenPathPatterns": { "type": "array", "items": { "type": "string" } },
+              "forbidRasterSiblingOfWebp": { "type": "array", "items": { "type": "string" } },
+              "legacyFileSizeBaselines": {
+                "type": "object",
+                "additionalProperties": { "type": "integer", "minimum": 1 }
+              },
+              "forbiddenSpecifiers": { "type": "array", "items": { "type": "string" } },
+              "minLines": { "type": "integer", "minimum": 1 },
               "message": { "type": "string" },
               "fixHint": { "type": "string" }
             }
@@ -74,6 +83,13 @@
         "e2eArtifactsRoot": { "type": "string" },
         "rustRebuildCommand": { "type": "string" },
         "sanitizerCommand": { "type": "string" },
+        "cargoWarningBudgets": {
+          "type": "object",
+          "properties": {
+            "crates": { "type": "integer", "minimum": 0 },
+            "monolith": { "type": "integer", "minimum": 0 }
+          }
+        },
         "profiles": {
           "type": "object",
           "additionalProperties": {

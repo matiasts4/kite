@@ -7,10 +7,10 @@ description = "Native Rust agent types, compaction, HTTPS/SSE provider adapters,
 [dependencies]
 kite-ctx = { path = "../kite-ctx" }
 kite-exec = { path = "../kite-exec" }
-reqwest = { version = "0.12", features = ["json", "blocking", "multipart"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+reqwest = { workspace = true, features = ["json", "blocking", "multipart"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["full"] }
-uuid = { version = "1", features = ["v4", "v5"] }
+tokio = { workspace = true, features = ["full"] }
+uuid = { workspace = true, features = ["v4", "v5"] }

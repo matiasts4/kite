@@ -3,7 +3,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { matchesAnyGlob, resolveTargetFiles } from './git-diff-files.mjs';
 import { stripCommentsPreservingLines } from './verify-ipc.mjs';
-import { collectUncheckedSidecarFindings } from './sidecar-lint.mjs';
+import { collectUncheckedSidecarFindings } from './sidecar-lint.mjs'; import { collectNewSyncTauriCommandFindings, collectWorkspaceShellSubtreeObserverFindings } from './runtime-lint.mjs';
+import { collectPerfHygieneFindings, isBinaryPublicAsset } from './perf-hygiene-lint.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -783,7 +784,7 @@ function deriveScanDirs(designConfig) {
  * Lint a single file's content against declarative design rules.
  */
 export function lintFileContent(relPath, content, designConfig, ctx = {}) {
-  const { isAdded = false, now = todayIsoUtc(), escapeHatches = null } = ctx;
+  const { isAdded = false, now = todayIsoUtc(), escapeHatches = null, repoRoot = null } = ctx;
   const normalized = relPath.replace(/\\/g, '/');
 
   if (matchesAnyGlob(normalized, designConfig.excludePaths || [])) {
@@ -1057,7 +1058,8 @@ export function lintFileContent(relPath, content, designConfig, ctx = {}) {
       continue;
     }
 
-    if (rule.id === 'no-unchecked-sidecar-start') { collectUncheckedSidecarFindings({ cleanLines, rule, normalized, checkEscape, findings }); continue; }
+    if (rule.id === 'no-unchecked-sidecar-start') { collectUncheckedSidecarFindings({ cleanLines, rule, normalized, checkEscape, findings }); continue; } if (rule.id === 'no-new-sync-tauri-command') { collectNewSyncTauriCommandFindings({ cleanLines, rule, normalized, checkEscape, findings }); continue; } if (rule.id === 'no-workspace-shell-subtree-observer') { collectWorkspaceShellSubtreeObserverFindings({ cleanLines, rule, normalized, checkEscape, findings }); continue; }
+    if (collectPerfHygieneFindings({ rule, normalized, lines, cleanLines, checkEscape, findings, repoRoot })) continue;
     if (rule.id === 'no-svg-fillbox-infinite-transform') {
       const hits = findSvgFillboxInfiniteTransforms(cleanLines);
       for (const hit of hits) {
@@ -1096,12 +1098,8 @@ export function verifyDesignWorkspace(repoRoot, designConfig, options = {}) {
   for (const rel of files) {
     const abs = path.join(repoRoot, rel);
     if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) continue;
-    const content = fs.readFileSync(abs, 'utf8');
-    const findings = lintFileContent(rel, content, designConfig, {
-      isAdded: addedFiles.has(rel),
-      now: options.now,
-      escapeHatches,
-    });
+    const content = isBinaryPublicAsset(rel) ? '' : fs.readFileSync(abs, 'utf8');
+    const findings = lintFileContent(rel, content, designConfig, { isAdded: addedFiles.has(rel), now: options.now, escapeHatches, repoRoot });
     for (const f of findings) {
       byRule[f.ruleId] = (byRule[f.ruleId] || 0) + 1;
       if (f.severity === 'error') errors.push(f);

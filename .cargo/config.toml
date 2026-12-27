@@ -6,7 +6,7 @@
 # Rust on `x86_64-pc-windows-msvc` automatically infers the `lld-link` flavor when
 # `linker = "rust-lld"` is configured as a scalar key (child cleanly overrides parent).
 [build]
-jobs = 6
+jobs = 10
 
 [target.x86_64-pc-windows-msvc]
 linker = "rust-lld"

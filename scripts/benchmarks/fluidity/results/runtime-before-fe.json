@@ -1,0 +1,42 @@
+{
+  "phase": "before",
+  "capturedAt": "2026-12-26T21:49:11.788Z",
+  "trials": 7,
+  "errors": 0,
+  "metrics": {
+    "statusBarReflows": 60,
+    "dockScopeRehydrations": 20,
+    "indicatorStorageReads": 1150,
+    "threadRosterSwitchRenders": 50,
+    "threadRosterSwitchMs": {
+      "trials": 7,
+      "medianMs": 49.562,
+      "minMs": 33.154,
+      "maxMs": 134.787
+    },
+    "workbenchSwitchStorageOps": {
+      "getItemCalls": 20,
+      "setItemCalls": 20,
+      "totalOps": 40
+    },
+    "transcriptPipelineMs": {
+      "trials": 7,
+      "medianMs": 14.482,
+      "minMs": 8.734,
+      "maxMs": 81.957,
+      "initialUnderlyingItems": 257
+    },
+    "swarmEventFanout": 20
+  },
+  "rawTrials": {
+    "statusBarReflows": [60, 60, 60, 60, 60, 60, 60],
+    "dockScopeRehydrations": [20, 20, 20, 20, 20, 20, 20],
+    "indicatorStorageReads": [1150, 1150, 1150, 1150, 1150, 1150, 1150],
+    "threadRosterSwitchRenders": [50, 50, 50, 50, 50, 50, 50],
+    "threadRosterSwitchMs": [49.562, 134.787, 55.285, 51.554, 45.675, 46.086, 33.154],
+    "workbenchGetItemCalls": [20, 20, 20, 20, 20, 20, 20],
+    "workbenchSetItemCalls": [20, 20, 20, 20, 20, 20, 20],
+    "transcriptPipelineMs": [81.957, 16.773, 26.792, 14.482, 8.734, 13.316, 12.023],
+    "swarmEventFanout": [20, 20, 20, 20, 20, 20, 20]
+  }
+}

@@ -1,0 +1,22 @@
+[package]
+name = "kite-cli"
+version = "0.1.160"
+edition = "2021"
+description = "Standalone console CLI companion binary (SUBSYSTEM:CONSOLE) for Kite Code"
+
+[[bin]]
+name = "kite"
+path = "src/main.rs"
+
+[dependencies]
+kite-cli-core = { path = "../kite-cli-core" }
+kite-ctx = { path = "../kite-ctx" }
+kite-dispatch-core = { path = "../kite-dispatch-core" }
+kite-exec = { path = "../kite-exec" }
+kite-show = { path = "../kite-show" }
+kite-templates = { path = "../kite-templates" }
+kite-tickets = { path = "../kite-tickets" }
+rusqlite = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true, features = ["v4", "v5"] }

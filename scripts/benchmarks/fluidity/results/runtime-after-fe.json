@@ -1,0 +1,114 @@
+{
+  "phase": "after",
+  "capturedAt": "2026-12-26T23:01:45.185Z",
+  "trials": 7,
+  "errors": 0,
+  "metrics": {
+    "statusBarReflows": 0,
+    "dockScopeRehydrations": 0,
+    "indicatorStorageReads": 0,
+    "threadRosterSwitchRenders": 2,
+    "threadRosterSwitchMs": {
+      "trials": 7,
+      "medianMs": 6.211,
+      "minMs": 3.989,
+      "maxMs": 12.324
+    },
+    "workbenchSwitchStorageOps": {
+      "getItemCalls": 0,
+      "setItemCalls": 0,
+      "totalOps": 0
+    },
+    "transcriptPipelineMs": {
+      "trials": 7,
+      "medianMs": 6.594,
+      "minMs": 5.956,
+      "maxMs": 40.733,
+      "initialUnderlyingItems": 129
+    },
+    "swarmEventFanout": 1
+  },
+  "rawTrials": {
+    "statusBarReflows": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "dockScopeRehydrations": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "indicatorStorageReads": [
+      6,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "threadRosterSwitchRenders": [
+      2,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2
+    ],
+    "threadRosterSwitchMs": [
+      7.97,
+      7.221,
+      6.211,
+      12.324,
+      5.629,
+      4.541,
+      3.989
+    ],
+    "workbenchGetItemCalls": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "workbenchSetItemCalls": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "transcriptPipelineMs": [
+      40.733,
+      6.637,
+      6.854,
+      5.956,
+      6.465,
+      6.371,
+      6.594
+    ],
+    "swarmEventFanout": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+    ]
+  }
+}

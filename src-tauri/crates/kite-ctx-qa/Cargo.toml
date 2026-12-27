@@ -6,5 +6,5 @@ description = "Browser and Android QA context-reuse companion crate for Kite Cod
 
 [dependencies]
 kite-ctx = { path = "../kite-ctx" }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde = { workspace = true }
+serde_json = { workspace = true }

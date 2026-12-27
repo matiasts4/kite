@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::TaskListMeta;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpModelDescriptor {
@@ -92,6 +94,8 @@ pub struct AcpToolCall {
     pub subagent_meta: Option<SubagentMeta>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swarm_meta: Option<SwarmMeta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_list: Option<TaskListMeta>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_tool_use_id: Option<String>,
 }

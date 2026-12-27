@@ -516,7 +516,7 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
     {
       "id": "board",
       "name": "Orchestrator Deck",
-      "version": "3.2.0",
+      "version": "3.3.0",
       "description": "Coordinator-to-subagent Orchestrator Deck with rolled-up ask counts, workflow step badges, Focus (F) dim mode, and live context & prompt-cache telemetry beside your workspace.",
       "author": "Kite Code",
       "minKiteVersion": "0.1.0",
@@ -529,13 +529,13 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
       ],
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/packs/board.json",
-      "downloadSizeBytes": 10256,
-      "sha256": "3da43dd7dcb2b6182aadd7af3f1103f66eea3e8fe4fd8e844e51462182b4859a",
+      "downloadSizeBytes": 10258,
+      "sha256": "cef24206fa2c1e2001111bbcffdc9af5787b450fb544cc25b4a39085e8117945",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/board.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/layouts/board.webp"
       },
-      "previewImageSha256": "a5ab43d8ec60bf27cce58b371484ccff547cb98fe762007bfd06fe35624fe57d",
+      "previewImageSha256": "98859a21574d4b5a6d7bc35cac9e1c49b2bee745e9c131150c1cfe5b9ff16b4b",
       "wireframe": {
         "sidebarPosition": "left",
         "dockPosition": "right",
@@ -558,12 +558,12 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
           "usage-insights"
         ],
         "accent": "#818cf8",
-        "surface": "#0b1120",
+        "surface": "#111318",
         "ink": "#e2e8f0",
-        "muted": "#162033",
+        "muted": "#171a21",
         "palette": [
-          "#0b1120",
-          "#162033",
+          "#111318",
+          "#171a21",
           "#818cf8",
           "#e2e8f0"
         ],
@@ -571,17 +571,17 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
         "dockRatioPct": 34
       },
       "swatches": [
-        "#0b1120",
-        "#162033",
+        "#111318",
+        "#171a21",
+        "#262b36",
         "#818cf8",
-        "#38bdf8",
         "#e2e8f0"
       ]
     },
     {
       "id": "plans",
       "name": "Architecture & Plans",
-      "version": "3.2.0",
+      "version": "3.3.0",
       "description": "Architecture & Plans workspace: interactive pan/zoom Plan DAG canvas and formatted Markdown/Mermaid spec pane paired with the live workspace and right Specs & Roadmap stack.",
       "author": "Kite Code",
       "minKiteVersion": "0.1.0",
@@ -595,13 +595,13 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
       ],
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/packs/plans.json",
-      "downloadSizeBytes": 11290,
-      "sha256": "4459f51839d9f2b6035af6d4bb2dd4cc8e4ecb7d6b4ec56d8b76018cb698e9c1",
+      "downloadSizeBytes": 11284,
+      "sha256": "49419159f115a5894e236143d7a46cc6338ceeb4793796b2761c0fc93b4ada52",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/plans.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/layouts/plans.webp"
       },
-      "previewImageSha256": "346e570692699b3e85cf30ef5452b51b4f5e01c8e726652872da95dd72b476a6",
+      "previewImageSha256": "4cc0bdcfb2b7bffb104f99ce7dcad4cbb82998cd515a17ece222725c84726092",
       "wireframe": {
         "sidebarPosition": "left",
         "dockPosition": "right",
@@ -623,32 +623,32 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
           "interactive-docs",
           "decisions-inbox"
         ],
-        "accent": "#e07a5f",
-        "surface": "#12100e",
-        "ink": "#f5efe6",
-        "muted": "#1d1916",
+        "accent": "#60a5fa",
+        "surface": "#111318",
+        "ink": "#e2e8f0",
+        "muted": "#171a21",
         "palette": [
-          "#12100e",
-          "#1d1916",
-          "#e07a5f",
-          "#f5efe6"
+          "#111318",
+          "#171a21",
+          "#60a5fa",
+          "#e2e8f0"
         ],
         "badge": "Plans",
         "dockRatioPct": 34
       },
       "swatches": [
-        "#12100e",
-        "#1d1916",
-        "#e07a5f",
-        "#f2cc8f",
-        "#f5efe6"
+        "#111318",
+        "#171a21",
+        "#222731",
+        "#60a5fa",
+        "#e2e8f0"
       ]
     },
     {
       "id": "threads",
       "name": "Calm Inbox",
-      "version": "3.2.0",
-      "description": "Attention-triage inbox with expanded Needs You decision cards, folded Working, Snoozed, and Settled shelves, a focused 760px reading column, and an on-demand Diffs and Files review stack.",
+      "version": "3.3.0",
+      "description": "Attention-triage inbox with calm Needs you decision cards, folded Working, Snoozed, and Settled shelves, a focused 760px reading column, and an on-demand Diffs and Files review stack.",
       "author": "Kite Code",
       "minKiteVersion": "0.1.0",
       "tags": [
@@ -660,13 +660,13 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
       ],
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/packs/threads.json",
-      "downloadSizeBytes": 8989,
-      "sha256": "7a3a8dde8f2eb934c2041da4689e7cad24c37f1bee5a8afc81399294e254f71b",
+      "downloadSizeBytes": 8985,
+      "sha256": "907661ff5641a7aeaa9e7880152bb01578c775a976c324d6f85af6759377bd03",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/threads.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/layouts/threads.webp"
       },
-      "previewImageSha256": "f470875290bfa83fefdc7ea7eb3029919d51929d8a5bce2bd4d1978dac151c59",
+      "previewImageSha256": "a166fc1208edc27728758a02398fa82636164ab46a193794b92ddb35e6195bd4",
       "wireframe": {
         "sidebarPosition": "left",
         "dockPosition": "right",
@@ -690,20 +690,20 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
           "interactive-docs"
         ],
         "accent": "#60a5fa",
-        "surface": "#0b0d12",
+        "surface": "#111318",
         "ink": "#f3f4f6",
-        "muted": "#141821",
+        "muted": "#171a21",
         "palette": [
-          "#0b0d12",
-          "#141821",
+          "#111318",
+          "#171a21",
           "#60a5fa",
           "#f3f4f6"
         ],
         "badge": "Inbox"
       },
       "swatches": [
-        "#0b0d12",
-        "#141821",
+        "#111318",
+        "#171a21",
         "#60a5fa",
         "#93c5fd",
         "#f3f4f6"
@@ -712,8 +712,8 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
     {
       "id": "workbench",
       "name": "Code Studio",
-      "version": "3.2.0",
-      "description": "Unified IDE & review studio: real FilesView, CodeEditorPane, and DiffsView with in-place Code | Review stack switching, inline diff line-commenting batched to the active agent, and a live 26px status strip.",
+      "version": "3.3.0",
+      "description": "Unified IDE & review studio with single sidebar explorer, integrated 36px Code | Review header, live branch/worktree/port bar, inline diff line-commenting, and zero duplicate chrome.",
       "author": "Kite Code",
       "minKiteVersion": "0.1.0",
       "tags": [
@@ -726,14 +726,14 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
       ],
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/packs/workbench.json",
-      "downloadSizeBytes": 15003,
-      "sha256": "5297bd8df3dae3f6c837170581e6166e75965572be67ed6fa685df85956a818e",
+      "downloadSizeBytes": 16008,
+      "sha256": "e0b48db52319ef066d1db9b1163f09fc1cf89b95848bd8d37c64d38e8e918c2e",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/workbench.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/layouts/workbench.webp",
         "code": "https://templates.kitecode.dev/v1/previews/layouts/workbench--code.webp"
       },
-      "previewImageSha256": "539c076efe6246c08d5e897446f0161470fdad592fe7c2b4528ac392d9061e90",
+      "previewImageSha256": "a513bf2fc48ddf8a406917f7a42f87f71ea26e136cb7dcfea2c526e3e339b4da",
       "wireframe": {
         "sidebarPosition": "left",
         "dockPosition": "right",
@@ -747,7 +747,7 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
         "sideDockSplit": false,
         "bottomDrawerVisibility": "closed",
         "topBand": "none",
-        "bottomBand": "ide-status-strip",
+        "bottomBand": "none",
         "workspaceCompanion": "code-editor-left",
         "frameWorkspace": false,
         "recommendedMods": [
@@ -779,7 +779,7 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
     {
       "id": "zen",
       "name": "Zen Canvas",
-      "version": "3.2.0",
+      "version": "3.3.0",
       "description": "Typography-first focused reading canvas with a whisper-quiet hover-only edge rail, instant Ctrl+Shift+Enter chrome toggle, and a single rescue pill when another agent needs you.",
       "author": "Kite Code",
       "minKiteVersion": "0.1.0",
@@ -792,13 +792,13 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
       ],
       "packKind": "manifest",
       "downloadUrl": "https://templates.kitecode.dev/v1/packs/zen.json",
-      "downloadSizeBytes": 6895,
-      "sha256": "8ec8aa4af7c38d227453b29325637007928f64f985d07408e2949dbe257cdae4",
+      "downloadSizeBytes": 6900,
+      "sha256": "1676e44b94d5ba9c6e0545df003ee82d3ab870bbce8650da73bf9d5671c02c53",
       "previewImageUrl": "https://templates.kitecode.dev/v1/previews/layouts/zen.webp",
       "previewImages": {
         "default": "https://templates.kitecode.dev/v1/previews/layouts/zen.webp"
       },
-      "previewImageSha256": "8ab549a81276f13d2f95e8314606a4505a82bb50cf0ca35a4cd7eabf0c306dd3",
+      "previewImageSha256": "d508c7e67ff76e9ece0e0bfc62dfbed74ff9d43352ef648ad09d7a3504d0ee5d",
       "wireframe": {
         "sidebarPosition": "left",
         "dockPosition": "right",
@@ -821,20 +821,20 @@ const BUNDLED_OFFLINE_TEMPLATE_CATALOG_JSON: &str = r##"{
           "kite-verse"
         ],
         "accent": "#a78bfa",
-        "surface": "#0e1018",
+        "surface": "#111318",
         "ink": "#f3f4f6",
-        "muted": "#171a26",
+        "muted": "#171a21",
         "palette": [
-          "#0e1018",
-          "#171a26",
+          "#111318",
+          "#171a21",
           "#a78bfa",
           "#f3f4f6"
         ],
         "badge": "Zen"
       },
       "swatches": [
-        "#0e1018",
-        "#171a26",
+        "#111318",
+        "#171a21",
         "#a78bfa",
         "#c4b5fd",
         "#f3f4f6"

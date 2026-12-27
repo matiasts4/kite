@@ -9,6 +9,8 @@ import {
   buildUpdaterManifest,
   extractReleaseBumpArg,
   parseReleaseChannelOptions,
+  resolveTauriOverrideConfigPath,
+  syncDirectoryExact,
   verifySignatureContent,
 } from '../release-channel.mjs';
 import {
@@ -39,9 +41,22 @@ import {
   buildCargoStageCommands,
   buildVerifierHandoffMarkdown,
   computeGateVerdict,
+  evaluateCargoWarningRatchet,
   extractE2eArtifactDirs,
+  groupStagesForExecution,
+  resolveAffectedVitestFiles,
 } from './verify-gate.mjs';
+import {
+  auditCargoWorkspaceInvariants,
+  auditVitestNodeDefaultInvariant,
+  parseCargoWarningSummary,
+} from './perf-hygiene-lint.mjs';
 import { verifyTemplateBundle } from './verify-template-bundle.mjs';
+import {
+  parseE2eArgs,
+  resolveE2eWorkerCount,
+  runSpecsWithConcurrency,
+} from '../e2e/run.mjs';
 import {
   parseRustBundledSkills,
   parseRustTemplates,
@@ -876,7 +891,7 @@ test('verify-design blocks non-compositor infinite CSS animations and background
   );
 });
 
-test('verify-gate uses vitest related for scoped src/ changes (including --spec) and falls back on --all', () => {
+test('verify-gate uses vitest related for scoped src/ code changes (excluding CSS) and falls back on --all', () => {
   const scoped = planGateExecution(
     GATE_CONFIG,
     ['src/components/code/treeUtils.ts', 'src/visual-language.css'],
@@ -884,7 +899,6 @@ test('verify-gate uses vitest related for scoped src/ changes (including --spec)
   );
   assert.deepEqual(scoped.vitestRelatedFiles, [
     'src/components/code/treeUtils.ts',
-    'src/visual-language.css',
   ]);
   assert.equal(scoped.shouldRunTsc, true);
   assert.equal(scoped.shouldRunQualityTests, false);
@@ -950,11 +964,11 @@ test('verify-gate skips tsc without src/ or contracts/, runs quality.test.mjs on
 
   const binOnly = planGateExecution(
     GATE_CONFIG,
-    ['src-tauri/src/bin/kite.rs'],
+    ['src-tauri/crates/kite-cli/src/main.rs'],
     { tier: 'micro' },
   );
   assert.equal(binOnly.hasRustChanges, true);
-  assert.deepEqual(binOnly.cargoFilters, []);
+  assert.ok(binOnly.cargoFilters.includes('-p kite-cli'));
 
   const contractsOnly = planGateExecution(
     GATE_CONFIG,
@@ -1861,7 +1875,7 @@ test('verify-gate schedules agent-contracts stage for agent/routine/dispatch cha
   assert.equal(fullPlan.shouldRunAgentContracts, true);
 });
 
-test('verify-gate preserves vitest related --run under --tier scoped --spec instead of running full directories', () => {
+test('verify-gate preserves vitest related --run under --tier scoped --spec excluding non-code CSS', () => {
   const scopedPlan = planGateExecution(
     GATE_CONFIG,
     ['src/components/views/chat/ChatItemRow.tsx', 'src/components/views/chat/styles/chat-core.css'],
@@ -1872,7 +1886,6 @@ test('verify-gate preserves vitest related --run under --tier scoped --spec inst
   assert.deepEqual(scopedPlan.e2eSpecs, ['ui-layout']);
   assert.deepEqual(scopedPlan.vitestRelatedFiles, [
     'src/components/views/chat/ChatItemRow.tsx',
-    'src/components/views/chat/styles/chat-core.css',
   ]);
 });
 
@@ -2416,4 +2429,414 @@ mod tests {
     goodFindings.some((f) => f.ruleId === 'no-unchecked-sidecar-start'),
     false,
   );
+});
+
+test('verify-gate filters high-fan-in i18n/IPC hubs from vitest related while keeping targeted hub tests', () => {
+  const hubOnly = planGateExecution(
+    GATE_CONFIG,
+    [
+      'src/lib/i18n/messages/browserMarketplacePanels.en.ts',
+      'src/lib/ipc/remote.ts',
+      'src/components/views/sidecar-panel.css',
+    ],
+    { tier: 'micro' },
+  );
+  assert.deepEqual(hubOnly.vitestRelatedFiles, []);
+  assert.equal(hubOnly.hubFilteredCount, 2);
+  assert.ok(hubOnly.vitestPaths.includes('src/lib/i18n/i18n.test.ts'));
+  assert.ok(hubOnly.vitestPaths.includes('src/lib/ipc/remote.test.ts'));
+
+  const mixed = planGateExecution(
+    GATE_CONFIG,
+    [
+      'src/components/views/SidecarPanelView.tsx',
+      'src/lib/i18n/messages/browserMarketplacePanels.en.ts',
+      'src/lib/ipc/remote.ts',
+    ],
+    { tier: 'micro' },
+  );
+  assert.deepEqual(mixed.vitestRelatedFiles, [
+    'src/components/views/SidecarPanelView.tsx',
+    'src/lib/i18n/i18n.test.ts',
+    'src/lib/ipc/remote.test.ts',
+  ]);
+});
+
+test('groupStagesForExecution batches static read-only stages concurrently while keeping heavy stages sequential', () => {
+  const groups = groupStagesForExecution([
+    { id: 'ipc', command: 'node verify-ipc.mjs' },
+    { id: 'design', command: 'node verify-design.mjs' },
+    { id: 'agent-contracts', command: null, notApplicableReason: 'n/a' },
+    { id: 'sanitizer', command: 'node audit.mjs' },
+    { id: 'quality-tests', command: null, notApplicableReason: 'n/a' },
+    { id: 'tsc', command: 'npx tsc --noEmit' },
+    { id: 'vitest', command: 'npx vitest run a.test.ts' },
+    { id: 'cargo:crates', command: 'cargo test -p kite-ctx' },
+  ]);
+  assert.equal(groups.length, 3);
+  assert.equal(groups[0].parallel, true);
+  assert.deepEqual(
+    groups[0].stages.map((s) => s.id),
+    ['ipc', 'design', 'agent-contracts', 'sanitizer', 'quality-tests', 'tsc'],
+  );
+  assert.equal(groups[1].parallel, false);
+  assert.deepEqual(groups[1].stages.map((s) => s.id), ['vitest']);
+  assert.equal(groups[2].parallel, false);
+  assert.deepEqual(groups[2].stages.map((s) => s.id), ['cargo:crates']);
+});
+
+test('resolveTauriOverrideConfigPath is deterministic for identical configs and distinct across payloads', () => {
+  const cfgA = { plugins: { updater: { endpoints: ['http://127.0.0.1:4199/studio/latest.json'] } } };
+  const cfgB = { plugins: { updater: { endpoints: ['https://updates.example.com/latest.json'] } } };
+  const p1 = resolveTauriOverrideConfigPath('/tmp', 'studio', cfgA);
+  const p2 = resolveTauriOverrideConfigPath('/tmp', 'studio', cfgA);
+  const p3 = resolveTauriOverrideConfigPath('/tmp', 'studio', cfgB);
+  assert.equal(p1, p2);
+  assert.notEqual(p1, p3);
+  assert.match(path.basename(p1), /^kite-tauri-override-studio-[0-9a-f]{12}\.json$/);
+});
+
+test('syncDirectoryExact copies updates, skips unchanged files, and prunes orphaned files/dirs', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kite-sync-exact-'));
+  try {
+    const src = path.join(root, 'src');
+    const dst = path.join(root, 'dst');
+    fs.mkdirSync(path.join(src, 'packs'), { recursive: true });
+    fs.writeFileSync(path.join(src, 'index.json'), '{"v":2}', 'utf8');
+    fs.writeFileSync(path.join(src, 'packs', 'a.zip'), 'AAA', 'utf8');
+
+    fs.mkdirSync(path.join(dst, 'packs'), { recursive: true });
+    fs.mkdirSync(path.join(dst, 'stale-dir'), { recursive: true });
+    fs.writeFileSync(path.join(dst, 'index.json'), '{"v":1}', 'utf8');
+    fs.writeFileSync(path.join(dst, 'packs', 'orphan.zip'), 'OLD', 'utf8');
+    fs.writeFileSync(path.join(dst, 'stale-dir', 'old.txt'), 'X', 'utf8');
+
+    const first = syncDirectoryExact(src, dst);
+    assert.equal(first.copied, 2);
+    assert.equal(first.pruned, 2);
+    assert.equal(fs.existsSync(path.join(dst, 'packs', 'orphan.zip')), false);
+    assert.equal(fs.existsSync(path.join(dst, 'stale-dir')), false);
+    assert.equal(fs.readFileSync(path.join(dst, 'index.json'), 'utf8'), '{"v":2}');
+
+    const second = syncDirectoryExact(src, dst);
+    assert.equal(second.copied, 0);
+    assert.equal(second.skipped, 2);
+    assert.equal(second.pruned, 0);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('resolveAffectedVitestFiles resolves direct and bounded transitive tests without shell fan-out', () => {
+  const root = createTempRepo({
+    'src/components/views/Leaf.tsx': 'export const Leaf = () => null;\n',
+    'src/components/views/Leaf.test.tsx': "import { Leaf } from './Leaf';\n",
+    'src/components/RightDock.tsx': "import { Leaf } from './views/Leaf';\nexport const RightDock = () => Leaf;\n",
+    'src/components/RightDock.test.tsx': "import { RightDock } from './RightDock';\n",
+    'src/App.tsx': "import { RightDock } from './components/RightDock';\nexport const App = () => RightDock;\n",
+    'src/App.startup.test.tsx': "import { App } from './App';\n",
+  });
+  try {
+    const leafTests = resolveAffectedVitestFiles(root, ['src/components/views/Leaf.tsx']);
+    assert.deepEqual(leafTests, [
+      'src/components/RightDock.test.tsx',
+      'src/components/views/Leaf.test.tsx',
+    ]);
+    // Pure test-file seeds bypass graph scanning immediately.
+    const testOnly = resolveAffectedVitestFiles(root, ['src/components/views/Leaf.test.tsx']);
+    assert.deepEqual(testOnly, ['src/components/views/Leaf.test.tsx']);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('e2e runner parses --workers, defaults to 2 for multi-spec background runs, and preserves deterministic order', async () => {
+  const parsed = parseE2eArgs(['--spec', 'a', '--spec=b', '--workers=3', '--no-clean']);
+  assert.deepEqual(parsed.specFilters, ['a', 'b']);
+  assert.equal(parsed.workers, 3);
+  assert.equal(parsed.noClean, true);
+
+  assert.equal(resolveE2eWorkerCount({ specCount: 1, envWorkers: '' }), 1);
+  assert.equal(resolveE2eWorkerCount({ specCount: 3, envWorkers: '' }), 2);
+  assert.equal(resolveE2eWorkerCount({ specCount: 3, showWindow: true, envWorkers: '' }), 1);
+  assert.equal(resolveE2eWorkerCount({ specCount: 3, sabotageMode: 'overlay', envWorkers: '' }), 1);
+  assert.equal(resolveE2eWorkerCount({ specCount: 5, requestedWorkers: 9, envWorkers: '' }), 4);
+
+  const completionOrder = [];
+  const results = await runSpecsWithConcurrency([30, 5, 15], 2, async (delayMs, idx) => {
+    await new Promise((r) => setTimeout(r, delayMs));
+    completionOrder.push(idx);
+    return { idx, delayMs };
+  });
+  assert.deepEqual(
+    results.map((r) => r.idx),
+    [0, 1, 2],
+  );
+  assert.equal(completionOrder[0], 1);
+});
+
+test('vite.config.ts enforces pure Node default for .test.ts with bounded legacy jsdom list', () => {
+  const repoCheck = auditVitestNodeDefaultInvariant(REPO_ROOT);
+  assert.equal(repoCheck.ok, true, `Vitest Node-default invariant failed: ${repoCheck.errors.join('; ')}`);
+
+  // RED proof: reverting default to jsdom or bloating legacy list fails immediately.
+  const badRoot = createTempRepo({
+    'vite.config.ts': `export default defineConfig({ test: { environment: 'jsdom', environmentMatchGlobs: [] } });\n`,
+  });
+  try {
+    const badCheck = auditVitestNodeDefaultInvariant(badRoot);
+    assert.equal(badCheck.ok, false);
+    assert.ok(badCheck.errors.some((e) => e.includes("default to 'node'")));
+    assert.ok(badCheck.errors.some((e) => e.includes('**/*.test.tsx')));
+  } finally {
+    fs.rmSync(badRoot, { recursive: true, force: true });
+  }
+});
+
+test('Cargo workspace invariants enforce [workspace.dependencies], release opt-level=2, clean-artifacts parity, and no duplicate versions', () => {
+  const repoCheck = auditCargoWorkspaceInvariants(REPO_ROOT);
+  assert.equal(repoCheck.ok, true, `Cargo workspace invariant failed:\n${repoCheck.errors.join('\n')}`);
+  assert.ok(repoCheck.memberCrates.includes('kite-cli'));
+  assert.ok(repoCheck.memberCrates.includes('kite-dispatch-core'));
+  assert.ok(repoCheck.memberCrates.includes('kite-odd'));
+
+  // RED proof: synthetic repo reproducing Waves 1-4 regressions must fail every invariant.
+  const badRoot = createTempRepo({
+    'src-tauri/Cargo.toml': `
+[workspace]
+members = [".", "crates/kite-demo"]
+
+[package]
+name = "kite-code"
+
+[[bin]]
+name = "kite"
+path = "src/bin/kite.rs"
+
+[dependencies]
+reqwest = "0.13"
+
+[features]
+default = ["custom-protocol"]
+`,
+    'src-tauri/crates/kite-demo/Cargo.toml': `
+[package]
+name = "kite-demo"
+
+[dependencies]
+reqwest = "0.12"
+`,
+    'scripts/clean-artifacts.mjs': `const WORKSPACE_CODE_CRATES = new Set(['kite_code']); const WORKSPACE_BUILD_CRATES = new Set(['kite-code']);\n`,
+  });
+  try {
+    const badCheck = auditCargoWorkspaceInvariants(badRoot);
+    assert.equal(badCheck.ok, false);
+    assert.ok(badCheck.errors.some((e) => e.includes('default = []')));
+    assert.ok(badCheck.errors.some((e) => e.includes('profile.release-local')));
+    assert.ok(badCheck.errors.some((e) => e.includes('name = "kite"')));
+    assert.ok(badCheck.errors.some((e) => e.includes('[workspace.dependencies]')));
+    assert.ok(badCheck.errors.some((e) => e.includes('profile.release.package.kite-demo')));
+    assert.ok(badCheck.errors.some((e) => e.includes('WORKSPACE_BUILD_CRATES')));
+    assert.ok(badCheck.errors.some((e) => e.includes("Duplicate workspace dependency version for 'reqwest'")));
+  } finally {
+    fs.rmSync(badRoot, { recursive: true, force: true });
+  }
+});
+
+test('public-asset-budget blocks oversized assets, scratch concept folders, and duplicate raster siblings next to webp', () => {
+  const root = createTempRepo({
+    'public/assets/pack/busts/a1.webp': 'small-webp',
+    'public/assets/pack/busts/a1.jpg': 'duplicate-jpg-original',
+    'public/assets/pack/animations/walk.png': 'dead-animation',
+    'public/assets/pack-concepts/sketch.png': 'concept',
+    'public/wallpapers/clean.jpg': 'ok',
+  });
+  fs.writeFileSync(path.join(root, 'public/wallpapers/huge.png'), Buffer.alloc(400 * 1024, 1));
+  try {
+    const res = verifyDesignWorkspace(root, GATE_CONFIG.design, {
+      files: [
+        'public/assets/pack/busts/a1.webp',
+        'public/assets/pack/busts/a1.jpg',
+        'public/assets/pack/animations/walk.png',
+        'public/assets/pack-concepts/sketch.png',
+        'public/wallpapers/clean.jpg',
+        'public/wallpapers/huge.png',
+      ],
+    });
+    const budgetErrors = res.errors.filter((e) => e.ruleId === 'public-asset-budget');
+    assert.equal(budgetErrors.length, 4, `Expected 4 public-asset-budget errors, got: ${JSON.stringify(budgetErrors)}`);
+    assert.ok(budgetErrors.some((e) => e.file === 'public/assets/pack/busts/a1.jpg' && e.message.includes('WebP sibling')));
+    assert.ok(budgetErrors.some((e) => e.file === 'public/assets/pack/animations/walk.png'));
+    assert.ok(budgetErrors.some((e) => e.file === 'public/assets/pack-concepts/sketch.png'));
+    assert.ok(budgetErrors.some((e) => e.file === 'public/wallpapers/huge.png' && e.message.includes('exceeds')));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+
+  // Real repo public/ must pass with 0 public-asset-budget errors.
+  const repoPublic = verifyDesignWorkspace(REPO_ROOT, GATE_CONFIG.design, {
+    all: true,
+    scanDirs: ['public'],
+  });
+  assert.equal(
+    repoPublic.errors.filter((e) => e.ruleId === 'public-asset-budget').length,
+    0,
+    `Repo public/ failed public-asset-budget: ${JSON.stringify(repoPublic.errors)}`,
+  );
+});
+
+test('no-test-setup-heavy-imports and no-raw-vitest-related catch Wave 4 test-graph regressions', () => {
+  // RED: static ipc import in i18n/core.ts or setup.ts
+  const badI18n = `import { setRemoteAppLocale } from '../ipc/remote';\nexport const x = setRemoteAppLocale;\n`;
+  const badI18nFindings = lintFileContent('src/lib/i18n/core.ts', badI18n, GATE_CONFIG.design);
+  assert.equal(badI18nFindings.some((f) => f.ruleId === 'no-test-setup-heavy-imports'), true);
+
+  // GREEN: lazy dynamic import() and import type are allowed
+  const goodI18n = `import type { RemoteLocale } from '../ipc/remote';\nexport async function sync() { return import('../ipc/remote'); }\n`;
+  const goodI18nFindings = lintFileContent('src/lib/i18n/core.ts', goodI18n, GATE_CONFIG.design);
+  assert.equal(goodI18nFindings.some((f) => f.ruleId === 'no-test-setup-heavy-imports'), false);
+
+  // Real repo setup.ts & i18n/core.ts pass cleanly
+  for (const rel of ['src/test/setup.ts', 'src/lib/i18n/core.ts']) {
+    const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    const res = lintFileContent(rel, src, GATE_CONFIG.design);
+    assert.equal(res.some((f) => f.ruleId === 'no-test-setup-heavy-imports'), false, `${rel} failed hub import guard`);
+  }
+
+  // RED: raw vitest related call in scripts/
+  const badScript = `const cmd = 'npx vitest related --run src/App.tsx';\n`;
+  assert.equal(
+    lintFileContent('scripts/release.mjs', badScript, GATE_CONFIG.design).some((f) => f.ruleId === 'no-raw-vitest-related'),
+    true,
+  );
+  // GREEN: comments explaining why we replaced it do not trigger
+  const goodScript = `// Replaces slow vitest related crawler\nconst cmd = 'npx vitest run a.test.ts';\n`;
+  assert.equal(
+    lintFileContent('scripts/release.mjs', goodScript, GATE_CONFIG.design).some((f) => f.ruleId === 'no-raw-vitest-related'),
+    false,
+  );
+});
+
+test('no-new-tauri-free-monolith-module flags newly added pure-Rust monolith files > 300 lines and allows Tauri/coupled/existing files', () => {
+  const pureBody = Array.from({ length: 320 }, (_, i) => `pub fn step_${i}(v: usize) -> usize { v + ${i} }`).join('\n');
+  // RED: newly added standalone 320-line zero-Tauri file under src-tauri/src/
+  const redFindings = lintFileContent('src-tauri/src/new_engine/parser.rs', pureBody, GATE_CONFIG.design, { isAdded: true });
+  assert.equal(redFindings.some((f) => f.ruleId === 'no-new-tauri-free-monolith-module'), true);
+
+  // GREEN: modifying an existing file (isAdded: false) is not blocked by onlyAddedFiles rule
+  const existingFindings = lintFileContent('src-tauri/src/new_engine/parser.rs', pureBody, GATE_CONFIG.design, { isAdded: false });
+  assert.equal(existingFindings.some((f) => f.ruleId === 'no-new-tauri-free-monolith-module'), false);
+
+  // GREEN: Tauri-coupled new command module passes
+  const tauriBody = `use tauri::AppHandle;\n#[tauri::command]\npub fn cmd(_app: AppHandle) {}\n${pureBody}`;
+  const tauriFindings = lintFileContent('src-tauri/src/new_engine/commands.rs', tauriBody, GATE_CONFIG.design, { isAdded: true });
+  assert.equal(tauriFindings.some((f) => f.ruleId === 'no-new-tauri-free-monolith-module'), false);
+
+  // GREEN: decomposition split referencing another monolith module (`crate::persist`) passes
+  const coupledBody = `use crate::persist::load_state;\n${pureBody}`;
+  const coupledFindings = lintFileContent('src-tauri/src/remote/helper.rs', coupledBody, GATE_CONFIG.design, { isAdded: true });
+  assert.equal(coupledFindings.some((f) => f.ruleId === 'no-new-tauri-free-monolith-module'), false);
+});
+
+test('parseCargoWarningSummary and evaluateCargoWarningRatchet enforce warning budgets without RUSTFLAGS', () => {
+  const crateOut = [
+    'warning: unused import: `std::fs`',
+    'warning: `kite-odd` (lib) generated 2 warnings',
+    'warning: `kite-dispatch-core` (lib test) generated 1 warning',
+  ].join('\n');
+  const parsed = parseCargoWarningSummary(crateOut);
+  assert.equal(parsed.totalWarnings, 3);
+  assert.deepEqual(parsed.byCrate, { 'kite-odd': 2, 'kite-dispatch-core': 1 });
+
+  const redCrate = evaluateCargoWarningRatchet('cargo:crates', crateOut, { crates: 0, monolith: 110 });
+  assert.equal(redCrate.ok, false);
+  assert.equal(redCrate.warningCount, 3);
+  assert.match(redCrate.reason, /without mutating RUSTFLAGS/);
+
+  const greenCrate = evaluateCargoWarningRatchet('cargo:crates', 'test result: ok. 17 passed; 0 failed', { crates: 0, monolith: 110 });
+  assert.equal(greenCrate.ok, true);
+  assert.equal(greenCrate.warningCount, 0);
+
+  const monolithOver = evaluateCargoWarningRatchet('cargo:kite-code', 'warning: `kite-code` (bin "kite-code") generated 125 warnings', { crates: 0, monolith: 110 });
+  assert.equal(monolithOver.ok, false);
+  assert.equal(monolithOver.warningCount, 125);
+
+  const monolithOk = evaluateCargoWarningRatchet('cargo:kite-code', 'warning: `kite-code` (bin "kite-code") generated 102 warnings', { crates: 0, monolith: 110 });
+  assert.equal(monolithOk.ok, true);
+  assert.equal(monolithOk.warningCount, 102);
+});
+
+test('verify-design enforces no-new-sync-tauri-command ratchet and locks converted commands as async', () => {
+  const rustSrc = `
+    #[tauri::command]
+    pub fn brand_new_blocking_cmd() -> Value { Value::Null }
+
+    #[tauri::command]
+    pub async fn good_async_cmd() -> Result<Value, String> { Ok(Value::Null) }
+
+    #[tauri::command]
+    pub fn dispatch_send() -> Value { Value::Null }
+
+    #[tauri::command]
+    pub fn list_routines() -> Value { Value::Null }
+
+    #[tauri::command]
+    pub fn credits_balance() -> Value { Value::Null }
+  `;
+
+  const findings = lintFileContent('src-tauri/src/demo_ipc.rs', rustSrc, GATE_CONFIG.design, {
+    now: '2026-12-26',
+  });
+  const syncFindings = findings.filter((f) => f.ruleId === 'no-new-sync-tauri-command');
+  assert.deepEqual(
+    syncFindings.map((f) => f.line),
+    [3, 9, 12],
+  );
+  assert.ok(syncFindings.every((f) => f.fixHint?.includes('spawn_blocking')));
+});
+
+test('verify-design blocks MutationObserver observing .workspace-shell with subtree: true', () => {
+  const badTsx = `
+    export function BadObserver() {
+      const shell = document.querySelector('.workspace-shell');
+      const mo = new MutationObserver(() => {});
+      if (shell) {
+        mo.observe(shell, { childList: true, subtree: true });
+      }
+      mo.observe(document.querySelector('.workspace-shell')!, { attributes: true, subtree: true });
+      return null;
+    }
+  `;
+  const badFindings = lintFileContent(
+    'src/components/status-bar/BadObserver.tsx',
+    badTsx,
+    GATE_CONFIG.design,
+    { now: '2026-12-26' },
+  ).filter((f) => f.ruleId === 'no-workspace-shell-subtree-observer');
+  assert.deepEqual(
+    badFindings.map((f) => f.line),
+    [6, 8],
+  );
+
+  const goodTsx = `
+    export function GoodObserver() {
+      const shell = document.querySelector(':scope > .workspace-shell');
+      const mo = new MutationObserver(() => {});
+      if (shell) {
+        mo.observe(shell, { attributes: true, attributeFilter: ['class'], subtree: false });
+      }
+      const leaf = document.querySelector('.leaf-panel');
+      if (leaf) {
+        mo.observe(leaf, { childList: true, subtree: true });
+      }
+      return null;
+    }
+  `;
+  const goodFindings = lintFileContent(
+    'src/components/status-bar/GoodObserver.tsx',
+    goodTsx,
+    GATE_CONFIG.design,
+    { now: '2026-12-26' },
+  ).filter((f) => f.ruleId === 'no-workspace-shell-subtree-observer');
+  assert.equal(goodFindings.length, 0);
 });

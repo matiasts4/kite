@@ -1,5 +1,6 @@
 /// <reference types="vitest" />
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { defineConfig, searchForWorkspaceRoot, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
@@ -36,11 +37,15 @@ function resolveFsAllowRoots(): string[] {
 const BROWSER_LANE_API = process.env.KITE_BROWSER_API_URL || 'http://127.0.0.1:1421';
 
 function resolveVitestMaxWorkers(): number {
+  const cpuCount =
+    typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
+  const maxAllowed = Math.max(4, Math.min(12, cpuCount || 4));
+  const defaultWorkers = Math.max(2, Math.min(6, Math.floor((cpuCount || 4) / 2)));
   const raw = process.env.VITEST_MAX_WORKERS;
-  if (!raw) return 2;
+  if (!raw) return defaultWorkers;
   const parsed = Number.parseInt(raw, 10);
-  if (!Number.isFinite(parsed)) return 2;
-  return Math.max(1, Math.min(4, parsed));
+  if (!Number.isFinite(parsed)) return defaultWorkers;
+  return Math.max(1, Math.min(maxAllowed, parsed));
 }
 
 // Kite exclusively uses `@pierre/highlights` (`PREFERRED_DIFF_HIGHLIGHTER = 'highlights'`)
@@ -169,6 +174,27 @@ export default defineConfig(({ command, mode }) => ({
           if (id.includes('@xterm')) {
             return 'vendor-xterm';
           }
+          if (/[\\/]node_modules[\\/](mermaid|@mermaid-js)[\\/]/.test(id)) {
+            return 'vendor-mermaid';
+          }
+          if (/[\\/]node_modules[\\/]elkjs[\\/]/.test(id)) {
+            return 'vendor-elk';
+          }
+          if (/[\\/]node_modules[\\/](cytoscape|dagre|d3-[^\\/]+)[\\/]/.test(id)) {
+            return 'vendor-graph';
+          }
+          if (/[\\/]node_modules[\\/]three[\\/]/.test(id)) {
+            return 'vendor-three';
+          }
+          if (/[\\/]node_modules[\\/]@pierre[\\/]/.test(id)) {
+            return 'vendor-pierre';
+          }
+          if (/[\\/]node_modules[\\/]lucide-react[\\/]/.test(id)) {
+            return 'vendor-icons';
+          }
+          if (/[\\/]node_modules[\\/](react-markdown|remark-[^\\/]+|rehype-[^\\/]+|unified|mdast-[^\\/]+|micromark[^\\/]*|hast-[^\\/]+)[\\/]/.test(id)) {
+            return 'vendor-markdown';
+          }
           if (/[\\/]node_modules[\\/]motion[\\/]/.test(id) || /[\\/]node_modules[\\/]framer-motion[\\/]/.test(id)) {
             return 'vendor-motion';
           }
@@ -185,90 +211,149 @@ export default defineConfig(({ command, mode }) => ({
   },
   test: {
     globals: true,
-    environment: 'jsdom',
+    // Pure Node by default (~2ms env boot) so every new logic `.test.ts` file
+    // stays fast automatically without hand-maintained allowlists.
+    // All `.test.tsx` suites run in `jsdom`; new `.test.ts` suites needing DOM
+    // globals should add `// @vitest-environment jsdom` at line 1 or use `.test.tsx`.
+    environment: 'node',
     server: {
       deps: {
         inline: [/@canto-ui/, /@base-ui/],
       },
     },
     environmentMatchGlobs: [
-      ['src/lib/operator/planner/**/*.test.ts', 'node'],
-      ['src/lib/operator/providers/resolvePlanner.test.ts', 'node'],
-      ['src/lib/operator/fixtures/**/*.test.ts', 'node'],
-      ['src/lib/operator/config/**/*.test.ts', 'node'],
-      ['src/lib/remote/qrSvg.test.ts', 'node'],
-      ['src/lib/show/**/*.test.ts', 'node'],
-      ['src/lib/session/**/*.test.ts', 'node'],
-      ['src/lib/storage/**/*.test.ts', 'node'],
-      ['src/components/code/**/*.test.ts', 'node'],
-      ['src/components/views/diffs/**/*.test.ts', 'node'],
-      ['src/components/views/files/**/*.test.ts', 'node'],
-      ['src/components/dock/dockConfig.test.ts', 'node'],
-      ['src/motion/animate/**/*.test.ts', 'node'],
-      ['src/motion/standard/**/*.test.ts', 'node'],
-      ['src/lib/packCharacters.test.ts', 'node'],
-      ['src/lib/agentInboxLoop.test.ts', 'node'],
-      ['src/lib/agentNames.test.ts', 'node'],
-      ['src/lib/browserOcclusion.test.ts', 'node'],
-      ['src/lib/contextMonitor.test.ts', 'node'],
-      ['src/lib/headroomMonitor.test.ts', 'node'],
-      ['src/lib/newThreadRequest.test.ts', 'node'],
-      ['src/lib/terminalSprites.test.ts', 'node'],
-      ['src/visual-language.test.ts', 'node'],
-      ['src/lib/quota/sessionDetection.test.ts', 'node'],
-      ['src/components/views/terminal/canvas/binarySnapshotDecoder.test.ts', 'node'],
-      ['src/components/views/terminal/canvas/binarySnapshotSpec.test.ts', 'node'],
-      ['src/components/views/terminal/canvas/cursorPaintPhase.test.ts', 'node'],
-      ['src/components/views/terminal/canvas/outputClock.test.ts', 'node'],
-      ['src/components/views/terminal/canvas/ptyResizeGate.test.ts', 'node'],
-      ['src/components/views/terminal/canvas/snapshotApply.test.ts', 'node'],
-      ['src/components/views/terminal/canvas/terminalGridText.test.ts', 'node'],
-      ['src/components/app/useModHostDataPublisher.test.ts', 'node'],
-      ['src/components/sidebar/workspaceMenuHelpers.test.ts', 'node'],
-      ['src/components/views/browser/browserSurfaceRegistry.test.ts', 'node'],
-      ['src/components/views/chat/activityPresentation.test.ts', 'node'],
-      ['src/components/views/chat/catalogEmptyState.test.ts', 'node'],
-      ['src/components/views/chat/citationChip.test.ts', 'node'],
-      ['src/components/views/chat/composer/composerMenu.test.ts', 'node'],
-      ['src/components/views/chat/composerCommandModel.test.ts', 'node'],
-      ['src/components/views/chat/connectionBinding.test.ts', 'node'],
-      ['src/components/views/chat/driverDeclaration.test.ts', 'node'],
-      ['src/components/views/chat/effortGlyph.test.ts', 'node'],
-      ['src/components/views/chat/hooks/useChatDraftConfig.test.ts', 'node'],
-      ['src/components/views/chat/liveTranscriptDraft.test.ts', 'node'],
-      ['src/components/views/chat/mentionChip.test.ts', 'node'],
-      ['src/components/views/chat/sessionCommands.test.ts', 'node'],
-      ['src/components/views/chat/subagentRunHelpers.test.ts', 'node'],
-      ['src/components/views/chat/threadSplitTree.test.ts', 'node'],
-      ['src/components/views/chat/toolVisibility.test.ts', 'node'],
-      ['src/components/views/subagents/swarmPackModel.test.ts', 'node'],
-      ['src/lib/connections/types.test.ts', 'node'],
-      ['src/lib/diffs/diffFileContents.test.ts', 'node'],
-      ['src/lib/diffs/diffRendering.test.ts', 'node'],
-      ['src/lib/ipc/accounts.test.ts', 'node'],
-      ['src/lib/liveChatRunsStore.test.ts', 'node'],
-      ['src/lib/mods/modSchema.test.ts', 'node'],
-      ['src/lib/notifications/deliveryPolicy.test.ts', 'node'],
-      ['src/lib/notifications/presentation.test.ts', 'node'],
-      ['src/lib/operator/assistantFailureNotice.test.ts', 'node'],
-      ['src/lib/operator/chatIndex.test.ts', 'node'],
-      ['src/lib/operator/context/liveWorkRadar.test.ts', 'node'],
-      ['src/lib/operator/context/reactEnvelope.test.ts', 'node'],
-      ['src/lib/operator/context/threadSearch.test.ts', 'node'],
-      ['src/lib/operator/contract.test.ts', 'node'],
-      ['src/lib/operator/executor/actions/argosV2Peek.test.ts', 'node'],
-      ['src/lib/operator/executor/actions/manageRoutines.test.ts', 'node'],
-      ['src/lib/operator/executor/actions/manageTasks.test.ts', 'node'],
-      ['src/lib/operator/executor/actions/resolveProactive.test.ts', 'node'],
-      ['src/lib/operator/executor/actions/workStatusAndSearch.test.ts', 'node'],
-      ['src/lib/operator/voice/audioSpanSync.test.ts', 'node'],
-      ['src/lib/operator/voice/nativeAudioBridge.test.ts', 'node'],
-      ['src/lib/operator/voice/realtimeBridge.test.ts', 'node'],
-      ['src/lib/operator/voice/realtimeContext.test.ts', 'node'],
-      ['src/lib/operator/voice/speechPartial.test.ts', 'node'],
-      ['src/lib/operator/workStatusWatcher.test.ts', 'node'],
-      ['src/lib/panels/panelRegistry.test.ts', 'node'],
-      ['src/lib/templates/legacyPacks.test.ts', 'node'],
+      ['**/*.test.tsx', 'jsdom'],
+      // Bounded legacy DOM-dependent `.test.ts` suites (do not grow; prefer `// @vitest-environment jsdom`).
+      ['src/components/agent-presence/studio3d/studio3dSchema.test.ts', 'jsdom'],
+      ['src/components/app/useAppGlobalEvents.test.ts', 'jsdom'],
+      ['src/components/app/useAppSidebarHandlers.test.ts', 'jsdom'],
+      ['src/components/app/useAppTheme.test.ts', 'jsdom'],
+      ['src/components/dock/dockScopeStore.test.ts', 'jsdom'],
+      ['src/components/sidebar/threadOrderPrefs.test.ts', 'jsdom'],
+      ['src/components/sidebar/triageInboxModel.test.ts', 'jsdom'],
+      ['src/components/views/TerminalAppearanceIntegration.test.ts', 'jsdom'],
+      ['src/components/views/browser/browserDomAnnotatorStore.test.ts', 'jsdom'],
+      ['src/components/views/browser/browserHistoryStore.test.ts', 'jsdom'],
+      ['src/components/views/chat/childApprovals.test.ts', 'jsdom'],
+      ['src/components/views/chat/hooks/useChatConnectionBindings.test.ts', 'jsdom'],
+      ['src/components/views/chat/hooks/useChatGridPersistence.test.ts', 'jsdom'],
+      ['src/components/views/chat/hooks/useChatModels.test.ts', 'jsdom'],
+      ['src/components/views/chat/hooks/useChatTurnActions.test.ts', 'jsdom'],
+      ['src/components/views/chat/hooks/useSubagentEvents.test.ts', 'jsdom'],
+      ['src/components/views/chat/markdownCache.test.ts', 'jsdom'],
+      ['src/components/views/chat/providerRegistry.test.ts', 'jsdom'],
+      ['src/components/views/chat/session/threadPrefetch.test.ts', 'jsdom'],
+      ['src/components/views/chat/taskList/taskListModel.test.ts', 'jsdom'],
+      ['src/components/views/chat/threadInteraction.test.ts', 'jsdom'],
+      ['src/components/views/chat/turnPolling.test.ts', 'jsdom'],
+      ['src/components/views/chat/usageDetails.test.ts', 'jsdom'],
+      ['src/components/views/chat/useSmoothStreamingText.test.ts', 'jsdom'],
+      ['src/components/views/plugins/useAgentPluginCoverage.test.ts', 'jsdom'],
+      ['src/components/views/plugins/usePluginConnections.test.ts', 'jsdom'],
+      ['src/components/views/settings/settingsHydrationCache.test.ts', 'jsdom'],
+      ['src/components/views/subagents/swarmGifExport.test.ts', 'jsdom'],
+      ['src/components/views/subagents/useGlobalSubagents.test.ts', 'jsdom'],
+      ['src/components/views/terminal/canvas/canvasGridRenderer.dirtyRows.test.ts', 'jsdom'],
+      ['src/components/views/terminal/canvas/terminalBenchMetrics.test.ts', 'jsdom'],
+      ['src/components/views/terminal/canvas/terminalTheme.test.ts', 'jsdom'],
+      ['src/components/views/terminal/canvas/useTerminalSnapshotPoller.gridReuse.test.ts', 'jsdom'],
+      ['src/hooks/useRemoteNodeSession.test.ts', 'jsdom'],
+      ['src/hooks/useRemoteNodes.test.ts', 'jsdom'],
+      ['src/hooks/useWorkspaceGitSummary.test.ts', 'jsdom'],
+      ['src/lib/accounts/accountVaultStore.test.ts', 'jsdom'],
+      ['src/lib/accounts/guidedLoginCoordinator.test.ts', 'jsdom'],
+      ['src/lib/agentHandoff.test.ts', 'jsdom'],
+      ['src/lib/agentUpdates.test.ts', 'jsdom'],
+      ['src/lib/chat/sessionReviveFork.test.ts', 'jsdom'],
+      ['src/lib/diffPreviewNav.test.ts', 'jsdom'],
+      ['src/lib/extensions/extensionSharedBus.test.ts', 'jsdom'],
+      ['src/lib/filePreviewNav.test.ts', 'jsdom'],
+      ['src/lib/i18n/i18n.test.ts', 'jsdom'],
+      ['src/lib/idlePollingOptimization.test.ts', 'jsdom'],
+      ['src/lib/ipc/core.test.ts', 'jsdom'],
+      ['src/lib/ipc/harness.test.ts', 'jsdom'],
+      ['src/lib/ipc/modCatalog.test.ts', 'jsdom'],
+      ['src/lib/ipc/oddTracker.test.ts', 'jsdom'],
+      ['src/lib/ipc/projectMemory.test.ts', 'jsdom'],
+      ['src/lib/ipc/projectRoadmap.test.ts', 'jsdom'],
+      ['src/lib/ipc/remote.test.ts', 'jsdom'],
+      ['src/lib/ipc/showCanvas.test.ts', 'jsdom'],
+      ['src/lib/ipc/templateCatalog.test.ts', 'jsdom'],
+      ['src/lib/ipc/workspaceMods.test.ts', 'jsdom'],
+      ['src/lib/lifecycle/lifecycle.test.ts', 'jsdom'],
+      ['src/lib/mods/modHostContext.test.ts', 'jsdom'],
+      ['src/lib/mods/modIntentAndRenderer.test.ts', 'jsdom'],
+      ['src/lib/mods/modRegistry.test.ts', 'jsdom'],
+      ['src/lib/navigation/navHistory.test.ts', 'jsdom'],
+      ['src/lib/notificationsFocus.test.ts', 'jsdom'],
+      ['src/lib/notifications/audioCues.test.ts', 'jsdom'],
+      ['src/lib/notifications/terminalNotificationBridge.test.ts', 'jsdom'],
+      ['src/lib/notifications/useNotifications.test.ts', 'jsdom'],
+      ['src/lib/operator/capabilities/authority.test.ts', 'jsdom'],
+      ['src/lib/operator/capabilities/registry.test.ts', 'jsdom'],
+      ['src/lib/operator/context/contextMemoryPhase2.test.ts', 'jsdom'],
+      ['src/lib/operator/context/stageSnapshot.test.ts', 'jsdom'],
+      ['src/lib/operator/context/threadContextHydrator.test.ts', 'jsdom'],
+      ['src/lib/operator/dom/semanticResolver.test.ts', 'jsdom'],
+      ['src/lib/operator/executor/actions/crossProjectWorkspace.test.ts', 'jsdom'],
+      ['src/lib/operator/executor/actions/directorActions.test.ts', 'jsdom'],
+      ['src/lib/operator/executor/actions/openBrowser.test.ts', 'jsdom'],
+      ['src/lib/operator/executor/actions/workspaceOps.test.ts', 'jsdom'],
+      ['src/lib/operator/executor/executor.test.ts', 'jsdom'],
+      ['src/lib/operator/executor/ui-bus.test.ts', 'jsdom'],
+      ['src/lib/operator/hooks/useOperatorTurn.test.ts', 'jsdom'],
+      ['src/lib/operator/index.fastPath.test.ts', 'jsdom'],
+      ['src/lib/operator/operator.test.ts', 'jsdom'],
+      ['src/lib/operator/operatorLog.test.ts', 'jsdom'],
+      ['src/lib/operator/operatorProviders.test.ts', 'jsdom'],
+      ['src/lib/operator/proactiveWatcher.test.ts', 'jsdom'],
+      ['src/lib/operator/providers/openaiCompat.test.ts', 'jsdom'],
+      ['src/lib/operator/runLedger.test.ts', 'jsdom'],
+      ['src/lib/operator/trace/trace.test.ts', 'jsdom'],
+      ['src/lib/operator/voice/audioDucking.test.ts', 'jsdom'],
+      ['src/lib/operator/voice/audioSettingsSync.test.ts', 'jsdom'],
+      ['src/lib/operator/voice/callResilience.test.ts', 'jsdom'],
+      ['src/lib/operator/voice/pcm24kPlayer.test.ts', 'jsdom'],
+      ['src/lib/operator/voice/voiceCallReceipts.test.ts', 'jsdom'],
+      ['src/lib/operator/voice/voiceSoundCues.test.ts', 'jsdom'],
+      ['src/lib/operator/voice/zedVoice.test.ts', 'jsdom'],
+      ['src/lib/operator/voice/zedVoiceNative.test.ts', 'jsdom'],
+      ['src/lib/pack/studio3dCharacterPacks.test.ts', 'jsdom'],
+      ['src/lib/panels/oddTrackerData.test.ts', 'jsdom'],
+      ['src/lib/panels/panelCommands.test.ts', 'jsdom'],
+      ['src/lib/panels/projectRoadmapData.test.ts', 'jsdom'],
+      ['src/lib/panels/quotasPanelData.test.ts', 'jsdom'],
+      ['src/lib/panels/skillsPanelData.test.ts', 'jsdom'],
+      ['src/lib/pixelfx/pixelFxPrefs.test.ts', 'jsdom'],
+      ['src/lib/quota/quotaManager.test.ts', 'jsdom'],
+      ['src/lib/quota/quotaPreferences.test.ts', 'jsdom'],
+      ['src/lib/remote/argosRemoteBridge.test.ts', 'jsdom'],
+      ['src/lib/remote/remoteNodeStore.test.ts', 'jsdom'],
+      ['src/lib/sessionThreadActivity.test.ts', 'jsdom'],
+      ['src/lib/shortcuts/shortcutsRegistry.test.ts', 'jsdom'],
+      ['src/lib/shortcuts/useGlobalShortcuts.test.ts', 'jsdom'],
+      ['src/lib/sidebarAgentPrefs.test.ts', 'jsdom'],
+      ['src/lib/stages/commandCenterData.test.ts', 'jsdom'],
+      ['src/lib/stages/plansBoardData.test.ts', 'jsdom'],
+      ['src/lib/stages/stageRegistry.test.ts', 'jsdom'],
+      ['src/lib/stages/useWorkspaceStage.test.ts', 'jsdom'],
+      ['src/lib/subagentDispatcher.test.ts', 'jsdom'],
+      ['src/lib/surfaces/surfaceStore.test.ts', 'jsdom'],
+      ['src/lib/templates/layoutPreferences.test.ts', 'jsdom'],
+      ['src/lib/templates/surfaceSlotRegistry.test.ts', 'jsdom'],
+      ['src/lib/templates/templateRuntime.test.ts', 'jsdom'],
+      ['src/lib/terminalAppearancePrefs.test.ts', 'jsdom'],
+      ['src/lib/terminalHostSize.test.ts', 'jsdom'],
+      ['src/lib/terminalLinkNav.test.ts', 'jsdom'],
+      ['src/lib/terminalRegistry.test.ts', 'jsdom'],
+      ['src/lib/terminalSyncOutput.test.ts', 'jsdom'],
+      ['src/lib/terminalViewport.test.ts', 'jsdom'],
+      ['src/lib/themeCustomizations.test.ts', 'jsdom'],
+      ['src/lib/toast.test.ts', 'jsdom'],
+      ['src/lib/viewportGuard.test.ts', 'jsdom'],
+      ['src/lib/voice/voiceReceiptCache.test.ts', 'jsdom'],
+      ['src/lib/workbench/threadViewAssociation.test.ts', 'jsdom'],
+      ['src/motion/contract.test.ts', 'jsdom'],
     ],
     setupFiles: ['./src/test/setup.ts'],
     // Motion adds transform/collect work to many suites; 5s is tight on a

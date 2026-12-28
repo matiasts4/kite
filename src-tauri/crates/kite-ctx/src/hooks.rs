@@ -2573,7 +2573,7 @@ mod tests {
         );
 
         // 3. Cursor preToolUse (`Shell` with UTF-8 BOM)
-        let cur_in = "\u{feff}{\"hook_event_name\":\"preToolUse\",\"tool_name\":\"Shell\",\"tool_input\":{\"command\":\"npx vitest run\"}}";
+        let cur_in = "\u{feff}{\"hook_event_name\":\"preToolUse\",\"tool_name\":\"Shell\",\"tool_input\":{\"command\":\"npx vitest run src/app.test.ts\"}}";
         let cur_out: Value = serde_json::from_str(
             &evaluate_hook_input(Some(AgentTarget::Cursor), cur_in, None).unwrap(),
         )
@@ -2582,7 +2582,7 @@ mod tests {
         assert_eq!(cur_out["permission"], "allow");
         assert_eq!(
             cur_out["updated_input"]["command"],
-            "kite ctx exec -- npx vitest run"
+            "kite ctx exec -- npx vitest run src/app.test.ts"
         );
 
         // 4. OpenCode `--command`

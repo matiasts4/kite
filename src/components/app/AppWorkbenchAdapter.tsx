@@ -228,6 +228,15 @@ const WorkbenchEditorSurface: React.FC<{ workspaceId: string | null; filePath: s
       </div>
     );
   }
+  if (renderKind === 'markdown' && !loading && !error) {
+    return (
+      <div data-testid="workbench-editor-surface" data-file-path={cleanPath} data-preview-kind="markdown" style={{ ...FULL_COL, background: 'var(--glass-island-bg, var(--pane))' }}>
+        <Suspense fallback={<WorkbenchSurfaceFallback />}>
+          <ProMarkdownSurface value={content} sourcePath={cleanPath} defaultMode="preview" readOnly appearance={readAppearance()} />
+        </Suspense>
+      </div>
+    );
+  }
   return (
     <div data-testid="workbench-editor-surface" data-file-path={cleanPath} data-preview-kind={renderKind} style={{ ...FULL_COL, background: 'var(--glass-island-bg, var(--pane))' }}>
       <div style={EDITOR_HDR_STYLE}>
@@ -245,8 +254,6 @@ const WorkbenchEditorSurface: React.FC<{ workspaceId: string | null; filePath: s
               <div style={{ padding: 'var(--space-4, 16px)', color: 'var(--text-secondary)', fontSize: 'var(--text-caption)' }}>
                 Preview is not available for binary file: {resolvedMeta?.name || target.basename}
               </div>
-            ) : renderKind === 'markdown' ? (
-              <ProMarkdownSurface value={content} sourcePath={cleanPath} defaultMode="preview" readOnly appearance={readAppearance()} />
             ) : renderKind === 'table' ? (
               <CsvTableViewer content={content} filePath={cleanPath} />
             ) : (

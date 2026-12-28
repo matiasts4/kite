@@ -1,6 +1,6 @@
 import React, { useEffect } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import {
   openDiffInCenterWorkbench,
   openFileInCenterWorkbench,
@@ -430,6 +430,8 @@ describe('AppWorkbenchAdapter', () => {
     const md = await screen.findByTestId('mock-markdown-surface');
     expect(md.getAttribute('data-source-path')).toBe('docs/README.md');
     expect(md.getAttribute('data-readonly')).toBe('true');
+    const mdSurface = md.closest('[data-testid="workbench-editor-surface"]') as HTMLElement;
+    expect(within(mdSurface).queryByText('docs/README.md')).toBeNull();
 
     act(() => {
       window.dispatchEvent(
@@ -441,6 +443,8 @@ describe('AppWorkbenchAdapter', () => {
     });
     const csv = await screen.findByTestId('mock-csv-viewer');
     expect(csv.getAttribute('data-file-path')).toBe('data/metrics.csv');
+    const csvSurface = csv.closest('[data-testid="workbench-editor-surface"]') as HTMLElement;
+    expect(within(csvSurface).getByText('data/metrics.csv')).toBeTruthy();
 
     act(() => {
       window.dispatchEvent(

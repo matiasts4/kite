@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef, useDeferredValue, Suspense, lazy } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef, useDeferredValue, useSyncExternalStore, Suspense, lazy } from 'react';
 import { WindowCaptionOverlay } from './components/chrome/WindowCaptionOverlay';
 import { CollapsedSidebarChrome } from './components/chrome/SidebarTopChrome';
 import { CenterShellHeader } from './components/chrome/CenterShellHeader';
@@ -29,9 +29,12 @@ import {
   OPEN_RIGHT_DOCK_SIDECAR_EVENT,
   type OpenRightDockSidecarDetail,
 } from './lib/sidecarNav';
-import { ArgosStageOverlay } from './components/ArgosStageOverlay';
-import { Studio3DPerfHud } from './components/agent-presence/studio3d/Studio3DPerfHud';
+import { getStageOverlaySnapshot, subscribeStageOverlay } from './lib/operator/context/stageOverlayStore';
+import { useStudio3DPrefs } from './components/agent-presence/studio3d/studio3dPrefs';
 import { AppLifecycleBridge } from './components/lifecycle/AppLifecycleBridge';
+
+const ArgosStageOverlay = lazy(() => import('./components/ArgosStageOverlay').then((m) => ({ default: m.ArgosStageOverlay })));
+const Studio3DPerfHud = lazy(() => import('./components/agent-presence/studio3d/Studio3DPerfHud').then((m) => ({ default: m.Studio3DPerfHud })));
 import {
   attachContextSnapshotToVoiceTurn,
   captureVisualContextSnapshot,
@@ -73,8 +76,8 @@ import {
   resolveViewAnchorForThread,
   useThreadViewAnchor,
 } from './lib/workbench';
-import { BottomDrawerHost } from './components/dock/BottomDrawerHost';
-import { LayoutShellComposer } from './components/layout-composer/LayoutShellComposer';
+const BottomDrawerHost = lazy(() => import('./components/dock/BottomDrawerHost').then((m) => ({ default: m.BottomDrawerHost })));
+const LayoutShellComposer = lazy(() => import('./components/layout-composer/LayoutShellComposer').then((m) => ({ default: m.LayoutShellComposer })));
 import { hideAllBrowserSurfaces } from './components/views/browser/browserSurfaceRegistry';
 import { useNotifications } from './lib/notifications/useNotifications';
 import { startTerminalNotificationBridge } from './lib/notifications/terminalNotificationBridge';
@@ -192,10 +195,13 @@ export const App: React.FC = () => {
   const dockScopeKeyRef = useRef<DockScopeKey>(dockScopeKey);
   dockScopeKeyRef.current = dockScopeKey;
   const dockShellFlags = useDockShellFlags(dockScopeKey);
-  const hasBottomDrawerMounted = useDockScopeSelector(
-    dockScopeKey,
-    (s) => s.bottomDrawerVisibility !== 'closed'
-  );
+  const hasBottomDrawerMounted = useDockScopeSelector(dockScopeKey, (s) => s.bottomDrawerVisibility !== 'closed');
+  const [hasEverMountedBottomDrawer, setHasEverMountedBottomDrawer] = useState<boolean>(() => hasBottomDrawerMounted);
+  useEffect(() => { if (hasBottomDrawerMounted) setHasEverMountedBottomDrawer(true); }, [hasBottomDrawerMounted]);
+  const hasEverMountedBottomDrawerRef = useRef(hasEverMountedBottomDrawer);
+  hasEverMountedBottomDrawerRef.current = hasEverMountedBottomDrawer;
+  const hasStageAnnotations = useSyncExternalStore(subscribeStageOverlay, () => getStageOverlaySnapshot().annotations.length > 0, () => false);
+  const studio3dPerfHudVisible = useStudio3DPrefs().perfHudVisible;
   const rightDockVisible = dockShellFlags.visible;
   const rightDockVisibleRef = useRef(rightDockVisible);
   rightDockVisibleRef.current = rightDockVisible;
@@ -1251,6 +1257,17 @@ export const App: React.FC = () => {
     };
     window.addEventListener('kite:op-request', handleNavigateViewRequest);
     const unsubscribePanelCommands = subscribePanelCommands((cmd) => {
+      if (cmd.region === 'bottom-drawer' && !hasEverMountedBottomDrawerRef.current) {
+        setHasEverMountedBottomDrawer(true);
+        void import('./components/dock/BottomDrawerHost').then((m) => {
+          m.applyBottomDrawerPanelCommand(
+            cmd,
+            dockScopeKeyRef.current,
+            selectedWorkspaceId,
+            setSelectedWorkspaceId
+          );
+        });
+      }
       if (cmd.type === 'dock.toggle') {
         if (cmd.region === 'bottom-drawer') return;
         setRightDockVisible((prev) =>
@@ -2337,103 +2354,115 @@ export const App: React.FC = () => {
                 onToggleDock={handleToggleDockFromHeader}
               />
             ) : undefined;
+            const mainStageElement = (
+              <ErrorBoundary name="WorkspaceStage">
+                <AppMainStage
+                  centerHeader={isLayoutComposed || isThreadHeaderOwningTopChrome || isWorkbenchOwningTopChrome ? undefined : centerShellHeaderNode}
+                  rightDockVisible={rightDockVisible}
+                  dockPosition={layoutStructure.dockPosition}
+                  onToggleRightDock={handleToggleRightDock}
+                  onNewThread={handleNewGlobalChat}
+                  workMode={workMode}
+                  setWorkMode={setWorkMode}
+                  threadSurface={threadSurface}
+                  loading={loading}
+                  error={error}
+                  workspaces={workspaces}
+                  agents={agents}
+                  setAgents={setAgents}
+                  selectedWorkspaceId={selectedWorkspaceId}
+                  setSelectedWorkspaceId={setSelectedWorkspaceId}
+                  spaceKey={activeSpaceKey} worktreePath={activeWorktreePath}
+                  selectedAgentId={selectedAgentId}
+                  setSelectedAgentId={setSelectedAgentId}
+                  selectedAgentThreadId={selectedAgentThreadId}
+                  setSelectedAgentThreadId={setSelectedAgentThreadId}
+                  selectedThreadId={selectedThreadId}
+                  setSelectedThreadId={setSelectedThreadId}
+                  agentEditorOpen={agentEditorOpen}
+                  setAgentEditorOpen={setAgentEditorOpen}
+                  agentViewMode={agentViewMode}
+                  setAgentViewMode={setAgentViewMode}
+                  agentHubTab={agentHubTab}
+                  setAgentHubTab={setAgentHubTab}
+                  onTogglePinAgent={sidebarHandlers.handleTogglePinAgent}
+                  onDeleteAgent={sidebarHandlers.handleDeleteAgent}
+                  routinesOpen={routinesOpen}
+                  setRoutinesOpen={setRoutinesOpen}
+                  campaignsOpen={campaignsOpen}
+                  setCampaignsOpen={setCampaignsOpen}
+                  initialCampaignId={selectedCampaignId}
+                  marketplaceOpen={marketplaceOpen}
+                  setMarketplaceOpen={setMarketplaceOpen}
+                  remoteWorkspaceTarget={remoteWorkspaceTarget}
+                  onSelectRemoteWorkspaceNode={handleSelectRemoteWorkspaceNode}
+                  onCloseRemoteWorkspace={handleCloseRemoteWorkspace}
+                  onCampaignDigestCountChange={setCampaignsReadyCount}
+                  setSettingsOpen={setSettingsOpen}
+                  hasOpenedChat={hasOpenedChat}
+                  loadBootstrap={loadBootstrap}
+                  loadThreads={loadThreads}
+                  handleAddWorkspace={sidebarHandlers.handleAddWorkspace}
+                  handleCodeSessions={handleCodeSessions}
+                  requestedCodeTabId={requestedCodeTabId}
+                  setRequestedCodeTabId={setRequestedCodeTabId}
+                  newSessionRequest={newSessionRequest}
+                  activeWorkspaceStage={activeWorkspaceStage}
+                  threads={threads}
+                  onOpenWorkspaceStage={setActiveWorkspaceStage}
+                  onCloseWorkspaceStage={closeWorkspaceStage}
+                  onMarkThreadRead={markThreadReadIfNeeded}
+                />
+              </ErrorBoundary>
+            );
+            if (!isLayoutComposed) {
+              return mainStageElement;
+            }
             return (
-              <LayoutShellComposer
-                activeLayoutId={effectiveLayoutManifest.id} suppressed={isLayoutSuppressed}
-                rightDockOpen={rightDockVisible} onToggleRightDock={handleToggleRightDock}
-                scopeKey={dockScopeKey} isOccluded={shellOccluded}
-                onModAction={handleModAction}
-                onOpenFile={handleOpenModFile} onStartAgent={handleStartAgentFromDock}
-                onOpenBrowserUrl={handleModOpenBrowserUrl}
-                workspaces={workspaces} threads={threads} agents={agents}
-                selectedWorkspaceId={selectedWorkspaceId} selectedThreadId={selectedThreadId} workMode={workMode}
-                onSelectThread={handleStageSelectThread} onSelectWorkspace={handleStageSelectWorkspace}
-                onNewChat={handleNewGlobalChat}
-                chromeHeader={isLayoutComposed ? centerShellHeaderNode : undefined}
-              >
-                <ErrorBoundary name="WorkspaceStage">
-                  <AppMainStage
-                    centerHeader={isLayoutComposed || isThreadHeaderOwningTopChrome || isWorkbenchOwningTopChrome ? undefined : centerShellHeaderNode}
-                    rightDockVisible={rightDockVisible}
-                    dockPosition={layoutStructure.dockPosition}
-                    onToggleRightDock={handleToggleRightDock}
-                    onNewThread={handleNewGlobalChat}
-                workMode={workMode}
-                setWorkMode={setWorkMode}
-                threadSurface={threadSurface}
-                loading={loading}
-                error={error}
-                workspaces={workspaces}
-                agents={agents}
-                setAgents={setAgents}
-                selectedWorkspaceId={selectedWorkspaceId}
-                setSelectedWorkspaceId={setSelectedWorkspaceId}
-                spaceKey={activeSpaceKey} worktreePath={activeWorktreePath}
-                selectedAgentId={selectedAgentId}
-                setSelectedAgentId={setSelectedAgentId}
-                selectedAgentThreadId={selectedAgentThreadId}
-                setSelectedAgentThreadId={setSelectedAgentThreadId}
-                selectedThreadId={selectedThreadId}
-                setSelectedThreadId={setSelectedThreadId}
-                agentEditorOpen={agentEditorOpen}
-                setAgentEditorOpen={setAgentEditorOpen}
-                agentViewMode={agentViewMode}
-                setAgentViewMode={setAgentViewMode}
-                agentHubTab={agentHubTab}
-                setAgentHubTab={setAgentHubTab}
-                onTogglePinAgent={sidebarHandlers.handleTogglePinAgent}
-                onDeleteAgent={sidebarHandlers.handleDeleteAgent}
-                routinesOpen={routinesOpen}
-                setRoutinesOpen={setRoutinesOpen}
-                campaignsOpen={campaignsOpen}
-                setCampaignsOpen={setCampaignsOpen}
-                initialCampaignId={selectedCampaignId}
-                marketplaceOpen={marketplaceOpen}
-                setMarketplaceOpen={setMarketplaceOpen}
-                remoteWorkspaceTarget={remoteWorkspaceTarget}
-                onSelectRemoteWorkspaceNode={handleSelectRemoteWorkspaceNode}
-                onCloseRemoteWorkspace={handleCloseRemoteWorkspace}
-                onCampaignDigestCountChange={setCampaignsReadyCount}
-                setSettingsOpen={setSettingsOpen}
-                hasOpenedChat={hasOpenedChat}
-                loadBootstrap={loadBootstrap}
-                loadThreads={loadThreads}
-                handleAddWorkspace={sidebarHandlers.handleAddWorkspace}
-                handleCodeSessions={handleCodeSessions}
-                requestedCodeTabId={requestedCodeTabId}
-                setRequestedCodeTabId={setRequestedCodeTabId}
-                newSessionRequest={newSessionRequest}
-                activeWorkspaceStage={activeWorkspaceStage}
-                threads={threads}
-                onOpenWorkspaceStage={setActiveWorkspaceStage}
-                onCloseWorkspaceStage={closeWorkspaceStage}
-                onMarkThreadRead={markThreadReadIfNeeded}
-                  />
-                </ErrorBoundary>
-              </LayoutShellComposer>
+              <Suspense fallback={mainStageElement}>
+                <LayoutShellComposer
+                  activeLayoutId={effectiveLayoutManifest.id} suppressed={isLayoutSuppressed}
+                  rightDockOpen={rightDockVisible} onToggleRightDock={handleToggleRightDock}
+                  scopeKey={dockScopeKey} isOccluded={shellOccluded}
+                  onModAction={handleModAction}
+                  onOpenFile={handleOpenModFile} onStartAgent={handleStartAgentFromDock}
+                  onOpenBrowserUrl={handleModOpenBrowserUrl}
+                  workspaces={workspaces} threads={threads} agents={agents}
+                  selectedWorkspaceId={selectedWorkspaceId} selectedThreadId={selectedThreadId} workMode={workMode}
+                  onSelectThread={handleStageSelectThread} onSelectWorkspace={handleStageSelectWorkspace}
+                  onNewChat={handleNewGlobalChat}
+                  chromeHeader={centerShellHeaderNode}
+                >
+                  {mainStageElement}
+                </LayoutShellComposer>
+              </Suspense>
             );
           })()}
 
           {/* Resizable Bottom Drawer (5-Region Grid bottom-drawer area) */}
-          <ErrorBoundary name="BottomDrawerHost">
-            <BottomDrawerHost
-              scopeKey={dockScopeKey}
-              workspaceId={effectiveDockWorkspaceId}
-              selectedThreadId={deferredDockThreadId}
-              hostTarget={activeDockHostTarget}
-              workspaces={workspaces}
-              onSelectWorkspace={setSelectedWorkspaceId}
-              onStartAgent={handleStartAgentFromDock}
-              activeLayoutId={effectiveLayoutManifest.id}
-              seededHeightPx={
-                layoutStructure.bottomDrawer.heightPx ??
-                layoutStructure.proportions.bottomDockHeightPx
-              }
-              layoutResizeHeightPx={layoutStructure.resizeOverrides.bottomDrawerHeightPx}
-              isOccluded={shellOccluded}
-              onModAction={handleModAction}
-            />
-          </ErrorBoundary>
+          {(hasBottomDrawerMounted || hasEverMountedBottomDrawer) && (
+            <ErrorBoundary name="BottomDrawerHost">
+              <Suspense fallback={null}>
+                <BottomDrawerHost
+                  scopeKey={dockScopeKey}
+                  workspaceId={effectiveDockWorkspaceId}
+                  selectedThreadId={deferredDockThreadId}
+                  hostTarget={activeDockHostTarget}
+                  workspaces={workspaces}
+                  onSelectWorkspace={setSelectedWorkspaceId}
+                  onStartAgent={handleStartAgentFromDock}
+                  activeLayoutId={effectiveLayoutManifest.id}
+                  seededHeightPx={
+                    layoutStructure.bottomDrawer.heightPx ??
+                    layoutStructure.proportions.bottomDockHeightPx
+                  }
+                  layoutResizeHeightPx={layoutStructure.resizeOverrides.bottomDrawerHeightPx}
+                  isOccluded={shellOccluded}
+                  onModAction={handleModAction}
+                />
+              </Suspense>
+            </ErrorBoundary>
+          )}
 
           {/* Authentic Right Tools & Browser Dock */}
           {shouldMountRightDock && (
@@ -2627,7 +2656,8 @@ export const App: React.FC = () => {
           onEndCompanionSession={handleEndCompanionSession}
         />
 
-        <ArgosStageOverlay /><Studio3DPerfHud />
+        {hasStageAnnotations && <Suspense fallback={null}><ArgosStageOverlay /></Suspense>}
+        {studio3dPerfHudVisible && <Suspense fallback={null}><Studio3DPerfHud /></Suspense>}
 
         <AppLifecycleBridge
           onLaunchIntent={(intent) => { if (intent.threadId) { setSettingsOpen(false); handleSelectThread(intent.threadId); } }}

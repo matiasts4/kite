@@ -1,7 +1,7 @@
 import type React from 'react';
 
-export const MAX_MARKDOWN_CACHE_ENTRIES = 400;
-export const MAX_MARKDOWN_CACHE_CHARS = 2_000_000;
+export const MAX_MARKDOWN_CACHE_ENTRIES = 160;
+export const MAX_MARKDOWN_CACHE_CHARS = 800_000;
 export const MAX_MARKDOWN_CACHE_ENTRY_CHARS = 64_000;
 
 interface CacheEntry {

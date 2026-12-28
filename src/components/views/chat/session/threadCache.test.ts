@@ -48,9 +48,24 @@ function makeThread(id: string, overrides: Partial<ExtendedChatThread> = {}): Ex
 }
 
 describe('threadCache', () => {
-  it('uses 24-thread and 32MB default LRU limits', () => {
-    expect(MAX_HYDRATED_THREADS_IN_MEMORY).toBe(24);
-    expect(MAX_HYDRATED_BYTES_IN_MEMORY).toBe(32 * 1024 * 1024);
+  it('uses 10-thread and 16MB default LRU limits and counts subagent/ledger/command weight', () => {
+    expect(MAX_HYDRATED_THREADS_IN_MEMORY).toBe(10);
+    expect(MAX_HYDRATED_BYTES_IN_MEMORY).toBe(16 * 1024 * 1024);
+
+    const light = makeThread('t-light');
+    const heavy = makeThread('t-heavy', {
+      subagentRuns: [
+        {
+          subagentId: 's1',
+          status: 'completed',
+          prompt: 'p'.repeat(2000),
+          latestActivity: 'a'.repeat(500),
+          items: [],
+        } as unknown as NonNullable<ExtendedChatThread['subagentRuns']>[number],
+      ],
+      swarmState: { goal: 'swarm', members: [{ name: 'w1' }, { name: 'w2' }] } as unknown as ExtendedChatThread['swarmState'],
+    });
+    expect(estimateThreadByteSize(heavy)).toBeGreaterThan(estimateThreadByteSize(light) + 9000);
   });
 
   it('evicts oldest idle threads when byte budget is exceeded while preserving protected/running threads', () => {

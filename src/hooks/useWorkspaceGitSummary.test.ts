@@ -185,7 +185,9 @@ describe('useWorkspaceGitSummary', () => {
     warnSpy.mockRestore();
   });
 
-  it('preserves state reference and causes zero re-renders on unchanged focus refresh', async () => {
+  it('throttles multi-workspace focus refreshes within TTL and preserves state reference on post-TTL unchanged refresh', async () => {
+    let now = 2_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
     mockReadWorkspaceChanges.mockResolvedValue(makeChanges({ branch: 'main', upstream: { ahead: 1, behind: 0 } }));
     const ids = ['ws-1'];
 
@@ -204,6 +206,14 @@ describe('useWorkspaceGitSummary', () => {
     const initialRef = result.current;
     const rendersAfterLoad = renderCount;
 
+    // Within TTL, rapid focus does not trigger redundant git status across all workspaces.
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    expect(mockReadWorkspaceChanges).toHaveBeenCalledTimes(1);
+
+    // After TTL expires, focus refreshes and preserves object identity when unchanged.
+    now += WORKSPACE_GIT_SUMMARY_TTL_MS + 1;
     await act(async () => {
       window.dispatchEvent(new Event('focus'));
     });
@@ -216,5 +226,6 @@ describe('useWorkspaceGitSummary', () => {
     });
     expect(result.current).toBe(initialRef);
     expect(renderCount).toBe(rendersAfterLoad);
+    nowSpy.mockRestore();
   });
 });

@@ -8,8 +8,8 @@ import {
 import { isEphemeralDraftId } from '../ephemeralDraft';
 import { getSavedSelectedProvider } from '../modelPersistence';
 
-export const MAX_HYDRATED_THREADS_IN_MEMORY = 24;
-export const MAX_HYDRATED_BYTES_IN_MEMORY = 32 * 1024 * 1024;
+export const MAX_HYDRATED_THREADS_IN_MEMORY = 10;
+export const MAX_HYDRATED_BYTES_IN_MEMORY = 16 * 1024 * 1024;
 
 export function estimateThreadByteSize(thread: ExtendedChatThread | null | undefined): number {
   if (!thread) return 0;
@@ -24,6 +24,30 @@ export function estimateThreadByteSize(thread: ExtendedChatThread | null | undef
   }
   if (thread.diff?.rawPatch) {
     bytes += thread.diff.rawPatch.length * 2;
+  }
+  const runs = thread.subagentRuns ?? [];
+  for (let i = 0; i < runs.length; i += 1) {
+    const run = runs[i];
+    bytes +=
+      512 +
+      ((run.prompt?.length ?? 0) + (run.latestActivity?.length ?? 0)) * 2;
+    const runItems = run.items ?? [];
+    for (let j = 0; j < runItems.length; j += 1) {
+      bytes += 128 + ((runItems[j].text?.length ?? 0) + (runItems[j].detail?.length ?? 0)) * 2;
+    }
+  }
+  const extra = thread as ExtendedChatThread & {
+    actionLedger?: unknown[];
+    availableCommands?: unknown[];
+  };
+  if (Array.isArray(extra.actionLedger)) {
+    bytes += extra.actionLedger.length * 512;
+  }
+  if (Array.isArray(extra.availableCommands)) {
+    bytes += extra.availableCommands.length * 256;
+  }
+  if (thread.swarmState) {
+    bytes += 4096 + (thread.swarmState.members?.length ?? 0) * 512;
   }
   return bytes;
 }

@@ -91,7 +91,7 @@ function closeBottomTabWithCleanup(targetScope: DockScopeKey, tabId: string): vo
   closeBottomDrawerTab(targetScope, tabId);
 }
 
-function applyBottomDrawerPanelCommand(
+export function applyBottomDrawerPanelCommand(
   cmd: ResolvedPanelCommand,
   targetScope: DockScopeKey,
   effectiveWorkspaceId: string | null,

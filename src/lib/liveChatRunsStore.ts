@@ -8,7 +8,8 @@ export type SharedLiveChatRun = LiveChatRun & {
   compactionTrigger?: 'auto' | 'idle' | 'manual' | null;
 };
 
-const POLL_INTERVAL_MS = 4000;
+export const ACTIVE_POLL_INTERVAL_MS = 4000;
+export const IDLE_POLL_INTERVAL_MS = 30000;
 const DEDUP_WINDOW_MS = 1500;
 const FETCH_TIMEOUT_MS = 5000;
 
@@ -16,6 +17,8 @@ type Listener = (runs: SharedLiveChatRun[]) => void;
 
 const listeners = new Set<Listener>();
 let pollTimer: ReturnType<typeof setInterval> | null = null;
+let currentPollIntervalMs: number | null = null;
+let wakeListenersAttached = false;
 let inflight: Promise<SharedLiveChatRun[] | null> | null = null;
 let lastRuns: SharedLiveChatRun[] | null = null;
 let lastFetchedAt = 0;
@@ -64,6 +67,48 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   });
 }
 
+function desiredPollIntervalMs(): number {
+  if (lastRuns !== null && lastRuns.length === 0) {
+    return IDLE_POLL_INTERVAL_MS;
+  }
+  return ACTIVE_POLL_INTERVAL_MS;
+}
+
+function handleWakeSignal(): void {
+  if (listeners.size === 0) return;
+  if (typeof document !== 'undefined' && document.hidden) return;
+  void fetchSharedLiveChatRuns(false);
+}
+
+function attachWakeListeners(): void {
+  if (wakeListenersAttached || typeof window === 'undefined') return;
+  wakeListenersAttached = true;
+  window.addEventListener('kite:threads-changed', handleWakeSignal);
+  window.addEventListener('focus', handleWakeSignal);
+}
+
+function detachWakeListeners(): void {
+  if (!wakeListenersAttached || typeof window === 'undefined') return;
+  wakeListenersAttached = false;
+  window.removeEventListener('kite:threads-changed', handleWakeSignal);
+  window.removeEventListener('focus', handleWakeSignal);
+}
+
+function reschedulePoller(): void {
+  if (listeners.size === 0) return;
+  const targetMs = desiredPollIntervalMs();
+  if (pollTimer !== null && currentPollIntervalMs === targetMs) return;
+  if (pollTimer !== null) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+  currentPollIntervalMs = targetMs;
+  pollTimer = setInterval(() => {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    void fetchSharedLiveChatRuns(false);
+  }, targetMs);
+}
+
 export function isLiveChatRunsFetchInFlight(): boolean {
   return inflight !== null;
 }
@@ -92,6 +137,7 @@ export async function fetchSharedLiveChatRuns(force = false): Promise<SharedLive
           listener(runs);
         }
       }
+      reschedulePoller();
       return lastRuns ?? runs;
     })
     .catch(() => null)
@@ -105,11 +151,9 @@ export async function fetchSharedLiveChatRuns(force = false): Promise<SharedLive
 }
 
 function ensurePoller() {
-  if (pollTimer !== null || listeners.size === 0) return;
-  pollTimer = setInterval(() => {
-    if (typeof document !== 'undefined' && document.hidden) return;
-    void fetchSharedLiveChatRuns(false);
-  }, POLL_INTERVAL_MS);
+  if (listeners.size === 0) return;
+  attachWakeListeners();
+  reschedulePoller();
 }
 
 function stopPollerIfUnused() {
@@ -119,6 +163,8 @@ function stopPollerIfUnused() {
     clearInterval(pollTimer);
     pollTimer = null;
   }
+  currentPollIntervalMs = null;
+  detachWakeListeners();
   inflight = null;
   lastRuns = null;
   lastFetchedAt = 0;
@@ -145,6 +191,8 @@ export function resetLiveChatRunsStoreForTest(): void {
     clearInterval(pollTimer);
     pollTimer = null;
   }
+  currentPollIntervalMs = null;
+  detachWakeListeners();
   inflight = null;
   lastRuns = null;
   lastFetchedAt = 0;

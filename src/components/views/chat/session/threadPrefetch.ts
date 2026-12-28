@@ -8,8 +8,8 @@ import {
 import type { ExtendedChatThread } from '../types';
 
 export const HOVER_PREFETCH_DEBOUNCE_MS = 70;
-export const MAX_PREFETCH_ENTRIES = 12;
-export const PREFETCH_TTL_MS = 60_000;
+export const MAX_PREFETCH_ENTRIES = 4;
+export const PREFETCH_TTL_MS = 20_000;
 export const DEFAULT_TAIL_LIMIT = 140;
 
 interface PrefetchEntry {

@@ -224,46 +224,6 @@ const AppMainStageInner: React.FC<AppMainStageProps> = ({
     }
   }, [isAgentSurfaceSelected, isCodeSurfaceSelected]);
 
-  const hasWarmedPrimaryRef = useRef<boolean>(false);
-
-  useEffect(() => {
-    if (
-      hasWarmedPrimaryRef.current ||
-      !isTauriEnvironment() ||
-      (loading && workspaces.length === 0 && agents.length === 0)
-    ) {
-      return;
-    }
-    let cancelled = false;
-    const warmChunks = () => {
-      if (cancelled || hasWarmedPrimaryRef.current) return;
-      hasWarmedPrimaryRef.current = true;
-      if (isCodeSurfaceSelected) {
-        void loadChatView().catch(() => {});
-      } else {
-        void loadCodeWorkspace().catch(() => {});
-      }
-    };
-    const w = typeof window !== 'undefined'
-      ? (window as Window & {
-          requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
-          cancelIdleCallback?: (id: number) => void;
-        })
-      : null;
-    if (w?.requestIdleCallback && w?.cancelIdleCallback) {
-      const idleId = w.requestIdleCallback(warmChunks, { timeout: 300 });
-      return () => {
-        cancelled = true;
-        w.cancelIdleCallback!(idleId);
-      };
-    }
-    const timer = window.setTimeout(warmChunks, 180);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [loading, workspaces.length, agents.length, isCodeSurfaceSelected]);
-
   const selectedAgentIdRef = useRef(selectedAgentId);
   selectedAgentIdRef.current = selectedAgentId;
 

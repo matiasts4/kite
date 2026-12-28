@@ -38,12 +38,13 @@ import { buildThreadDropAction, useCrossSurfaceSnapBridge } from './workbenchTab
 import { useWorkbenchSubagentBridge } from './useWorkbenchSubagentBridge';
 import type { CreateTabForKindOptions } from '../workbench/WorkbenchStage';
 import { deriveBrowserTabTitle, useWorkbenchController, type UseWorkbenchControllerResult } from '../workbench/useWorkbenchController';
-import { STREAMABLE_MEDIA_RE } from '../views/files/filesResolution';
+import { STREAMABLE_MEDIA_RE } from '../views/files/fileMediaPatterns';
 import { resolveWorkspaceFile, type ResolvedWorkbenchFile } from './resolveWorkbenchFile';
 import type { MediaSourceInfo } from '../views/files/MediaPreviewPane';
 import type { ChatThreadSummary } from '../sidebar/types';
 import type { AgentProfile, Workspace } from '../../types';
-import { BrowserView } from '../views/BrowserView';
+
+const BrowserView = lazy(() => import('../views/BrowserView').then((m) => ({ default: m.BrowserView })));
 
 export const WORKBENCH_OPEN_FILE_COLON_EVENT = 'kite:workbench:open-file';
 export const WORKBENCH_OPEN_DIFF_COLON_EVENT = 'kite:workbench:open-diff';
@@ -872,14 +873,16 @@ const AppWorkbenchAdapterInner: React.FC<AppWorkbenchAdapterProps> = ({
     const navigationNonce = typeof tab.metadata?.navSeq === 'number' ? tab.metadata.navSeq : undefined;
     return (
       <ErrorBoundary name="WorkbenchBrowser">
-        <BrowserView
-          workspaceId={tab.workspaceId ?? selectedWorkspaceId}
-          scopeKey={alwaysActive ? (workbenchViewScopeId as DockScopeKey) : null}
-          isOccluded={!isActive || !isVisible}
-          hostKind="workbench"
-          requestedUrl={requestedUrl}
-          navigationNonce={navigationNonce}
-        />
+        <Suspense fallback={<WorkbenchSurfaceFallback />}>
+          <BrowserView
+            workspaceId={tab.workspaceId ?? selectedWorkspaceId}
+            scopeKey={alwaysActive ? (workbenchViewScopeId as DockScopeKey) : null}
+            isOccluded={!isActive || !isVisible}
+            hostKind="workbench"
+            requestedUrl={requestedUrl}
+            navigationNonce={navigationNonce}
+          />
+        </Suspense>
       </ErrorBoundary>
     );
   }, [alwaysActive, isVisible, selectedWorkspaceId, workbenchViewScopeId]);

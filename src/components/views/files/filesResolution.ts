@@ -4,7 +4,13 @@ import { translate } from '../../../lib/i18n';
 import { filesDiffsMessages } from '../../../lib/i18n/messages/filesDiffs';
 import { buildMediaProtocolUrl, invokeCommand, readFilesMediaInfo } from '../../../lib/ipc';
 import type { OpenFileTab } from './CodeEditorPane';
-import { resolveMarkdownRelativeCandidate } from './MarkdownPreviewPane';
+import {
+  LEGACY_BASE64_PREVIEW_RE,
+  STREAMABLE_MEDIA_RE,
+  UNSUPPORTED_BINARY_RE,
+  resolveMarkdownRelativeCandidate,
+} from './fileMediaPatterns';
+export { LEGACY_BASE64_PREVIEW_RE, STREAMABLE_MEDIA_RE, UNSUPPORTED_BINARY_RE };
 
 export interface ResolvedFileLink {
   workspaceId: string;
@@ -18,11 +24,7 @@ export interface ResolvedFileLink {
   column?: number | null;
 }
 
-export const STREAMABLE_MEDIA_RE =
-  /\.(mp4|m4v|webm|mov|ogv|mkv|avi|mp3|wav|ogg|oga|opus|m4a|aac|flac|png|jpe?g|gif|webp|svg|ico|bmp|pdf|tiff?|avif)$/i;
-export const LEGACY_BASE64_PREVIEW_RE = /\.(png|jpe?g|gif|webp|svg|ico|bmp|pdf|tiff?|avif)$/i;
-export const UNSUPPORTED_BINARY_RE =
-  /\.(flv|wmv|3gp|wma|zip|tar|gz|bz2|xz|7z|rar|iso|dmg|exe|dll|so|dylib|bin|wasm|docx?|xlsx?|pptx?)$/i;
+
 
 export function buildCandidateList(req: FilePreviewRequest): string[] {
   const primaryCandidate = req.baseRelativePath

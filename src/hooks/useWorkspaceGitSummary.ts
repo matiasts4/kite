@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { readWorkspaceChanges, type WorkspaceChanges } from '../lib/ipc/git';
 
-export const WORKSPACE_GIT_SUMMARY_TTL_MS = 10_000;
+export const WORKSPACE_GIT_SUMMARY_TTL_MS = 30_000;
 export const MAX_WORKSPACE_GIT_SUMMARIES = 12;
 
 export interface WorkspaceGitSummary {
@@ -234,7 +234,7 @@ export function useWorkspaceGitSummaries(
     void loadAll(false);
 
     const handleFocus = () => {
-      void loadAll(true);
+      void loadAll(false);
     };
 
     window.addEventListener('focus', handleFocus);

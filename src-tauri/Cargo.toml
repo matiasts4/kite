@@ -21,6 +21,7 @@ members = [
 
 [workspace.dependencies]
 base64 = "0.22"
+flate2 = "1"
 regex = "1"
 reqwest = "0.13"
 rusqlite = { version = "0.32", features = ["bundled"] }
@@ -82,6 +83,7 @@ cpal = "0.15"
 tokio-tungstenite = { version = "0.24", features = ["native-tls"] }
 futures-util = "0.3"
 base64 = { workspace = true }
+flate2 = { workspace = true }
 ring = "0.17"
 subtle = "2.6"
 
@@ -121,8 +123,8 @@ overflow-checks = false
 
 [profile.release]
 opt-level = 1
-codegen-units = 64
-lto = false
+codegen-units = 16
+lto = "thin"
 incremental = false
 strip = "symbols"
 overflow-checks = false
@@ -130,6 +132,8 @@ overflow-checks = false
 # Incremental release profile for fast local dev-feed releases (never used for public/GitHub builds).
 [profile.release-local]
 inherits = "release"
+codegen-units = 64
+lto = false
 incremental = true
 
 [profile.release.package."*"]

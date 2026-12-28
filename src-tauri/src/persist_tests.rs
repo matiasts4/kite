@@ -783,7 +783,9 @@ fn test_sqlite_pragmas_and_wal_checkpoint() {
     conn.execute_batch(SCHEMA_SQL).unwrap();
 
     let cache_size: i64 = conn.query_row("PRAGMA cache_size", [], |r| r.get(0)).unwrap();
-    assert_eq!(cache_size, -32000);
+    assert_eq!(cache_size, -8000);
+    let auto_vacuum: i64 = conn.query_row("PRAGMA auto_vacuum", [], |r| r.get(0)).unwrap();
+    assert_eq!(auto_vacuum, 2, "fresh DBs must default to INCREMENTAL auto_vacuum");
     let journal_mode: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
     assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
 
@@ -1196,7 +1198,7 @@ fn test_hydrate_thread_restores_full_items_and_clears_stub() {
 
 #[test]
 fn test_hydrate_lru_flushes_dirty_and_dehydrates_oldest_non_running() {
-    assert_eq!(MAX_HYDRATED_THREADS, 32);
+    assert_eq!(MAX_HYDRATED_THREADS, 10);
     let mut conn = Connection::open_in_memory().unwrap();
     conn.execute_batch(SCHEMA_SQL).unwrap();
 
@@ -1299,8 +1301,8 @@ fn test_hydrate_lru_flushes_dirty_and_dehydrates_oldest_non_running() {
 
 #[test]
 fn test_dehydrate_excess_idle_threads_keeps_active_and_newest_idle_and_rehydrates_cleanly() {
-    assert_eq!(MAX_HYDRATED_THREADS, 32);
-    assert_eq!(MAX_IDLE_HYDRATED_THREADS, 16);
+    assert_eq!(MAX_HYDRATED_THREADS, 10);
+    assert_eq!(MAX_IDLE_HYDRATED_THREADS, 4);
 
     let mut conn = Connection::open_in_memory().unwrap();
     conn.execute_batch(SCHEMA_SQL).unwrap();
@@ -2874,9 +2876,9 @@ fn test_cold_blob_compaction_cursor_advances_past_unoffloadable_large_threads() 
     conn.execute_batch(SCHEMA_SQL).unwrap();
     persist_blobs::reset_cold_compaction_cursor_for_test();
 
-    // Thread 1 (older, updated_at=100): >1 MB made of many small 20 KB items (0 blobs >64 KB).
-    let small_chunk = "s".repeat(20_000);
-    let many_small_items: Vec<Value> = (0..60)
+    // Thread 1 (older, updated_at=100): >64 KB made of many small 4 KB items (0 blobs >8 KB threshold).
+    let small_chunk = "s".repeat(4_000);
+    let many_small_items: Vec<Value> = (0..30)
         .map(|i| json!({ "id": format!("sm-{i}"), "kind": "tool", "toolText": small_chunk }))
         .collect();
     let th_small_chunks = json!({
@@ -2887,7 +2889,7 @@ fn test_cold_blob_compaction_cursor_advances_past_unoffloadable_large_threads() 
         "items": many_small_items
     });
     let raw1 = serde_json::to_string(&th_small_chunks).unwrap();
-    assert!(raw1.len() > 1_048_576);
+    assert!(raw1.len() > 65_536);
     conn.execute(
         "INSERT INTO threads (id, data, summary_json, created_at_unix_ms, updated_at_unix_ms)
          VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -2924,6 +2926,185 @@ fn test_cold_blob_compaction_cursor_advances_past_unoffloadable_large_threads() 
     let loaded = find_thread_from_conn(&conn, "th-offloadable-big").expect("should hydrate");
     assert_eq!(loaded["items"][0]["toolText"].as_str(), Some(huge_blob.as_str()));
     persist_blobs::reset_cold_compaction_cursor_for_test();
+}
+
+#[test]
+fn test_v2_allowlist_stub_strips_heavy_fields_and_upgrades_streaming_startup_rows() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    configure_sqlite_pragmas(&conn).unwrap();
+    conn.execute_batch(SCHEMA_SQL).unwrap();
+
+    let heavy_thread = json!({
+        "id": "th-heavy-v2",
+        "title": "Heavy Thread",
+        "status": "idle",
+        "provider": "antigravity",
+        "createdAtUnixMs": 100,
+        "updatedAtUnixMs": 200,
+        "revision": "rev-heavy-1",
+        "availableCommands": (0..100).map(|i| json!({ "name": format!("cmd-{i}"), "description": "x".repeat(120) })).collect::<Vec<_>>(),
+        "actionLedger": (0..50).map(|i| json!({ "id": format!("act-{i}"), "payload": "y".repeat(200) })).collect::<Vec<_>>(),
+        "swarmState": { "goal": "big swarm", "members": ["a", "b"] },
+        "plans": [{ "id": "p1", "title": "Plan" }],
+        "queuedRuns": [{ "id": "q1", "prompt": "queued" }],
+        "subagentRuns": [
+            { "subagentId": "sub-done", "status": "completed", "prompt": "z".repeat(4000), "items": [{ "id": "s1", "text": "done" }] },
+            { "subagentId": "sub-live", "status": "running", "prompt": "w".repeat(400), "items": [{ "id": "s2", "text": "working" }] }
+        ],
+        "items": [
+            { "id": "u1", "kind": "user", "text": "hello" },
+            { "id": "a1", "kind": "assistant", "text": "world" }
+        ]
+    });
+
+    let stub = to_thread_stub(&heavy_thread);
+    assert_eq!(stub["_kiteStub"], json!(true));
+    assert_eq!(stub["_kiteStubVersion"], json!(THREAD_STUB_VERSION));
+    assert!(stub.get("availableCommands").is_none(), "stub must strip availableCommands");
+    assert!(stub.get("actionLedger").is_none(), "stub must strip actionLedger");
+    assert!(stub.get("swarmState").is_none(), "stub must strip swarmState");
+    assert!(stub.get("plans").is_none(), "stub must strip plans");
+    assert!(stub.get("queuedRuns").is_none(), "stub must strip queuedRuns");
+    assert_eq!(stub["hasSwarmState"], json!(true));
+    assert_eq!(stub["hasPlans"], json!(true));
+    assert_eq!(stub["hasQueuedRuns"], json!(true));
+    assert_eq!(stub["subagentCount"], json!(2));
+    assert_eq!(stub["itemCount"], json!(2));
+    // Only live/non-terminal subagent runs stay in the stub (with items stripped and prompt clipped).
+    let runs = stub["subagentRuns"].as_array().expect("live run preserved");
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0]["subagentId"], json!("sub-live"));
+    assert_eq!(runs[0]["items"], json!([]));
+    assert!(runs[0]["prompt"].as_str().unwrap().chars().count() <= 121);
+    // Stub stays compact (< 1 KB) despite >25 KB heavy metadata on the source thread.
+    let stub_json = serde_json::to_string(&stub).unwrap();
+    assert!(stub_json.len() < 1024, "v2 stub should stay < 1 KB, got {}", stub_json.len());
+
+    // Simulate legacy v1 bloated summary_json in SQLite and verify streaming upgrade to v2.
+    conn.execute(
+        "INSERT INTO threads (id, data, summary_json, created_at_unix_ms, updated_at_unix_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            "th-heavy-v2",
+            serde_json::to_string(&heavy_thread).unwrap(),
+            "{\"id\":\"th-heavy-v2\",\"_kiteStub\":true,\"availableCommands\":[1,2,3]}",
+            100i64,
+            200i64
+        ],
+    )
+    .unwrap();
+
+    let loaded_stubs = persist_blobs::load_startup_thread_stubs_from_conn(&mut conn);
+    assert_eq!(loaded_stubs.len(), 1);
+    assert_eq!(loaded_stubs[0]["_kiteStubVersion"], json!(2));
+    assert!(loaded_stubs[0].get("availableCommands").is_none());
+
+    let persisted_summary: String = conn
+        .query_row("SELECT summary_json FROM threads WHERE id = 'th-heavy-v2'", [], |r| r.get(0))
+        .unwrap();
+    assert!(persisted_summary.contains("\"_kiteStubVersion\":2"));
+    assert!(!persisted_summary.contains("availableCommands"));
+}
+
+#[test]
+fn test_cold_blob_gzip_compression_and_legacy_uncompressed_compat() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA_SQL).unwrap();
+
+    let big_text = "repeated assistant transcript paragraph with structured diagnostics.\n".repeat(400);
+    assert!(big_text.len() > COLD_BLOB_THRESHOLD_BYTES);
+
+    let mut settled = json!({
+        "id": "th-gz-1",
+        "status": "idle",
+        "items": [
+            { "id": "a1", "kind": "assistant", "text": big_text, "detail": "d".repeat(COLD_BLOB_THRESHOLD_BYTES + 2048) }
+        ]
+    });
+    let offloaded = offload_large_thread_blobs(&conn, &mut settled).unwrap();
+    assert_eq!(offloaded, 2);
+
+    // Verify stored blob is gzip-compressed and significantly smaller than raw UTF-8.
+    let stored_bytes: Vec<u8> = conn
+        .query_row("SELECT content FROM thread_blobs ORDER BY byte_len DESC LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    assert!(stored_bytes.len() >= 2 && stored_bytes[0] == 0x1f && stored_bytes[1] == 0x8b);
+    assert!(stored_bytes.len() < big_text.len() / 4);
+
+    // Insert a legacy uncompressed UTF-8 blob and verify transparent backwards-compatible hydrate.
+    let legacy_raw = "legacy plain utf8 blob payload".repeat(400);
+    let legacy_hash = "0".repeat(64);
+    conn.execute(
+        "INSERT INTO thread_blobs (hash, content, byte_len, created_at_unix_ms) VALUES (?1, ?2, ?3, 1)",
+        params![legacy_hash, legacy_raw.as_bytes(), legacy_raw.len() as i64],
+    )
+    .unwrap();
+    settled["items"].as_array_mut().unwrap().push(json!({
+        "id": "a2",
+        "kind": "tool",
+        "toolText": format!("{BLOB_REF_PREFIX}{legacy_hash}")
+    }));
+
+    let hydrated = hydrate_thread_blobs(&conn, &mut settled);
+    assert_eq!(hydrated, 3);
+    assert_eq!(settled["items"][0]["text"].as_str(), Some(big_text.as_str()));
+    assert_eq!(settled["items"][1]["toolText"].as_str(), Some(legacy_raw.as_str()));
+}
+
+#[test]
+fn agent_provenance_roundtrips_in_conn_and_cache() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA_SQL).unwrap();
+    conn.execute(
+        "INSERT INTO agents (id, name, engine, purpose, created_at_unix_ms, pinned, sort_order)
+         VALUES (?1, 'Tester', 'claude-code', 'Check provenance', 1, 0, 0)",
+        params!["prov-conn-1"],
+    )
+    .unwrap();
+
+    assert_eq!(
+        get_agent_provenance_in_conn(&conn, "prov-conn-1"),
+        AgentProvenance::default()
+    );
+
+    let prov = AgentProvenance {
+        template_id: Some("  ship-guard  ".to_string()),
+        template_version: Some(2),
+        reconciled_contract_version: Some(2),
+    };
+    let updated = set_agent_provenance_in_conn(&conn, "prov-conn-1", &prov).unwrap();
+    assert_eq!(updated, 1);
+
+    let loaded = get_agent_provenance_in_conn(&conn, "prov-conn-1");
+    assert_eq!(loaded.template_id.as_deref(), Some("ship-guard"));
+    assert_eq!(loaded.template_version, Some(2));
+    assert_eq!(loaded.reconciled_contract_version, Some(2));
+
+    let mem_id = format!("mem-only-prov-{}", uuid::Uuid::new_v4());
+    set_agent_provenance(&mem_id, &loaded).unwrap();
+    assert_eq!(get_agent_provenance(&mem_id), loaded);
+
+    set_agent_provenance(&mem_id, &AgentProvenance::default()).unwrap();
+    assert_eq!(get_agent_provenance(&mem_id), AgentProvenance::default());
+}
+
+#[test]
+fn seed_baseline_is_argos_only_and_purge_preserves_custom_rows() {
+    let seeded = seed_agents();
+    assert_eq!(seeded.len(), 1);
+    assert_eq!(seeded[0].id, ARGOS_PRIMARY_AGENT_ID);
+    assert_eq!(seeded[0].name, "Argos");
+    let routines = seed_routines();
+    assert_eq!(routines[0]["agentId"].as_str(), Some(ARGOS_PRIMARY_AGENT_ID));
+
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA_SQL).unwrap();
+    conn.execute("INSERT INTO agents (id, name, engine, purpose, brief, created_at_unix_ms, memory_budget, reflection_mode) VALUES (?1, 'Orion', 'antigravity', 'Autonomous software engineering and code analysis assistant', 'Autonomous software engineering and code analysis assistant', ?2, 2200, 'ask')", params![LEGACY_SEEDED_ORION_AGENT_ID, LEGACY_SEEDED_CREATED_AT_UNIX_MS]).unwrap();
+    conn.execute("INSERT INTO agents (id, name, engine, purpose, brief, created_at_unix_ms, memory_budget, reflection_mode) VALUES (?1, 'Claude Code', 'claude-code', 'Anthropic Claude coding agent in terminal', 'Custom brief', ?2, 2200, 'ask')", params![LEGACY_SEEDED_CLAUDE_CODE_AGENT_ID, LEGACY_SEEDED_CREATED_AT_UNIX_MS]).unwrap();
+    conn.execute("INSERT INTO agents (id, name, engine, purpose, brief, created_at_unix_ms) VALUES ('custom-1', 'Builder', 'codex', 'Custom', 'Custom', 1)", []).unwrap();
+    assert_eq!(purge_untouched_legacy_seeded_agents_in_conn(&conn).unwrap(), 1);
+    let remaining: Vec<String> = conn.prepare("SELECT id FROM agents ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+    assert_eq!(remaining, vec!["custom-1".to_string(), LEGACY_SEEDED_CLAUDE_CODE_AGENT_ID.to_string()]);
 }
 
 

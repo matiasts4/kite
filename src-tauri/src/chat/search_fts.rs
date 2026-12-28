@@ -249,6 +249,7 @@ pub fn ensure_fts_schema_and_backfill(conn: &Connection) -> Result<(), rusqlite:
             let Ok(mut thread) = serde_json::from_str::<Value>(&data) else {
                 continue;
             };
+            crate::persist::hydrate_thread_blobs(&tx, &mut thread);
             if let Some(obj) = thread.as_object_mut() {
                 if !obj.get("id").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty()) {
                     obj.insert("id".to_string(), json!(id));
@@ -613,7 +614,11 @@ pub fn search_threads_fts_on_conn(
         let thread_json: Option<Value> = thread_stmt
             .query_row(params![&thread_id], |row| row.get::<_, String>(0))
             .ok()
-            .and_then(|data| serde_json::from_str::<Value>(&data).ok());
+            .and_then(|data| serde_json::from_str::<Value>(&data).ok())
+            .map(|mut thread| {
+                crate::persist::hydrate_thread_blobs(conn, &mut thread);
+                thread
+            });
 
         let (snippet, matched_item_id, matched_item_role) = match thread_json.as_ref() {
             Some(thread) => extract_content_match_from_thread(thread, &query_tokens, &header_matched),

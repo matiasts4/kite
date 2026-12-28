@@ -1,10 +1,469 @@
 use crate::logger::log_trace;
 use rusqlite::{params, Connection};
-use serde_json::Value;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const THREAD_STUB_VERSION: u64 = 2;
+
+const THREAD_STUB_ALLOWLIST_KEYS: &[&str] = &[
+    "id",
+    "revision",
+    "profileId",
+    "routineId",
+    "routine_id",
+    "campaignId",
+    "campaignStage",
+    "title",
+    "titleOrigin",
+    "provider",
+    "model",
+    "mode",
+    "modeSource",
+    "permissionMode",
+    "effort",
+    "plan",
+    "providerOptions",
+    "status",
+    "isCompacting",
+    "compactionTrigger",
+    "unread",
+    "pinned",
+    "archived",
+    "archivedAtUnixMs",
+    "sessionState",
+    "workspaceId",
+    "workingDirectory",
+    "worktreePath",
+    "worktreeBranch",
+    "workspaceMode",
+    "connectionId",
+    "providerSessionId",
+    "parentThreadId",
+    "parentToolCallId",
+    "startedByAgent",
+    "sideChat",
+    "subagentRole",
+    "swarmId",
+    "swarmParentThreadId",
+    "swarmMemberName",
+    "pendingApproval",
+    "pendingUserInput",
+    "turnFailure",
+    "changedFilesSummary",
+    "usage",
+    "createdAtUnixMs",
+    "updatedAtUnixMs",
+    "lastActiveAtUnixMs",
+    "lastTurnAtUnixMs",
+    "lastCompletedAtUnixMs",
+];
+
+fn clip_stub_text(raw: &str, max_chars: usize) -> String {
+    let trimmed = raw.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    let head: String = trimmed.chars().take(max_chars).collect();
+    format!("{}…", head.trim_end())
+}
+
+fn is_terminal_subagent_status(status: &str) -> bool {
+    matches!(
+        status.trim().to_ascii_lowercase().as_str(),
+        "completed" | "failed" | "killed" | "canceled" | "cancelled"
+    )
+}
+
+fn compact_active_subagent_run_for_stub(run: &Value) -> Value {
+    let Some(obj) = run.as_object() else {
+        return run.clone();
+    };
+    let mut compact = serde_json::Map::new();
+    for key in [
+        "subagentId",
+        "childThreadId",
+        "role",
+        "typeName",
+        "provider",
+        "model",
+        "status",
+        "swarmId",
+        "swarmMemberName",
+        "stepCount",
+        "startedAtUnixMs",
+        "updatedAtUnixMs",
+    ] {
+        if let Some(v) = obj.get(key) {
+            if !v.is_null() {
+                compact.insert(key.to_string(), v.clone());
+            }
+        }
+    }
+    if let Some(prompt) = obj.get("prompt").and_then(Value::as_str) {
+        let clipped = clip_stub_text(prompt, 120);
+        if !clipped.is_empty() {
+            compact.insert("prompt".to_string(), json!(clipped));
+        }
+    }
+    if let Some(activity) = obj.get("latestActivity").and_then(Value::as_str) {
+        let clipped = clip_stub_text(activity, 120);
+        if !clipped.is_empty() {
+            compact.insert("latestActivity".to_string(), json!(clipped));
+        }
+    }
+    compact.insert("items".to_string(), json!([]));
+    Value::Object(compact)
+}
+
+/// Builds an explicit allowlist v2 metadata stub (`_kiteStub: true`, `_kiteStubVersion: 2`),
+/// stripping `items`, `availableCommands`, `actionLedger`, `swarmState`, `plans`, `queuedRuns`,
+/// and settled `subagentRuns` while preserving exact counts and active subagent indicators.
+pub(crate) fn build_thread_stub(thread: &Value) -> Value {
+    let Some(src) = thread.as_object() else {
+        return thread.clone();
+    };
+    let already_stub = super::is_thread_stub(thread);
+    let existing_count = if already_stub {
+        src.get("itemCount").and_then(Value::as_u64).unwrap_or(0)
+    } else {
+        0
+    };
+    let cur_len = src
+        .get("items")
+        .and_then(Value::as_array)
+        .map(|items| items.len() as u64)
+        .unwrap_or(0);
+    let item_count = existing_count.max(cur_len);
+    let has_content = item_count > 0
+        || src.get("hasContent").and_then(Value::as_bool).unwrap_or(false);
+
+    let mut stub = serde_json::Map::with_capacity(28);
+    for &key in THREAD_STUB_ALLOWLIST_KEYS {
+        if let Some(val) = src.get(key) {
+            stub.insert(key.to_string(), val.clone());
+        }
+    }
+    if let Some(ts) = crate::chat::threads::last_turn_at_unix_ms(thread) {
+        stub.insert("lastTurnAtUnixMs".to_string(), json!(ts));
+    }
+    if let Some(ts) = crate::chat::threads::last_completed_at_unix_ms(thread) {
+        stub.insert("lastCompletedAtUnixMs".to_string(), json!(ts));
+    }
+
+    let existing_subagent_count = if already_stub {
+        src.get("subagentCount").and_then(Value::as_u64).unwrap_or(0) as usize
+    } else {
+        0
+    };
+    let (raw_subagent_count, active_runs) = match src.get("subagentRuns").and_then(Value::as_array)
+    {
+        Some(runs) if !runs.is_empty() => {
+            let total = if runs.len() == 1 {
+                1
+            } else {
+                crate::chat::subagents::dedupe_runs_for_read(runs).len()
+            };
+            let active: Vec<Value> = runs
+                .iter()
+                .filter(|run| {
+                    let st = run.get("status").and_then(Value::as_str).unwrap_or("");
+                    !is_terminal_subagent_status(st)
+                })
+                .map(compact_active_subagent_run_for_stub)
+                .collect();
+            (total, active)
+        }
+        _ => (0, Vec::new()),
+    };
+    let subagent_count = existing_subagent_count.max(raw_subagent_count);
+    if subagent_count > 0 {
+        stub.insert("subagentCount".to_string(), json!(subagent_count));
+    }
+    if !active_runs.is_empty() {
+        stub.insert("subagentRuns".to_string(), Value::Array(active_runs));
+    }
+
+    let has_plans = src
+        .get("hasPlans")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || src
+            .get("plans")
+            .and_then(Value::as_array)
+            .is_some_and(|a| !a.is_empty());
+    if has_plans {
+        stub.insert("hasPlans".to_string(), json!(true));
+    }
+    let has_queued = src
+        .get("hasQueuedRuns")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || src
+            .get("queuedRuns")
+            .and_then(Value::as_array)
+            .is_some_and(|a| !a.is_empty());
+    if has_queued {
+        stub.insert("hasQueuedRuns".to_string(), json!(true));
+    }
+    let has_swarm = src
+        .get("hasSwarmState")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || src.get("swarmState").is_some_and(|v| !v.is_null());
+    if has_swarm {
+        stub.insert("hasSwarmState".to_string(), json!(true));
+    }
+
+    stub.insert("items".to_string(), json!([]));
+    stub.insert("_kiteStub".to_string(), json!(true));
+    stub.insert("_kiteStubVersion".to_string(), json!(THREAD_STUB_VERSION));
+    stub.insert("itemCount".to_string(), json!(item_count));
+    if has_content {
+        stub.insert("hasContent".to_string(), json!(true));
+    }
+    Value::Object(stub)
+}
+
+/// Loads all startup thread stubs directly from `summary_json` in a streaming pass.
+/// Rows missing a v2 allowlist stub are converted one-by-one (bounding peak RAM to
+/// a single thread) and batch-persisted back to `summary_json` so subsequent boots
+/// skip reading `threads.data` overflow pages completely.
+pub(crate) fn load_startup_thread_stubs_from_conn(conn: &mut Connection) -> Vec<Value> {
+    let mut stubs = Vec::new();
+    let mut upgrades: Vec<(String, String)> = Vec::new();
+    {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id,
+                        summary_json,
+                        CASE
+                            WHEN summary_json IS NULL
+                              OR summary_json = ''
+                              OR instr(summary_json, '\"_kiteStubVersion\":2') = 0
+                            THEN data
+                            ELSE NULL
+                        END
+                 FROM threads
+                 ORDER BY updated_at_unix_ms ASC",
+            )
+            .expect("failed to prepare startup thread stubs query");
+        let mut rows = stmt.query([]).expect("failed to query startup thread stubs");
+        while let Ok(Some(row)) = rows.next() {
+            let Ok(id) = row.get::<_, String>(0) else {
+                continue;
+            };
+            let summary_opt: Option<String> = row.get(1).ok().flatten();
+            let fallback_data_opt: Option<String> = row.get(2).ok().flatten();
+            match (summary_opt, fallback_data_opt) {
+                (Some(summary_str), None) if !summary_str.is_empty() => {
+                    if let Ok(v) = serde_json::from_str::<Value>(&summary_str) {
+                        if !v.is_null() {
+                            stubs.push(v);
+                            continue;
+                        }
+                    }
+                }
+                (_, Some(raw_data)) => {
+                    if let Ok(full) = serde_json::from_str::<Value>(&raw_data) {
+                        if !full.is_null() {
+                            let stub = build_thread_stub(&full);
+                            if let Ok(serialized) = serde_json::to_string(&stub) {
+                                upgrades.push((id, serialized));
+                            }
+                            stubs.push(stub);
+                            continue;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    if !upgrades.is_empty() {
+        let total = upgrades.len();
+        for chunk in upgrades.chunks(200) {
+            if let Ok(tx) = conn.transaction() {
+                if let Ok(mut update_stmt) =
+                    tx.prepare("UPDATE threads SET summary_json = ?1 WHERE id = ?2")
+                {
+                    for (id, summary_json) in chunk {
+                        let _ = update_stmt.execute(params![summary_json, id]);
+                    }
+                }
+                let _ = tx.commit();
+            }
+        }
+        log_trace(&format!(
+            "Upgraded {total} thread summary_json row(s) to slim v{THREAD_STUB_VERSION} stubs"
+        ));
+    }
+
+    stubs
+}
+
+/// One-time idempotent migration that upgrades persisted agents, routines, idle agent/routine
+/// threads, and stalled `waiting_approval` routine runs from legacy `readOnly`/`acceptEdits`/`auto`
+/// defaults to `fullAccess`, guarded by `app_state` so subsequent user overrides stick.
+pub(crate) fn migrate_agents_routines_full_access_v1(
+    conn: &mut Connection,
+) -> Result<bool, rusqlite::Error> {
+    let already_migrated = conn
+        .query_row(
+            "SELECT value FROM app_state WHERE key = ?1",
+            params![super::AGENTS_ROUTINES_FULL_ACCESS_MIGRATED_KEY],
+            |row| row.get::<_, String>(0),
+        )
+        .ok()
+        .is_some_and(|v| v == "1");
+    if already_migrated {
+        return Ok(false);
+    }
+
+    let mut routine_updates: Vec<(String, String)> = Vec::new();
+    {
+        let mut stmt = conn.prepare("SELECT id, data FROM routines")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            let raw: String = row.get(1)?;
+            let Ok(mut rec) = serde_json::from_str::<Value>(&raw) else {
+                continue;
+            };
+            let Some(obj) = rec.as_object_mut() else {
+                continue;
+            };
+            let current_mode = obj
+                .get("permissionMode")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let needs_mode_upgrade = current_mode.is_empty()
+                || current_mode.eq_ignore_ascii_case("readOnly")
+                || current_mode.eq_ignore_ascii_case("read-only")
+                || current_mode.eq_ignore_ascii_case("read_only")
+                || current_mode.eq_ignore_ascii_case("auto");
+            let mut changed = false;
+            if needs_mode_upgrade {
+                obj.insert("permissionMode".to_string(), json!("fullAccess"));
+                changed = true;
+            }
+            if obj
+                .get("lastRunStatus")
+                .and_then(Value::as_str)
+                .is_some_and(|s| s == "waiting_approval")
+            {
+                obj.insert("lastRunStatus".to_string(), Value::Null);
+                obj.insert("pendingApprovalItemId".to_string(), Value::Null);
+                changed = true;
+            }
+            if changed {
+                if let Ok(serialized) = serde_json::to_string(&rec) {
+                    routine_updates.push((id, serialized));
+                }
+            }
+        }
+    }
+
+    let mut thread_updates: Vec<(String, String)> = Vec::new();
+    {
+        let mut stmt = conn.prepare("SELECT id, data FROM threads")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            let raw: String = row.get(1)?;
+            let Ok(mut thread) = serde_json::from_str::<Value>(&raw) else {
+                continue;
+            };
+            let Some(obj) = thread.as_object_mut() else {
+                continue;
+            };
+            let is_agent_or_routine = obj
+                .get("profileId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty())
+                || obj
+                    .get("routineId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .is_some_and(|s| !s.is_empty());
+            if !is_agent_or_routine {
+                continue;
+            }
+            let status = obj.get("status").and_then(Value::as_str).unwrap_or("");
+            if matches!(status, "running" | "streaming") {
+                continue;
+            }
+            let mode = obj.get("mode").and_then(Value::as_str).map(str::trim).unwrap_or("");
+            let needs_mode_upgrade = mode.is_empty()
+                || matches!(
+                    mode.to_ascii_lowercase().as_str(),
+                    "default"
+                        | "supervised"
+                        | "readonly"
+                        | "read-only"
+                        | "read_only"
+                        | "acceptedits"
+                        | "accept-edits"
+                        | "accept_edits"
+                        | "auto"
+                        | "plan"
+                );
+            if needs_mode_upgrade {
+                obj.insert("mode".to_string(), json!("fullAccess"));
+                if let Ok(serialized) = serde_json::to_string(&thread) {
+                    thread_updates.push((id, serialized));
+                }
+            }
+        }
+    }
+
+    let now_ms = now_unix_ms();
+    let tx = conn.transaction()?;
+    tx.execute(
+        "UPDATE agents
+         SET default_mode = 'fullAccess'
+         WHERE default_mode IS NULL
+            OR TRIM(default_mode) = ''
+            OR LOWER(TRIM(default_mode)) IN (
+                'readonly', 'read-only', 'read_only',
+                'acceptedits', 'accept-edits', 'accept_edits',
+                'supervised', 'default', 'plan'
+            )",
+        [],
+    )?;
+    if !routine_updates.is_empty() {
+        let mut stmt = tx.prepare("UPDATE routines SET data = ?2 WHERE id = ?1")?;
+        for (id, serialized) in &routine_updates {
+            stmt.execute(params![id, serialized])?;
+        }
+    }
+    if !thread_updates.is_empty() {
+        let mut stmt = tx.prepare("UPDATE threads SET data = ?2 WHERE id = ?1")?;
+        for (id, serialized) in &thread_updates {
+            stmt.execute(params![id, serialized])?;
+        }
+    }
+    tx.execute(
+        "UPDATE routine_runs
+         SET status = 'canceled',
+             finished_at_unix_ms = ?1,
+             error = COALESCE(NULLIF(TRIM(error), ''), 'Reset after upgrading agent/routine permissions to fullAccess')
+         WHERE status = 'waiting_approval' AND finished_at_unix_ms IS NULL",
+        params![now_ms],
+    )?;
+    tx.execute(
+        "INSERT INTO app_state (key, value) VALUES (?1, '1')
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![super::AGENTS_ROUTINES_FULL_ACCESS_MIGRATED_KEY],
+    )?;
+    tx.commit()?;
+    Ok(true)
+}
 
 static COLD_COMPACTION_CURSOR: OnceLock<Mutex<Option<(i64, String)>>> = OnceLock::new();
 
@@ -12,22 +471,54 @@ fn cold_compaction_cursor() -> &'static Mutex<Option<(i64, String)>> {
     COLD_COMPACTION_CURSOR.get_or_init(|| Mutex::new(None))
 }
 
-/// Minimum UTF-8 byte length before a settled thread's `toolText` or `diff`
+/// Minimum UTF-8 byte length before a settled thread's large text/tool/diff
 /// field is offloaded into the content-addressed `thread_blobs` table.
-pub const COLD_BLOB_THRESHOLD_BYTES: usize = 65_536;
+pub const COLD_BLOB_THRESHOLD_BYTES: usize = 8_192;
 
-/// Lossless sentinel prefix stored in string fields (`toolText`, `diff`) once
-/// their payload has been moved to `thread_blobs`.
+/// Lossless sentinel prefix stored in string fields once their payload has been
+/// moved to `thread_blobs`.
 pub const BLOB_REF_PREFIX: &str = "__kite_blob_v1__:";
 
 /// Default bounded batch size for lazy `summary_json` backfills on legacy rows.
 pub const SUMMARY_BACKFILL_BATCH_SIZE: usize = 50;
 
 /// Minimum serialized `threads.data` length eligible for background cold-blob compaction.
-const COMPACTION_MIN_DATA_BYTES: i64 = 1_048_576;
+const COMPACTION_MIN_DATA_BYTES: i64 = 65_536;
 
 /// Fields inside thread items and subagent run items eligible for cold-blob offloading.
-const BLOB_FIELDS: &[&str] = &["toolText", "diff"];
+const BLOB_FIELDS: &[&str] = &["toolText", "diff", "text", "detail"];
+
+fn compress_blob_bytes(raw: &[u8]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    if encoder.write_all(raw).is_ok() {
+        if let Ok(compressed) = encoder.finish() {
+            if compressed.len() < raw.len() {
+                return compressed;
+            }
+        }
+    }
+    raw.to_vec()
+}
+
+fn decode_blob_bytes(stored: Vec<u8>) -> Result<String, rusqlite::Error> {
+    if stored.len() >= 2 && stored[0] == 0x1f && stored[1] == 0x8b {
+        use std::io::Read as _;
+        let mut decoder = flate2::read::GzDecoder::new(stored.as_slice());
+        let mut out = String::new();
+        decoder.read_to_string(&mut out).map_err(|_| {
+            rusqlite::Error::InvalidColumnType(
+                0,
+                "content".into(),
+                rusqlite::types::Type::Blob,
+            )
+        })?;
+        return Ok(out);
+    }
+    String::from_utf8(stored).map_err(|_| {
+        rusqlite::Error::InvalidColumnType(0, "content".into(), rusqlite::types::Type::Blob)
+    })
+}
 
 fn now_unix_ms() -> i64 {
     SystemTime::now()
@@ -106,7 +597,9 @@ pub(crate) fn backfill_summary_json_batch(
     let pending: Vec<(String, String)> = {
         let mut stmt = conn.prepare(
             "SELECT id, data FROM threads
-             WHERE summary_json IS NULL OR summary_json = ''
+             WHERE summary_json IS NULL
+                OR summary_json = ''
+                OR instr(summary_json, '\"_kiteStubVersion\":2') = 0
              ORDER BY updated_at_unix_ms DESC
              LIMIT ?1",
         )?;
@@ -121,7 +614,10 @@ pub(crate) fn backfill_summary_json_batch(
     let mut updated = 0usize;
     let mut update_stmt = conn.prepare(
         "UPDATE threads SET summary_json = ?1
-         WHERE id = ?2 AND (summary_json IS NULL OR summary_json = '')",
+         WHERE id = ?2
+           AND (summary_json IS NULL
+                OR summary_json = ''
+                OR instr(summary_json, '\"_kiteStubVersion\":2') = 0)",
     )?;
     for (id, raw_data) in pending {
         let Ok(thread_val) = serde_json::from_str::<Value>(&raw_data) else {
@@ -160,7 +656,8 @@ fn offload_item_slice_fields(
             }
             let bytes = text.as_bytes();
             let hash = sha256_hex(bytes);
-            insert_stmt.execute(params![hash, bytes, bytes.len() as i64, now_ms])?;
+            let stored_bytes = compress_blob_bytes(bytes);
+            insert_stmt.execute(params![hash, stored_bytes, bytes.len() as i64, now_ms])?;
             obj.insert(
                 field.to_string(),
                 Value::String(format!("{BLOB_REF_PREFIX}{hash}")),
@@ -224,10 +721,7 @@ fn hydrate_item_slice_fields(
                     params![hash],
                     |r| r.get(0),
                 );
-                match row.and_then(|bytes| {
-                    String::from_utf8(bytes)
-                        .map_err(|_| rusqlite::Error::InvalidColumnType(0, "content".into(), rusqlite::types::Type::Blob))
-                }) {
+                match row.and_then(decode_blob_bytes) {
                     Ok(text) => {
                         cache.insert(hash, text.clone());
                         text

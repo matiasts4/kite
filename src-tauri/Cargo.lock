@@ -2409,6 +2409,7 @@ dependencies = [
  "base64 0.22.1",
  "cpal",
  "dotenvy",
+ "flate2",
  "futures-util",
  "kite-acp",
  "kite-browser-core",

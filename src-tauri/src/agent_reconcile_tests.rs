@@ -3432,3 +3432,29 @@ fn doctor_v18_flags_enabled_github_event_routine_without_workspace() {
     assert_eq!(findings[0].agent_id.as_deref(), Some("agent-1"));
     assert!(findings[0].message.contains("gh-missing-ws"));
 }
+
+#[test]
+fn prune_old_pre_reconcile_backups_keeps_newest_and_preserves_other_dirs() {
+    let tmp = std::env::temp_dir().join(format!(
+        "kite-backup-prune-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let backups = tmp.join("backups");
+    fs::create_dir_all(backups.join("pre-reconcile-c10-2026-01-01")).unwrap();
+    fs::create_dir_all(backups.join("pre-reconcile-c11-2026-01-02")).unwrap();
+    fs::create_dir_all(backups.join("pre-reconcile-c12-2026-01-03")).unwrap();
+    fs::create_dir_all(backups.join("pre-reconcile-c13-2026-01-04")).unwrap();
+    fs::create_dir_all(backups.join("manual-user-backup")).unwrap();
+
+    let removed = prune_old_pre_reconcile_backups(&backups, 2);
+    assert_eq!(removed, 2);
+    let remaining: Vec<String> = fs::read_dir(&backups)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    assert_eq!(remaining.len(), 3, "2 newest pre-reconcile + 1 manual backup remain");
+    assert!(remaining.contains(&"manual-user-backup".to_string()));
+
+    let _ = fs::remove_dir_all(&tmp);
+}

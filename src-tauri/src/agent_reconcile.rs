@@ -179,6 +179,69 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> io::Result<()> {
     Ok(())
 }
 
+const MAX_PRE_RECONCILE_BACKUPS: usize = 2;
+const LIGHTWEIGHT_BACKUP_SQLITE_THRESHOLD_BYTES: u64 = 16 * 1024 * 1024;
+
+pub(crate) fn prune_old_pre_reconcile_backups(backups_root: &Path, keep: usize) -> usize {
+    let Ok(entries) = fs::read_dir(backups_root) else {
+        return 0;
+    };
+    let mut dirs: Vec<(std::time::SystemTime, String, PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if !path.is_dir() {
+                return None;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !name.starts_with("pre-reconcile-") {
+                return None;
+            }
+            let modified = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            Some((modified, name, path))
+        })
+        .collect();
+    if dirs.len() <= keep {
+        return 0;
+    }
+    dirs.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    let mut removed = 0usize;
+    for (_, _, old_path) in dirs.into_iter().skip(keep) {
+        if fs::remove_dir_all(&old_path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+fn write_lightweight_agent_sqlite_backup(src_db: &Path, dst_db: &Path) -> Result<(), String> {
+    let dst_conn = rusqlite::Connection::open(dst_db)
+        .map_err(|e| format!("Failed to open lightweight backup sqlite: {e}"))?;
+    let src_escaped = src_db.to_string_lossy().replace('\'', "''");
+    dst_conn
+        .execute_batch(&format!("ATTACH DATABASE '{src_escaped}' AS src_db;"))
+        .map_err(|e| format!("Failed to attach source sqlite for lightweight backup: {e}"))?;
+    for table in ["agents", "agent_autonomy_config", "routines", "app_state"] {
+        let exists: bool = dst_conn
+            .query_row(
+                "SELECT 1 FROM src_db.sqlite_master WHERE type = 'table' AND name = ?1 LIMIT 1",
+                rusqlite::params![table],
+                |_| Ok(true),
+            )
+            .unwrap_or(false);
+        if exists {
+            let sql = format!("CREATE TABLE main.{table} AS SELECT * FROM src_db.{table};");
+            let _ = dst_conn.execute_batch(&sql);
+        }
+    }
+    let _ = dst_conn.execute_batch("DETACH DATABASE src_db;");
+    Ok(())
+}
+
 fn ensure_pre_reconcile_backup(
     app_data_dir: &Path,
     mind_root: &Path,
@@ -191,23 +254,27 @@ fn ensure_pre_reconcile_backup(
     if backup_path_slot.is_some() {
         return Ok(());
     }
+    let backups_root = app_data_dir.join("backups");
     let date = current_utc_date_ymd();
-    let backup_dir = app_data_dir
-        .join("backups")
-        .join(format!("pre-reconcile-c{AGENT_CONTRACT_VERSION}-{date}"));
+    let backup_dir = backups_root.join(format!("pre-reconcile-c{AGENT_CONTRACT_VERSION}-{date}"));
     if !backup_dir.exists() {
         fs::create_dir_all(&backup_dir)
             .map_err(|e| format!("Failed to create pre-reconcile backup directory: {e}"))?;
 
         let sqlite_src = app_data_dir.join("kite.sqlite");
         if sqlite_src.is_file() {
-            fs::copy(&sqlite_src, backup_dir.join("kite.sqlite"))
-                .map_err(|e| format!("Failed to copy kite.sqlite into backup: {e}"))?;
-        }
-        for sidecar in ["kite.sqlite-wal", "kite.sqlite-shm"] {
-            let src = app_data_dir.join(sidecar);
-            if src.is_file() {
-                let _ = fs::copy(&src, backup_dir.join(sidecar));
+            let db_len = fs::metadata(&sqlite_src).map(|m| m.len()).unwrap_or(0);
+            if db_len > LIGHTWEIGHT_BACKUP_SQLITE_THRESHOLD_BYTES {
+                write_lightweight_agent_sqlite_backup(&sqlite_src, &backup_dir.join("kite.sqlite"))?;
+            } else {
+                fs::copy(&sqlite_src, backup_dir.join("kite.sqlite"))
+                    .map_err(|e| format!("Failed to copy kite.sqlite into backup: {e}"))?;
+                for sidecar in ["kite.sqlite-wal", "kite.sqlite-shm"] {
+                    let src = app_data_dir.join(sidecar);
+                    if src.is_file() {
+                        let _ = fs::copy(&src, backup_dir.join(sidecar));
+                    }
+                }
             }
         }
         if mind_root.is_dir() {
@@ -215,6 +282,7 @@ fn ensure_pre_reconcile_backup(
                 .map_err(|e| format!("Failed to backup agent mind directories: {e}"))?;
         }
     }
+    let _ = prune_old_pre_reconcile_backups(&backups_root, MAX_PRE_RECONCILE_BACKUPS);
     *backup_path_slot = Some(plain_display_path(&backup_dir));
     Ok(())
 }
@@ -4133,6 +4201,13 @@ pub fn reconcile_memory_harness_v14_doctor(
 }
 
 pub fn reconcile_on_startup_if_needed() {
+    let app_data_dir = crate::persist::roaming_app_dir();
+    let pruned = prune_old_pre_reconcile_backups(&app_data_dir.join("backups"), MAX_PRE_RECONCILE_BACKUPS);
+    if pruned > 0 {
+        crate::logger::log_trace(&format!(
+            "[agent_reconcile] Pruned {pruned} old pre-reconcile backup directory(ies)"
+        ));
+    }
     let _ = crate::agents::ensure_argos_primary_agent();
     let last_contract = app_state_get(APP_STATE_RECONCILED_CONTRACT_KEY)
         .and_then(|s| s.trim().parse::<u32>().ok())
@@ -4146,7 +4221,6 @@ pub fn reconcile_on_startup_if_needed() {
         return;
     }
 
-    let app_data_dir = crate::persist::roaming_app_dir();
     let mind_root = crate::agent_mind::agents_root();
     let opts = ReconcileOptions {
         dry_run: false,

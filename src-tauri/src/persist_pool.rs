@@ -1,12 +1,12 @@
 use rusqlite::{Connection, OpenFlags};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
-const MAX_READ_POOL_CONNS: usize = 4;
+const MAX_READ_POOL_CONNS: usize = 2;
 
 pub(crate) const DOMAIN_WORKSPACES: u8 = 1 << 0;
 pub(crate) const DOMAIN_AGENTS: u8 = 1 << 1;
@@ -104,9 +104,9 @@ pub fn open_read_only_wal_conn(path: &Path) -> Result<Connection, rusqlite::Erro
     conn.execute_batch(
         "PRAGMA busy_timeout = 5000;
          PRAGMA query_only = ON;
-         PRAGMA cache_size = -32000;
+         PRAGMA cache_size = -8000;
          PRAGMA temp_store = MEMORY;
-         PRAGMA mmap_size = 67108864;",
+         PRAGMA mmap_size = 16777216;",
     )?;
     Ok(conn)
 }
@@ -518,4 +518,158 @@ pub(crate) fn snapshot_dirty_disk_state_with_mask(mask: u8) -> super::DirtyDiskS
         routines,
         notifications,
     }
+}
+
+fn prune_split_tree_node(
+    node: &Value,
+    removed: &HashSet<String>,
+) -> Option<Value> {
+    let kind = node.get("type").and_then(Value::as_str)?;
+    match kind {
+        "leaf" => {
+            if let Some(tid) = node.get("threadId").and_then(Value::as_str) {
+                if removed.contains(tid) {
+                    return None;
+                }
+            }
+            Some(node.clone())
+        }
+        "split" => {
+            let children = node.get("children").and_then(Value::as_array)?;
+            let raw_ratios = node.get("ratios").and_then(Value::as_array);
+            let mut kept_children = Vec::with_capacity(children.len());
+            let mut kept_ratios = Vec::with_capacity(children.len());
+            for (idx, child) in children.iter().enumerate() {
+                if let Some(next_child) = prune_split_tree_node(child, removed) {
+                    kept_children.push(next_child);
+                    let ratio = raw_ratios
+                        .and_then(|arr| arr.get(idx))
+                        .and_then(Value::as_f64)
+                        .filter(|r| r.is_finite() && *r > 0.0)
+                        .unwrap_or(1.0);
+                    kept_ratios.push(ratio);
+                }
+            }
+            match kept_children.len() {
+                0 => None,
+                1 => kept_children.into_iter().next(),
+                n => {
+                    let sum: f64 = kept_ratios.iter().sum();
+                    let normalized: Vec<f64> = if sum > 0.0 {
+                        kept_ratios.into_iter().map(|r| r / sum).collect()
+                    } else {
+                        vec![1.0 / (n as f64); n]
+                    };
+                    let mut next = node.clone();
+                    if let Some(obj) = next.as_object_mut() {
+                        obj.insert("children".to_string(), Value::Array(kept_children));
+                        obj.insert("ratios".to_string(), json!(normalized));
+                    }
+                    Some(next)
+                }
+            }
+        }
+        _ => Some(node.clone()),
+    }
+}
+
+fn collect_split_leaves(node: &Value, out: &mut Vec<(Option<String>, Option<String>)>) {
+    match node.get("type").and_then(Value::as_str) {
+        Some("leaf") => {
+            let leaf_id = node.get("id").and_then(Value::as_str).map(str::to_string);
+            let thread_id = node.get("threadId").and_then(Value::as_str).map(str::to_string);
+            out.push((leaf_id, thread_id));
+        }
+        Some("split") => {
+            if let Some(children) = node.get("children").and_then(Value::as_array) {
+                for child in children {
+                    collect_split_leaves(child, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+pub(crate) fn prune_grid_thread_ids(
+    grid: &mut Value,
+    removed: &HashSet<String>,
+) -> bool {
+    if removed.is_empty() {
+        return false;
+    }
+    let Some(obj) = grid.as_object() else {
+        return false;
+    };
+    let before = grid.clone();
+    let had_root = obj.get("root").is_some_and(|v| !v.is_null());
+    let next_root = obj
+        .get("root")
+        .filter(|v| !v.is_null())
+        .and_then(|root| prune_split_tree_node(root, removed));
+
+    let mut leaves: Vec<(Option<String>, Option<String>)> = Vec::new();
+    if let Some(ref root) = next_root {
+        collect_split_leaves(root, &mut leaves);
+    }
+
+    let mut next_ids: Vec<String> = Vec::new();
+    let mut seen = HashSet::new();
+    if had_root {
+        for (_, tid_opt) in &leaves {
+            if let Some(tid) = tid_opt {
+                if !tid.is_empty() && !removed.contains(tid) && seen.insert(tid.clone()) {
+                    next_ids.push(tid.clone());
+                }
+            }
+        }
+    } else if let Some(arr) = obj.get("threadIds").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(tid) = item.as_str() {
+                if !tid.is_empty() && !removed.contains(tid) && seen.insert(tid.to_string()) {
+                    next_ids.push(tid.to_string());
+                }
+            }
+        }
+    }
+
+    if let Some(map) = grid.as_object_mut() {
+        if had_root {
+            map.insert("root".to_string(), next_root.unwrap_or(Value::Null));
+        }
+        if map.contains_key("threadIds") || had_root {
+            map.insert(
+                "threadIds".to_string(),
+                Value::Array(next_ids.iter().cloned().map(Value::String).collect()),
+            );
+        }
+        let focused_removed = map
+            .get("focusedThreadId")
+            .and_then(Value::as_str)
+            .is_some_and(|id| removed.contains(id));
+        if focused_removed {
+            let fallback = next_ids
+                .first()
+                .cloned()
+                .map(Value::String)
+                .unwrap_or(Value::Null);
+            map.insert("focusedThreadId".to_string(), fallback);
+        }
+        if map.contains_key("focusedLeafId") {
+            let current_leaf = map.get("focusedLeafId").and_then(Value::as_str);
+            let leaf_still_present = current_leaf.is_some_and(|lid| {
+                leaves.iter().any(|(candidate, _)| candidate.as_deref() == Some(lid))
+            });
+            if !leaf_still_present {
+                let fallback_leaf = leaves
+                    .iter()
+                    .find_map(|(lid, _)| lid.clone())
+                    .map(Value::String)
+                    .unwrap_or(Value::Null);
+                map.insert("focusedLeafId".to_string(), fallback_leaf);
+            }
+        }
+    }
+
+    *grid != before
 }

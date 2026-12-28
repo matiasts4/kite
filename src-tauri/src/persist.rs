@@ -18,7 +18,7 @@ mod persist_blobs;
 pub use persist_blobs::{
     hydrate_thread_blobs, offload_large_thread_blobs, parse_blob_ref,
     run_background_cold_blob_compaction, BLOB_REF_PREFIX, COLD_BLOB_THRESHOLD_BYTES,
-    SUMMARY_BACKFILL_BATCH_SIZE,
+    SUMMARY_BACKFILL_BATCH_SIZE, THREAD_STUB_VERSION,
 };
 pub use persist_pool::{
     mark_all_domains_dirty, mark_app_state_dirty, mark_thread_dirty,
@@ -30,9 +30,9 @@ static PERSIST_CALLS: AtomicU64 = AtomicU64::new(0);
 static SQLITE_FLUSH_COUNT: AtomicU64 = AtomicU64::new(0);
 static STORES_INITIALIZED: AtomicBool = AtomicBool::new(false);
 
-pub const MAX_HYDRATED_THREADS: usize = 32;
-pub const MAX_IDLE_HYDRATED_THREADS: usize = 16;
-pub const MAX_HYDRATED_BYTES: usize = 48 * 1024 * 1024;
+pub const MAX_HYDRATED_THREADS: usize = 10;
+pub const MAX_IDLE_HYDRATED_THREADS: usize = 4;
+pub const MAX_HYDRATED_BYTES: usize = 16 * 1024 * 1024;
 
 #[cfg(test)]
 thread_local! {
@@ -290,7 +290,7 @@ pub fn purge_untouched_legacy_seeded_agents_in_conn(conn: &Connection) -> rusqli
            AND NOT EXISTS (SELECT 1 FROM routine_runs WHERE agent_id = agents.id)
            AND NOT EXISTS (SELECT 1 FROM agent_autonomy_config WHERE agent_id = agents.id)
            AND NOT EXISTS (SELECT 1 FROM routines WHERE json_extract(data, '$.agentId') = agents.id)
-           AND NOT EXISTS (SELECT 1 FROM threads WHERE json_extract(data, '$.profileId') = agents.id)",
+           AND NOT EXISTS (SELECT 1 FROM threads WHERE json_extract(COALESCE(NULLIF(summary_json, ''), data), '$.profileId') = agents.id)",
         params![LEGACY_SEEDED_CREATED_AT_UNIX_MS, LEGACY_SEEDED_ORION_AGENT_ID, LEGACY_SEEDED_CLAUDE_CODE_AGENT_ID],
     )
 }
@@ -552,13 +552,19 @@ CREATE INDEX IF NOT EXISTS idx_quota_delta_provider_poll
 ";
 
 pub(crate) fn configure_sqlite_pragmas(conn: &Connection) -> Result<(), rusqlite::Error> {
+    let page_count: i64 = conn
+        .query_row("PRAGMA page_count", [], |r| r.get(0))
+        .unwrap_or(1);
+    if page_count == 0 {
+        let _ = conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL;");
+    }
     conn.execute_batch(
         "PRAGMA busy_timeout = 5000;
          PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
-         PRAGMA cache_size = -32000;
+         PRAGMA cache_size = -8000;
          PRAGMA temp_store = MEMORY;
-         PRAGMA mmap_size = 67108864;
+         PRAGMA mmap_size = 16777216;
          PRAGMA wal_autocheckpoint = 1000;",
     )
 }
@@ -885,44 +891,11 @@ pub fn is_thread_stub(thread: &Value) -> bool {
     thread.get("_kiteStub").and_then(Value::as_bool) == Some(true)
 }
 
-/// Converts a full thread JSON payload into a lightweight metadata stub with
-/// `items: []`, stripped `subagentRuns[].items`, `"_kiteStub": true`, and `"itemCount"`.
+/// Converts a full thread JSON payload into a lightweight v2 allowlist metadata stub with
+/// `items: []`, live-only stripped `subagentRuns`, `"_kiteStub": true`, `"_kiteStubVersion": 2`,
+/// and `"itemCount"`.
 pub fn to_thread_stub(thread: &Value) -> Value {
-    let Some(src) = thread.as_object() else {
-        return thread.clone();
-    };
-    let existing_count = if is_thread_stub(thread) {
-        src.get("itemCount").and_then(Value::as_u64).unwrap_or(0)
-    } else {
-        0
-    };
-    let cur_len = src
-        .get("items")
-        .and_then(Value::as_array)
-        .map(|items| items.len() as u64)
-        .unwrap_or(0);
-    let item_count = existing_count.max(cur_len);
-
-    let mut stub = src.clone();
-    if let Some(ts) = crate::chat::threads::last_turn_at_unix_ms(thread) {
-        stub.insert("lastTurnAtUnixMs".to_string(), json!(ts));
-    }
-    if let Some(ts) = crate::chat::threads::last_completed_at_unix_ms(thread) {
-        stub.insert("lastCompletedAtUnixMs".to_string(), json!(ts));
-    }
-    stub.insert("items".to_string(), json!([]));
-    stub.insert("_kiteStub".to_string(), json!(true));
-    stub.insert("itemCount".to_string(), json!(item_count));
-    if let Some(runs) = stub.get_mut("subagentRuns").and_then(Value::as_array_mut) {
-        for run in runs.iter_mut() {
-            if let Some(run_obj) = run.as_object_mut() {
-                if run_obj.contains_key("items") {
-                    run_obj.insert("items".to_string(), json!([]));
-                }
-            }
-        }
-    }
-    Value::Object(stub)
+    persist_blobs::build_thread_stub(thread)
 }
 
 pub(crate) fn find_thread_from_conn(conn: &Connection, thread_id: &str) -> Option<Value> {
@@ -1613,169 +1586,22 @@ pub fn migrate_compact_legacy_sqlite(conn: &mut Connection) -> Result<bool, rusq
     migrate_compact_legacy_sqlite_with_attachments_dir(conn, &attachments_dir)
 }
 
-/// One-time idempotent migration that upgrades persisted agents, routines, idle agent/routine
-/// threads, and stalled `waiting_approval` routine runs from legacy `readOnly`/`acceptEdits`/`auto`
-/// defaults to `fullAccess`, guarded by `app_state` so subsequent user overrides stick.
-pub(crate) fn migrate_agents_routines_full_access_v1(
-    conn: &mut Connection,
-) -> Result<bool, rusqlite::Error> {
-    let already_migrated = conn
-        .query_row(
-            "SELECT value FROM app_state WHERE key = ?1",
-            params![AGENTS_ROUTINES_FULL_ACCESS_MIGRATED_KEY],
-            |row| row.get::<_, String>(0),
-        )
-        .ok()
-        .is_some_and(|v| v == "1");
-    if already_migrated {
-        return Ok(false);
-    }
+pub(crate) use persist_blobs::migrate_agents_routines_full_access_v1;
 
-    let mut routine_updates: Vec<(String, String)> = Vec::new();
-    {
-        let mut stmt = conn.prepare("SELECT id, data FROM routines")?;
-        let mut rows = stmt.query([])?;
-        while let Some(row) = rows.next()? {
-            let id: String = row.get(0)?;
-            let raw: String = row.get(1)?;
-            let Ok(mut rec) = serde_json::from_str::<Value>(&raw) else {
-                continue;
-            };
-            let Some(obj) = rec.as_object_mut() else {
-                continue;
-            };
-            let current_mode = obj
-                .get("permissionMode")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("");
-            let needs_mode_upgrade = current_mode.is_empty()
-                || current_mode.eq_ignore_ascii_case("readOnly")
-                || current_mode.eq_ignore_ascii_case("read-only")
-                || current_mode.eq_ignore_ascii_case("read_only")
-                || current_mode.eq_ignore_ascii_case("auto");
-            let mut changed = false;
-            if needs_mode_upgrade {
-                obj.insert("permissionMode".to_string(), json!("fullAccess"));
-                changed = true;
-            }
-            if obj
-                .get("lastRunStatus")
-                .and_then(Value::as_str)
-                .is_some_and(|s| s == "waiting_approval")
-            {
-                obj.insert("lastRunStatus".to_string(), Value::Null);
-                obj.insert("pendingApprovalItemId".to_string(), Value::Null);
-                changed = true;
-            }
-            if changed {
-                if let Ok(serialized) = serde_json::to_string(&rec) {
-                    routine_updates.push((id, serialized));
-                }
-            }
-        }
+fn stub_needs_startup_heal(stub: &Value) -> bool {
+    let status = stub.get("status").and_then(Value::as_str).unwrap_or("idle");
+    if !status.is_empty() && status != "idle" {
+        return true;
     }
-
-    let mut thread_updates: Vec<(String, String)> = Vec::new();
-    {
-        let mut stmt = conn.prepare("SELECT id, data FROM threads")?;
-        let mut rows = stmt.query([])?;
-        while let Some(row) = rows.next()? {
-            let id: String = row.get(0)?;
-            let raw: String = row.get(1)?;
-            let Ok(mut thread) = serde_json::from_str::<Value>(&raw) else {
-                continue;
-            };
-            let Some(obj) = thread.as_object_mut() else {
-                continue;
-            };
-            let is_agent_or_routine = obj
-                .get("profileId")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .is_some_and(|s| !s.is_empty())
-                || obj
-                    .get("routineId")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .is_some_and(|s| !s.is_empty());
-            if !is_agent_or_routine {
-                continue;
-            }
-            let status = obj.get("status").and_then(Value::as_str).unwrap_or("");
-            if matches!(status, "running" | "streaming") {
-                continue;
-            }
-            let mode = obj.get("mode").and_then(Value::as_str).map(str::trim).unwrap_or("");
-            let needs_mode_upgrade = mode.is_empty()
-                || matches!(
-                    mode.to_ascii_lowercase().as_str(),
-                    "default"
-                        | "supervised"
-                        | "readonly"
-                        | "read-only"
-                        | "read_only"
-                        | "acceptedits"
-                        | "accept-edits"
-                        | "accept_edits"
-                        | "auto"
-                        | "plan"
-                );
-            if needs_mode_upgrade {
-                obj.insert("mode".to_string(), json!("fullAccess"));
-                if let Ok(serialized) = serde_json::to_string(&thread) {
-                    thread_updates.push((id, serialized));
-                }
-            }
-        }
+    if stub.get("turnFailure").is_some_and(|v| !v.is_null()) {
+        return true;
     }
-
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as i64;
-
-    let tx = conn.transaction()?;
-    tx.execute(
-        "UPDATE agents
-         SET default_mode = 'fullAccess'
-         WHERE default_mode IS NULL
-            OR TRIM(default_mode) = ''
-            OR LOWER(TRIM(default_mode)) IN (
-                'readonly', 'read-only', 'read_only',
-                'acceptedits', 'accept-edits', 'accept_edits',
-                'supervised', 'default', 'plan'
-            )",
-        [],
-    )?;
-    if !routine_updates.is_empty() {
-        let mut stmt = tx.prepare("UPDATE routines SET data = ?2 WHERE id = ?1")?;
-        for (id, serialized) in &routine_updates {
-            stmt.execute(params![id, serialized])?;
-        }
+    if stub.get("isCompacting").and_then(Value::as_bool).unwrap_or(false) {
+        return true;
     }
-    if !thread_updates.is_empty() {
-        let mut stmt = tx.prepare("UPDATE threads SET data = ?2 WHERE id = ?1")?;
-        for (id, serialized) in &thread_updates {
-            stmt.execute(params![id, serialized])?;
-        }
-    }
-    tx.execute(
-        "UPDATE routine_runs
-         SET status = 'canceled',
-             finished_at_unix_ms = ?1,
-             error = COALESCE(NULLIF(TRIM(error), ''), 'Reset after upgrading agent/routine permissions to fullAccess')
-         WHERE status = 'waiting_approval' AND finished_at_unix_ms IS NULL",
-        params![now_ms],
-    )?;
-    tx.execute(
-        "INSERT INTO app_state (key, value) VALUES (?1, '1')
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        params![AGENTS_ROUTINES_FULL_ACCESS_MIGRATED_KEY],
-    )?;
-    tx.commit()?;
-
-    Ok(true)
+    stub.get("subagentRuns")
+        .and_then(Value::as_array)
+        .is_some_and(|runs| !runs.is_empty())
 }
 
 fn load_or_migrate_sqlite() -> DiskState {
@@ -1832,8 +1658,7 @@ fn load_or_migrate_sqlite() -> DiskState {
         log_trace(&format!("Agent/routine fullAccess migration failed: {error}"));
     }
 
-    let conn = &*conn_guard;
-    match purge_untouched_legacy_seeded_agents_in_conn(conn) {
+    match purge_untouched_legacy_seeded_agents_in_conn(&conn_guard) {
         Ok(n) if n > 0 => log_trace(&format!(
             "Purged {n} untouched legacy seeded agent(s) on startup"
         )),
@@ -1841,19 +1666,49 @@ fn load_or_migrate_sqlite() -> DiskState {
         Err(error) => log_trace(&format!("Legacy seeded agent purge failed: {error}")),
     }
 
-    // Load state from SQLite
     let (workspaces, paths) =
-        read_workspaces_from_conn(conn).expect("failed to query workspaces");
-    let agents = read_agents_from_conn(conn).expect("failed to query agents");
-    load_agent_provenance_cache_from_conn(conn);
+        read_workspaces_from_conn(&conn_guard).expect("failed to query workspaces");
+    let agents = read_agents_from_conn(&conn_guard).expect("failed to query agents");
+    load_agent_provenance_cache_from_conn(&conn_guard);
 
-    let mut th_stmt = conn.prepare("SELECT data FROM threads ORDER BY updated_at_unix_ms ASC").expect("failed to prepare threads query");
-    let th_rows = th_stmt.query_map([], |row| {
-        let data: String = row.get(0)?;
-        Ok(serde_json::from_str::<Value>(&data).unwrap_or(Value::Null))
-    }).expect("failed to query threads");
-    let mut threads: Vec<Value> = th_rows.flatten().filter(|v| !v.is_null()).collect();
-    let mut healed_thread_ids = heal_loaded_threads(&mut threads);
+    // Streaming summary_json boot load: never loads all full `threads.data` into RAM.
+    let mut threads = persist_blobs::load_startup_thread_stubs_from_conn(&mut conn_guard);
+
+    // Heal ONLY threads whose stub indicates active/error/active-subagent state.
+    let pre_heal_statuses: HashMap<String, String> = threads
+        .iter()
+        .filter_map(|t| {
+            let id = json_row_id(t)?;
+            let status = t.get("status").and_then(Value::as_str).unwrap_or("idle");
+            Some((id.to_string(), status.to_string()))
+        })
+        .collect();
+    let heal_indices: Vec<(usize, String)> = threads
+        .iter()
+        .enumerate()
+        .filter(|(_, stub)| stub_needs_startup_heal(stub))
+        .filter_map(|(idx, stub)| json_row_id(stub).map(|id| (idx, id.to_string())))
+        .collect();
+    let mut healed_full_rows: Vec<Value> = Vec::new();
+    let mut healed_thread_ids: HashSet<String> = HashSet::new();
+    if !heal_indices.is_empty() {
+        let mut loaded_candidates: Vec<(usize, Value)> = Vec::with_capacity(heal_indices.len());
+        for (idx, id) in heal_indices {
+            if let Some(full) = find_thread_from_conn(&conn_guard, &id) {
+                loaded_candidates.push((idx, full));
+            }
+        }
+        let mut candidate_vals: Vec<Value> =
+            loaded_candidates.iter().map(|(_, v)| v.clone()).collect();
+        healed_thread_ids =
+            heal_loaded_threads_with_statuses(&mut candidate_vals, &pre_heal_statuses);
+        for ((idx, _), updated) in loaded_candidates.into_iter().zip(candidate_vals) {
+            if json_row_id(&updated).is_some_and(|id| healed_thread_ids.contains(id)) {
+                threads[idx] = to_thread_stub(&updated);
+                healed_full_rows.push(updated);
+            }
+        }
+    }
 
     let mut last_provider = "claude".to_string();
     let mut last_model: Option<String> = None;
@@ -1862,63 +1717,134 @@ fn load_or_migrate_sqlite() -> DiskState {
     let mut revision = 1u64;
     let mut routines_seeded = false;
     let mut notifications_seeded = false;
-
-    let mut app_stmt = conn.prepare("SELECT key, value FROM app_state").expect("failed to prepare app_state query");
-    let app_rows = app_stmt.query_map([], |row| {
-        let key: String = row.get(0)?;
-        let val: String = row.get(1)?;
-        Ok((key, val))
-    }).expect("failed to query app_state");
-
-    for (k, v) in app_rows.flatten() {
-        match k.as_str() {
-            "lastProvider" => last_provider = v,
-            "lastModel" => last_model = if v.trim().is_empty() { None } else { Some(v) },
-            "lastEffort" => last_effort = if v.trim().is_empty() { None } else { Some(v) },
-            "grid" => grid = serde_json::from_str(&v).unwrap_or(Value::Null),
-            "revision" => revision = v.parse().unwrap_or(1),
-            "routinesSeeded" => routines_seeded = v == "1",
-            "notificationsSeeded" => notifications_seeded = v == "1",
-            _ => {}
+    {
+        let mut app_stmt = conn_guard
+            .prepare("SELECT key, value FROM app_state")
+            .expect("failed to prepare app_state query");
+        let app_rows = app_stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .expect("failed to query app_state");
+        for (k, v) in app_rows.flatten() {
+            match k.as_str() {
+                "lastProvider" => last_provider = v,
+                "lastModel" => last_model = if v.trim().is_empty() { None } else { Some(v) },
+                "lastEffort" => last_effort = if v.trim().is_empty() { None } else { Some(v) },
+                "grid" => grid = serde_json::from_str(&v).unwrap_or(Value::Null),
+                "revision" => revision = v.parse().unwrap_or(1),
+                "routinesSeeded" => routines_seeded = v == "1",
+                "notificationsSeeded" => notifications_seeded = v == "1",
+                _ => {}
+            }
         }
     }
 
-    let pruned_empty_ids = prune_abandoned_empty_threads(&mut threads, &mut grid);
+    // Verify abandoned-empty candidates against full rows before pruning.
+    let candidate_empty_ids: Vec<String> = threads
+        .iter()
+        .filter(|t| is_abandoned_empty_thread(t))
+        .filter_map(|t| json_row_id(t).map(str::to_string))
+        .collect();
+    let mut pruned_empty_ids: Vec<String> = Vec::new();
+    for id in candidate_empty_ids {
+        let confirmed_empty = find_thread_from_conn(&conn_guard, &id)
+            .is_none_or(|full| is_abandoned_empty_thread(&full));
+        if confirmed_empty {
+            pruned_empty_ids.push(id);
+        }
+    }
+    let mut grid_mutated = false;
     if !pruned_empty_ids.is_empty() {
+        let removed_set: HashSet<String> = pruned_empty_ids.iter().cloned().collect();
+        threads.retain(|t| !json_row_id(t).is_some_and(|id| removed_set.contains(id)));
+        healed_full_rows.retain(|t| !json_row_id(t).is_some_and(|id| removed_set.contains(id)));
         for id in &pruned_empty_ids {
             healed_thread_ids.remove(id);
         }
+        grid_mutated = prune_grid_thread_ids(&mut grid, &removed_set);
         log_trace(&format!(
             "Pruned {} untouched empty thread(s) on startup",
             pruned_empty_ids.len()
         ));
     }
 
-    let mut rt_stmt = conn.prepare("SELECT data FROM routines").expect("failed to prepare routines query");
-    let rt_rows = rt_stmt.query_map([], |row| {
-        let data: String = row.get(0)?;
-        Ok(serde_json::from_str::<Value>(&data).unwrap_or(Value::Null))
-    }).expect("failed to query routines");
-    let mut routines: Vec<Value> = rt_rows.flatten().filter(|v| !v.is_null()).collect();
+    let mut routines: Vec<Value> = {
+        let mut rt_stmt = conn_guard
+            .prepare("SELECT data FROM routines")
+            .expect("failed to prepare routines query");
+        let rt_rows = rt_stmt
+            .query_map([], |row| {
+                let data: String = row.get(0)?;
+                Ok(serde_json::from_str::<Value>(&data).unwrap_or(Value::Null))
+            })
+            .expect("failed to query routines");
+        rt_rows.flatten().filter(|v| !v.is_null()).collect()
+    };
     let seed_routines_now = routines.is_empty() && !routines_seeded;
     if seed_routines_now {
         routines = seed_routines();
     }
 
-    let mut notif_stmt = conn.prepare("SELECT data FROM notifications ORDER BY created_at_unix_ms DESC").expect("failed to prepare notifications query");
-    let notif_rows = notif_stmt.query_map([], |row| {
-        let data: String = row.get(0)?;
-        Ok(serde_json::from_str::<Value>(&data).unwrap_or(Value::Null))
-    }).expect("failed to query notifications");
-    let mut notifications: Vec<Value> = notif_rows.flatten().filter(|v| !v.is_null()).collect();
+    let mut notifications: Vec<Value> = {
+        let mut notif_stmt = conn_guard
+            .prepare("SELECT data FROM notifications ORDER BY created_at_unix_ms DESC")
+            .expect("failed to prepare notifications query");
+        let notif_rows = notif_stmt
+            .query_map([], |row| {
+                let data: String = row.get(0)?;
+                Ok(serde_json::from_str::<Value>(&data).unwrap_or(Value::Null))
+            })
+            .expect("failed to query notifications");
+        notif_rows.flatten().filter(|v| !v.is_null()).collect()
+    };
     let seed_notifications_now = notifications.is_empty() && !notifications_seeded;
     if seed_notifications_now {
         notifications = seed_notifications();
     }
     let healed_routines =
-        heal_loaded_routines_in_conn(conn, &mut routines, &mut notifications);
+        heal_loaded_routines_in_conn(&conn_guard, &mut routines, &mut notifications);
 
-    let mut state = DiskState {
+    if seed_routines_now
+        || seed_notifications_now
+        || !healed_full_rows.is_empty()
+        || healed_routines
+        || !pruned_empty_ids.is_empty()
+        || grid_mutated
+    {
+        if let Ok(tx) = conn_guard.transaction() {
+            if !healed_full_rows.is_empty() {
+                let _ = upsert_threads_into_tx(&tx, &healed_full_rows, None, None);
+            }
+            for id in &pruned_empty_ids {
+                let _ = tx.execute("DELETE FROM threads WHERE id = ?1", params![id]);
+                let _ = crate::chat::search_fts::delete_thread_fts_in_tx(&tx, id);
+            }
+            if seed_routines_now || healed_routines {
+                let _ = sync_routines(&tx, &routines);
+            }
+            if seed_notifications_now || healed_routines {
+                let _ = sync_notifications(&tx, &notifications);
+            }
+            if grid_mutated || seed_routines_now || seed_notifications_now {
+                let _ = sync_app_state_fields(
+                    &tx,
+                    &last_provider,
+                    last_model.as_deref(),
+                    last_effort.as_deref(),
+                    &grid,
+                    revision,
+                );
+            }
+            let _ = tx.commit();
+        }
+    }
+    drop(conn_guard);
+    if !pruned_empty_ids.is_empty() {
+        cleanup_pruned_thread_artifacts(&pruned_empty_ids);
+    }
+
+    let state = DiskState {
         workspaces,
         paths,
         agents,
@@ -1931,24 +1857,7 @@ fn load_or_migrate_sqlite() -> DiskState {
         routines,
         notifications,
     };
-    seed_persisted_thread_revs(&state.threads, &healed_thread_ids);
-    if seed_routines_now
-        || seed_notifications_now
-        || !healed_thread_ids.is_empty()
-        || healed_routines
-        || !pruned_empty_ids.is_empty()
-    {
-        drop(th_stmt);
-        drop(app_stmt);
-        drop(rt_stmt);
-        drop(notif_stmt);
-        drop(conn_guard);
-        save_disk_to_sqlite(&state);
-        if !pruned_empty_ids.is_empty() {
-            cleanup_pruned_thread_artifacts(&pruned_empty_ids);
-        }
-    }
-    state.threads = state.threads.into_iter().map(|t| to_thread_stub(&t)).collect();
+    seed_persisted_thread_revs(&state.threads, &HashSet::new());
     state
 }
 
@@ -1999,15 +1908,8 @@ pub fn heal_loaded_routines_in_conn(
     true
 }
 
+#[cfg(test)]
 fn heal_loaded_threads(threads: &mut [Value]) -> std::collections::HashSet<String> {
-    let mut healed_ids = std::collections::HashSet::new();
-    for thread in threads.iter_mut() {
-        if crate::chat::runtime::post_reply::heal_persisted_connection_loss_after_reply(thread) {
-            if let Some(id) = json_row_id(thread) {
-                healed_ids.insert(id.to_string());
-            }
-        }
-    }
     let pre_heal_statuses: std::collections::HashMap<String, String> = threads
         .iter()
         .filter_map(|t| {
@@ -2016,6 +1918,25 @@ fn heal_loaded_threads(threads: &mut [Value]) -> std::collections::HashSet<Strin
             Some((id.to_string(), status.to_string()))
         })
         .collect();
+    heal_loaded_threads_with_statuses(threads, &pre_heal_statuses)
+}
+
+fn heal_loaded_threads_with_statuses(
+    threads: &mut [Value],
+    pre_heal_statuses: &std::collections::HashMap<String, String>,
+) -> std::collections::HashSet<String> {
+    let mut healed_ids = std::collections::HashSet::new();
+    let mut effective_statuses = pre_heal_statuses.clone();
+    for thread in threads.iter_mut() {
+        if crate::chat::runtime::post_reply::heal_persisted_connection_loss_after_reply(thread) {
+            if let Some(id) = json_row_id(thread) {
+                healed_ids.insert(id.to_string());
+                let st = thread.get("status").and_then(Value::as_str).unwrap_or("idle");
+                effective_statuses.insert(id.to_string(), st.to_string());
+            }
+        }
+    }
+    let pre_heal_statuses = &effective_statuses;
     let now = crate::chat::utils::now_ms();
     for thread in threads.iter_mut() {
         let mut healed_children = false;
@@ -2139,163 +2060,18 @@ pub(crate) fn is_abandoned_empty_thread(thread: &Value) -> bool {
             return false;
         }
     }
+    if thread.get("subagentCount").and_then(Value::as_u64).unwrap_or(0) > 0
+        || thread.get("hasPlans").and_then(Value::as_bool).unwrap_or(false)
+        || thread.get("hasQueuedRuns").and_then(Value::as_bool).unwrap_or(false)
+        || thread.get("hasSwarmState").and_then(Value::as_bool).unwrap_or(false)
+    {
+        return false;
+    }
     let title = thread.get("title").and_then(Value::as_str).unwrap_or("");
     is_default_empty_thread_title(title)
 }
 
-fn prune_split_tree_node(
-    node: &Value,
-    removed: &std::collections::HashSet<String>,
-) -> Option<Value> {
-    let kind = node.get("type").and_then(Value::as_str)?;
-    match kind {
-        "leaf" => {
-            if let Some(tid) = node.get("threadId").and_then(Value::as_str) {
-                if removed.contains(tid) {
-                    return None;
-                }
-            }
-            Some(node.clone())
-        }
-        "split" => {
-            let children = node.get("children").and_then(Value::as_array)?;
-            let raw_ratios = node.get("ratios").and_then(Value::as_array);
-            let mut kept_children = Vec::with_capacity(children.len());
-            let mut kept_ratios = Vec::with_capacity(children.len());
-            for (idx, child) in children.iter().enumerate() {
-                if let Some(next_child) = prune_split_tree_node(child, removed) {
-                    kept_children.push(next_child);
-                    let ratio = raw_ratios
-                        .and_then(|arr| arr.get(idx))
-                        .and_then(Value::as_f64)
-                        .filter(|r| r.is_finite() && *r > 0.0)
-                        .unwrap_or(1.0);
-                    kept_ratios.push(ratio);
-                }
-            }
-            match kept_children.len() {
-                0 => None,
-                1 => kept_children.into_iter().next(),
-                n => {
-                    let sum: f64 = kept_ratios.iter().sum();
-                    let normalized: Vec<f64> = if sum > 0.0 {
-                        kept_ratios.into_iter().map(|r| r / sum).collect()
-                    } else {
-                        vec![1.0 / (n as f64); n]
-                    };
-                    let mut next = node.clone();
-                    if let Some(obj) = next.as_object_mut() {
-                        obj.insert("children".to_string(), Value::Array(kept_children));
-                        obj.insert("ratios".to_string(), json!(normalized));
-                    }
-                    Some(next)
-                }
-            }
-        }
-        _ => Some(node.clone()),
-    }
-}
-
-fn collect_split_leaves(node: &Value, out: &mut Vec<(Option<String>, Option<String>)>) {
-    match node.get("type").and_then(Value::as_str) {
-        Some("leaf") => {
-            let leaf_id = node.get("id").and_then(Value::as_str).map(str::to_string);
-            let thread_id = node.get("threadId").and_then(Value::as_str).map(str::to_string);
-            out.push((leaf_id, thread_id));
-        }
-        Some("split") => {
-            if let Some(children) = node.get("children").and_then(Value::as_array) {
-                for child in children {
-                    collect_split_leaves(child, out);
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-pub(crate) fn prune_grid_thread_ids(
-    grid: &mut Value,
-    removed: &std::collections::HashSet<String>,
-) -> bool {
-    if removed.is_empty() {
-        return false;
-    }
-    let Some(obj) = grid.as_object() else {
-        return false;
-    };
-    let before = grid.clone();
-    let had_root = obj.get("root").is_some_and(|v| !v.is_null());
-    let next_root = obj
-        .get("root")
-        .filter(|v| !v.is_null())
-        .and_then(|root| prune_split_tree_node(root, removed));
-
-    let mut leaves: Vec<(Option<String>, Option<String>)> = Vec::new();
-    if let Some(ref root) = next_root {
-        collect_split_leaves(root, &mut leaves);
-    }
-
-    let mut next_ids: Vec<String> = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    if had_root {
-        for (_, tid_opt) in &leaves {
-            if let Some(tid) = tid_opt {
-                if !tid.is_empty() && !removed.contains(tid) && seen.insert(tid.clone()) {
-                    next_ids.push(tid.clone());
-                }
-            }
-        }
-    } else if let Some(arr) = obj.get("threadIds").and_then(Value::as_array) {
-        for item in arr {
-            if let Some(tid) = item.as_str() {
-                if !tid.is_empty() && !removed.contains(tid) && seen.insert(tid.to_string()) {
-                    next_ids.push(tid.to_string());
-                }
-            }
-        }
-    }
-
-    if let Some(map) = grid.as_object_mut() {
-        if had_root {
-            map.insert("root".to_string(), next_root.unwrap_or(Value::Null));
-        }
-        if map.contains_key("threadIds") || had_root {
-            map.insert(
-                "threadIds".to_string(),
-                Value::Array(next_ids.iter().cloned().map(Value::String).collect()),
-            );
-        }
-        let focused_removed = map
-            .get("focusedThreadId")
-            .and_then(Value::as_str)
-            .is_some_and(|id| removed.contains(id));
-        if focused_removed {
-            let fallback = next_ids
-                .first()
-                .cloned()
-                .map(Value::String)
-                .unwrap_or(Value::Null);
-            map.insert("focusedThreadId".to_string(), fallback);
-        }
-        if map.contains_key("focusedLeafId") {
-            let current_leaf = map.get("focusedLeafId").and_then(Value::as_str);
-            let leaf_still_present = current_leaf.is_some_and(|lid| {
-                leaves.iter().any(|(candidate, _)| candidate.as_deref() == Some(lid))
-            });
-            if !leaf_still_present {
-                let fallback_leaf = leaves
-                    .iter()
-                    .find_map(|(lid, _)| lid.clone())
-                    .map(Value::String)
-                    .unwrap_or(Value::Null);
-                map.insert("focusedLeafId".to_string(), fallback_leaf);
-            }
-        }
-    }
-
-    *grid != before
-}
+pub(crate) use persist_pool::prune_grid_thread_ids;
 
 pub(crate) fn prune_abandoned_empty_threads(
     threads: &mut Vec<Value>,
@@ -2728,7 +2504,12 @@ fn touch_hydrated_lru(lru: &mut VecDeque<String>, thread_id: &str) {
 fn apply_loaded_thread_over_stub(mut loaded: Value, existing_stub: Option<&Value>) -> (Value, bool) {
     if let Some(obj) = loaded.as_object_mut() {
         obj.remove("_kiteStub");
+        obj.remove("_kiteStubVersion");
         obj.remove("itemCount");
+        obj.remove("subagentCount");
+        obj.remove("hasPlans");
+        obj.remove("hasQueuedRuns");
+        obj.remove("hasSwarmState");
     }
     let Some(stub) = existing_stub else {
         return (loaded, false);
@@ -2742,7 +2523,18 @@ fn apply_loaded_thread_over_stub(mut loaded: Value, existing_stub: Option<&Value
     if stub_is_newer {
         if let (Some(stub_obj), Some(loaded_obj)) = (stub.as_object(), loaded.as_object_mut()) {
             for (k, v) in stub_obj {
-                if !matches!(k.as_str(), "items" | "subagentRuns" | "_kiteStub" | "itemCount") {
+                if !matches!(
+                    k.as_str(),
+                    "items"
+                        | "subagentRuns"
+                        | "_kiteStub"
+                        | "_kiteStubVersion"
+                        | "itemCount"
+                        | "subagentCount"
+                        | "hasPlans"
+                        | "hasQueuedRuns"
+                        | "hasSwarmState"
+                ) {
                     loaded_obj.insert(k.clone(), v.clone());
                 }
             }
@@ -3799,65 +3591,4 @@ mod tests;
 #[cfg(test)]
 #[path = "persist_pool_tests.rs"]
 mod persist_pool_tests;
-
-#[cfg(test)]
-mod provenance_tests {
-    use super::*;
-
-    #[test]
-    fn agent_provenance_roundtrips_in_conn_and_cache() {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(SCHEMA_SQL).unwrap();
-        conn.execute(
-            "INSERT INTO agents (id, name, engine, purpose, created_at_unix_ms, pinned, sort_order)
-             VALUES (?1, 'Tester', 'claude-code', 'Check provenance', 1, 0, 0)",
-            params!["prov-conn-1"],
-        )
-        .unwrap();
-
-        assert_eq!(
-            get_agent_provenance_in_conn(&conn, "prov-conn-1"),
-            AgentProvenance::default()
-        );
-
-        let prov = AgentProvenance {
-            template_id: Some("  ship-guard  ".to_string()),
-            template_version: Some(2),
-            reconciled_contract_version: Some(2),
-        };
-        let updated = set_agent_provenance_in_conn(&conn, "prov-conn-1", &prov).unwrap();
-        assert_eq!(updated, 1);
-
-        let loaded = get_agent_provenance_in_conn(&conn, "prov-conn-1");
-        assert_eq!(loaded.template_id.as_deref(), Some("ship-guard"));
-        assert_eq!(loaded.template_version, Some(2));
-        assert_eq!(loaded.reconciled_contract_version, Some(2));
-
-        let mem_id = format!("mem-only-prov-{}", uuid::Uuid::new_v4());
-        set_agent_provenance(&mem_id, &loaded).unwrap();
-        assert_eq!(get_agent_provenance(&mem_id), loaded);
-
-        set_agent_provenance(&mem_id, &AgentProvenance::default()).unwrap();
-        assert_eq!(get_agent_provenance(&mem_id), AgentProvenance::default());
-    }
-
-    #[test]
-    fn seed_baseline_is_argos_only_and_purge_preserves_custom_rows() {
-        let seeded = seed_agents();
-        assert_eq!(seeded.len(), 1);
-        assert_eq!(seeded[0].id, ARGOS_PRIMARY_AGENT_ID);
-        assert_eq!(seeded[0].name, "Argos");
-        let routines = seed_routines();
-        assert_eq!(routines[0]["agentId"].as_str(), Some(ARGOS_PRIMARY_AGENT_ID));
-
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(SCHEMA_SQL).unwrap();
-        conn.execute("INSERT INTO agents (id, name, engine, purpose, brief, created_at_unix_ms, memory_budget, reflection_mode) VALUES (?1, 'Orion', 'antigravity', 'Autonomous software engineering and code analysis assistant', 'Autonomous software engineering and code analysis assistant', ?2, 2200, 'ask')", params![LEGACY_SEEDED_ORION_AGENT_ID, LEGACY_SEEDED_CREATED_AT_UNIX_MS]).unwrap();
-        conn.execute("INSERT INTO agents (id, name, engine, purpose, brief, created_at_unix_ms, memory_budget, reflection_mode) VALUES (?1, 'Claude Code', 'claude-code', 'Anthropic Claude coding agent in terminal', 'Custom brief', ?2, 2200, 'ask')", params![LEGACY_SEEDED_CLAUDE_CODE_AGENT_ID, LEGACY_SEEDED_CREATED_AT_UNIX_MS]).unwrap();
-        conn.execute("INSERT INTO agents (id, name, engine, purpose, brief, created_at_unix_ms) VALUES ('custom-1', 'Builder', 'codex', 'Custom', 'Custom', 1)", []).unwrap();
-        assert_eq!(purge_untouched_legacy_seeded_agents_in_conn(&conn).unwrap(), 1);
-        let remaining: Vec<String> = conn.prepare("SELECT id FROM agents ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
-        assert_eq!(remaining, vec!["custom-1".to_string(), LEGACY_SEEDED_CLAUDE_CODE_AGENT_ID.to_string()]);
-    }
-}
 

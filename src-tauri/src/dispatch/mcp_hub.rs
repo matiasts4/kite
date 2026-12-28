@@ -22,8 +22,8 @@ use kite_ctx::ContextEngine;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-/// Default idle timeout before unused pooled stdio MCP upstream processes are reaped (`10m`).
-pub const DEFAULT_MCP_IDLE_TIMEOUT: Duration = Duration::from_secs(600);
+/// Default idle timeout before unused pooled stdio MCP upstream processes are reaped (`3m`).
+pub const DEFAULT_MCP_IDLE_TIMEOUT: Duration = Duration::from_secs(180);
 /// Default request timeout when waiting for a single upstream JSON-RPC response.
 pub const DEFAULT_MCP_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -125,11 +125,9 @@ fn resolve_command_path(command: &str) -> PathBuf {
 }
 
 fn spawn_hidden_stdio_upstream(spec: &PooledServerSpec) -> Result<UpstreamTransport, String> {
-    let program = resolve_command_path(&spec.command);
-    let arg_refs: Vec<&str> = spec.args.iter().map(String::as_str).collect();
-    let mut child =
-        crate::hidden_exec::spawn_streaming_with_owned_env(&program, &arg_refs, None, &spec.env)
-            .map_err(|err| format!("{} ({}): {err}", spec.name, program.display()))?;
+    let (program, effective_args) = super::mcp_npx_resolve::resolve_direct_node_for_npx(&spec.command, &spec.args).unwrap_or_else(|| (resolve_command_path(&spec.command), spec.args.clone()));
+    let arg_refs: Vec<&str> = effective_args.iter().map(String::as_str).collect();
+    let mut child = crate::hidden_exec::spawn_streaming_with_owned_env(&program, &arg_refs, None, &spec.env).map_err(|err| format!("{} ({}): {err}", spec.name, program.display()))?;
 
     let stdin = child
         .stdin

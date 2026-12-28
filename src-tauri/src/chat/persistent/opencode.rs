@@ -873,17 +873,12 @@ pub fn start_idle_reaper() {
                 let _ = super::opencode_pool::reap_idle_opencode_servers(idle_ttl);
                 let _ = super::grok_pool::reap_idle_grok_daemons(idle_ttl);
                 let _ = crate::chat::acp_engine::reap_idle_acp_daemons(idle_ttl);
-                let _ = crate::dispatch::mcp_hub::reap_idle_upstream_servers(
-                    crate::dispatch::mcp_hub::DEFAULT_MCP_IDLE_TIMEOUT,
-                );
-                let dehydrated = crate::persist::dehydrate_excess_idle_threads(
-                    crate::persist::MAX_IDLE_HYDRATED_THREADS,
-                );
-                if dehydrated > 0 {
-                    crate::chat::utils::chat_log(&format!(
-                        "dehydrated {dehydrated} excess idle thread(s)"
-                    ));
-                }
+                let _ = crate::dispatch::mcp_hub::reap_idle_upstream_servers(crate::dispatch::mcp_hub::DEFAULT_MCP_IDLE_TIMEOUT);
+                let dehydrated = crate::persist::dehydrate_excess_idle_threads(crate::persist::MAX_IDLE_HYDRATED_THREADS);
+                if dehydrated > 0 { crate::chat::utils::chat_log(&format!("dehydrated {dehydrated} excess idle thread(s)")); }
+                let _ = crate::chat::thread_cache::prune_idle_projection_cache();
+                let compacted = crate::persist::run_background_cold_blob_compaction(10);
+                if compacted > 0 { crate::chat::utils::chat_log(&format!("compacted {compacted} cold thread blob(s)")); }
             })
             .expect("failed to spawn chat session reaper thread");
     });

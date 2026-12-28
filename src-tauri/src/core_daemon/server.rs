@@ -527,62 +527,40 @@ pub(crate) fn should_start_mcp_http_hub_with(
     settings.mcp_http_hub_enabled && env_enabled
 }
 
-/// Starts the standalone daemon server event loop on this build's pipe.
+/// Starts the standalone daemon server event loop on this build's pipe, binding
+/// the pipe first (`first_pipe_instance(true)` on Windows) before background services.
 pub fn run_core_daemon_main() {
     CORE_DAEMON_RUNNING.store(true, Ordering::SeqCst);
-    crate::persist::initial_state();
-    if let Err(err) = crate::agents::ensure_argos_primary_agent() {
-        log_trace(&format!(
-            "kite-core warning: failed ensuring primary Argos agent: {err}"
-        ));
-    }
-    // Loopback agent dispatch lives inside the daemon so an external script can
-    // dispatch while no GUI window is open (S5).
-    crate::dispatch_wire::start_background();
-    super::lifecycle::start_daemon_hosted_remote_gateway();
-    let resource_settings = crate::native_agent::load_runtime_resource_settings();
-    if should_start_mcp_http_hub_with(
-        &resource_settings,
-        crate::dispatch::mcp_http::mcp_hub_enabled_from_env(),
-    ) && crate::dispatch::mcp_http::start_mcp_http_hub_background().is_some()
-    {
-        let _ = std::thread::Builder::new()
-            .name("kite-core-mcp-hub-sync".to_string())
-            .spawn(|| {
-                let count = crate::plugin_runtime::sync_mcp_hub_only(None);
-                log_trace(&format!(
-                    "kite-core synced {count} plugin(s) into SharedStdioMcpHub"
-                ));
-            });
-    }
     let pipe_path = get_core_pipe_name();
     let token = get_or_create_core_token();
-
-    log_trace(&format!(
-        "Starting kite-core daemon v{} (PID: {}) on {}",
-        CORE_VERSION,
-        std::process::id(),
-        pipe_path
-    ));
-
+    log_trace(&format!("Starting kite-core daemon v{} (PID: {}) on {}", CORE_VERSION, std::process::id(), pipe_path));
     let rt = build_daemon_runtime().expect("Failed to build tokio runtime for kite-core");
 
     rt.block_on(async move {
         #[cfg(windows)]
         {
             use tokio::net::windows::named_pipe::ServerOptions;
-
+            let first_server = match ServerOptions::new().first_pipe_instance(true).create(&pipe_path) {
+                Ok(s) => s,
+                Err(e) => {
+                    log_trace(&format!("Another kite-core daemon already owns {} ({}); exiting cleanly", pipe_path, e));
+                    CORE_DAEMON_RUNNING.store(false, Ordering::SeqCst);
+                    return;
+                }
+            };
+            super::lifecycle::spawn_daemon_background_services();
+            let mut next_server = Some(first_server);
             while CORE_DAEMON_RUNNING.load(Ordering::SeqCst) {
-                let server = match ServerOptions::new()
-                    .first_pipe_instance(false)
-                    .create(&pipe_path)
-                {
-                    Ok(s) => s,
-                    Err(e) => {
-                        log_trace(&format!("Failed to create named pipe {}: {}", pipe_path, e));
-                        tokio::time::sleep(Duration::from_millis(250)).await;
-                        continue;
-                    }
+                let server = match next_server.take() {
+                    Some(s) => s,
+                    None => match ServerOptions::new().first_pipe_instance(false).create(&pipe_path) {
+                        Ok(s) => s,
+                        Err(e) => {
+                            log_trace(&format!("Failed to create named pipe {}: {}", pipe_path, e));
+                            tokio::time::sleep(Duration::from_millis(250)).await;
+                            continue;
+                        }
+                    },
                 };
 
                 let connected = tokio::select! {
@@ -610,9 +588,18 @@ pub fn run_core_daemon_main() {
                 #[cfg(unix)]
                 crate::persist::set_private_dir_perms(parent);
             }
+            if super::client::probe_core_daemon_pipe() {
+                log_trace(&format!(
+                    "Another kite-core daemon already answers on {}; exiting cleanly",
+                    pipe_path
+                ));
+                CORE_DAEMON_RUNNING.store(false, Ordering::SeqCst);
+                return;
+            }
             let _ = std::fs::remove_file(&pipe_path);
             let listener = UnixListener::bind(&pipe_path).expect("Failed to bind Unix socket");
             handshake::restrict_unix_socket_permissions(&pipe_path);
+            super::lifecycle::spawn_daemon_background_services();
             while CORE_DAEMON_RUNNING.load(Ordering::SeqCst) {
                 tokio::select! {
                     _ = daemon_shutdown_notify().notified() => break,

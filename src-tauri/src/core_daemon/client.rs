@@ -800,8 +800,9 @@ pub fn ensure_core_daemon_started() -> bool {
         #[cfg(not(test))]
         {
             if spawn_detached_core_daemon() {
-                // Give the detached core up to 500 ms to publish its pipe.
-                for _ in 0..50 {
+                // Give the detached core up to 1500 ms to publish its pipe (binds in <30 ms warm,
+                // with headroom for cold Windows Defender scan without split-brain fallback).
+                for _ in 0..150 {
                     std::thread::sleep(Duration::from_millis(10));
                     if probe_core_daemon_pipe() {
                         log_trace("Spawned kite-core daemon and completed the handshake");

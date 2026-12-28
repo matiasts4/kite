@@ -8,9 +8,9 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 
-pub const MAX_PROJECTION_ENTRIES: usize = 64;
-pub const MAX_PROJECTION_BYTES: usize = 24 * 1024 * 1024;
-pub const MAX_CHANGED_FILES_CACHE_ENTRIES: usize = 512;
+pub const MAX_PROJECTION_ENTRIES: usize = 24;
+pub const MAX_PROJECTION_BYTES: usize = 10 * 1024 * 1024;
+pub const MAX_CHANGED_FILES_CACHE_ENTRIES: usize = 256;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ProjectionKey {
@@ -148,6 +148,27 @@ pub fn invalidate_thread_projection_cache(thread_id: &str) {
         if let Ok(mut cache) = projection_cache().lock() { cache.invalidate_thread(thread_id); }
         if let Ok(mut cf_cache) = changed_files_cache().lock() { cf_cache.invalidate_thread(thread_id); }
     }
+}
+
+/// Evicts cached projections for threads not currently active/hydrated so
+/// idle renderer switches never keep 10-24 MB of duplicate projection JSON in RAM.
+pub fn prune_idle_projection_cache() -> usize {
+    let Ok(mut cache) = projection_cache().lock() else {
+        return 0;
+    };
+    let before = cache.entries.len();
+    if before <= 4 {
+        return 0;
+    }
+    while cache.entries.len() > 4 {
+        let Some(oldest) = cache.order.pop_front() else {
+            break;
+        };
+        if let Some(removed) = cache.entries.remove(&oldest) {
+            cache.total_bytes = cache.total_bytes.saturating_sub(removed.bytes);
+        }
+    }
+    before.saturating_sub(cache.entries.len())
 }
 
 #[cfg(test)]

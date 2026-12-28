@@ -12,6 +12,7 @@ pub use kite_dispatch_core::files;
 pub use kite_dispatch_core::keys;
 pub mod mcp_hub;
 pub mod mcp_http;
+pub(crate) mod mcp_npx_resolve;
 pub mod mcp_proxy_stdio;
 pub use kite_dispatch_core::osc;
 pub mod policy;

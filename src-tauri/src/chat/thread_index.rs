@@ -14,8 +14,7 @@ pub struct ThreadIndexEntry {
     pub updated_at_unix_ms: i64,
     pub created_at_unix_ms: i64,
     pub archived: bool,
-    pub searchable_text: String,
-    pub items: Vec<Value>,
+    pub item_count: usize,
 }
 
 impl ThreadIndexEntry {
@@ -63,23 +62,16 @@ impl ThreadIndexEntry {
             .get("archivedAtUnixMs")
             .and_then(Value::as_i64)
             .is_some();
-        let items = thread
+        let array_len = thread
             .get("items")
             .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-
+            .map_or(0, Vec::len);
+        let stub_count = thread
+            .get("itemCount")
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as usize;
+        let item_count = array_len.max(stub_count);
         let title_lower = title.to_lowercase();
-        let mut searchable = title_lower.clone();
-        for item in &items {
-            if let Some(text) = item.get("text").and_then(Value::as_str) {
-                let trimmed = text.trim();
-                if !trimmed.is_empty() {
-                    searchable.push('\n');
-                    searchable.push_str(&trimmed.to_lowercase());
-                }
-            }
-        }
 
         Some(Self {
             id: id.to_string(),
@@ -92,8 +84,7 @@ impl ThreadIndexEntry {
             updated_at_unix_ms,
             created_at_unix_ms,
             archived,
-            searchable_text: searchable,
-            items,
+            item_count,
         })
     }
 
@@ -105,7 +96,7 @@ impl ThreadIndexEntry {
             "workspaceId": self.workspace_id,
             "provider": self.provider,
             "status": self.status,
-            "itemCount": self.items.len(),
+            "itemCount": self.item_count,
             "createdAtUnixMs": self.created_at_unix_ms,
             "updatedAtUnixMs": self.updated_at_unix_ms,
         })
@@ -129,12 +120,20 @@ fn ensure_seeded() {
     if already_seeded {
         return;
     }
-    // Lock persist::threads() first and drop it before locking THREAD_INDEX
-    // to preserve global lock ordering and avoid deadlocks.
-    let snapshot: Vec<ThreadIndexEntry> = crate::persist::threads()
-        .lock()
-        .map(|list| list.iter().filter_map(ThreadIndexEntry::from_thread).collect())
-        .unwrap_or_default();
+    // Lock persist::threads() (or direct SQLite summaries in daemon) first and drop it
+    // before locking THREAD_INDEX to preserve global lock ordering and avoid initializing
+    // PersistStores in the daemon process.
+    let snapshot: Vec<ThreadIndexEntry> = if crate::persist::is_daemon_process() {
+        crate::persist::list_threads_direct_summaries()
+            .iter()
+            .filter_map(ThreadIndexEntry::from_thread)
+            .collect()
+    } else {
+        crate::persist::threads()
+            .lock()
+            .map(|list| list.iter().filter_map(ThreadIndexEntry::from_thread).collect())
+            .unwrap_or_default()
+    };
 
     if let Ok(mut idx) = index_lock().lock() {
         if !idx.seeded {
@@ -186,6 +185,17 @@ fn matches_scope(
     true
 }
 
+fn thread_items_contain_needle(thread: &Value, needle: &str) -> bool {
+    let Some(items) = thread.get("items").and_then(Value::as_array) else {
+        return false;
+    };
+    items.iter().any(|item| {
+        item.get("text")
+            .and_then(Value::as_str)
+            .is_some_and(|text| text.to_lowercase().contains(needle))
+    })
+}
+
 fn query_threads_internal(
     query: Option<&str>,
     workspace_id: Option<&str>,
@@ -198,30 +208,74 @@ fn query_threads_internal(
     let needle = trimmed_query.map(str::to_lowercase);
     let effective_limit = limit.clamp(1, 200);
 
-    // Snapshot in-memory matches and scope metadata, then drop THREAD_INDEX before locking SQLite.
-    let (mut matched, scope_by_id): (Vec<ThreadIndexEntry>, HashMap<String, bool>) = index_lock()
+    // Snapshot lightweight metadata matches and scope map, then drop THREAD_INDEX before
+    // locking persist::threads() or SQLite.
+    let (mut matched, entries_by_id, scope_by_id): (
+        Vec<ThreadIndexEntry>,
+        HashMap<String, ThreadIndexEntry>,
+        HashMap<String, bool>,
+    ) = index_lock()
         .lock()
         .map(|idx| {
             let mut scope_map = HashMap::with_capacity(idx.entries.len());
+            let mut by_id = HashMap::new();
             let mut hits = Vec::new();
             for e in idx.entries.values() {
                 let in_scope = matches_scope(e, workspace_id, agent_id);
                 scope_map.insert(e.id.clone(), in_scope);
-                if in_scope
-                    && match needle.as_deref() {
-                        Some(q) => e.searchable_text.contains(q),
+                if in_scope {
+                    let hit = match needle.as_deref() {
+                        Some(q) => e.title_lower.contains(q),
                         None => true,
+                    };
+                    if hit {
+                        hits.push(e.clone());
+                    } else if needle.is_some() {
+                        by_id.insert(e.id.clone(), e.clone());
                     }
-                {
-                    hits.push(e.clone());
                 }
             }
-            (hits, scope_map)
+            (hits, by_id, scope_map)
         })
         .unwrap_or_default();
 
-    if let Some(raw_q) = trimmed_query {
+    if let (Some(raw_q), Some(q_lower)) = (trimmed_query, needle.as_deref()) {
         let mut seen_ids: HashSet<String> = matched.iter().map(|e| e.id.clone()).collect();
+
+        // 1) Check currently hydrated (non-stub) threads in memory for unsaved/live transcripts
+        // (at most MAX_HYDRATED_THREADS entries; never clones items into THREAD_INDEX).
+        if !crate::persist::is_daemon_process() && crate::persist::stores_initialized() {
+            if let Ok(list) = crate::persist::threads().lock() {
+                for thread in list.iter() {
+                    if crate::persist::is_thread_stub(thread) {
+                        continue;
+                    }
+                    let Some(id) = thread.get("id").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    if seen_ids.contains(id) {
+                        continue;
+                    }
+                    if scope_by_id.get(id) == Some(&false) {
+                        continue;
+                    }
+                    if thread_items_contain_needle(thread, q_lower) {
+                        if let Some(entry) = entries_by_id
+                            .get(id)
+                            .cloned()
+                            .or_else(|| ThreadIndexEntry::from_thread(thread))
+                        {
+                            if matches_scope(&entry, workspace_id, agent_id) {
+                                seen_ids.insert(entry.id.clone());
+                                matched.push(entry);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2) Query SQLite FTS5 for persisted transcripts without loading full thread payloads.
         let fts_req = crate::chat::search_fts::ThreadSearchRequest {
             query: raw_q.to_string(),
             workspace_id: workspace_id
@@ -236,9 +290,12 @@ fn query_threads_internal(
             limit: (cursor + effective_limit).clamp(1, 100),
         };
         if let Ok(conn) = crate::persist::db_connection().lock() {
-            if let Ok(fts_hits) = crate::chat::search_fts::search_threads_fts_on_conn(&conn, &fts_req)
+            if let Ok(fts_hits) =
+                crate::chat::search_fts::search_threads_fts_on_conn(&conn, &fts_req)
             {
-                if let Ok(mut stmt) = conn.prepare("SELECT data FROM threads WHERE id = ?1") {
+                if let Ok(mut stmt) = conn.prepare(
+                    "SELECT COALESCE(NULLIF(summary_json, ''), data) FROM threads WHERE id = ?1",
+                ) {
                     for hit in fts_hits {
                         if seen_ids.contains(&hit.thread_id) {
                             continue;
@@ -246,12 +303,19 @@ fn query_threads_internal(
                         if scope_by_id.get(&hit.thread_id) == Some(&false) {
                             continue;
                         }
+                        if let Some(entry) = entries_by_id.get(&hit.thread_id) {
+                            if matches_scope(entry, workspace_id, agent_id) {
+                                seen_ids.insert(entry.id.clone());
+                                matched.push(entry.clone());
+                                continue;
+                            }
+                        }
                         let loaded_opt: Option<Value> = stmt
                             .query_row(rusqlite::params![&hit.thread_id], |row| {
                                 row.get::<_, String>(0)
                             })
                             .ok()
-                            .and_then(|data| serde_json::from_str::<Value>(&data).ok());
+                            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
                         if let Some(loaded) = loaded_opt {
                             if let Some(entry) = ThreadIndexEntry::from_thread(&loaded) {
                                 if matches_scope(&entry, workspace_id, agent_id) {
@@ -313,13 +377,50 @@ pub fn read_thread_items_paged(
     cursor: Option<usize>,
     limit: usize,
 ) -> Value {
-    ensure_seeded();
     let id = thread_id.trim();
     let effective_limit = limit.clamp(1, 200);
-    let items_opt = index_lock()
-        .lock()
-        .ok()
-        .and_then(|idx| idx.entries.get(id).map(|e| e.items.clone()));
+    if id.is_empty() {
+        return json!({
+            "threadId": id,
+            "found": false,
+            "items": [],
+            "nextCursor": Value::Null,
+            "totalItems": 0,
+        });
+    }
+
+    // Read directly from hydrated in-memory thread if present, otherwise on demand from SQLite
+    // without caching a permanent duplicate copy inside THREAD_INDEX.
+    let mut items_opt: Option<Vec<Value>> = None;
+    if !crate::persist::is_daemon_process() && crate::persist::stores_initialized() {
+        if let Ok(list) = crate::persist::threads().lock() {
+            if let Some(found) = list
+                .iter()
+                .find(|t| t.get("id").and_then(Value::as_str) == Some(id))
+            {
+                if !crate::persist::is_thread_stub(found) {
+                    items_opt = Some(
+                        found
+                            .get("items")
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_default(),
+                    );
+                }
+            }
+        }
+    }
+    if items_opt.is_none() {
+        if let Some(disk_thread) = crate::persist::find_thread_direct(id) {
+            items_opt = Some(
+                disk_thread
+                    .get("items")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default(),
+            );
+        }
+    }
 
     let Some(items) = items_opt else {
         return json!({
@@ -355,6 +456,11 @@ mod tests {
         fn drop(&mut self) {
             for id in &self.0 {
                 remove_from_index(id);
+                if crate::persist::stores_initialized() {
+                    if let Ok(mut list) = crate::persist::threads().lock() {
+                        list.retain(|t| t.get("id").and_then(Value::as_str) != Some(id.as_str()));
+                    }
+                }
             }
         }
     }
@@ -368,7 +474,7 @@ mod tests {
         let t3 = format!("idx-t3-{}", uuid::Uuid::new_v4().simple());
         let _cleanup = Cleanup(vec![t1.clone(), t2.clone(), t3.clone()]);
 
-        index_thread(&json!({
+        let th1 = json!({
             "id": t1,
             "title": "Auth Migration Plan",
             "profileId": agent,
@@ -382,8 +488,8 @@ mod tests {
                 { "id": "i2", "kind": "assistant", "text": "Rotating refresh token" },
                 { "id": "i3", "kind": "assistant", "text": "Verified PKCE flow" }
             ]
-        }));
-        index_thread(&json!({
+        });
+        let th2 = json!({
             "id": t2,
             "title": "UI Polish",
             "profileId": agent,
@@ -395,8 +501,8 @@ mod tests {
             "items": [
                 { "id": "j1", "kind": "user", "text": "Fix button radius" }
             ]
-        }));
-        index_thread(&json!({
+        });
+        let th3 = json!({
             "id": t3,
             "title": "Archived Thread",
             "profileId": agent,
@@ -407,7 +513,23 @@ mod tests {
             "createdAtUnixMs": 1000,
             "updatedAtUnixMs": 4000,
             "items": []
-        }));
+        });
+
+        {
+            let mut list = crate::persist::threads().lock().unwrap();
+            list.push(th1.clone());
+            list.push(th2.clone());
+            list.push(th3.clone());
+        }
+        index_thread(&th1);
+        index_thread(&th2);
+        index_thread(&th3);
+
+        // ThreadIndexEntry holds scalar item_count only — never full item trees.
+        assert_eq!(
+            index_lock().lock().unwrap().entries.get(&t1).map(|e| e.item_count),
+            Some(3)
+        );
 
         // List page 1 (limit 1) -> t2 first (updatedAt 3000), archived t3 excluded
         let page1 = list_threads_paged(Some(&ws), Some(&agent), 0, 1);
@@ -419,12 +541,12 @@ mod tests {
         assert_eq!(page2["threads"][0]["id"], t1);
         assert_eq!(page2["nextCursor"], Value::Null);
 
-        // Search matches item text ("PKCE")
+        // Search matches hydrated item text ("PKCE") without storing searchable_text in THREAD_INDEX
         let search = search_threads("pkce", Some(&ws), Some(&agent), 0, 10);
         assert_eq!(search["total"], 1);
         assert_eq!(search["threads"][0]["id"], t1);
 
-        // Paged items read
+        // Paged items read streams from hydrated memory/SQLite without retaining copies in THREAD_INDEX
         let items_p1 = read_thread_items_paged(&t1, Some(0), 2);
         assert_eq!(items_p1["found"], true);
         assert_eq!(items_p1["totalItems"], 3);

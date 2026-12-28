@@ -1122,17 +1122,25 @@ fn is_active_subagent_status(status: &str) -> bool {
 }
 
 fn subagent_summary_counts(thread: &Value) -> (usize, usize, usize) {
+    let stub_total = if crate::persist::is_thread_stub(thread) {
+        thread
+            .get("subagentCount")
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as usize
+    } else {
+        0
+    };
     let Some(raw_runs) = thread.get("subagentRuns").and_then(Value::as_array) else {
-        return (0, 0, 0);
+        return (stub_total, 0, 0);
     };
     if raw_runs.is_empty() {
-        return (0, 0, 0);
+        return (stub_total, 0, 0);
     }
     if raw_runs.len() == 1 {
         let status = raw_runs[0].get("status").and_then(Value::as_str).unwrap_or("");
         let waiting = usize::from(is_waiting_subagent_status(status));
         let live = usize::from(is_active_subagent_status(status));
-        return (1, live, waiting);
+        return (1usize.max(stub_total), live, waiting);
     }
     let deduped = crate::chat::subagents::dedupe_runs_for_read(raw_runs);
     let mut live = 0usize;
@@ -1146,7 +1154,7 @@ fn subagent_summary_counts(thread: &Value) -> (usize, usize, usize) {
             live += 1;
         }
     }
-    (deduped.len(), live, waiting)
+    (deduped.len().max(stub_total), live, waiting)
 }
 
 fn clip_subagent_summary_prompt(raw: &str) -> Option<String> {

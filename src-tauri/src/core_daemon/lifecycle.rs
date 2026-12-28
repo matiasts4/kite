@@ -80,6 +80,51 @@ pub fn handle_daemon_remote_gateway_sync(
     Ok(serde_json::json!({ "synced": true, "enabled": enabled }))
 }
 
+/// Starts daemon-owned background services AFTER the named pipe / Unix socket
+/// is bound so client handshakes complete in <50ms without triggering split-brain
+/// fallbacks or loading full `PersistStores` into the daemon process.
+pub(crate) fn spawn_daemon_background_services() {
+    static DAEMON_BG_STARTED: AtomicBool = AtomicBool::new(false);
+    if DAEMON_BG_STARTED
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("kite-core-bg-init".to_string())
+        .spawn(|| {
+            // Ensure lightweight SQLite schema is initialized without loading PersistStores.
+            let _ = crate::persist::db_connection();
+            crate::dispatch_wire::start_background();
+            start_daemon_hosted_remote_gateway();
+            let resource_settings = crate::native_agent::load_runtime_resource_settings();
+            if super::server::should_start_mcp_http_hub_with(
+                &resource_settings,
+                crate::dispatch::mcp_http::mcp_hub_enabled_from_env(),
+            ) && crate::dispatch::mcp_http::start_mcp_http_hub_background().is_some()
+            {
+                let count = crate::plugin_runtime::sync_mcp_hub_only(None);
+                log_trace(&format!(
+                    "kite-core synced {count} plugin(s) into SharedStdioMcpHub"
+                ));
+                let _ = std::thread::Builder::new()
+                    .name("kite-core-mcp-reaper".to_string())
+                    .spawn(|| loop {
+                        std::thread::sleep(std::time::Duration::from_secs(60));
+                        let reaped = crate::dispatch::mcp_hub::reap_idle_upstream_servers(
+                            crate::dispatch::mcp_hub::DEFAULT_MCP_IDLE_TIMEOUT,
+                        );
+                        if reaped > 0 {
+                            log_trace(&format!(
+                                "kite-core reaped {reaped} idle MCP upstream server(s)"
+                            ));
+                        }
+                    });
+            }
+        });
+}
+
 #[cfg(test)]
 #[path = "lifecycle_tests.rs"]
 mod tests;

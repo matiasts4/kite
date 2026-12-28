@@ -224,10 +224,11 @@ pub fn apply_custom_filter_rules(
 
 /// Normalize executable name across Unix/Windows paths (`C:\...\git.exe` -> `git`).
 pub fn normalize_bin_name(raw: &str) -> String {
-    let base = Path::new(raw)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or(raw);
+    let trimmed = raw.trim().trim_matches('"').trim_matches('\'');
+    let base = trimmed
+        .rsplit(['/', '\\'])
+        .find(|seg| !seg.is_empty())
+        .unwrap_or(trimmed);
     let lower = base.to_ascii_lowercase();
     for suffix in [".exe", ".cmd", ".bat", ".ps1"] {
         if let Some(stripped) = lower.strip_suffix(suffix) {

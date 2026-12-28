@@ -461,3 +461,24 @@ fn cmd_wrapper_quotes_metacharacters_and_neutralizes_newlines() {
     .expect_err("newline in .cmd arg must fail");
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
 }
+
+#[cfg(unix)]
+#[test]
+fn unix_shell_timeout_reaps_descendant_process_group_promptly() {
+    let started = std::time::Instant::now();
+    let out = run_shell_command_with_env(
+        "sleep 15",
+        None,
+        &[],
+        Duration::from_millis(500),
+        None,
+    )
+    .expect("unix shell command should start");
+    assert!(out.timed_out, "expected timeout, got {out:?}");
+    assert_eq!(out.code, None);
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "timed-out shell child held pipes open for {:?}",
+        started.elapsed()
+    );
+}

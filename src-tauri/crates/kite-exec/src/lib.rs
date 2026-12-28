@@ -1780,6 +1780,37 @@ mod portable_impl {
 
     const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 
+    #[cfg(unix)]
+    fn configure_process_group(cmd: &mut Command) {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+
+    #[cfg(not(unix))]
+    fn configure_process_group(_cmd: &mut Command) {}
+
+    #[cfg(unix)]
+    fn kill_process_tree(child: &mut std::process::Child) {
+        extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        const SIGKILL: i32 = 9;
+        let pid = child.id();
+        if pid > 0 && pid <= i32::MAX as u32 {
+            // SAFETY: Child was spawned with `process_group(0)`, so `-pid` targets only
+            // its dedicated process group and reaps shell descendants holding pipes open.
+            unsafe {
+                kill(-(pid as i32), SIGKILL);
+            }
+        }
+        let _ = child.kill();
+    }
+
+    #[cfg(not(unix))]
+    fn kill_process_tree(child: &mut std::process::Child) {
+        let _ = child.kill();
+    }
+
     fn read_capped<R: Read>(mut reader: R) -> (Vec<u8>, bool) {
         let mut collected = Vec::new();
         let mut buf = [0u8; 8192];
@@ -1842,6 +1873,7 @@ mod portable_impl {
                 cmd.env(key, value);
             }
         }
+        configure_process_group(&mut cmd);
         let mut child = cmd.spawn()?;
         let stdout_pipe = child.stdout.take();
         let stderr_pipe = child.stderr.take();
@@ -1857,7 +1889,7 @@ mod portable_impl {
         let mut cancelled = false;
         let status = loop {
             if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
-                let _ = child.kill();
+                kill_process_tree(&mut child);
                 cancelled = true;
                 break child.wait()?;
             }
@@ -1865,7 +1897,7 @@ mod portable_impl {
                 break st;
             }
             if started.elapsed() > timeout {
-                let _ = child.kill();
+                kill_process_tree(&mut child);
                 timed_out = true;
                 break child.wait()?;
             }

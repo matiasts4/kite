@@ -28,11 +28,11 @@ jobs:
             target: x86_64-unknown-linux-gnu
             bin: kite-ctx
             archive_ext: tar.gz
-          - os: macos-14
+          - os: macos-latest
             target: aarch64-apple-darwin
             bin: kite-ctx
             archive_ext: tar.gz
-          - os: macos-14
+          - os: macos-latest
             target: x86_64-apple-darwin
             bin: kite-ctx
             archive_ext: tar.gz

@@ -122,10 +122,10 @@ pub struct PluginExportReport {
 
 /// Detect whether `bin` refers to the standalone `kite-ctx` executable or the `kite` companion CLI.
 pub fn detect_binary_mode(bin: &str) -> CliBinaryMode {
-    let trimmed = bin.trim();
-    let base = Path::new(trimmed)
-        .file_name()
-        .and_then(|s| s.to_str())
+    let trimmed = bin.trim().trim_matches('"').trim_matches('\'');
+    let base = trimmed
+        .rsplit(['/', '\\'])
+        .find(|seg| !seg.is_empty())
         .unwrap_or(trimmed)
         .to_ascii_lowercase();
     if matches!(base.as_str(), "kite-ctx" | "kite-ctx.exe" | "kite-ctx.cmd") {
@@ -142,9 +142,10 @@ pub fn is_standalone_ctx_bin(bin: &str) -> bool {
 
 /// True when `raw_cmd` invokes either `kite` or standalone `kite-ctx`.
 pub fn is_kite_or_ctx_binary_name(raw_cmd: &str) -> bool {
-    let base = Path::new(raw_cmd.trim())
-        .file_name()
-        .and_then(|s| s.to_str())
+    let trimmed = raw_cmd.trim().trim_matches('"').trim_matches('\'');
+    let base = trimmed
+        .rsplit(['/', '\\'])
+        .find(|seg| !seg.is_empty())
         .unwrap_or("")
         .to_ascii_lowercase();
     matches!(

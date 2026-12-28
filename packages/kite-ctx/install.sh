@@ -1,9 +1,9 @@
 #!/usr/bin/env sh
 # kite-ctx standalone binary installer (macOS & Linux)
-# Usage: curl -fsSL https://raw.githubusercontent.com/kite-code/kite-ctx/main/install.sh | sh
+# Usage: curl -fsSL https://raw.githubusercontent.com/matiasts4/kite-ctx/main/install.sh | sh
 set -eu
 
-REPO="${KITE_CTX_REPO:-kite-code/kite-ctx}"
+REPO="${KITE_CTX_REPO:-matiasts4/kite-ctx}"
 VERSION="${KITE_CTX_VERSION:-latest}"
 INSTALL_DIR="${KITE_CTX_INSTALL_DIR:-$HOME/.local/bin}"
 

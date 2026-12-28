@@ -1,0 +1,9 @@
+/target/
+/dist/
+node_modules/
+npm/bin/native/
+.DS_Store
+Thumbs.db
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm

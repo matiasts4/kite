@@ -1,8 +1,8 @@
 # kite-ctx standalone binary installer (Windows PowerShell)
-# Usage: irm https://raw.githubusercontent.com/kite-code/kite-ctx/main/install.ps1 | iex
+# Usage: irm https://raw.githubusercontent.com/matiasts4/kite-ctx/main/install.ps1 | iex
 $ErrorActionPreference = 'Stop'
 
-$Repo = if ($env:KITE_CTX_REPO) { $env:KITE_CTX_REPO } else { 'kite-code/kite-ctx' }
+$Repo = if ($env:KITE_CTX_REPO) { $env:KITE_CTX_REPO } else { 'matiasts4/kite-ctx' }
 $Version = if ($env:KITE_CTX_VERSION) { $env:KITE_CTX_VERSION } else { 'latest' }
 $InstallDir = if ($env:KITE_CTX_INSTALL_DIR) { $env:KITE_CTX_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'kite-ctx\bin' }
 

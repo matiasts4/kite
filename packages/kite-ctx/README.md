@@ -2,7 +2,7 @@
 
 **Zero-ML Rust + SQLite context optimization engine, lossless CCR store, host-optimal hooks/plugins, and compact MCP server for AI coding agents.**
 
-One standalone `13.68 MB` native binary. Zero Python runtimes, zero 500+ MB ONNX models, zero desktop dependencies. Built inside [Kite Code](https://github.com/kite-code/kite) and distributed standalone for **Claude Code, Codex, Cursor, OpenCode, Antigravity, Gemini CLI, Copilot CLI, Grok**, and any MCP-compatible host.
+One standalone `13.68 MB` native binary. Zero Python runtimes, zero 500+ MB ONNX models, zero desktop dependencies. Built inside [Kite Code](https://github.com/matiasts4/kite) and distributed standalone for **Claude Code, Codex, Cursor, OpenCode, Antigravity, Gemini CLI, Copilot CLI, Grok**, and any MCP-compatible host.
 
 ---
 
@@ -25,18 +25,18 @@ Developers typically glue together 4–5 separate utilities to fight context blo
 
 ### macOS / Linux (1-liner, SHA-256 verified)
 ```bash
-curl -fsSL https://raw.githubusercontent.com/kite-code/kite-ctx/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/matiasts4/kite-ctx/main/install.sh | sh
 ```
 
 ### Windows PowerShell (1-liner, SHA-256 verified + User PATH)
 ```powershell
-irm https://raw.githubusercontent.com/kite-code/kite-ctx/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/matiasts4/kite-ctx/main/install.ps1 | iex
 ```
 
 ### Homebrew / npm / Cargo
 ```bash
 # Homebrew
-brew tap kite-code/tap && brew install kite-ctx
+brew tap matiasts4/tap && brew install kite-ctx
 
 # npm wrapper (fetches platform-native Rust binary)
 npm install -g @kite-code/ctx
@@ -47,7 +47,7 @@ cargo install --path crates/kite-ctx-cli
 
 ### Claude Code Plugin Marketplace
 ```bash
-/plugin marketplace add kite-code/kite-ctx
+/plugin marketplace add matiasts4/kite-ctx
 /plugin install kite-ctx@kite-ctx
 ```
 

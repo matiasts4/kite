@@ -11,7 +11,7 @@ if (process.env.KITE_CTX_SKIP_DOWNLOAD === '1') {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
-const repo = process.env.KITE_CTX_REPO || 'kite-code/kite-ctx';
+const repo = process.env.KITE_CTX_REPO || 'matiasts4/kite-ctx';
 const version = process.env.KITE_CTX_VERSION || `v${pkg.version}`;
 
 const TARGET_MAP = {

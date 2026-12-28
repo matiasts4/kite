@@ -1,118 +1,147 @@
-# Releasing / actualizaciones
+# Releasing & Updates
 
-## Publicar una actualización (1 comando)
+## Publish an Update (1 Command)
+
+```bash
+npm run release -- patch            # or minor | major | x.y.z
+npm run release:dry                 # dry run: builds & signs, restores version, does not publish
 ```
-npm run release -- patch            # o minor | major | x.y.z
-npm run release:dry                 # prueba: compila y firma, restaura versión, no publica
-```
-Hace: tests → bump (package.json, tauri.conf.json, Cargo.toml) → build NSIS firmado de
-Kite Code → copia a `feed/studio/` + `latest.json` → arranca solo el
-feed server (`http://127.0.0.1:9101`) si no está corriendo → verifica el feed.
-Si falla, restaura las versiones. No toca git en modo local.
 
-## Verificación al buildear / publicar
+The pipeline runs: checks/tests -> version bump (`package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`) -> signed Windows NSIS build of Kite Code -> copies artifacts to `feed/studio/` + `latest.json` -> starts the local feed server (`http://127.0.0.1:9101`) if not running -> verifies the feed. If any step fails, versions are restored automatically. Local channel mode does not modify git.
 
-- Las pruebas Desktop CDP E2E y la revisión visual ocurren **una sola vez al cerrar el ODD** (Nivel 2 o Nivel 3 en [`.agents/skills/kite-delivery-loop/SKILL.md`](../.agents/skills/kite-delivery-loop/SKILL.md)), no al empaquetar una release.
-- Al buildear o publicar (`npm run release`, `npm run release:fast`, `npm run build:installer`), `release.mjs` ejecuta `verify:ipc` (~1 s) + tests unitarios (`npm test`, o `verify:ipc` + `tsc --noEmit` en paralelo + resolución estática de suites Vitest en `--fast`, o `--skip-tests` si ya pasaron sin ediciones posteriores) + `tauri build --features custom-protocol` (con `CARGO_PROFILE_RELEASE_INCREMENTAL=true` en `--channel local` salvo `--no-incremental`), sincroniza `feed/marketplace` podando huérfanos y compila el binario acompañante `kite.exe` desde el crate independiente `kite-cli` (`cargo build --release -p kite-cli --bin kite`, desactivable con `--no-kite-cli`).
-- Para actualizaciones locales rápidas sin re-ejecutar el instalador NSIS cuando solo cambiaron ejecutables, usar `npm run update:fast` (`update-and-launch.ps1 -Fast`).
-- `npm run verify:gate -- --profile full` queda reservado exclusivamente para auditorías manuales de hito o pre-major, nunca como paso de rutina en cada patch.
+---
 
-## Cómo se entera la app
-- Al abrir (8 s después, solo build release) y con el botón **Buscar** en la barra lateral.
-- Errores clasificados (`network`, `signature`, `feed-not-found`, `no-asset`, `permissions`,
-  `installer`, `unknown`) con detalle y "Copiar diagnóstico"; todo queda en `app.log`.
-- Cambiar el feed sin recompilar: variable de entorno `KITE_UPDATE_URL`.
+## Verification During Build / Release
 
-## Canales de publicación (`--channel local` vs `--channel public`)
+- Desktop CDP E2E tests and visual review run **once at ODD closeout** (Tier 2 or Tier 3 per [`.agents/skills/kite-delivery-loop/SKILL.md`](../.agents/skills/kite-delivery-loop/SKILL.md)), not on every routine patch package.
+- During build/release (`npm run release`, `npm run release:fast`, `npm run build:installer`), `scripts/release.mjs` runs `verify:ipc` (~1 s) + unit tests (`npm test`, or `verify:ipc` + `tsc --noEmit` in parallel + static Vitest resolution with `--fast`, or `--skip-tests` if tests already passed with zero subsequent edits) + `tauri build --features custom-protocol` (with `CARGO_PROFILE_RELEASE_INCREMENTAL=true` on `--channel local` unless `--no-incremental`), syncs `feed/marketplace` pruning orphans, and compiles the companion `kite.exe` binary from the standalone `kite-cli` crate (`cargo build --release -p kite-cli --bin kite`, optional `--no-kite-cli`).
+- For rapid local executable iterations without re-running the NSIS installer, run `npm run update:fast` (`update-and-launch.ps1 -Fast`).
+- Reserve `npm run verify:gate -- --profile full` for manual milestone or pre-major audits.
 
-`scripts/release.mjs` soporta dos canales sin modificar `src-tauri/tauri.conf.json` en disco:
+---
 
-- **`--channel local` (por defecto)**: preserva el flujo diario de desarrollo local con el servidor en `http://127.0.0.1:9101`, copia los artefactos a `feed/studio/` y sincroniza `kite.exe`.
-- **`--channel public`**: genera una compilación firmada orientada a distribución pública por HTTPS:
-  - Requiere `KITE_PUBLIC_UPDATER_ENDPOINT` (o `--public-endpoint=https://...`), validado estrictamente como URL `https://` pública (rechaza `http://`, `localhost`, `127.0.0.1` y `::1`).
-  - Resuelve la URL base de descarga mediante `KITE_PUBLIC_ASSET_BASE_URL` (o `--public-asset-base=https://...`), GitHub Releases si se pasa `--github`, o el directorio padre HTTPS de `KITE_PUBLIC_UPDATER_ENDPOINT` cuando termina en `.json`.
-  - Inyecta un archivo temporal `--config` en `npx tauri build` que fija `plugins.updater.endpoints` al endpoint público y establece `dangerousInsecureTransportProtocol: false`, eliminando el archivo temporal en `finally` para mantener intacto `src-tauri/tauri.conf.json`.
-  - Verifica que el archivo `.sig` generado sea base64 válido y no esté vacío antes de emitir `latest.json`.
-  - Sin `--github`, deposita el instalador, `.sig`, `latest.json`, `studio-latest.json` y `channel-summary.json` en `releases/v<versión>/` sin iniciar el servidor de feed local ni copiar archivos a `feed/studio/`.
+## In-App Update Discovery
 
-Ejemplo para release pública hacia CDN/bucket HTTPS o GitHub Releases:
+- Checks automatically 8 seconds after startup (release builds only) and manually via the sidebar **Check for updates** action.
+- Errors are classified (`network`, `signature`, `feed-not-found`, `no-asset`, `permissions`, `installer`, `unknown`) with diagnostic details and "Copy diagnostics"; full traces are written to `app.log`.
+- Override the update feed without recompiling via the `KITE_UPDATE_URL` environment variable.
+
+---
+
+## Release Channels (`--channel local` vs `--channel public`)
+
+`scripts/release.mjs` supports two channels without mutating `src-tauri/tauri.conf.json` on disk:
+
+- **`--channel local` (default):** Preserves daily local development against `http://127.0.0.1:9101`, copies artifacts into `feed/studio/`, and syncs `kite.exe`.
+- **`--channel public`:** Produces a signed build for public HTTPS distribution:
+  - Requires `KITE_PUBLIC_UPDATER_ENDPOINT` (or `--public-endpoint=https://...`), strictly validated as a public `https://` URL (rejects `http://`, `localhost`, `127.0.0.1`, and `::1`).
+  - Resolves the download asset base URL from `KITE_PUBLIC_ASSET_BASE_URL` (or `--public-asset-base=https://...`), GitHub Releases when `--github` is passed, or the HTTPS parent directory of `KITE_PUBLIC_UPDATER_ENDPOINT` when it ends in `.json`.
+  - Injects a temporary `--config` override into `npx tauri build` setting `plugins.updater.endpoints` to the public endpoint and `dangerousInsecureTransportProtocol: false`, cleaning up the temp file in `finally` so `src-tauri/tauri.conf.json` remains untouched.
+  - Verifies that the generated `.sig` file is non-empty valid base64 before emitting `latest.json`.
+  - Without `--github`, writes the installer, `.sig`, `latest.json`, `studio-latest.json`, and `channel-summary.json` into `releases/v<version>/` without starting the local feed server or touching `feed/studio/`.
+
+### Public Release Examples
+
+To an HTTPS CDN / bucket:
+
 ```bash
 KITE_PUBLIC_UPDATER_ENDPOINT=https://releases.kitecode.dev/studio/latest.json \
-KITE_PUBLIC_ASSET_BASE_URL=https://releases.kitecode.dev/studio/v0.1.118 \
+KITE_PUBLIC_ASSET_BASE_URL=https://releases.kitecode.dev/studio/v0.1.165 \
 npm run release -- patch --channel=public
 ```
 
+To GitHub Releases (`matiasts4/kite`):
+
 ```bash
-KITE_PUBLIC_UPDATER_ENDPOINT=https://github.com/<owner>/<repo>/releases/latest/download/latest.json \
+KITE_PUBLIC_UPDATER_ENDPOINT=https://github.com/matiasts4/kite/releases/latest/download/latest.json \
 npm run release -- patch --channel=public --github
 ```
 
-## Exportar y publicar Template Packs en CDN (`templates.kitecode.dev/v1/`)
+---
 
-Para generar el paquete estático de template packs, region mods y vistas previas listo para CDN:
+## Exporting Template Packs to CDN (`templates.kitecode.dev/v1/`)
+
+Generate the static CDN bundle for template packs, region mods, and previews:
+
 ```bash
 npm run templates:export-cdn
 ```
-Por defecto utiliza `--base-url=https://templates.kitecode.dev/v1` y escribe la salida en `template-packs/dist/` (directorio ignorado por Git):
-- Reutiliza `build-template-catalog.mjs` para construir `catalog.json`, `mods-catalog.json`, `packs/*.json`, `mods/*.json` y `previews/**/*` con URLs absolutas HTTPS.
-- Verifica que cada `downloadUrl` y `previewImageUrl` corresponda a un archivo emitido cuyo SHA-256 coincida con los metadatos del catálogo.
-- Genera `manifest.json` (inventario determinista con `schemaVersion`, `counts`, `totalBytes` y `sha256` por archivo) y `_headers` compatible con Cloudflare Pages (CORS `*` y reglas `Cache-Control`). Se puede omitir `_headers` con `--no-headers` o exigir todas las vistas previas con `--strict-previews`.
-- Publicar el contenido de `template-packs/dist/` en Cloudflare Pages/R2 o como artefactos de GitHub Releases bajo `https://templates.kitecode.dev/v1/`.
 
-## Pasar a GitHub (cuando haya repo)
-1. `git remote add origin ...`
-2. Definir `KITE_PUBLIC_UPDATER_ENDPOINT=https://github.com/<owner>/<repo>/releases/latest/download/latest.json`
-3. `npm run release -- patch --channel=public --github`
+By default this targets `--base-url=https://templates.kitecode.dev/v1` and writes to `template-packs/dist/` (gitignored):
 
-## Clave de firma del updater (Minisign)
-`~/.tauri/kite.key` (sin contraseña). **Respaldarla**: sin ella las apps instaladas no actualizan.
+- Reuses `build-template-catalog.mjs` to emit `catalog.json`, `mods-catalog.json`, `packs/*.json`, `mods/*.json`, and `previews/**/*` with absolute HTTPS URLs.
+- Verifies that every `downloadUrl` and `previewImageUrl` resolves to an emitted file whose SHA-256 matches catalog metadata.
+- Emits deterministic `manifest.json` (`schemaVersion`, `counts`, `totalBytes`, per-file `sha256`) and Cloudflare Pages-compatible `_headers` (CORS `*` and `Cache-Control`). Use `--no-headers` to omit `_headers` or `--strict-previews` to require every preview asset.
+- Deploy `template-packs/dist/` to Cloudflare Pages/R2 or GitHub Releases under `https://templates.kitecode.dev/v1/`.
 
-> **Importante:** La clave Minisign solo autentica el manifiesto `latest.json` dentro del updater de Tauri; Windows SmartScreen y Microsoft Defender **no** la reconocen como firma de editor. Para distribución pública en Windows es obligatorio firmar con **Authenticode** (sección siguiente).
+---
 
-## Firma Authenticode en Windows (SmartScreen y Antivirus)
+## Publishing to GitHub (`matiasts4/kite`)
 
-`scripts/release.mjs` y `scripts/release-signing.mjs` inyectan `bundle.windows.signCommand` mediante un `--config` temporal (sin modificar `src-tauri/tauri.conf.json` ni guardar contraseñas en disco), firman `kite-code.exe`, el instalador NSIS y `kite.exe`, y validan las firmas con `Get-AuthenticodeSignature`.
+1. Ensure `origin` points to `https://github.com/matiasts4/kite`.
+2. Set `KITE_PUBLIC_UPDATER_ENDPOINT=https://github.com/matiasts4/kite/releases/latest/download/latest.json`.
+3. Run `npm run release -- patch --channel=public --github`.
 
-En `--channel public` sobre Windows, el release **aborta por defecto** si no hay un backend Authenticode configurado (para pruebas internas sin firma, pasar explícitamente `--allow-unsigned-public`).
+---
 
-### Backends soportados (en orden de prioridad)
+## Updater Signing Key (Minisign)
 
-1. **Comando personalizado** (`KITE_WIN_SIGN_COMMAND` o `--sign-command="..."`): debe incluir el marcador `%1` que Tauri reemplaza por cada binario.
-2. **Microsoft Trusted Signing (recomendado para lanzamientos públicos)** — reputación inmediata en SmartScreen con sello de tiempo RFC 3161 (`http://timestamp.acs.microsoft.com`):
+Stored at `~/.tauri/kite.key` (unencrypted). **Keep an offline backup:** without this key, installed desktop apps cannot verify future updates.
+
+> **Important:** Minisign only authenticates `latest.json` inside the Tauri updater; Windows SmartScreen and Microsoft Defender do **not** treat it as a publisher signature. Public Windows distribution requires **Authenticode** code signing (below).
+
+---
+
+## Windows Authenticode Signing (SmartScreen & Antivirus)
+
+`scripts/release.mjs` and `scripts/release-signing.mjs` inject `bundle.windows.signCommand` via a temporary `--config` override (never mutating `src-tauri/tauri.conf.json` or writing passwords to disk), sign `kite-code.exe`, the NSIS installer, and `kite.exe`, and verify every signature with `Get-AuthenticodeSignature`.
+
+On Windows `--channel public`, releases **abort by default** if no Authenticode backend is configured (pass `--allow-unsigned-public` explicitly for internal unsigned dry runs).
+
+### Supported Backends (Priority Order)
+
+1. **Custom sign command** (`KITE_WIN_SIGN_COMMAND` or `--sign-command="..."`): must include `%1`, which Tauri substitutes with each binary path.
+2. **Microsoft Trusted Signing (recommended for public launches)** — immediate SmartScreen reputation with RFC 3161 timestamping (`http://timestamp.acs.microsoft.com`):
    ```powershell
    $env:KITE_TRUSTED_SIGNING_ENDPOINT = "https://eus.codesigning.azure.net"
-   $env:KITE_TRUSTED_SIGNING_ACCOUNT  = "<tu-cuenta-trusted-signing>"
-   $env:KITE_TRUSTED_SIGNING_PROFILE  = "<tu-perfil-public-trust>"
-   # Opcional si Azure.CodeSigning.Dlib.dll no está en la ruta estándar de ClientTools/NuGet:
-   # $env:KITE_TRUSTED_SIGNING_DLIB   = "C:\ruta\Azure.CodeSigning.Dlib.dll"
+   $env:KITE_TRUSTED_SIGNING_ACCOUNT  = "<your-trusted-signing-account>"
+   $env:KITE_TRUSTED_SIGNING_PROFILE  = "<your-public-trust-profile>"
+   # Optional if Azure.CodeSigning.Dlib.dll is outside standard ClientTools/NuGet paths:
+   # $env:KITE_TRUSTED_SIGNING_DLIB   = "C:\path\to\Azure.CodeSigning.Dlib.dll"
    npm run release -- patch --channel=public
    ```
-3. **Almacén de certificados de Windows (EV/OV/HSM)** — SHA-256 + timestamp RFC 3161 (`http://timestamp.digicert.com` por defecto, personalizable con `KITE_WIN_TIMESTAMP_URL`):
+3. **Windows Certificate Store (EV/OV/HSM)** — SHA-256 + RFC 3161 timestamp (`http://timestamp.digicert.com` by default; override with `KITE_WIN_TIMESTAMP_URL`):
    ```powershell
-   $env:KITE_WIN_CERT_THUMBPRINT = "<SHA1-o-SHA256-hex>"
-   # Opcional si el certificado está en LocalMachine:
+   $env:KITE_WIN_CERT_THUMBPRINT = "<SHA1-or-SHA256-hex>"
+   # Optional if stored in LocalMachine:
    # $env:KITE_WIN_CERT_MACHINE_STORE = "1"
    ```
-4. **Certificado PFX / PKCS#12**:
+4. **PFX / PKCS#12 Certificate**:
    ```powershell
-   $env:KITE_WIN_PFX_PATH     = "C:\ruta\segura\kite-signing.pfx"
-   $env:KITE_WIN_PFX_PASSWORD = "<secret>" # leído solo desde env, nunca escrito a archivos temporales
+   $env:KITE_WIN_PFX_PATH     = "C:\secure\path\kite-signing.pfx"
+   $env:KITE_WIN_PFX_PASSWORD = "<secret>" # env-only, never written to temp files
    ```
 
-## Verificación pre-release con Windows Defender (`verify:defender`)
+---
 
-Antes de sincronizar o publicar binarios en Windows, el pipeline ejecuta `MpCmdRun.exe -Scan -ScanType 3 -DisableRemediation` sobre `kite-code.exe`, `kite.exe` y el instalador NSIS más reciente para detectar falsos positivos ML (`Bearfoos!ml`, `Wacatac!ml`, etc.) antes de que lleguen a los usuarios:
+## Pre-Release Windows Defender Verification (`verify:defender`)
+
+Before syncing or publishing Windows binaries, the pipeline runs `MpCmdRun.exe -Scan -ScanType 3 -DisableRemediation` on `kite-code.exe`, `kite.exe`, and the newest NSIS installer to catch ML false positives (`Bearfoos!ml`, `Wacatac!ml`, etc.) before release:
 
 ```bash
 npm run verify:defender
 node scripts/quality/verify-defender.mjs --strict --json
 ```
 
-En `scripts/release.mjs` este chequeo corre automáticamente (solo se puede omitir con `--skip-av-scan`).
+`scripts/release.mjs` runs this automatically unless `--skip-av-scan` is passed.
 
-### Si un falso positivo reaparece en una release pública
-1. Confirmar que todos los `.exe` están firmados con Authenticode (`node scripts/release-signing.mjs --verify-file <ruta.exe>`).
-2. Enviar el instalador o binario afectado en [Microsoft Security Intelligence — Submit a file for malware analysis](https://www.microsoft.com/en-us/wdsi/filesubmission) seleccionando **Software developer** e indicando que el archivo es un falso positivo firmado.
+### If a False Positive Recurs on a Public Release
 
-## Primer uso
-Instalar una vez a mano un build que ya incluya el updater; desde ahí es automático.
+1. Confirm all `.exe` artifacts carry valid Authenticode signatures (`node scripts/release-signing.mjs --verify-file <path.exe>`).
+2. Submit the signed binary or installer via [Microsoft Security Intelligence — Submit a file for malware analysis](https://www.microsoft.com/en-us/wdsi/filesubmission) selecting **Software developer** and noting that the artifact is a signed false positive.
+
+---
+
+## First-Time Install
+
+Install one build containing the updater manually once; subsequent updates are handled automatically in-app.

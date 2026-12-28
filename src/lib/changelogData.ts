@@ -23,6 +23,38 @@ export type {
 /** Official historical and current releases for Kite Code Desktop */
 export const KITE_RELEASES: RawReleaseNote[] = [
   {
+    version: '0.1.165',
+    tag: 'v0.1.165',
+    date: 'Dec 28, 2026',
+    title: 'Idle RAM, Startup Speed & Multi-Thread Optimization',
+    items: [
+      {
+        kind: 'added',
+        description: 'Streaming v2 allowlist thread stubs + covering SQLite index idx_threads_updated_summary (cuts 2,252-thread boot DB scan 247.5x from 3,278ms to 13.2ms and shrinks stubs >34x)',
+      },
+      {
+        kind: 'fixed',
+        description: 'Eliminate kite-core --daemon split-brain startup race by binding named pipe first (single-instance ownership) without loading full PersistStores',
+      },
+      {
+        kind: 'fixed',
+        description: 'Remove unbounded full-item transcript cloning from THREAD_INDEX in favor of scalar metadata and SQLite FTS5',
+      },
+      {
+        kind: 'changed',
+        description: 'Slim initial frontend boot bundle by 1.7 MB (-24.6%) by severing eager @pierre/highlights and react-markdown preloads and lazy-loading BrowserView, LayoutShellComposer, BottomDrawerHost, VoiceOverlayHost, and NotificationsView',
+      },
+      {
+        kind: 'changed',
+        description: 'Add gzip cold-blob compaction for settled SQLite threads (3.2x ratio on settled blobs), incremental auto_vacuum, tighter SQLite pool pragmas, and automatic pre-reconcile backup pruning (max 2 lightweight snapshots)',
+      },
+      {
+        kind: 'changed',
+        description: 'Right-size Rust and frontend multi-thread LRU caches, back off idle live-runs polling to 30s, throttle multi-workspace git focus refreshes, resolve cached npx MCP servers directly to node, and remove 1.45 MB of unused legacy PNG assets',
+      },
+    ],
+  },
+  {
     version: '0.1.164',
     tag: 'v0.1.164',
     date: 'Dec 27, 2026',

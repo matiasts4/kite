@@ -3004,6 +3004,18 @@ fn test_v2_allowlist_stub_strips_heavy_fields_and_upgrades_streaming_startup_row
         .unwrap();
     assert!(persisted_summary.contains("\"_kiteStubVersion\":2"));
     assert!(!persisted_summary.contains("availableCommands"));
+
+    // Verify covering index plan avoids scanning threads.data overflow pages.
+    persist_blobs::ensure_threads_summary_and_blobs_schema(&conn).unwrap();
+    let cover_plan = explain_query_plan(
+        &conn,
+        "SELECT id, summary_json FROM threads ORDER BY updated_at_unix_ms ASC",
+    )
+    .join(" | ");
+    assert!(
+        cover_plan.contains("COVERING INDEX idx_threads_updated_summary"),
+        "expected covering index plan, got: {cover_plan}"
+    );
 }
 
 #[test]

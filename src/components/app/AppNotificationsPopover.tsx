@@ -1,9 +1,12 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { surfaceMotion } from '../../motion/standard/surfaces';
-import { NotificationsView } from '../views/NotificationsView';
 import { navigateToTerminalTarget } from '../dock/dockScopeStore';
+
+const NotificationsView = lazy(() =>
+  import('../views/NotificationsView').then((m) => ({ default: m.NotificationsView }))
+);
 import { writeKitePref } from '../../lib/kitePrefs';
 import { useBrowserOverlayOcclusion } from '../../lib/browserOcclusion';
 import { useMessages } from '../../lib/i18n';
@@ -163,66 +166,68 @@ export const AppNotificationsPopover: React.FC<AppNotificationsPopoverProps> = (
       }}
       onClick={(e) => e.stopPropagation()}
     >
-      <NotificationsView
-        embedded
-        externalSnapshot={notifSnapshot}
-        agents={agents}
-        threads={threads}
-        onClose={onClose}
-        onNavigateAgent={(id) => {
-          setSelectedAgentId(id);
-          setAgentViewMode?.('chats');
-          setWorkMode('agent');
-          closeOverlaysAndPopover();
-        }}
-        onNavigateThread={(threadId, agentId) => {
-          if (agentId) {
-            setSelectedAgentId(agentId);
+      <Suspense fallback={null}>
+        <NotificationsView
+          embedded
+          externalSnapshot={notifSnapshot}
+          agents={agents}
+          threads={threads}
+          onClose={onClose}
+          onNavigateAgent={(id) => {
+            setSelectedAgentId(id);
             setAgentViewMode?.('chats');
-            if (setSelectedAgentThreadId) {
-              setSelectedAgentThreadId(threadId);
+            setWorkMode('agent');
+            closeOverlaysAndPopover();
+          }}
+          onNavigateThread={(threadId, agentId) => {
+            if (agentId) {
+              setSelectedAgentId(agentId);
+              setAgentViewMode?.('chats');
+              if (setSelectedAgentThreadId) {
+                setSelectedAgentThreadId(threadId);
+              } else {
+                setSelectedThreadId(threadId);
+              }
+              setWorkMode('agent');
             } else {
               setSelectedThreadId(threadId);
+              setWorkMode('chat');
             }
-            setWorkMode('agent');
-          } else {
-            setSelectedThreadId(threadId);
-            setWorkMode('chat');
-          }
-          onMarkThreadRead?.(threadId);
-          closeOverlaysAndPopover();
-        }}
-        onNavigateTerminal={(sessionId, workspaceId) => {
-          navigateToTerminalTarget(sessionId, workspaceId, {
-            setSelectedWorkspaceId,
-            setThreadSurface,
-            setSelectedThreadId,
-            setWorkMode,
-          });
-          closeOverlaysAndPopover();
-        }}
-        onNavigateMode={(m) => {
-          setWorkMode(m);
-          closeOverlaysAndPopover();
-        }}
-        onOpenCampaigns={() => {
-          setRoutinesOpen?.(false);
-          setSettingsOpen(false);
-          setCampaignsOpen?.(true);
-          onClose();
-        }}
-        onOpenSettings={() => {
-          onClose();
-          setRoutinesOpen?.(false);
-          setCampaignsOpen?.(false);
-          setSettingsOpen(true);
-          try {
-            writeKitePref('settingsTab', 'notifications');
-          } catch (err) {
-            console.warn('[AppNotificationsPopover] Failed to persist settingsTab:', err);
-          }
-        }}
-      />
+            onMarkThreadRead?.(threadId);
+            closeOverlaysAndPopover();
+          }}
+          onNavigateTerminal={(sessionId, workspaceId) => {
+            navigateToTerminalTarget(sessionId, workspaceId, {
+              setSelectedWorkspaceId,
+              setThreadSurface,
+              setSelectedThreadId,
+              setWorkMode,
+            });
+            closeOverlaysAndPopover();
+          }}
+          onNavigateMode={(m) => {
+            setWorkMode(m);
+            closeOverlaysAndPopover();
+          }}
+          onOpenCampaigns={() => {
+            setRoutinesOpen?.(false);
+            setSettingsOpen(false);
+            setCampaignsOpen?.(true);
+            onClose();
+          }}
+          onOpenSettings={() => {
+            onClose();
+            setRoutinesOpen?.(false);
+            setCampaignsOpen?.(false);
+            setSettingsOpen(true);
+            try {
+              writeKitePref('settingsTab', 'notifications');
+            } catch (err) {
+              console.warn('[AppNotificationsPopover] Failed to persist settingsTab:', err);
+            }
+          }}
+        />
+      </Suspense>
     </motion.div>
   );
 

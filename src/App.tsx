@@ -35,29 +35,17 @@ import { AppLifecycleBridge } from './components/lifecycle/AppLifecycleBridge';
 
 const ArgosStageOverlay = lazy(() => import('./components/ArgosStageOverlay').then((m) => ({ default: m.ArgosStageOverlay })));
 const Studio3DPerfHud = lazy(() => import('./components/agent-presence/studio3d/Studio3DPerfHud').then((m) => ({ default: m.Studio3DPerfHud })));
-import {
-  attachContextSnapshotToVoiceTurn,
-  captureVisualContextSnapshot,
-  COMPANION_GLOBAL_HOTKEY_EVENT,
-  loadCompanionGlobalShortcut,
-  matchesCompanionHotkey,
-  registerOsCompanionGlobalShortcut,
-  transferVoiceCallSurface,
-  type VisualContextSnapshot,
-} from './lib/operator/voice/companionTransfer';
+import type { VisualContextSnapshot } from './lib/operator/voice/companionTransfer';
 import { sendUiAck, type ControlDockPayload, type ControlThreadLayoutPayload, type NavigateViewPayload, type UiBusRequestPayload } from './lib/operator/executor/ui-bus';
 import { getLiveStageSnapshot, publishStageSnapshot, type LiveStageSnapshot } from './lib/operator/context/stageSnapshot';
 
+const COMPANION_GLOBAL_HOTKEY_EVENT = 'kite:companion-global-hotkey';
 const RightDock = lazy(() => import('./components/RightDock').then((m) => ({ default: m.RightDock })));
 const SettingsView = lazy(() => import('./components/views/SettingsView').then((m) => ({ default: m.SettingsView })));
-import { VoiceOverlayHost } from './components/app/VoiceOverlayHost';
+const VoiceOverlayHost = lazy(() => import('./components/app/VoiceOverlayHost').then((m) => ({ default: m.VoiceOverlayHost })));
 import { publishShellCatalogCache } from './components/views/subagents/allThreadsAgentsCache';
 import { AppToaster } from './components/app/AppToaster';
 import { ModHostDataBridge } from './components/app/ModHostDataBridge';
-import {
-  voiceSessionStore,
-} from './lib/operator/voice/voiceSessionStore';
-import { ensureVoiceSessionPrewarmHook } from './lib/operator/voice/sessionPrewarm';
 import {
   type DockScopeKey,
   collectVisibleDockTerminalSessionIds,
@@ -618,64 +606,54 @@ export const App: React.FC = () => {
   });
 
   useEffect(() => {
-    ensureVoiceSessionPrewarmHook();
     const openWithContext = () => {
-      const snap = captureVisualContextSnapshot({ activeSurface: 'companion' });
-      setCompanionContextSnapshot(snap);
-      void attachContextSnapshotToVoiceTurn(snap).catch(() => undefined);
       setCompanionBarOpen(true);
-      const snapshot = voiceSessionStore.getSnapshot();
-      if (snapshot.phase === 'active' || snapshot.phase === 'starting') {
-        transferVoiceCallSurface('companion');
-      }
+      void Promise.all([import('./lib/operator/voice/companionTransfer'), import('./lib/operator/voice/voiceSessionStore'), import('./lib/operator/voice/sessionPrewarm')])
+        .then(([ct, vs, sp]) => {
+          sp.ensureVoiceSessionPrewarmHook();
+          const snap = ct.captureVisualContextSnapshot({ activeSurface: 'companion' });
+          setCompanionContextSnapshot(snap);
+          void ct.attachContextSnapshotToVoiceTurn(snap).catch(() => undefined);
+          const phase = vs.voiceSessionStore.getSnapshot().phase;
+          if (phase === 'active' || phase === 'starting') ct.transferVoiceCallSurface('companion');
+        }).catch(() => undefined);
     };
-
     const toggleCompanionFromHotkey = (allowClose: boolean) => {
       const next = allowClose ? !companionBarOpenRef.current : true;
       companionBarOpenRef.current = next;
-      if (next) {
-        openWithContext();
-      } else {
-        setCompanionBarOpen(false);
-        setCompanionContextSnapshot(null);
-      }
+      if (next) openWithContext();
+      else { setCompanionBarOpen(false); setCompanionContextSnapshot(null); }
     };
-
     const handleWindowCompanionEvent = (event: Event) => {
-      const detail = (event as CustomEvent<{ wasFocused?: boolean }> | undefined)?.detail;
-      toggleCompanionFromHotkey(Boolean(detail?.wasFocused));
+      toggleCompanionFromHotkey(Boolean((event as CustomEvent<{ wasFocused?: boolean }> | undefined)?.detail?.wasFocused));
     };
-
     const handleCompanionHotkey = (event: KeyboardEvent) => {
-      if (!matchesCompanionHotkey(event, loadCompanionGlobalShortcut())) return;
-      event.preventDefault();
-      toggleCompanionFromHotkey(true);
+      if (!event.altKey && !event.ctrlKey && !event.metaKey) return;
+      void import('./lib/operator/voice/companionTransfer').then((ct) => {
+        if (ct.matchesCompanionHotkey(event, ct.loadCompanionGlobalShortcut())) toggleCompanionFromHotkey(true);
+      }).catch(() => undefined);
     };
-
     window.addEventListener('keydown', handleCompanionHotkey);
     window.addEventListener(COMPANION_GLOBAL_HOTKEY_EVENT, handleWindowCompanionEvent);
-
     let unlistenOsHotkey: (() => void) | undefined;
     let cancelled = false;
+    let deferTimer: number | undefined;
     if (isTauriEnvironment()) {
-      void registerOsCompanionGlobalShortcut(loadCompanionGlobalShortcut());
+      deferTimer = window.setTimeout(() => {
+        if (cancelled) return;
+        void import('./lib/operator/voice/companionTransfer')
+          .then((ct) => ct.registerOsCompanionGlobalShortcut(ct.loadCompanionGlobalShortcut())).catch(() => undefined);
+      }, 1500);
       void import('@tauri-apps/api/event')
-        .then(({ listen }) =>
-          listen<{ wasFocused?: boolean }>(COMPANION_GLOBAL_HOTKEY_EVENT, (event) => {
-            if (!cancelled) {
-              toggleCompanionFromHotkey(Boolean(event.payload?.wasFocused));
-            }
-          })
-        )
-        .then((stop) => {
-          if (cancelled) stop();
-          else unlistenOsHotkey = stop;
-        })
+        .then(({ listen }) => listen<{ wasFocused?: boolean }>(COMPANION_GLOBAL_HOTKEY_EVENT, (ev) => {
+          if (!cancelled) toggleCompanionFromHotkey(Boolean(ev.payload?.wasFocused));
+        }))
+        .then((stop) => { if (cancelled) stop(); else unlistenOsHotkey = stop; })
         .catch(() => undefined);
     }
-
     return () => {
       cancelled = true;
+      if (deferTimer !== undefined) window.clearTimeout(deferTimer);
       unlistenOsHotkey?.();
       window.removeEventListener('keydown', handleCompanionHotkey);
       window.removeEventListener(COMPANION_GLOBAL_HOTKEY_EVENT, handleWindowCompanionEvent);
@@ -702,12 +680,17 @@ export const App: React.FC = () => {
       sessionStorage.setItem('kite.operatorOpen', String(operatorOpen));
     } catch {}
     if (!operatorOpen && wasOpen) {
-      const phase = voiceSessionStore.getSnapshot().phase;
-      if (phase !== 'active' && phase !== 'starting') {
-        void import('./lib/operator/voice/zedVoice')
-          .then(({ releaseOperatorCapture }) => releaseOperatorCapture())
-          .catch(() => undefined);
-      }
+      void import('./lib/operator/voice/voiceSessionStore')
+        .then(({ voiceSessionStore }) => {
+          const phase = voiceSessionStore.getSnapshot().phase;
+          if (phase !== 'active' && phase !== 'starting') {
+            return import('./lib/operator/voice/zedVoice').then(({ releaseOperatorCapture }) =>
+              releaseOperatorCapture()
+            );
+          }
+          return undefined;
+        })
+        .catch(() => undefined);
     }
   }, [operatorOpen]);
 
@@ -1996,20 +1979,14 @@ export const App: React.FC = () => {
     if (!nextOpen) setCompanionContextSnapshot(null);
   }, []);
   const handleTransferVoiceToThread = useCallback((tid: string | null) => {
-    const boundAgentId = voiceSessionStore.getSnapshot().boundAgentId;
-    if (tid) {
-      if (boundAgentId) {
-        setSelectedAgentId(boundAgentId);
-        setSelectedAgentThreadId(tid);
-        setThreadSurface('agent');
-      } else {
-        setSelectedThreadId(tid);
-        setThreadSurface('thread');
-      }
-      markThreadReadIfNeeded(tid);
-    } else {
-      setThreadSurface(boundAgentId ? 'agent' : 'thread');
-    }
+    void import('./lib/operator/voice/voiceSessionStore').then(({ voiceSessionStore }) => {
+      const boundAgentId = voiceSessionStore.getSnapshot().boundAgentId;
+      if (tid) {
+        if (boundAgentId) { setSelectedAgentId(boundAgentId); setSelectedAgentThreadId(tid); setThreadSurface('agent'); }
+        else { setSelectedThreadId(tid); setThreadSurface('thread'); }
+        markThreadReadIfNeeded(tid);
+      } else { setThreadSurface(boundAgentId ? 'agent' : 'thread'); }
+    }).catch(() => { if (tid) { setSelectedThreadId(tid); setThreadSurface('thread'); markThreadReadIfNeeded(tid); } });
     setWorkMode('chat');
     setRoutinesOpen(false);
     setCampaignsOpen(false);
@@ -2642,19 +2619,23 @@ export const App: React.FC = () => {
         />
 
         {/* Isolated Argos Voice & Companion Bar Overlay Host */}
-        <VoiceOverlayHost
-          workspaceId={selectedWorkspaceId}
-          activeDockThreadId={activeDockThreadId}
-          operatorOpen={operatorOpen}
-          companionBarOpen={companionBarOpen}
-          companionContextSnapshot={companionContextSnapshot}
-          zedCallState={zedCallState}
-          onEndCall={handleEndVoiceCall}
-          onOpenSettings={handleOpenVoiceSettings}
-          onCompanionOpenChange={handleCompanionOpenChange}
-          onTransferToThread={handleTransferVoiceToThread}
-          onEndCompanionSession={handleEndCompanionSession}
-        />
+        {(operatorOpen || companionBarOpen) && (
+          <Suspense fallback={null}>
+            <VoiceOverlayHost
+              workspaceId={selectedWorkspaceId}
+              activeDockThreadId={activeDockThreadId}
+              operatorOpen={operatorOpen}
+              companionBarOpen={companionBarOpen}
+              companionContextSnapshot={companionContextSnapshot}
+              zedCallState={zedCallState}
+              onEndCall={handleEndVoiceCall}
+              onOpenSettings={handleOpenVoiceSettings}
+              onCompanionOpenChange={handleCompanionOpenChange}
+              onTransferToThread={handleTransferVoiceToThread}
+              onEndCompanionSession={handleEndCompanionSession}
+            />
+          </Suspense>
+        )}
 
         {hasStageAnnotations && <Suspense fallback={null}><ArgosStageOverlay /></Suspense>}
         {studio3dPerfHudVisible && <Suspense fallback={null}><Studio3DPerfHud /></Suspense>}

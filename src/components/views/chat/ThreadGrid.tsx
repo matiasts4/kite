@@ -603,7 +603,8 @@ const ThreadGridInner: React.FC<ThreadGridProps> = ({
         latestCallbacksRef.current.onApprovalDecision(tid, decision, reqId),
       onChildApprovalDecision: (childTid, decision, reqId) =>
         latestCallbacksRef.current.onApprovalDecision(childTid, decision, reqId),
-      onRewindThread: (messageId) => latestCallbacksRef.current.onRewindThread?.(tid, messageId),
+      onRewindThread: (messageId) =>
+        latestCallbacksRef.current.onRewindThread?.(tid, messageId) ?? Promise.resolve(),
       onLoadEarlierItems: () => latestCallbacksRef.current.onLoadEarlierItems?.(tid),
       onEnsureFullHydrated: () => latestCallbacksRef.current.onEnsureFullHydrated?.(tid),
     };

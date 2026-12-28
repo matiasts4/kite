@@ -1027,41 +1027,46 @@ pub fn resolve_dock_owner_thread_id(thread_id: &str) -> String {
 
 pub(crate) fn list_threads_summaries_from_conn(conn: &Connection) -> Vec<Value> {
     let Ok(mut stmt) = conn.prepare(
-        "SELECT summary_json, CASE WHEN summary_json IS NULL OR summary_json = '' THEN data ELSE NULL END
-         FROM threads ORDER BY updated_at_unix_ms ASC",
+        "SELECT id, summary_json FROM threads ORDER BY updated_at_unix_ms ASC",
     ) else {
         return Vec::new();
     };
     let mut needs_backfill = false;
     let Ok(rows) = stmt.query_map([], |row| {
-        let summary_opt: Option<String> = row.get(0)?;
-        let fallback_opt: Option<String> = row.get(1)?;
-        Ok((summary_opt, fallback_opt))
+        Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
     }) else {
         return Vec::new();
     };
-    let mut out = Vec::new();
-    for row in rows.flatten() {
-        match row {
-            (Some(summary_str), _) if !summary_str.is_empty() => {
-                if let Ok(v) = serde_json::from_str::<Value>(&summary_str) {
-                    if !v.is_null() {
-                        out.push(v);
-                    }
+    let mut out: Vec<Option<Value>> = Vec::new();
+    let mut missing: Vec<(usize, String)> = Vec::new();
+    for (id, summary_opt) in rows.flatten() {
+        if let Some(summary_str) = summary_opt.filter(|s| !s.is_empty()) {
+            if let Ok(v) = serde_json::from_str::<Value>(&summary_str) {
+                if !v.is_null() {
+                    out.push(Some(v));
+                    continue;
                 }
             }
-            (_, Some(data_str)) => {
-                needs_backfill = true;
-                if let Ok(v) = serde_json::from_str::<Value>(&data_str) {
-                    if !v.is_null() {
-                        out.push(to_thread_stub(&v));
-                    }
-                }
-            }
-            _ => {}
         }
+        needs_backfill = true;
+        let pos = out.len();
+        out.push(None);
+        missing.push((pos, id));
     }
     drop(stmt);
+    if !missing.is_empty() {
+        if let Ok(mut data_stmt) = conn.prepare("SELECT data FROM threads WHERE id = ?1 LIMIT 1") {
+            for (pos, id) in missing {
+                if let Ok(raw) = data_stmt.query_row(params![&id], |r| r.get::<_, String>(0)) {
+                    if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                        if !v.is_null() {
+                            out[pos] = Some(to_thread_stub(&v));
+                        }
+                    }
+                }
+            }
+        }
+    }
     if needs_backfill {
         let query_only: i64 = conn
             .query_row("PRAGMA query_only", [], |r| r.get(0))
@@ -1070,7 +1075,7 @@ pub(crate) fn list_threads_summaries_from_conn(conn: &Connection) -> Vec<Value> 
             let _ = persist_blobs::backfill_summary_json_batch(conn, SUMMARY_BACKFILL_BATCH_SIZE);
         }
     }
-    out
+    out.into_iter().flatten().collect()
 }
 
 pub fn list_threads_direct_summaries() -> Vec<Value> {

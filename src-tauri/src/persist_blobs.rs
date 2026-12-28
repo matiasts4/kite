@@ -232,23 +232,13 @@ pub(crate) fn build_thread_stub(thread: &Value) -> Value {
 /// a single thread) and batch-persisted back to `summary_json` so subsequent boots
 /// skip reading `threads.data` overflow pages completely.
 pub(crate) fn load_startup_thread_stubs_from_conn(conn: &mut Connection) -> Vec<Value> {
-    let mut stubs = Vec::new();
-    let mut upgrades: Vec<(String, String)> = Vec::new();
+    let mut stubs: Vec<Option<Value>> = Vec::new();
+    let mut missing_positions: Vec<(usize, String)> = Vec::new();
     {
+        // Uses COVERING INDEX idx_threads_updated_summary so steady-state boots never
+        // touch the multi-hundred-MB `threads.data` overflow pages (~13ms for 2,250 rows).
         let mut stmt = conn
-            .prepare(
-                "SELECT id,
-                        summary_json,
-                        CASE
-                            WHEN summary_json IS NULL
-                              OR summary_json = ''
-                              OR instr(summary_json, '\"_kiteStubVersion\":2') = 0
-                            THEN data
-                            ELSE NULL
-                        END
-                 FROM threads
-                 ORDER BY updated_at_unix_ms ASC",
-            )
+            .prepare("SELECT id, summary_json FROM threads ORDER BY updated_at_unix_ms ASC")
             .expect("failed to prepare startup thread stubs query");
         let mut rows = stmt.query([]).expect("failed to query startup thread stubs");
         while let Ok(Some(row)) = rows.next() {
@@ -256,29 +246,37 @@ pub(crate) fn load_startup_thread_stubs_from_conn(conn: &mut Connection) -> Vec<
                 continue;
             };
             let summary_opt: Option<String> = row.get(1).ok().flatten();
-            let fallback_data_opt: Option<String> = row.get(2).ok().flatten();
-            match (summary_opt, fallback_data_opt) {
-                (Some(summary_str), None) if !summary_str.is_empty() => {
+            if let Some(summary_str) = summary_opt {
+                if summary_str.contains("\"_kiteStubVersion\":2") {
                     if let Ok(v) = serde_json::from_str::<Value>(&summary_str) {
                         if !v.is_null() {
-                            stubs.push(v);
+                            stubs.push(Some(v));
                             continue;
                         }
                     }
                 }
-                (_, Some(raw_data)) => {
+            }
+            let pos = stubs.len();
+            stubs.push(None);
+            missing_positions.push((pos, id));
+        }
+    }
+
+    let mut upgrades: Vec<(String, String)> = Vec::new();
+    if !missing_positions.is_empty() {
+        if let Ok(mut data_stmt) = conn.prepare("SELECT data FROM threads WHERE id = ?1 LIMIT 1") {
+            for (pos, id) in missing_positions {
+                if let Ok(raw_data) = data_stmt.query_row(params![&id], |r| r.get::<_, String>(0)) {
                     if let Ok(full) = serde_json::from_str::<Value>(&raw_data) {
                         if !full.is_null() {
                             let stub = build_thread_stub(&full);
                             if let Ok(serialized) = serde_json::to_string(&stub) {
                                 upgrades.push((id, serialized));
                             }
-                            stubs.push(stub);
-                            continue;
+                            stubs[pos] = Some(stub);
                         }
                     }
                 }
-                _ => {}
             }
         }
     }
@@ -302,7 +300,7 @@ pub(crate) fn load_startup_thread_stubs_from_conn(conn: &mut Connection) -> Vec<
         ));
     }
 
-    stubs
+    stubs.into_iter().flatten().collect()
 }
 
 /// One-time idempotent migration that upgrades persisted agents, routines, idle agent/routine
@@ -575,6 +573,8 @@ pub(crate) fn ensure_threads_summary_and_blobs_schema(
     }
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_threads_updated_at ON threads(updated_at_unix_ms);
+         CREATE INDEX IF NOT EXISTS idx_threads_updated_summary
+             ON threads(updated_at_unix_ms, id, summary_json);
          CREATE TABLE IF NOT EXISTS thread_blobs (
              hash TEXT PRIMARY KEY,
              content BLOB NOT NULL,

@@ -45,19 +45,6 @@ function getSafeLocalStorage(): Storage | null {
   return null;
 }
 
-function readDirectLocaleStorage(): string | null {
-  const storage = getSafeLocalStorage();
-  if (!storage) return null;
-  try {
-    const val = storage.getItem(kitePrefKey('locale'));
-    storageAvailable = true;
-    return val;
-  } catch {
-    storageAvailable = false;
-    return null;
-  }
-}
-
 export function readStoredOrSystemLocale(): AppLocale {
   const saved = readKitePref('locale');
   if (isAppLocale(saved)) {

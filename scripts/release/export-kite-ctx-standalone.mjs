@@ -89,11 +89,25 @@ function main() {
     copyTree(src, dst);
   }
 
-  // 2. Write standalone workspace Cargo.toml + lockfile for offline/reproducible builds
+  // 2. Write standalone workspace Cargo.toml + pruned standalone Cargo.lock
   fs.writeFileSync(path.join(opts.out, 'Cargo.toml'), buildStandaloneCargoToml(), 'utf8');
   const lockSrc = path.join(REPO_ROOT, 'src-tauri', 'Cargo.lock');
+  const lockDst = path.join(opts.out, 'Cargo.lock');
   if (fs.existsSync(lockSrc)) {
-    fs.copyFileSync(lockSrc, path.join(opts.out, 'Cargo.lock'));
+    fs.copyFileSync(lockSrc, lockDst);
+    const prune = spawnSync('cargo', ['metadata', '--format-version', '1'], {
+      cwd: opts.out,
+      stdio: ['ignore', 'ignore', 'pipe'],
+      windowsHide: true,
+    });
+    if (prune.status !== 0) {
+      const stderr = prune.stderr ? prune.stderr.toString('utf8').trim() : '';
+      throw new Error(`Failed to prune standalone Cargo.lock via cargo metadata (exit ${prune.status}): ${stderr}`);
+    }
+    const prunedLock = fs.readFileSync(lockDst, 'utf8');
+    if (/\bname = "tauri(?:-|"|\b)/i.test(prunedLock)) {
+      throw new Error('Standalone export invariant violated: Tauri package remained in pruned Cargo.lock');
+    }
   }
 
   // 3. Copy distribution assets (README, LICENSE, install.sh/ps1, npm, Formula, claude-plugin, workflows)

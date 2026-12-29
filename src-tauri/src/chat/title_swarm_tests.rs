@@ -111,9 +111,27 @@ fn apply_swarm_title_promotes_provisional_and_respects_protected_origins() {
         prov.get("title").and_then(Value::as_str),
         Some("Kite Build, Test & Velocity Audit")
     );
-    assert_eq!(prov.get("titleOrigin").and_then(Value::as_str), Some("generated"));
+    assert_eq!(prov.get("titleOrigin").and_then(Value::as_str), Some("swarm"));
+    assert_eq!(
+        prov.get("titleAutoAttempted").and_then(Value::as_bool),
+        Some(true)
+    );
     assert_eq!(prov.get("updatedAtUnixMs").and_then(Value::as_i64), Some(9_876_543));
+    assert_eq!(
+        crate::chat::title_gen::classify_title_job(prov),
+        None,
+        "swarm coordinator title must not be overwritten by background title_gen"
+    );
+    drop(list);
+    assert!(
+        !crate::chat::title_gen::apply_provider_title_if_eligible(
+            &tid_prov,
+            "Provider Overwrite Attempt"
+        ),
+        "provider title must not overwrite swarm coordinator title"
+    );
 
+    let list = threads().lock().unwrap();
     let user = list
         .iter()
         .find(|t| t.get("id").and_then(Value::as_str) == Some(tid_user.as_str()))

@@ -97,9 +97,10 @@ pub(crate) fn swarm_title_from_thread(thread: &Value) -> Option<String> {
 }
 
 /// Promotes a coordinator's `SwarmCommand::Title` onto its parent thread whenever the thread
-/// still holds a placeholder, provisional, or generated title. Never overwrites manual (`"user"`),
-/// semantic (`"llm"`), provider (`"provider"`), routine, or campaign titles, and preserves
-/// `updatedAtUnixMs` so sidebar ordering stays stable.
+/// still holds a placeholder, provisional, generated, or earlier swarm title. Marks the origin
+/// as `"swarm"` with `titleAutoAttempted: true` so subsequent turns and provider title events
+/// never clobber it, never overwrites manual (`"user"`), semantic (`"llm"`), provider (`"provider"`),
+/// routine, or campaign titles, and preserves `updatedAtUnixMs` so sidebar ordering stays stable.
 pub(crate) fn apply_swarm_title_if_eligible(thread_id: &str, raw_title: &str) -> bool {
     if thread_id.trim().is_empty() {
         return false;
@@ -131,18 +132,19 @@ pub(crate) fn apply_swarm_title_if_eligible(thread_id: &str, raw_title: &str) ->
             return false;
         }
         let current_title = thread.get("title").and_then(Value::as_str).unwrap_or("");
-        if current_title == clean && origin == "generated" {
+        if current_title == clean && origin == "swarm" {
             return false;
         }
 
         thread["title"] = json!(clean);
-        thread["titleOrigin"] = json!("generated");
+        thread["titleOrigin"] = json!("swarm");
+        thread["titleAutoAttempted"] = json!(true);
         let updated_at = bump_revision_preserving_timestamp(thread);
         crate::chat::thread_index::index_thread(thread);
         updated_at
     };
 
     crate::persist::persist_thread_async(thread_id);
-    emit_title_updated_event(thread_id, &clean, "generated", updated);
+    emit_title_updated_event(thread_id, &clean, "swarm", updated);
     true
 }

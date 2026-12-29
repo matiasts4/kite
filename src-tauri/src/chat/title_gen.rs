@@ -1,5 +1,5 @@
 //! Semantic background thread title generation (fast HTTP + isolated warm ACP daemon)
-//! with sliding-window context, topic-shift evolution (`KEEP` hysteresis), and
+//! with generate-once initial titling, whole-arc context for manual regeneration, and
 //! ES/EN local heuristic fallback.
 
 #[path = "title_lang.rs"]
@@ -34,11 +34,6 @@ pub const TITLE_GEN_WARM_TIMEOUT: Duration = Duration::from_secs(15);
 pub const TITLE_GEN_TIMEOUT: Duration = TITLE_GEN_COLD_TIMEOUT;
 pub const TITLE_HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub const TITLE_MAX_AUTO_REVISIONS: u32 = 3;
-pub const TITLE_EVOLUTION_FIRST_CHECK_TURNS: usize = 4;
-pub const TITLE_EVOLUTION_STEP_TURNS: usize = 5;
-pub const TITLE_TOPIC_DRIFT_JACCARD_MAX: f64 = 0.15;
-
 pub(crate) const DEFAULT_THREAD_TITLE_MAX_CHARS: usize = 60;
 const WARM_TITLE_MAX_TURNS: u32 = 32;
 const WARM_TITLE_IDLE_TTL: Duration = Duration::from_secs(180);
@@ -54,10 +49,8 @@ const CONTEXT_ASSISTANT_CAP_CHARS: usize = 220;
 const CONTEXT_TOOL_LABEL_CAP_CHARS: usize = 60;
 const CONTEXT_MAX_TOOL_LABELS: usize = 5;
 const CONTEXT_TOTAL_CAP_CHARS: usize = 1440;
-const MAX_ANCHOR_TOKENS: usize = 32;
 
 const TITLE_SYSTEM_PROMPT_INITIAL: &str = "Generate a concise 3-6 word conversation title capturing the main subject in the conversation's language (max 60 chars, plain text only, no quotes, no trailing period). Focus on the core feature, bug, or goal rather than routine git, test, build, or wrap-up commands.";
-const TITLE_SYSTEM_PROMPT_EVOLUTION: &str = "You maintain the title of an ongoing conversation. Strongly prefer replying with the exact single word KEEP. Reply KEEP whenever the current title still fits the overall conversation, or when recent messages are merely operational, wrap-up, or follow-up steps of the same work (such as git commit, push, merge, rebase, PR, running tests, fixing lint or build errors, releasing, summarizing, or brief confirmations). Only generate a replacement title (3-6 words in the conversation's language, max 60 chars, plain text only, no quotes, no trailing period) if the main subject of the whole conversation has genuinely shifted to a clearly different sustained topic or needs a refinement to reflect the broader scope.";
 
 /// Conversational greetings and ES/EN filler preambles, ordered longest-first
 /// within logical groups and matched at word/punctuation boundaries.
@@ -1065,17 +1058,6 @@ fn is_meta_steering_token(token: &str) -> bool {
     )
 }
 
-fn domain_tokens_of(text: &str) -> BTreeSet<String> {
-    tokenize_anchor_text(text)
-        .into_iter()
-        .filter(|tok| {
-            !tok.chars().all(|c| c.is_ascii_digit())
-                && !is_workflow_command_token(tok)
-                && !is_meta_steering_token(tok)
-        })
-        .collect()
-}
-
 /// Returns true when a prompt or candidate title is purely operational/workflow housekeeping
 /// (git push/commit/merge/rebase/PR, running tests/lint/build/release) or a brief confirmation/
 /// steering turn that should not hijack an ongoing thread's topic title.
@@ -1452,42 +1434,6 @@ fn is_rejected_llm_placeholder(title: &str) -> bool {
             | "keep"
             | "json"
     )
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum TitleLlmOutcome {
-    Keep,
-    Title(String),
-}
-
-pub(crate) fn parse_title_generation_output(
-    raw: &str,
-    is_evolution: bool,
-) -> Option<TitleLlmOutcome> {
-    if is_evolution {
-        let normalized = replace_pua_tokens(raw)
-            .replace("\r\n", "\n")
-            .replace('\r', "\n");
-        for raw_line in normalized.lines() {
-            let trimmed = raw_line.trim();
-            if trimmed.is_empty()
-                || is_horizontal_rule(trimmed)
-                || trimmed.starts_with("```")
-                || trimmed.starts_with("~~~")
-            {
-                continue;
-            }
-            let stripped = strip_wrapping_delimiters(trimmed)
-                .trim_end_matches(|c: char| matches!(c, '.' | ':' | ';' | '!'))
-                .trim();
-            let stripped = strip_wrapping_delimiters(stripped).trim();
-            if stripped.eq_ignore_ascii_case("keep") {
-                return Some(TitleLlmOutcome::Keep);
-            }
-            break;
-        }
-    }
-    sanitize_llm_title(raw).map(TitleLlmOutcome::Title)
 }
 
 /// Sanitizes raw LLM title output into a clean 2..=60 char title, rejecting placeholders.
@@ -2513,8 +2459,7 @@ fn post_http_title_json(
     provider_label: &str,
     req: reqwest::blocking::RequestBuilder,
     extractor: fn(&Value) -> Option<String>,
-    is_evolution: bool,
-) -> Result<TitleLlmOutcome, String> {
+) -> Result<String, String> {
     let resp = req.send().map_err(|e| {
         let msg = format!("title_gen HTTP {provider_label} request failed: {e}");
         chat_log(&msg);
@@ -2542,7 +2487,7 @@ fn post_http_title_json(
         chat_log(&msg);
         msg
     })?;
-    parse_title_generation_output(&raw, is_evolution).ok_or_else(|| {
+    sanitize_llm_title(&raw).ok_or_else(|| {
         let msg = format!(
             "title_gen HTTP {provider_label} returned invalid or placeholder title: {:?}",
             raw
@@ -2555,8 +2500,7 @@ fn post_http_title_json(
 pub(crate) fn generate_title_via_http(
     system_prompt: &str,
     user_prompt: &str,
-    is_evolution: bool,
-) -> Result<TitleLlmOutcome, String> {
+) -> Result<String, String> {
     if http_titles_disabled() {
         return Err("HTTP title generation disabled".to_string());
     }
@@ -2609,9 +2553,8 @@ pub(crate) fn generate_title_via_http(
             "gemini/gemini-2.5-flash-lite",
             req,
             parse_gemini_response_text,
-            is_evolution,
         ) {
-            Ok(outcome) => return Ok(outcome),
+            Ok(title) => return Ok(title),
             Err(err) => last_err = err,
         }
     }
@@ -2631,13 +2574,8 @@ pub(crate) fn generate_title_via_http(
             .post(url)
             .bearer_auth(key.trim())
             .json(&payload);
-        match post_http_title_json(
-            "openai/gpt-4o-mini",
-            req,
-            parse_openai_response_text,
-            is_evolution,
-        ) {
-            Ok(outcome) => return Ok(outcome),
+        match post_http_title_json("openai/gpt-4o-mini", req, parse_openai_response_text) {
+            Ok(title) => return Ok(title),
             Err(err) => last_err = err,
         }
     }
@@ -2662,9 +2600,8 @@ pub(crate) fn generate_title_via_http(
             "anthropic/claude-haiku-4-5-20251001",
             req,
             parse_anthropic_response_text,
-            is_evolution,
         ) {
-            Ok(outcome) => return Ok(outcome),
+            Ok(title) => return Ok(title),
             Err(err) => last_err = err,
         }
     }
@@ -2675,8 +2612,7 @@ pub(crate) fn generate_title_via_http(
 fn generate_title_via_warm_pool(
     system_prompt: &str,
     user_prompt: &str,
-    is_evolution: bool,
-) -> Result<TitleLlmOutcome, String> {
+) -> Result<String, String> {
     let bin = resolve_agy_bin().ok_or_else(|| {
         let msg = "agy binary not found for ACP title worker".to_string();
         chat_log(&format!("title_gen: {msg}"));
@@ -2696,7 +2632,7 @@ fn generate_title_via_warm_pool(
             chat_log(&format!("title_gen ACP worker error: {}", e.message));
             e.message
         })?;
-    parse_title_generation_output(&raw, is_evolution).ok_or_else(|| {
+    sanitize_llm_title(&raw).ok_or_else(|| {
         let msg = format!(
             "title_gen ACP worker returned invalid or placeholder title: {:?}",
             raw
@@ -2706,17 +2642,13 @@ fn generate_title_via_warm_pool(
     })
 }
 
-fn generate_title_layer2(
-    system_prompt: &str,
-    user_prompt: &str,
-    is_evolution: bool,
-) -> Result<TitleLlmOutcome, String> {
+fn generate_title_layer2(system_prompt: &str, user_prompt: &str) -> Result<String, String> {
     if !http_titles_disabled() {
-        if let Ok(outcome) = generate_title_via_http(system_prompt, user_prompt, is_evolution) {
-            return Ok(outcome);
+        if let Ok(title) = generate_title_via_http(system_prompt, user_prompt) {
+            return Ok(title);
         }
     }
-    generate_title_via_warm_pool(system_prompt, user_prompt, is_evolution)
+    generate_title_via_warm_pool(system_prompt, user_prompt)
 }
 
 // ---------------------------------------------------------------------------
@@ -3007,30 +2939,7 @@ pub(crate) fn tokenize_anchor_text(text: &str) -> BTreeSet<String> {
     out
 }
 
-fn compute_anchor_tokens(title: &str, prompts: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    let mut push_from = |text: &str| {
-        for tok in tokenize_anchor_text(text) {
-            if out.len() >= MAX_ANCHOR_TOKENS {
-                break;
-            }
-            if seen.insert(tok.clone()) {
-                out.push(tok);
-            }
-        }
-    };
-    push_from(title);
-    if let Some(first) = prompts.first() {
-        push_from(first);
-    }
-    for prompt in prompts.iter().rev().take(2) {
-        push_from(prompt);
-    }
-    out
-}
-
-fn evolution_prompt_basis(thread: &Value) -> Vec<String> {
+fn title_prompt_basis(thread: &Value) -> Vec<String> {
     let topic = topic_bearing_human_prompts(thread);
     if !topic.is_empty() {
         topic
@@ -3039,28 +2948,37 @@ fn evolution_prompt_basis(thread: &Value) -> Vec<String> {
     }
 }
 
-fn jaccard_similarity(anchor: &BTreeSet<String>, recent: &BTreeSet<String>) -> f64 {
-    if recent.is_empty() {
-        return 1.0;
+fn is_settled_title_origin(origin: &str) -> bool {
+    matches!(
+        origin,
+        "user" | "llm" | "provider" | "routine" | "campaign" | "swarm"
+    )
+}
+
+fn has_established_legacy_title(thread: &Value, origin: &str, substantive_count: usize) -> bool {
+    if origin == "provisional" || substantive_count <= 1 {
+        return false;
     }
-    if anchor.is_empty() {
-        return 0.0;
-    }
-    let intersection = anchor.intersection(recent).count();
-    let union = anchor.union(recent).count();
-    if union == 0 {
-        1.0
-    } else {
-        intersection as f64 / union as f64
-    }
+    let current_title = thread
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    !is_placeholder_title(current_title)
+        && !is_low_signal_greeting(current_title)
+        && !crate::chat::title_swarm::is_swarm_command_title(current_title)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TitleJob {
     Initial,
-    Evolution { current_title: String },
 }
 
+/// Returns `Some(TitleJob::Initial)` solely when a thread still needs its one-time
+/// initial semantic title. Once titled (`"llm"`, `"provider"`, `"swarm"`, `"user"`,
+/// `"routine"`, `"campaign"`), already attempted (`titleAutoAttempted: true`), or already
+/// holding an established multi-turn legacy title, returns `None` so titles never drift
+/// mid-conversation or re-run background LLM calls on every prompt.
 pub(crate) fn classify_title_job(thread: &Value) -> Option<TitleJob> {
     if archived_at_ms(thread).is_some()
         || is_thread_stub(thread)
@@ -3073,99 +2991,18 @@ pub(crate) fn classify_title_job(thread: &Value) -> Option<TitleJob> {
         .get("titleOrigin")
         .and_then(Value::as_str)
         .unwrap_or("");
-    if matches!(origin, "user" | "routine" | "campaign") {
+    if is_settled_title_origin(origin)
+        || thread.get("titleAutoAttempted").and_then(Value::as_bool) == Some(true)
+    {
         return None;
     }
 
     let prompts = substantive_human_prompts(thread);
-    if prompts.is_empty() {
+    if prompts.is_empty() || has_established_legacy_title(thread, origin, prompts.len()) {
         return None;
     }
 
-    let current_title = thread
-        .get("title")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-
-    if !matches!(origin, "llm" | "provider") || is_placeholder_title(current_title) {
-        return Some(TitleJob::Initial);
-    }
-
-    let title_revision = thread
-        .get("titleRevision")
-        .and_then(Value::as_u64)
-        .unwrap_or(1) as u32;
-    if title_revision >= TITLE_MAX_AUTO_REVISIONS {
-        return None;
-    }
-
-    // Never evaluate topic drift on an operational/wrap-up/confirmation turn (e.g. git push/merge).
-    if prompts
-        .last()
-        .is_some_and(|latest| is_operational_or_meta_prompt(latest))
-    {
-        return None;
-    }
-
-    let topic_prompts = topic_bearing_human_prompts(thread);
-    let turn_count = topic_prompts.len();
-    let last_checked_turns = thread
-        .get("titleTurnCount")
-        .and_then(Value::as_u64)
-        .unwrap_or(1) as usize;
-    let next_check_at = if title_revision <= 1 && last_checked_turns < TITLE_EVOLUTION_FIRST_CHECK_TURNS
-    {
-        TITLE_EVOLUTION_FIRST_CHECK_TURNS
-    } else {
-        last_checked_turns.saturating_add(TITLE_EVOLUTION_STEP_TURNS)
-    };
-    if turn_count < next_check_at || turn_count < 2 {
-        return None;
-    }
-
-    // Sustained-drift veto: if either of the latest 2 topic-bearing prompts still shares
-    // >= 2 domain terms with the current title, the conversation remains on topic.
-    let title_domain = domain_tokens_of(current_title);
-    if title_domain.len() >= 2
-        && topic_prompts
-            .iter()
-            .rev()
-            .take(2)
-            .any(|p| domain_tokens_of(p).intersection(&title_domain).count() >= 2)
-    {
-        return None;
-    }
-
-    let mut anchor_set: BTreeSet<String> = thread
-        .get("titleAnchorTokens")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(|s| s.trim().to_lowercase())
-                .filter(|s| !s.is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
-    anchor_set.extend(tokenize_anchor_text(current_title));
-    if anchor_set.len() <= tokenize_anchor_text(current_title).len() {
-        anchor_set.extend(tokenize_anchor_text(&topic_prompts[0]));
-    }
-
-    let mut recent_set = BTreeSet::new();
-    for prompt in topic_prompts.iter().rev().take(2) {
-        recent_set.extend(tokenize_anchor_text(prompt));
-    }
-
-    let jaccard = jaccard_similarity(&anchor_set, &recent_set);
-    if jaccard < TITLE_TOPIC_DRIFT_JACCARD_MAX {
-        Some(TitleJob::Evolution {
-            current_title: current_title.to_string(),
-        })
-    } else {
-        None
-    }
+    Some(TitleJob::Initial)
 }
 
 pub(crate) fn bump_revision_preserving_timestamp(thread: &mut Value) -> i64 {
@@ -3183,9 +3020,39 @@ pub(crate) fn bump_revision_preserving_timestamp(thread: &mut Value) -> i64 {
     resolved_updated
 }
 
+fn mark_initial_title_attempted(thread_id: &str) {
+    let updated = {
+        let mut items = threads().lock().unwrap();
+        let Some(thread) = items
+            .iter_mut()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id))
+        else {
+            return;
+        };
+
+        if archived_at_ms(thread).is_some()
+            || is_thread_stub(thread)
+            || is_background_title_excluded_thread(thread)
+        {
+            return;
+        }
+        if thread.get("titleAutoAttempted").and_then(Value::as_bool) == Some(true) {
+            return;
+        }
+
+        thread["titleAutoAttempted"] = json!(true);
+        bump_revision_preserving_timestamp(thread);
+        true
+    };
+
+    if updated {
+        crate::persist::persist_thread_async(thread_id);
+    }
+}
+
 /// Applies a native provider-emitted title (e.g. ACP `session_info_update.title` or
-/// Codex `thread/name/updated`) if the thread is eligible and has at least one
-/// substantive human prompt. Preserves `updatedAtUnixMs` so sidebar sort order never jumps.
+/// Codex `thread/name/updated`) once on the first substantive prompt if the thread is
+/// still eligible. Preserves `updatedAtUnixMs` so sidebar sort order never jumps.
 pub fn apply_provider_title_if_eligible(thread_id: &str, raw_title: &str) -> bool {
     if thread_id.trim().is_empty() {
         return false;
@@ -3213,26 +3080,29 @@ pub fn apply_provider_title_if_eligible(thread_id: &str, raw_title: &str) -> boo
             .get("titleOrigin")
             .and_then(Value::as_str)
             .unwrap_or("");
-        if matches!(origin, "user" | "llm" | "provider" | "routine" | "campaign") {
+        if is_settled_title_origin(origin)
+            || thread.get("titleAutoAttempted").and_then(Value::as_bool) == Some(true)
+        {
             return false;
         }
-        let prompts = evolution_prompt_basis(thread);
-        if prompts.is_empty() { return false; }
-        let lang = title_lang::detect_title_language(&prompts, &crate::remote::current_app_locale());
-        if title_lang::provider_title_conflicts_with_language(&clean, lang) { return false; }
-
-        let prev_rev = thread
-            .get("titleRevision")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let next_rev = prev_rev.saturating_add(1).max(1);
-        let anchor_tokens = compute_anchor_tokens(&clean, &prompts);
+        let substantive = substantive_human_prompts(thread);
+        if substantive.is_empty() || has_established_legacy_title(thread, origin, substantive.len())
+        {
+            return false;
+        }
+        let prompts = title_prompt_basis(thread);
+        if prompts.is_empty() {
+            return false;
+        }
+        let lang =
+            title_lang::detect_title_language(&prompts, &crate::remote::current_app_locale());
+        if title_lang::provider_title_conflicts_with_language(&clean, lang) {
+            return false;
+        }
 
         thread["title"] = json!(clean);
         thread["titleOrigin"] = json!("provider");
-        thread["titleTurnCount"] = json!(prompts.len() as u64);
-        thread["titleRevision"] = json!(next_rev);
-        thread["titleAnchorTokens"] = json!(anchor_tokens);
+        thread["titleAutoAttempted"] = json!(true);
         let updated_at = bump_revision_preserving_timestamp(thread);
         crate::chat::thread_index::index_thread(thread);
         updated_at
@@ -3249,9 +3119,7 @@ fn apply_title_update(
     new_origin: &str,
     profile_id: Option<&str>,
     allow_overwrite_protected: bool,
-    allow_evolution_overwrite: bool,
 ) -> Option<(Value, i64)> {
-    let mut emitted_title_change = false;
     let updated = {
         let mut items = threads().lock().unwrap();
         let thread = items
@@ -3269,178 +3137,47 @@ fn apply_title_update(
                 .get("titleOrigin")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            if matches!(origin, "user" | "routine" | "campaign") {
-                return None;
-            }
-            if !allow_evolution_overwrite && matches!(origin, "llm" | "provider") {
+            if is_settled_title_origin(origin) {
                 return None;
             }
         }
 
-        let prompts = evolution_prompt_basis(thread);
-        let prev_title = thread
-            .get("title")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let prev_rev = thread
-            .get("titleRevision")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let next_rev = prev_rev.saturating_add(1).max(1);
-        let anchor_tokens = compute_anchor_tokens(new_title, &prompts);
-
-        if !allow_overwrite_protected && allow_evolution_overwrite && prev_title == new_title {
-            thread["titleTurnCount"] = json!(prompts.len() as u64);
-            thread["titleAnchorTokens"] = json!(anchor_tokens);
-            let updated_at = bump_revision_preserving_timestamp(thread);
-            crate::chat::thread_index::index_thread(thread);
-            (thread.clone(), updated_at)
-        } else {
-            thread["title"] = json!(new_title);
-            thread["titleOrigin"] = json!(new_origin);
-            thread["titleTurnCount"] = json!(prompts.len() as u64);
-            thread["titleRevision"] = json!(next_rev);
-            thread["titleAnchorTokens"] = json!(anchor_tokens);
-            if let Some(pid) = profile_id {
-                thread["profileId"] = json!(pid);
-            }
-            let updated_at = bump_revision_preserving_timestamp(thread);
-            crate::chat::thread_index::index_thread(thread);
-            emitted_title_change = true;
-            (thread.clone(), updated_at)
+        thread["title"] = json!(new_title);
+        thread["titleOrigin"] = json!(new_origin);
+        thread["titleAutoAttempted"] = json!(true);
+        if let Some(pid) = profile_id {
+            thread["profileId"] = json!(pid);
         }
+        let updated_at = bump_revision_preserving_timestamp(thread);
+        crate::chat::thread_index::index_thread(thread);
+        (thread.clone(), updated_at)
     };
 
     crate::persist::persist_thread_async(thread_id);
-    if emitted_title_change {
-        emit_title_updated_event(thread_id, new_title, new_origin, updated.1);
-    }
+    emit_title_updated_event(thread_id, new_title, new_origin, updated.1);
     Some(updated)
 }
 
-fn apply_keep_evolution_checkpoint(thread_id: &str) -> bool {
-    let applied = {
-        let mut items = threads().lock().unwrap();
-        let Some(thread) = items
-            .iter_mut()
-            .find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id))
-        else {
-            return false;
-        };
-
-        if archived_at_ms(thread).is_some()
-            || is_thread_stub(thread)
-            || is_background_title_excluded_thread(thread)
-        {
-            return false;
-        }
-        let origin = thread
-            .get("titleOrigin")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if matches!(origin, "user" | "routine" | "campaign") {
-            return false;
-        }
-
-        let current_title = thread
-            .get("title")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let prompts = evolution_prompt_basis(thread);
-        let mut anchor_tokens = Vec::new();
-        let mut seen = HashSet::new();
-        for tok in tokenize_anchor_text(&current_title) {
-            if anchor_tokens.len() >= MAX_ANCHOR_TOKENS {
-                break;
-            }
-            if seen.insert(tok.clone()) {
-                anchor_tokens.push(tok);
-            }
-        }
-        if let Some(arr) = thread.get("titleAnchorTokens").and_then(Value::as_array) {
-            for tok in arr
-                .iter()
-                .filter_map(Value::as_str)
-                .map(|s| s.trim().to_lowercase())
-                .filter(|s| !s.is_empty())
-            {
-                if anchor_tokens.len() >= MAX_ANCHOR_TOKENS {
-                    break;
-                }
-                if seen.insert(tok.clone()) {
-                    anchor_tokens.push(tok);
-                }
-            }
-        }
-        for prompt in prompts.iter().rev().take(2) {
-            for tok in tokenize_anchor_text(prompt) {
-                if anchor_tokens.len() >= MAX_ANCHOR_TOKENS {
-                    break;
-                }
-                if seen.insert(tok.clone()) {
-                    anchor_tokens.push(tok);
-                }
-            }
-        }
-
-        thread["titleTurnCount"] = json!(prompts.len() as u64);
-        thread["titleAnchorTokens"] = json!(anchor_tokens);
-        bump_revision_preserving_timestamp(thread);
-        crate::chat::thread_index::index_thread(thread);
-        true
-    };
-
-    if applied {
-        crate::persist::persist_thread_async(thread_id);
-    }
-    applied
-}
-
-fn apply_title_job_outcome(thread_id: &str, job: &TitleJob, outcome: TitleLlmOutcome) -> bool {
-    match (job, outcome) {
-        (TitleJob::Evolution { .. }, TitleLlmOutcome::Keep) => {
-            apply_keep_evolution_checkpoint(thread_id)
-        }
-        (TitleJob::Initial, TitleLlmOutcome::Keep) => false,
-        (TitleJob::Initial, TitleLlmOutcome::Title(clean)) => {
-            apply_title_update(thread_id, &clean, "llm", None, false, false).is_some()
-        }
-        (TitleJob::Evolution { current_title }, TitleLlmOutcome::Title(clean)) => {
-            if is_operational_or_meta_prompt(&clean) {
-                chat_log(&format!(
-                    "title_gen rejected operational evolution candidate {:?} for thread {thread_id}, keeping {:?}",
-                    clean, current_title
-                ));
-                return apply_keep_evolution_checkpoint(thread_id);
-            }
-            apply_title_update(thread_id, &clean, "llm", None, false, true).is_some()
-        }
-    }
-}
-
-/// Applies a generated semantic title to a thread if it has not been manually
-/// renamed (`titleOrigin == "user"`), LLM-titled (`"llm"`), or provider-titled (`"provider"`).
+/// Applies a generated semantic title to a thread if it has not already settled
+/// (`"user"`, `"llm"`, `"provider"`, `"swarm"`, `"routine"`, `"campaign"`).
 pub fn apply_semantic_title_result(thread_id: &str, generated_title: &str) -> bool {
     let Some(clean) = sanitize_llm_title(generated_title) else {
         return false;
     };
-    apply_title_update(thread_id, &clean, "llm", None, false, false).is_some()
+    apply_title_update(thread_id, &clean, "llm", None, false).is_some()
 }
 
-fn build_prompts_for_job(job: &TitleJob, ctx: &str, lang: title_lang::TitleLanguage) -> (String, String, bool) {
-    let (base, body, evo) = match job {
-        TitleJob::Initial => (TITLE_SYSTEM_PROMPT_INITIAL, format!("Conversation:\n{ctx}"), false),
-        TitleJob::Evolution { current_title } => (TITLE_SYSTEM_PROMPT_EVOLUTION, format!("Current title: \"{current_title}\"\n\nConversation:\n{ctx}"), true),
-    };
-    let (sys, user) = title_lang::apply_language_directive(base, body, lang);
-    (sys, user, evo)
+fn build_initial_prompts(ctx: &str, lang: title_lang::TitleLanguage) -> (String, String) {
+    title_lang::apply_language_directive(
+        TITLE_SYSTEM_PROMPT_INITIAL,
+        format!("Conversation:\n{ctx}"),
+        lang,
+    )
 }
 
-/// Executes semantic title generation (initial or topic-shift evolution) synchronously
-/// with a caller-provided generator, honoring eligibility checks, context extraction,
-/// in-flight dedup, and rename race guards.
+/// Executes one-time initial semantic title generation synchronously with a caller-provided
+/// generator, honoring eligibility checks, context extraction, in-flight dedup, single-attempt
+/// persistence, and rename race guards.
 pub fn run_semantic_title_for_thread_with<F>(thread_id: &str, generator: F) -> bool
 where
     F: FnOnce(&str) -> Result<String, String>,
@@ -3452,7 +3189,7 @@ where
         return false;
     };
 
-    let job_and_context = {
+    let ctx_and_lang = {
         let items = threads().lock().unwrap();
         let Some(thread) = items
             .iter()
@@ -3460,41 +3197,41 @@ where
         else {
             return false;
         };
-        let Some(job) = classify_title_job(thread) else {
+        let Some(TitleJob::Initial) = classify_title_job(thread) else {
             return false;
         };
-        let Some(ctx) = build_title_context(thread) else { return false; };
-        let lang = title_lang::detect_title_language(&evolution_prompt_basis(thread), &crate::remote::current_app_locale());
-        (job, ctx, lang)
+        let Some(ctx) = build_title_context(thread) else {
+            return false;
+        };
+        let lang = title_lang::detect_title_language(
+            &title_prompt_basis(thread),
+            &crate::remote::current_app_locale(),
+        );
+        (ctx, lang)
     };
 
-    let (job, ctx, lang) = job_and_context;
-    let (_sys, user_prompt, is_evolution) = build_prompts_for_job(&job, &ctx, lang);
-    let input_for_fn = if is_evolution {
-        user_prompt.as_str()
-    } else {
-        ctx.as_str()
-    };
-
-    match generator(input_for_fn) {
-        Ok(raw_output) => match parse_title_generation_output(&raw_output, is_evolution) {
-            Some(outcome) => apply_title_job_outcome(thread_id, &job, outcome),
+    let (ctx, _lang) = ctx_and_lang;
+    match generator(&ctx) {
+        Ok(raw_output) => match sanitize_llm_title(&raw_output) {
+            Some(clean) => apply_title_update(thread_id, &clean, "llm", None, false).is_some(),
             None => {
                 chat_log(&format!(
                     "title_gen ignored invalid/placeholder output for thread {thread_id}: {:?}",
                     raw_output
                 ));
+                mark_initial_title_attempted(thread_id);
                 false
             }
         },
         Err(err) => {
             chat_log(&format!("title_gen generator error for thread {thread_id}: {err}"));
+            mark_initial_title_attempted(thread_id);
             false
         }
     }
 }
 
-/// Schedules non-blocking background semantic title generation (initial or evolution)
+/// Schedules non-blocking background one-time initial semantic title generation
 /// for an eligible thread.
 pub fn schedule_async_semantic_title(thread_id: &str) {
     if thread_id.trim().is_empty() || llm_titles_disabled() {
@@ -3504,7 +3241,7 @@ pub fn schedule_async_semantic_title(thread_id: &str) {
         return;
     };
 
-    let job_and_context = {
+    let ctx_and_lang = {
         let items = threads().lock().unwrap();
         let Some(thread) = items
             .iter()
@@ -3512,30 +3249,38 @@ pub fn schedule_async_semantic_title(thread_id: &str) {
         else {
             return;
         };
-        let Some(job) = classify_title_job(thread) else {
+        let Some(TitleJob::Initial) = classify_title_job(thread) else {
             return;
         };
-        let Some(ctx) = build_title_context(thread) else { return; };
-        let lang = title_lang::detect_title_language(&evolution_prompt_basis(thread), &crate::remote::current_app_locale());
-        (job, ctx, lang)
+        let Some(ctx) = build_title_context(thread) else {
+            return;
+        };
+        let lang = title_lang::detect_title_language(
+            &title_prompt_basis(thread),
+            &crate::remote::current_app_locale(),
+        );
+        (ctx, lang)
     };
 
-    let (job, ctx, lang) = job_and_context;
+    let (ctx, lang) = ctx_and_lang;
     let tid = thread_id.to_string();
     let _ = std::thread::Builder::new()
         .name(format!("kite-title-gen-{}", &tid.chars().take(8).collect::<String>()))
         .spawn(move || {
             let _guard = guard;
-            if llm_titles_disabled() { return; }
-            let (system_prompt, user_prompt, is_evolution) = build_prompts_for_job(&job, &ctx, lang);
-            match generate_title_layer2(&system_prompt, &user_prompt, is_evolution) {
-                Ok(outcome) => {
-                    let _ = apply_title_job_outcome(&tid, &job, outcome);
+            if llm_titles_disabled() {
+                return;
+            }
+            let (system_prompt, user_prompt) = build_initial_prompts(&ctx, lang);
+            match generate_title_layer2(&system_prompt, &user_prompt) {
+                Ok(clean) => {
+                    let _ = apply_title_update(&tid, &clean, "llm", None, false);
                 }
                 Err(err) => {
                     chat_log(&format!(
                         "title_gen async failed for thread {tid}: {err}"
                     ));
+                    mark_initial_title_attempted(&tid);
                 }
             }
         });
@@ -3596,7 +3341,7 @@ where
 
     if let Some((new_title, new_origin)) = chosen {
         if let Some((updated, _)) =
-            apply_title_update(thread_id, &new_title, new_origin, profile_id, true, true)
+            apply_title_update(thread_id, &new_title, new_origin, profile_id, true)
         {
             return updated;
         }
@@ -3610,17 +3355,36 @@ where
 /// `chat-thread-title-updated`, and returns the updated thread.
 pub fn regenerate_semantic_title(thread_id: &str, profile_id: Option<&str>) -> Value {
     if llm_titles_disabled() {
-        regenerate_semantic_title_with::<fn(&str) -> Result<String, String>>(thread_id, profile_id, None)
+        regenerate_semantic_title_with::<fn(&str) -> Result<String, String>>(
+            thread_id,
+            profile_id,
+            None,
+        )
     } else {
         hydrate_thread(thread_id);
-        let lang = threads().lock().ok().and_then(|items| items.iter().find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id)).map(|t| title_lang::detect_title_language(&evolution_prompt_basis(t), &crate::remote::current_app_locale()))).unwrap_or(title_lang::TitleLanguage::ConversationDefault);
-        regenerate_semantic_title_with(thread_id, profile_id, Some(move |ctx: &str| {
-            let (sys, user_prompt) = title_lang::apply_language_directive(TITLE_SYSTEM_PROMPT_INITIAL, format!("Conversation:\n{ctx}"), lang);
-            match generate_title_layer2(&sys, &user_prompt, false)? {
-                TitleLlmOutcome::Title(t) => Ok(t),
-                TitleLlmOutcome::Keep => Err("unexpected KEEP on manual regenerate".to_string()),
-            }
-        }))
+        let lang = threads()
+            .lock()
+            .ok()
+            .and_then(|items| {
+                items
+                    .iter()
+                    .find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id))
+                    .map(|t| {
+                        title_lang::detect_title_language(
+                            &title_prompt_basis(t),
+                            &crate::remote::current_app_locale(),
+                        )
+                    })
+            })
+            .unwrap_or(title_lang::TitleLanguage::ConversationDefault);
+        regenerate_semantic_title_with(
+            thread_id,
+            profile_id,
+            Some(move |ctx: &str| {
+                let (sys, user_prompt) = build_initial_prompts(ctx, lang);
+                generate_title_layer2(&sys, &user_prompt)
+            }),
+        )
     }
 }
 
@@ -3895,23 +3659,6 @@ mod tests {
         let long = "Word ".repeat(20);
         let sanitized = sanitize_llm_title(&long).expect("truncated");
         assert!(sanitized.chars().count() <= 60);
-    }
-
-    #[test]
-    fn parse_title_generation_output_handles_keep_only_in_evolution_mode() {
-        assert_eq!(
-            parse_title_generation_output("KEEP", true),
-            Some(TitleLlmOutcome::Keep)
-        );
-        assert_eq!(
-            parse_title_generation_output("  `keep.` \n", true),
-            Some(TitleLlmOutcome::Keep)
-        );
-        assert_eq!(parse_title_generation_output("KEEP", false), None);
-        assert_eq!(
-            parse_title_generation_output("Refactor ACP Title Daemon", true),
-            Some(TitleLlmOutcome::Title("Refactor ACP Title Daemon".to_string()))
-        );
     }
 
     #[test]
@@ -4205,160 +3952,16 @@ mod tests {
             .unwrap();
         assert_eq!(stored["title"], json!("SQLite FTS5 Search"));
         assert_eq!(stored["titleOrigin"], json!("provider"));
-        assert_eq!(stored["titleTurnCount"], json!(1));
-        assert_eq!(stored["titleRevision"], json!(1));
+        assert_eq!(stored["titleAutoAttempted"], json!(true));
         assert_eq!(stored["updatedAtUnixMs"], json!(1_234_567));
         assert_ne!(stored["revision"], json!("rev-init"));
-        assert!(stored["titleAnchorTokens"]
-            .as_array()
-            .is_some_and(|a| a.iter().any(|v| v == "fts5")));
     }
 
     #[test]
-    fn classify_title_job_and_keep_hysteresis_evolve_only_on_real_topic_shifts() {
-        let tid = format!("title-evolve-{}", uuid::Uuid::new_v4().simple());
-        let _c = RemoveThread(tid.clone());
-        {
-            let mut list = threads().lock().unwrap();
-            list.push(json!({
-                "id": tid,
-                "title": "New Chat",
-                "updatedAtUnixMs": 555_000,
-                "items": [
-                    chat_item("u1", "user", "Implement FTS5 full-text search in SQLite", false),
-                    chat_item("a1", "assistant", "Setting up FTS5 virtual table.", false)
-                ]
-            }));
-        }
-
-        // Turn 1 -> Initial
-        assert!(run_semantic_title_for_thread_with(&tid, |_| {
-            Ok("SQLite FTS5 Thread Search".to_string())
-        }));
-        {
-            let list = threads().lock().unwrap();
-            let t = list.iter().find(|t| t["id"] == tid).unwrap();
-            assert_eq!(t["title"], json!("SQLite FTS5 Thread Search"));
-            assert_eq!(t["titleOrigin"], json!("llm"));
-            assert_eq!(t["titleRevision"], json!(1));
-            assert_eq!(t["titleTurnCount"], json!(1));
-            assert_eq!(t["updatedAtUnixMs"], json!(555_000));
-            assert!(classify_title_job(t).is_none(), "turn 1 already titled");
-        }
-
-        // Turns 2 & 3 -> Still below TITLE_EVOLUTION_FIRST_CHECK_TURNS (4)
-        {
-            let mut list = threads().lock().unwrap();
-            let t = list.iter_mut().find(|t| t["id"] == tid).unwrap();
-            t["items"]
-                .as_array_mut()
-                .unwrap()
-                .push(chat_item("u2", "user", "Add Docker AWS deploy pipeline", false));
-            assert!(classify_title_job(t).is_none());
-            t["items"]
-                .as_array_mut()
-                .unwrap()
-                .push(chat_item("u3", "user", "Configure Terraform state locking", false));
-            assert!(classify_title_job(t).is_none(), "turn 3 < first check 4");
-        }
-
-        // Turn 4 with same-topic overlap -> no Evolution job needed
-        {
-            let mut list = threads().lock().unwrap();
-            let t = list.iter_mut().find(|t| t["id"] == tid).unwrap();
-            let items = t["items"].as_array_mut().unwrap();
-            items[2] = chat_item("u2", "user", "Check FTS5 SQLite search ranking", false);
-            items[3] = chat_item("u3", "user", "Refine FTS5 SQLite snippet highlights", false);
-            items.push(chat_item("u4", "user", "Verify FTS5 SQLite search queries", false));
-            assert!(
-                classify_title_job(t).is_none(),
-                "high overlap with current title must skip evolution LLM call"
-            );
-        }
-
-        // Replace turns 2..4 with sustained off-topic drift -> Jaccard < 0.15 -> Evolution triggers; test KEEP
-        {
-            let mut list = threads().lock().unwrap();
-            let t = list.iter_mut().find(|t| t["id"] == tid).unwrap();
-            let items = t["items"].as_array_mut().unwrap();
-            items[2] = chat_item("u2", "user", "Fix Docker image build caching", false);
-            items[3] = chat_item("u3", "user", "Configure container registry mirrors", false);
-            items[4] = chat_item("u4", "user", "Check Kubernetes ingress routing", false);
-            assert_eq!(
-                classify_title_job(t),
-                Some(TitleJob::Evolution {
-                    current_title: "SQLite FTS5 Thread Search".to_string()
-                })
-            );
-        }
-
-        assert!(run_semantic_title_for_thread_with(&tid, |prompt| {
-            assert!(prompt.contains("Current title: \"SQLite FTS5 Thread Search\""));
-            Ok("KEEP".to_string())
-        }));
-        {
-            let list = threads().lock().unwrap();
-            let t = list.iter().find(|t| t["id"] == tid).unwrap();
-            assert_eq!(t["title"], json!("SQLite FTS5 Thread Search"));
-            assert_eq!(t["titleRevision"], json!(1));
-            assert_eq!(t["titleTurnCount"], json!(4));
-            assert!(
-                classify_title_job(t).is_none(),
-                "KEEP advances checkpoint by +TITLE_EVOLUTION_STEP_TURNS (5)"
-            );
-        }
-
-        // Turns 5..8 stay skipped; Turn 9 with sustained new topic shift evolves title to rev 2
-        {
-            let mut list = threads().lock().unwrap();
-            let t = list.iter_mut().find(|t| t["id"] == tid).unwrap();
-            {
-                let items = t["items"].as_array_mut().unwrap();
-                items.push(chat_item("u5", "user", "Configure Voice Mode audio capture", false));
-                items.push(chat_item("u6", "user", "Fix cpal microphone resampling", false));
-                items.push(chat_item("u7", "user", "Tune noise suppression thresholds", false));
-                items.push(chat_item("u8", "user", "Add barge-in silence detection", false));
-            }
-            assert!(classify_title_job(t).is_none(), "turn 8 < checkpoint 9");
-            t["items"]
-                .as_array_mut()
-                .unwrap()
-                .push(chat_item("u9", "user", "Test ElevenLabs TTS voice playback", false));
-            assert_eq!(
-                classify_title_job(t),
-                Some(TitleJob::Evolution {
-                    current_title: "SQLite FTS5 Thread Search".to_string()
-                })
-            );
-        }
-
-        assert!(run_semantic_title_for_thread_with(&tid, |_| {
-            Ok("Voice Mode Audio Pipeline".to_string())
-        }));
-        {
-            let mut list = threads().lock().unwrap();
-            let t = list.iter_mut().find(|t| t["id"] == tid).unwrap();
-            assert_eq!(t["title"], json!("Voice Mode Audio Pipeline"));
-            assert_eq!(t["titleOrigin"], json!("llm"));
-            assert_eq!(t["titleRevision"], json!(2));
-            assert_eq!(t["titleTurnCount"], json!(9));
-            assert_eq!(t["updatedAtUnixMs"], json!(555_000));
-
-            // Reaching TITLE_MAX_AUTO_REVISIONS (3) stops further auto-evolution
-            t["titleRevision"] = json!(TITLE_MAX_AUTO_REVISIONS);
-            let items = t["items"].as_array_mut().unwrap();
-            items.push(chat_item("u10", "user", "Switch to OAuth billing", false));
-            items.push(chat_item("u11", "user", "Setup Stripe webhooks", false));
-            items.push(chat_item("u12", "user", "Add tax calculation rules", false));
-            items.push(chat_item("u13", "user", "Generate monthly receipts", false));
-            items.push(chat_item("u14", "user", "Verify invoice PDFs", false));
-            assert!(classify_title_job(t).is_none());
-        }
-
-        // Excluded threads (subagent / swarm / sideChat / user-locked) never classify
+    fn classify_title_job_excludes_subagent_and_non_eligible_threads() {
         let sub = json!({
             "id": "sub-1",
-            "parentThreadId": tid,
+            "parentThreadId": "parent-1",
             "title": "New Chat",
             "items": [chat_item("u1", "user", "Analyze codebase", false)]
         });
@@ -4634,53 +4237,6 @@ mod tests {
         });
         assert_eq!(classify_title_job(&one_turn_git), Some(TitleJob::Initial));
         assert!(build_title_context(&one_turn_git).is_some());
-
-        // Defense-in-depth: even if an evolution check fires on real topic drift and the LLM
-        // mistakenly suggests a purely operational title, keep the existing title intact.
-        let tid_guard = format!("title-op-guard-{}", uuid::Uuid::new_v4().simple());
-        let _c2 = RemoveThread(tid_guard.clone());
-        {
-            let mut list = threads().lock().unwrap();
-            list.push(json!({
-                "id": tid_guard,
-                "title": "Mejoras del asistente Argos",
-                "titleOrigin": "llm",
-                "titleRevision": 1,
-                "titleTurnCount": 1,
-                "titleAnchorTokens": ["mejoras", "asistente", "argos"],
-                "updatedAtUnixMs": 888_000,
-                "items": [
-                    chat_item("u1", "user", "Mejoras del asistente Argos", false),
-                    chat_item("u2", "user", "Configurar pipeline de audio cpal", false),
-                    chat_item("u3", "user", "Implementar captura de micrófono resampleada", false),
-                    chat_item("u4", "user", "Integrar síntesis de voz ElevenLabs TTS", false)
-                ]
-            }));
-        }
-        assert!(run_semantic_title_for_thread_with(&tid_guard, |_| {
-            Ok("Merge y push de commits".to_string())
-        }));
-        let stored = threads()
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|t| t["id"] == tid_guard)
-            .cloned()
-            .unwrap();
-        assert_eq!(stored["title"], json!("Mejoras del asistente Argos"));
-        assert_eq!(stored["titleRevision"], json!(1));
-    }
-
-    #[test]
-    fn compute_anchor_tokens_prioritizes_title_tokens_before_prompt_overflow() {
-        let noisy_prompt = (0..40)
-            .map(|i| format!("alpha{:02}", i))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let anchors = compute_anchor_tokens("Voice Mode Pipeline", &[noisy_prompt]);
-        assert!(anchors.iter().any(|t| t == "voice"));
-        assert!(anchors.iter().any(|t| t == "mode"));
-        assert!(anchors.iter().any(|t| t == "pipeline"));
     }
 
     #[test]
@@ -4717,5 +4273,178 @@ mod tests {
         assert!(!is_operational_or_meta_prompt(
             "Haz commit y ahora pasemos a diseñar el billing con Stripe"
         ));
+    }
+
+    #[test]
+    fn generate_once_title_lifecycle_prevents_evolution_retries_and_legacy_clobber() {
+        // 1. Already-titled thread (llm/provider) must never re-classify even on later topic shifts.
+        let tid = format!("title-once-{}", uuid::Uuid::new_v4().simple());
+        let _c1 = RemoveThread(tid.clone());
+        {
+            let mut list = threads().lock().unwrap();
+            list.push(json!({
+                "id": tid,
+                "title": "New Chat",
+                "updatedAtUnixMs": 600_000,
+                "items": [
+                    chat_item("u1", "user", "Implement FTS5 full-text search in SQLite", false),
+                    chat_item("a1", "assistant", "Setting up FTS5 virtual table.", false)
+                ]
+            }));
+        }
+        assert!(run_semantic_title_for_thread_with(&tid, |_| {
+            Ok("SQLite FTS5 Thread Search".to_string())
+        }));
+        let snapshot = {
+            let mut list = threads().lock().unwrap();
+            let t = list.iter_mut().find(|t| t["id"] == tid).unwrap();
+            let items = t["items"].as_array_mut().unwrap();
+            items.push(chat_item("u2", "user", "Fix Docker image build caching", false));
+            items.push(chat_item("u3", "user", "Configure container registry mirrors", false));
+            items.push(chat_item("u4", "user", "Check Kubernetes ingress routing", false));
+            items.push(chat_item("u5", "user", "Deploy Helm chart to staging cluster", false));
+            t.clone()
+        };
+        assert_eq!(snapshot["titleOrigin"], json!("llm"));
+        assert_eq!(snapshot["titleAutoAttempted"], json!(true));
+        assert_eq!(
+            classify_title_job(&snapshot),
+            None,
+            "llm-titled threads must never auto-evolve on later prompts"
+        );
+
+        // 2. Failed initial LLM generation records titleAutoAttempted=true and does not retry on Turn 2+.
+        let tid_fail = format!("title-fail-once-{}", uuid::Uuid::new_v4().simple());
+        let _c2 = RemoveThread(tid_fail.clone());
+        {
+            let mut list = threads().lock().unwrap();
+            list.push(json!({
+                "id": tid_fail,
+                "title": "Arreglar selector de modelos",
+                "titleOrigin": "generated",
+                "updatedAtUnixMs": 601_000,
+                "items": [
+                    chat_item("u1", "user", "Arreglar selector de modelos", false),
+                    chat_item("a1", "assistant", "Revisando el selector.", false)
+                ]
+            }));
+        }
+        assert!(!run_semantic_title_for_thread_with(&tid_fail, |_| {
+            Err("provider offline".to_string())
+        }));
+        let fail_snapshot = {
+            let mut list = threads().lock().unwrap();
+            let t = list.iter_mut().find(|t| t["id"] == tid_fail).unwrap();
+            t["items"]
+                .as_array_mut()
+                .unwrap()
+                .push(chat_item("u2", "user", "Probemos otra variante del layout", false));
+            t.clone()
+        };
+        assert_eq!(fail_snapshot["title"], json!("Arreglar selector de modelos"));
+        assert_eq!(fail_snapshot["titleAutoAttempted"], json!(true));
+        assert_eq!(fail_snapshot["updatedAtUnixMs"], json!(601_000));
+        assert_eq!(
+            classify_title_job(&fail_snapshot),
+            None,
+            "failed initial attempt must not retry on subsequent turns"
+        );
+        assert!(
+            !apply_provider_title_if_eligible(&tid_fail, "Provider Late Title"),
+            "provider update must not clobber after initial attempt already ran"
+        );
+
+        // 3. Legacy multi-turn thread with established non-placeholder title (generated or missing origin)
+        // must not re-trigger background auto-titling or provider overwrite.
+        let tid_legacy = format!("title-legacy-{}", uuid::Uuid::new_v4().simple());
+        let _c3 = RemoveThread(tid_legacy.clone());
+        {
+            let mut list = threads().lock().unwrap();
+            list.push(json!({
+                "id": tid_legacy,
+                "title": "Auth Token Refresh Investigation",
+                "titleOrigin": "generated",
+                "items": [
+                    chat_item("u1", "user", "Investigate OAuth token refresh expiry", false),
+                    chat_item("a1", "assistant", "Checked refresh handler.", false),
+                    chat_item("u2", "user", "Now inspect the retry backoff timer", false)
+                ]
+            }));
+        }
+        let legacy_snapshot = {
+            let list = threads().lock().unwrap();
+            list.iter().find(|t| t["id"] == tid_legacy).cloned().unwrap()
+        };
+        assert_eq!(
+            classify_title_job(&legacy_snapshot),
+            None,
+            "legacy multi-turn thread with established title must stay stable"
+        );
+        assert!(!apply_provider_title_if_eligible(
+            &tid_legacy,
+            "Unexpected Late Provider Title"
+        ));
+
+        // 4. Greeting-only Turn 1 stays pending, then Turn 2 (first substantive prompt) gets 1 initial title.
+        let tid_greet = format!("title-greet-then-topic-{}", uuid::Uuid::new_v4().simple());
+        let _c4 = RemoveThread(tid_greet.clone());
+        {
+            let mut list = threads().lock().unwrap();
+            list.push(json!({
+                "id": tid_greet,
+                "title": "Hola",
+                "titleOrigin": "generated",
+                "items": [
+                    chat_item("u1", "user", "Hola", false),
+                    chat_item("a1", "assistant", "¡Hola! ¿En qué te ayudo?", false)
+                ]
+            }));
+        }
+        let (greet_before, greet_after_topic) = {
+            let mut list = threads().lock().unwrap();
+            let t = list.iter_mut().find(|t| t["id"] == tid_greet).unwrap();
+            let before = t.clone();
+            t["items"]
+                .as_array_mut()
+                .unwrap()
+                .push(chat_item("u2", "user", "Arreglar búsqueda FTS5 en el sidebar", false));
+            (before, t.clone())
+        };
+        assert_eq!(classify_title_job(&greet_before), None);
+        assert_eq!(classify_title_job(&greet_after_topic), Some(TitleJob::Initial));
+        assert!(run_semantic_title_for_thread_with(&tid_greet, |_| {
+            Ok("Búsqueda FTS5 en Sidebar".to_string())
+        }));
+        let greet_final = {
+            let list = threads().lock().unwrap();
+            list.iter().find(|t| t["id"] == tid_greet).cloned().unwrap()
+        };
+        assert_eq!(greet_final["title"], json!("Búsqueda FTS5 en Sidebar"));
+        assert_eq!(greet_final["titleOrigin"], json!("llm"));
+        assert_eq!(classify_title_job(&greet_final), None);
+
+        // 5. Swarm-origin title is protected from background re-titling and provider overwrites.
+        let swarm_thread = json!({
+            "id": "title-swarm-locked",
+            "title": "Kite Build & Velocity Audit",
+            "titleOrigin": "swarm",
+            "titleAutoAttempted": true,
+            "swarmId": "swarm-1",
+            "swarmState": { "swarmId": "swarm-1", "title": "Kite Build & Velocity Audit" },
+            "items": [
+                chat_item("u1", "user", "/kite-swarm Audit build speed", false)
+            ]
+        });
+        assert_eq!(classify_title_job(&swarm_thread), None);
+
+        // 6. Manual regenerate still works on locked llm/user/swarm threads and marks titleAutoAttempted.
+        let regenerated = regenerate_semantic_title_with(
+            &tid,
+            None,
+            Some(|_ctx: &str| Ok::<String, String>("Refreshed Manual Title".to_string())),
+        );
+        assert_eq!(regenerated["title"], json!("Refreshed Manual Title"));
+        assert_eq!(regenerated["titleOrigin"], json!("llm"));
+        assert_eq!(regenerated["titleAutoAttempted"], json!(true));
     }
 }

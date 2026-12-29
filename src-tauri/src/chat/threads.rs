@@ -545,7 +545,7 @@ pub fn rename_thread_with_origin(
             .and_then(|v| v.as_str())
             .unwrap_or("");
         if resolved_origin == "provisional"
-            && matches!(current_origin, "user" | "llm" | "provider" | "routine")
+            && matches!(current_origin, "user" | "llm" | "provider" | "routine" | "campaign" | "swarm")
         {
             return thread.clone();
         }
@@ -1582,7 +1582,7 @@ pub fn apply_derived_title_if_needed(
         .get("campaignId")
         .and_then(Value::as_str)
         .is_some_and(|s| !s.trim().is_empty());
-    if matches!(current_origin, "user" | "llm" | "provider" | "routine" | "campaign")
+    if matches!(current_origin, "user" | "llm" | "provider" | "routine" | "campaign" | "swarm")
         || has_routine_id
         || has_campaign_id
     {

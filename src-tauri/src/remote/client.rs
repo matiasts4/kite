@@ -3814,10 +3814,23 @@ pub fn normalize_node_base_url(raw: &str) -> Result<String, String> {
         return Err("Remote node URL must not contain query strings or fragments.".to_string());
     }
 
-    let authority_trimmed = rest.trim_end_matches('/');
-    if authority_trimmed.contains('/') {
-        return Err("Remote node URL must not include path segments.".to_string());
-    }
+    let trimmed_rest = rest.trim_end_matches('/');
+    let (authority_trimmed, relay_suffix) = match trimmed_rest.find('/') {
+        None => (trimmed_rest, None),
+        Some(slash_idx) => {
+            let auth = &trimmed_rest[..slash_idx];
+            let path = &trimmed_rest[slash_idx..];
+            if let Some(slug) = path.strip_prefix("/r/") {
+                if crate::remote::relay::is_valid_relay_node_id(slug) {
+                    (auth, Some(format!("/r/{slug}")))
+                } else {
+                    return Err("Remote node URL has an invalid relay node path.".to_string());
+                }
+            } else {
+                return Err("Remote node URL must not include path segments.".to_string());
+            }
+        }
+    };
     if authority_trimmed.is_empty() {
         return Err("Remote node URL must include a host.".to_string());
     }
@@ -3859,7 +3872,10 @@ pub fn normalize_node_base_url(raw: &str) -> Result<String, String> {
         );
     }
 
-    Ok(format!("{scheme}://{authority_trimmed}"))
+    match relay_suffix {
+        Some(suffix) => Ok(format!("{scheme}://{authority_trimmed}{suffix}")),
+        None => Ok(format!("{scheme}://{authority_trimmed}")),
+    }
 }
 
 fn is_cleartext_transport_allowed_ipv4(ip: std::net::Ipv4Addr) -> bool {

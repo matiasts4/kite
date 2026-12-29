@@ -2053,15 +2053,39 @@ fn candidate_urls_and_pairing_uri_preserve_https_tailscale_alongside_lan() {
         &filtered_hosts,
         None,
         None,
-        Some("https://hub.kitecode.dev/r/peer-pc"),
+        Some("https://tunnel.kitecode.dev/r/peer-pc"),
         None,
     );
     assert_eq!(
         relay_only_urls,
         vec![
-            "https://hub.kitecode.dev/r/peer-pc",
+            "https://tunnel.kitecode.dev/r/peer-pc",
             "http://192.168.1.50:17420",
         ]
+    );
+
+    // Relay pairing URI with long tunnel.kitecode.dev slug + LAN IP must stay within QR Version 15 Level M cap (412 bytes)
+    // and retain both relay and LAN routes when parsed back.
+    let relay_dir = TempDirGuard::new();
+    let relay_store = AuthStore::new(relay_dir.config_path());
+    let relay_pairing = relay_store
+        .create_pairing_with_urls_and_relay(
+            Some(17420),
+            None,
+            None,
+            Some("https://tunnel.kitecode.dev/r/peer-desktop-55p5vms"),
+            None,
+        )
+        .unwrap();
+    assert!(
+        relay_pairing.uri.len() <= 412,
+        "relay pairing URI ({} bytes) exceeded QR cap",
+        relay_pairing.uri.len()
+    );
+    let parsed_relay_uri = crate::remote::client::parse_pairing_uri(&relay_pairing.uri).unwrap();
+    assert_eq!(
+        parsed_relay_uri.base_url,
+        "https://tunnel.kitecode.dev/r/peer-desktop-55p5vms"
     );
 
     let dir = TempDirGuard::new();

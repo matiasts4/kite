@@ -110,10 +110,10 @@ fn relay_node_id_and_url_validation() {
 
     assert_eq!(validate_relay_url("   ").unwrap(), None);
     assert_eq!(
-        validate_relay_url("https://hub.kitecode.dev/r/peer-pc/")
+        validate_relay_url("https://tunnel.kitecode.dev/r/peer-pc/")
             .unwrap()
             .as_deref(),
-        Some("https://hub.kitecode.dev/r/peer-pc")
+        Some("https://tunnel.kitecode.dev/r/peer-pc")
     );
     assert_eq!(
         validate_relay_url("http://127.0.0.1:17420/r/peer-pc")
@@ -128,13 +128,13 @@ fn relay_node_id_and_url_validation() {
         Some("http://localhost:17420/r/dev_box")
     );
 
-    assert!(validate_relay_url("http://hub.kitecode.dev/r/peer-pc").is_err());
-    assert!(validate_relay_url("https://user:pass@hub.kitecode.dev/r/peer-pc").is_err());
-    assert!(validate_relay_url("https://hub.kitecode.dev/r/peer-pc?x=1").is_err());
-    assert!(validate_relay_url("https://hub.kitecode.dev/r/peer-pc#frag").is_err());
-    assert!(validate_relay_url("https://hub.kitecode.dev/r/peer-pc/extra").is_err());
-    assert!(validate_relay_url("https://hub.kitecode.dev/other/peer-pc").is_err());
-    assert!(validate_relay_url("https://hub.kitecode.dev/r/self").is_err());
+    assert!(validate_relay_url("http://tunnel.kitecode.dev/r/peer-pc").is_err());
+    assert!(validate_relay_url("https://user:pass@tunnel.kitecode.dev/r/peer-pc").is_err());
+    assert!(validate_relay_url("https://tunnel.kitecode.dev/r/peer-pc?x=1").is_err());
+    assert!(validate_relay_url("https://tunnel.kitecode.dev/r/peer-pc#frag").is_err());
+    assert!(validate_relay_url("https://tunnel.kitecode.dev/r/peer-pc/extra").is_err());
+    assert!(validate_relay_url("https://tunnel.kitecode.dev/other/peer-pc").is_err());
+    assert!(validate_relay_url("https://tunnel.kitecode.dev/r/self").is_err());
 }
 
 #[test]
@@ -151,7 +151,7 @@ fn relay_path_parse_and_http_head_rewrite() {
     assert_eq!(parse_relay_request_path("/api/v1/health"), None);
 
     // Plain HTTP from non-loopback: Connection normalized to close, X-Forwarded-Proto stripped
-    let raw_http = b"GET /r/peer-pc/api/v1/health?foo=bar HTTP/1.1\r\nHost: hub.kitecode.dev\r\nConnection: keep-alive\r\nX-Forwarded-Proto: https\r\n\r\n";
+    let raw_http = b"GET /r/peer-pc/api/v1/health?foo=bar HTTP/1.1\r\nHost: tunnel.kitecode.dev\r\nConnection: keep-alive\r\nX-Forwarded-Proto: https\r\n\r\n";
     let rewritten = rewrite_relay_http_head(
         raw_http,
         "peer-pc",
@@ -165,7 +165,7 @@ fn relay_path_parse_and_http_head_rewrite() {
     assert!(!text.contains("X-Forwarded-Proto"));
 
     // WebSocket upgrade from loopback (Caddy): Upgrade, Connection, X-Forwarded-Proto preserved
-    let raw_ws = b"GET /r/peer-pc/ws?ticket=abc HTTP/1.1\r\nHost: hub.kitecode.dev\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nX-Forwarded-Proto: https\r\n\r\n";
+    let raw_ws = b"GET /r/peer-pc/ws?ticket=abc HTTP/1.1\r\nHost: tunnel.kitecode.dev\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nX-Forwarded-Proto: https\r\n\r\n";
     let rewritten_ws = rewrite_relay_http_head(
         raw_ws,
         "peer-pc",

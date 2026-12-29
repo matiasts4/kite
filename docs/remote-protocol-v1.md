@@ -10,15 +10,16 @@
 - **Bind Modes**:
   - `"loopback"` (`127.0.0.1:<port>`): Local testing / SSH / Tailscale Serve-only loopback proxy.
   - `"lan"` (`0.0.0.0:<port>`): Accepts connections on local Wi-Fi/LAN and private overlay networks (e.g. Tailscale `100.64.0.0/10`).
-- **External Access (Tailscale Serve / Funnel & Custom Public URL)**:
-  - Desktop can probe Tailscale (`tailscale status --json`, `tailscale serve status --json`) and configure `tailscale serve --bg --https=443 http://127.0.0.1:<port>` (private tailnet HTTPS) or `tailscale funnel --bg --https=443 http://127.0.0.1:<port>` (public fixed `https://<node>.<tailnet>.ts.net`), plus optional `publicUrl`.
-  - Portless `https://` / `wss://` candidate URLs use TLS port `443` (never `:17420`).
+- **External Access (Kite Relay & Domain `tunnel.kitecode.dev`, Custom Public URL & Optional Tailscale)**:
+  - **Primary (Kite Relay)**: When Desktop connects to a Kite Hub exposing `"relay"` capability (for example `https://tunnel.kitecode.dev`), it maintains an authenticated outbound multiplexed binary tunnel (`wss://<hub>/ws/relay?nodeId=<peerSlug>`) so mobile clients reach Desktop directly over `https://tunnel.kitecode.dev/r/<peerSlug>` (HTTP + WebSocket + `Range 206` streaming) without Tailscale bandwidth bottlenecks.
+  - **Optional (Tailscale / Custom Public URL)**: Desktop can also configure a fixed `publicUrl` or optional Tailscale Serve/Funnel (`tailscale serve --bg --https=443 http://127.0.0.1:<port>` / `tailscale funnel --bg --https=443 http://127.0.0.1:<port>`). When `tailscaleMode == "off"`, Desktop omits `*.ts.net` and `100.64.0.0/10` candidates.
+  - Portless `https://` / `wss://` candidate URLs (including `/r/<peerSlug>` path-prefixed relay URLs) use TLS port `443` (never `:17420`).
 - **QR Pairing URI**:
   ```text
   kite-remote://pair?v=1&host=<primaryHost>&port=<port>&hosts=<csvPercentEncodedCandidates>&code=<6digits>&secret=<hexSecret>&name=<urlEncodedHostName>
   ```
-  - `primaryHost`: Primary detected LAN IPv4 address (falls back to `127.0.0.1` or external URL).
-  - `hosts`: Comma-separated ordered candidate entries (LAN IPv4s, percent-encoded `https://` Tailscale/public URLs, and detected Tailscale `100.64.0.0/10` IPv4s).
+  - `primaryHost`: Primary reachable candidate (Kite Relay `https://tunnel.kitecode.dev/r/<peerSlug>`, fixed `publicUrl`, or LAN IPv4).
+  - `hosts`: Comma-separated ordered candidate entries (percent-encoded `https://` relay/public URLs, LAN IPv4s, and optional Tailscale entries when enabled). Encoded by Desktop's SVG QR generator up to ISO/IEC 18004 Level M Version 15 (`412` UTF-8 bytes).
   - `code`: 6-digit numeric one-time code (failed `POST /api/v1/pair` `401`/`410` responses include a 250ms rate-limit backoff).
   - `secret`: 32-char lowercase hex secret (16 random bytes).
   - `ttl`: 300 seconds (`expiresAtUnixMs`), single-use.
@@ -27,7 +28,11 @@
 
 ## 2. HTTP Endpoints (`http://<host>:<port>`)
 
-CORS headers (`Access-Control-Allow-Origin: <validatedOrigin>`, `Vary: Origin`, `Access-Control-Allow-Headers: Content-Type, Authorization, Range, If-Range, If-Match`, `Access-Control-Allow-Methods: GET, HEAD, POST, OPTIONS`) are returned only when the request `Origin` matches `is_allowed_cors_origin` (loopback, Tauri localhost, Tailscale `.ts.net` / `100.64.0.0/10`, or configured `publicUrl`), and `OPTIONS /*` returns `204 No Content`.
+CORS headers (`Access-Control-Allow-Origin: <validatedOrigin>`, `Vary: Origin`, `Access-Control-Allow-Headers: Content-Type, Authorization, Range, If-Range, If-Match`, `Access-Control-Allow-Methods: GET, HEAD, POST, OPTIONS`) are returned only when the request `Origin` matches `is_allowed_cors_origin` (loopback, Tauri localhost, `kitecode.dev` / `*.kitecode.dev`, Tailscale `.ts.net` / `100.64.0.0/10`, or configured `publicUrl`), and `OPTIONS /*` returns `204 No Content`.
+
+### `GET /ws/relay?nodeId=<slug>` & `/r/<slug>/*` (Binary Multiplexed Reverse Relay)
+- **`GET /ws/relay?nodeId=<slug>`**: Authenticated (`Authorization: Bearer <deviceToken>` or `?ticket=<wsTicket>`, requires `steer` or `admin` scope). Registers a persistent binary multiplexed tunnel bound to `(slug, deviceId)` with 9-byte big-endian frames (`Open`, `Data`, `Close`, `Reset`, `WindowUpdate`, `Ping`, `Pong`), `64 KiB` chunks, `2 MiB` per-stream credit window, and `MAX_RELAY_STREAMS = 32`. Prevents tunnel hijack by other devices while permitting same-device reconnect.
+- **`/r/<slug>` & `/r/<slug>/*`**: Public reverse-proxy path prefix on the Hub (e.g. `https://tunnel.kitecode.dev/r/peer-pc/*`). Rewrites only the HTTP request target to strip `/r/<slug>`, preserves WebSocket upgrades and loopback `X-Forwarded-Proto: https`, streams bidirectional TCP bytes through the peer tunnel (end-to-end authenticated by Desktop's own `AuthStore`), and returns HTTP `503` JSON (`{"error":"Desktop node is offline","code":"relay_peer_offline"}`) immediately when `<slug>` is offline.
 
 ### `GET /api/v1/health`
 Returns `200 OK`:
@@ -201,7 +206,8 @@ Supports live local web preview over LAN and Tailscale without exposing the sess
       "detectedAtUnixMs": 1791770226543
     },
     "latestEventSeq": 42,
-    "candidateUrls": ["http://192.168.1.42:17420", "https://desktop.tailnet.ts.net"],
+    "candidateUrls": ["https://tunnel.kitecode.dev/r/peer-pc", "http://192.168.1.42:17420"],
+    "relay": { "enabled": true, "baseUrl": "https://tunnel.kitecode.dev", "activeTunnels": ["peer-pc"] },
     "workspaces": [Workspace],
     "agents": [AgentProfile],
     "providerModels": { "<providerId>": [ProviderModelOption] },

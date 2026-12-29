@@ -152,13 +152,52 @@ describe('generateQrSvgData', () => {
     expect(qr.svgPath.startsWith('M0 0h1v1h-1z')).toBe(true);
   });
 
-  it('measures capacity in UTF-8 bytes and throws cleanly past Version 10 Level M limit', () => {
+  it('encodes 240+ byte Kite Relay pairing URIs cleanly up to Version 15 Level M (412 UTF-8 bytes)', () => {
+    const relayUri =
+      'kite-remote://pair?v=1&host=https%3A%2F%2Ftunnel.kitecode.dev%2Fr%2Fpeer-desktop-55p5vms&port=17420&hosts=https%3A%2F%2Ftunnel.kitecode.dev%2Fr%2Fpeer-desktop-55p5vms,192.168.1.19&code=123456&secret=0123456789abcdef0123456789abcdef&name=DESKTOP-55P5VMS';
+    expect(new TextEncoder().encode(relayUri).length).toBeGreaterThan(213);
+
+    const qr = generateQrSvgData(relayUri);
+    expect(qr.version).toBe(12);
+    expect(qr.size).toBe(65);
+    assertFinderAt(qr.modules, 0, 0);
+    assertFinderAt(qr.modules, 0, qr.size - 7);
+    assertFinderAt(qr.modules, qr.size - 7, 0);
+    expect(readFormatCopy1(qr.modules)).toEqual(readFormatCopy2(qr.modules));
+    // Version 12 alignment centers at (32, 32) and (58, 58)
+    expect(qr.modules[32][32]).toBe(true);
+    expect(qr.modules[31][32]).toBe(false);
+    expect(qr.modules[58][58]).toBe(true);
+
+    // Version 11 (214..251 UTF-8 bytes) alignment centers at (30, 30) and (54, 54)
+    const v11 = generateQrSvgData('b'.repeat(240));
+    expect(v11.version).toBe(11);
+    expect(v11.size).toBe(61);
+    expect(v11.modules[30][30]).toBe(true);
+    expect(v11.modules[29][30]).toBe(false);
+    expect(v11.modules[54][54]).toBe(true);
+
+    const maxV15 = 'a'.repeat(412);
+    const v15 = generateQrSvgData(maxV15);
+    expect(v15.version).toBe(15);
+    expect(v15.size).toBe(77);
+    expect(readFormatCopy1(v15.modules)).toEqual(readFormatCopy2(v15.modules));
+    // Version 15 4x4 alignment grid includes (48, 48) and (70, 70)
+    expect(v15.modules[48][48]).toBe(true);
+    expect(v15.modules[47][48]).toBe(false);
+    expect(v15.modules[70][70]).toBe(true);
+
+    expect(() => generateQrSvgData('a'.repeat(413))).toThrow(/exceeds Version 15 Level M limit/i);
+  });
+
+  it('measures capacity in UTF-8 bytes across version boundaries', () => {
     const multiByte = 'á'.repeat(8); // 8 chars, 16 UTF-8 bytes (> V1 14-byte limit)
     expect(generateQrSvgData(multiByte).version).toBe(2);
 
     const maxV10 = 'a'.repeat(213);
     expect(generateQrSvgData(maxV10).version).toBe(10);
 
-    expect(() => generateQrSvgData('a'.repeat(214))).toThrow(/exceeds Version 10 Level M limit/i);
+    const minV11 = 'a'.repeat(214);
+    expect(generateQrSvgData(minV11).version).toBe(11);
   });
 });

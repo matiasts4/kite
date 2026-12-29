@@ -16,7 +16,7 @@ interface QrVersionSpec {
   alignment: readonly number[];
 }
 
-// ISO/IEC 18004 Error Correction Level M tables for Versions 1..=10.
+// ISO/IEC 18004 Error Correction Level M tables for Versions 1..=15.
 const VERSION_SPECS: readonly QrVersionSpec[] = [
   { version: 1, totalCodewords: 26, ecPerBlock: 10, g1Blocks: 1, g1Data: 16, g2Blocks: 0, g2Data: 0, alignment: [] },
   { version: 2, totalCodewords: 44, ecPerBlock: 16, g1Blocks: 1, g1Data: 28, g2Blocks: 0, g2Data: 0, alignment: [6, 18] },
@@ -28,6 +28,11 @@ const VERSION_SPECS: readonly QrVersionSpec[] = [
   { version: 8, totalCodewords: 242, ecPerBlock: 22, g1Blocks: 2, g1Data: 38, g2Blocks: 2, g2Data: 39, alignment: [6, 24, 42] },
   { version: 9, totalCodewords: 292, ecPerBlock: 22, g1Blocks: 3, g1Data: 36, g2Blocks: 2, g2Data: 37, alignment: [6, 26, 46] },
   { version: 10, totalCodewords: 346, ecPerBlock: 26, g1Blocks: 4, g1Data: 43, g2Blocks: 1, g2Data: 44, alignment: [6, 28, 50] },
+  { version: 11, totalCodewords: 404, ecPerBlock: 30, g1Blocks: 1, g1Data: 50, g2Blocks: 4, g2Data: 51, alignment: [6, 30, 54] },
+  { version: 12, totalCodewords: 466, ecPerBlock: 22, g1Blocks: 6, g1Data: 36, g2Blocks: 2, g2Data: 37, alignment: [6, 32, 58] },
+  { version: 13, totalCodewords: 532, ecPerBlock: 22, g1Blocks: 8, g1Data: 37, g2Blocks: 1, g2Data: 38, alignment: [6, 34, 62] },
+  { version: 14, totalCodewords: 581, ecPerBlock: 24, g1Blocks: 4, g1Data: 40, g2Blocks: 5, g2Data: 41, alignment: [6, 26, 46, 66] },
+  { version: 15, totalCodewords: 655, ecPerBlock: 24, g1Blocks: 5, g1Data: 41, g2Blocks: 5, g2Data: 42, alignment: [6, 26, 48, 70] },
 ];
 
 const GF_EXP = new Uint8Array(512);
@@ -97,9 +102,10 @@ function selectVersion(byteLength: number): QrVersionSpec {
       return spec;
     }
   }
-  const maxAllowed = maxByteCapacity(VERSION_SPECS[VERSION_SPECS.length - 1]);
+  const maxSpec = VERSION_SPECS[VERSION_SPECS.length - 1];
+  const maxAllowed = maxByteCapacity(maxSpec);
   throw new Error(
-    `QR payload (${byteLength} UTF-8 bytes) exceeds Version 10 Level M limit (${maxAllowed} bytes).`
+    `QR payload (${byteLength} UTF-8 bytes) exceeds Version ${maxSpec.version} Level M limit (${maxAllowed} bytes).`
   );
 }
 
@@ -467,7 +473,7 @@ function modulesToSvgPath(modules: boolean[][], size: number): string {
 }
 
 /**
- * Generates a deterministic ISO/IEC 18004 QR code matrix (Byte mode, EC Level M, Versions 1..=10)
+ * Generates a deterministic ISO/IEC 18004 QR code matrix (Byte mode, EC Level M, Versions 1..=15)
  * and a single compound SVG `<path>` string for crisp vector rendering.
  */
 export function generateQrSvgData(text: string): QrMatrixResult {

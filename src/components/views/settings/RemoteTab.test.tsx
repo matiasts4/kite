@@ -404,7 +404,7 @@ describe('RemoteTab', () => {
     ).toBeInTheDocument();
   });
 
-  it('shows Relay disconnected guidance, https://hub.kitecode.dev placeholder, and keeps Tailscale collapsed by default', async () => {
+  it('shows Relay disconnected guidance, https://tunnel.kitecode.dev placeholder, and keeps Tailscale collapsed by default', async () => {
     const user = userEvent.setup();
     render(<RemoteTab />);
 
@@ -414,9 +414,9 @@ describe('RemoteTab', () => {
     const scoped = within(externalSection);
 
     expect(scoped.getByText('No Hub connected')).toHaveAttribute('data-tone', 'neutral');
-    expect(scoped.getByText(/https:\/\/hub\.kitecode\.dev/)).toBeInTheDocument();
+    expect(scoped.getByText(/https:\/\/tunnel\.kitecode\.dev/)).toBeInTheDocument();
     const publicUrlField = scoped.getByLabelText('Fixed public URL (optional)');
-    expect(publicUrlField).toHaveAttribute('placeholder', 'https://hub.kitecode.dev');
+    expect(publicUrlField).toHaveAttribute('placeholder', 'https://tunnel.kitecode.dev');
 
     const disclosureBtn = scoped.getByRole('button', {
       name: /Advanced: Tailscale \(optional private VPN\)/i,
@@ -463,9 +463,9 @@ describe('RemoteTab', () => {
         state: 'connected',
         hubNodeId: 'hub-1',
         hubNodeName: 'Kite Hub EU',
-        hubBaseUrl: 'https://hub.kitecode.dev',
+        hubBaseUrl: 'https://tunnel.kitecode.dev',
         peerNodeId: 'peer-pc',
-        publicRelayUrl: 'https://hub.kitecode.dev/r/peer-pc',
+        publicRelayUrl: 'https://tunnel.kitecode.dev/r/peer-pc',
         activeStreams: 3,
         lastError: null,
       },
@@ -481,7 +481,7 @@ describe('RemoteTab', () => {
     expect(scoped.getByText('Relay active')).toHaveAttribute('data-tone', 'running');
     expect(scoped.getByText('Hub: Kite Hub EU')).toBeInTheDocument();
     expect(scoped.getByText('3 active streams')).toBeInTheDocument();
-    expect(scoped.getByText('https://hub.kitecode.dev/r/peer-pc')).toBeInTheDocument();
+    expect(scoped.getByText('https://tunnel.kitecode.dev/r/peer-pc')).toBeInTheDocument();
 
     const copyWriteSpy = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', {
@@ -489,11 +489,11 @@ describe('RemoteTab', () => {
       value: { writeText: copyWriteSpy },
     });
     const relayRow = scoped
-      .getByText('https://hub.kitecode.dev/r/peer-pc')
+      .getByText('https://tunnel.kitecode.dev/r/peer-pc')
       .closest('.remote-tab__url-row');
     expect(relayRow).not.toBeNull();
     await user.click(within(relayRow as HTMLElement).getByRole('button', { name: 'Copy' }));
-    expect(copyWriteSpy).toHaveBeenCalledWith('https://hub.kitecode.dev/r/peer-pc');
+    expect(copyWriteSpy).toHaveBeenCalledWith('https://tunnel.kitecode.dev/r/peer-pc');
     expect(
       await within(relayRow as HTMLElement).findByRole('button', { name: 'Copied' })
     ).toBeInTheDocument();
@@ -571,12 +571,12 @@ describe('RemoteTab', () => {
     const publicUrlField = scoped.getByLabelText('Fixed public URL (optional)');
     expect(publicUrlField).toHaveValue('https://existing.kitecode.dev');
     fireEvent.change(publicUrlField, {
-      target: { value: 'https://custom-hub.kitecode.dev' },
+      target: { value: 'https://custom-tunnel.kitecode.dev' },
     });
     await user.click(scoped.getByRole('button', { name: 'Save URL' }));
     await waitFor(() => {
       expect(mockConfigure).toHaveBeenCalledWith({
-        publicUrl: 'https://custom-hub.kitecode.dev',
+        publicUrl: 'https://custom-tunnel.kitecode.dev',
       });
     });
 

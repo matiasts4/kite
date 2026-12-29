@@ -355,14 +355,16 @@ impl AuthStore {
         let code = generate_six_digit_code();
         let secret = generate_hex_secret_16();
         let expires_at_unix_ms = now_unix_ms() + (ttl_secs as i64) * 1000;
+        // Matches src/lib/remote/qrSvg.ts ISO/IEC 18004 Version 15 Level M capacity (412 UTF-8 bytes).
+        const MAX_QR_PAIRING_URI_BYTES: usize = 412;
         let mut qr_name = name.clone();
         let mut qr_hosts = hosts.clone();
         let mut uri = build_pairing_uri(&host, port, &qr_hosts, &code, &secret, &qr_name);
-        if uri.len() > 213 && qr_name.len() > 12 {
+        if uri.len() > MAX_QR_PAIRING_URI_BYTES && qr_name.len() > 12 {
             qr_name = qr_name.chars().take(12).collect();
             uri = build_pairing_uri(&host, port, &qr_hosts, &code, &secret, &qr_name);
         }
-        while uri.len() > 213 && qr_hosts.len() > 2 {
+        while uri.len() > MAX_QR_PAIRING_URI_BYTES && qr_hosts.len() > 1 {
             qr_hosts.pop();
             uri = build_pairing_uri(&host, port, &qr_hosts, &code, &secret, &qr_name);
         }

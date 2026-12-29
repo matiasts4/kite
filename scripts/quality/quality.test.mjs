@@ -5,10 +5,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  buildPublicGitHubReleaseNotes,
   buildTauriBuildOverrideConfig,
   buildUpdaterManifest,
   extractReleaseBumpArg,
+  formatSha256File,
+  parseGitHubRepoSlug,
   parseReleaseChannelOptions,
+  resolveCargoTargetDir,
   resolveTauriOverrideConfigPath,
   syncDirectoryExact,
   verifySignatureContent,
@@ -1327,6 +1331,45 @@ test('release-channel verifies minisign base64 signatures and enforces HTTPS on 
       }),
     /must use https:\/\//,
   );
+});
+
+test('release-channel parses GitHub remote slugs, Cargo target dirs, SHA-256 files, and public GitHub release notes', () => {
+  assert.equal(parseGitHubRepoSlug('https://github.com/matiasts4/kite.git'), 'matiasts4/kite');
+  assert.equal(parseGitHubRepoSlug('https://github.com/matiasts4/kite'), 'matiasts4/kite');
+  assert.equal(parseGitHubRepoSlug('git@github.com:matiasts4/kite.git'), 'matiasts4/kite');
+  assert.equal(parseGitHubRepoSlug('https://example.com/foo/bar.git'), '');
+
+  const customTarget = resolveCargoTargetDir('/repo', { CARGO_TARGET_DIR: '/shared/cargo-target' });
+  assert.equal(customTarget, path.resolve('/shared/cargo-target'));
+  assert.equal(resolveCargoTargetDir('/repo', {}), path.join('/repo', 'src-tauri', 'target'));
+
+  const hash = 'a'.repeat(64);
+  assert.equal(
+    formatSha256File(hash.toUpperCase(), 'Kite-Code_0.1.168_x64-setup.exe'),
+    `${hash}  Kite-Code_0.1.168_x64-setup.exe\n`,
+  );
+  assert.throws(() => formatSha256File('not-a-hash', 'Kite-Code.exe'), /Invalid SHA-256/);
+
+  const unsignedNotes = buildPublicGitHubReleaseNotes({
+    version: '0.1.168',
+    title: 'Kite Relay domain cutover',
+    items: [{ kind: 'fixed', description: 'Expand QR pairing encoder to Version 15.' }],
+    assets: [{ assetName: 'Kite-Code_0.1.168_x64-setup.exe', sha256: hash }],
+    authenticodeEnabled: false,
+  });
+  assert.match(unsignedNotes, /Unsigned Windows Preview Build/);
+  assert.match(unsignedNotes, /Windows SmartScreen/);
+  assert.match(unsignedNotes, new RegExp(`${hash}  Kite-Code_0\\.1\\.168_x64-setup\\.exe`));
+
+  const signedNotes = buildPublicGitHubReleaseNotes({
+    version: '0.1.169',
+    title: 'Signed launch',
+    items: [],
+    assets: [{ assetName: 'Kite-Code_0.1.169_x64-setup.exe', sha256: hash }],
+    authenticodeEnabled: true,
+  });
+  assert.doesNotMatch(signedNotes, /Unsigned Windows Preview Build/);
+  assert.match(signedNotes, /Authenticode-signed Windows 10\/11/);
 });
 
 test('export-cdn-bundle emits verified CDN catalog, SHA-256 manifest.json, and Cloudflare _headers into tmpdir', () => {

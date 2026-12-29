@@ -27,10 +27,15 @@ import {
   resolveAffectedVitestFiles,
 } from './quality/verify-gate.mjs';
 import {
+  buildPublicGitHubReleaseNotes,
   buildTauriBuildOverrideConfig,
   buildUpdaterManifest,
+  computeFileSha256,
   extractReleaseBumpArg,
+  formatSha256File,
+  parseGitHubRepoSlug,
   parseReleaseChannelOptions,
+  resolveCargoTargetDir,
   resolveTauriOverrideConfigPath,
   syncDirectoryExact,
   verifySignatureContent,
@@ -277,7 +282,7 @@ if (!process.env.TAURI_SIGNING_PRIVATE_KEY) {
 let repo = '';
 if (github) {
   try { out('gh auth status'); } catch { fail('`gh` no está instalado o no ha iniciado sesión (gh auth login).'); }
-  try { repo = (out('git remote get-url origin').match(/github\\.com[:/](.+?)(?:\\.git)?$/) || [])[1] || ''; } catch { /* below */ }
+  try { repo = parseGitHubRepoSlug(out('git remote get-url origin')); } catch { /* below */ }
   if (!repo) fail('No hay remote `origin` de GitHub. Añádelo o usa el modo local (sin --github).');
 }
 
@@ -471,7 +476,9 @@ sub('src-tauri/Cargo.toml', /(^version\s*=\s*")[^"]+(")/m, `$1${next}$2`);
 // ---- build + manifiestos ----------------------------------------------------------
 const outDir = path.join(root, 'releases', `v${next}`);
 fs.mkdirSync(outDir, { recursive: true });
-const bundleDir = path.join(root, 'src-tauri', 'target', 'release', 'bundle', 'nsis');
+const cargoTargetDir = resolveCargoTargetDir(root, process.env);
+const releaseTargetDir = path.join(cargoTargetDir, 'release');
+const bundleDir = path.join(releaseTargetDir, 'bundle', 'nsis');
 const built = [];
 
 for (const key of selected) {
@@ -546,7 +553,7 @@ for (const key of selected) {
   fs.copyFileSync(path.join(bundleDir, artifact), assetOutPath);
   if (signingConfig.enabled && process.platform === 'win32') {
     const verifyTargets = [
-      path.join(root, 'src-tauri', 'target', 'release', 'kite-code.exe'),
+      path.join(releaseTargetDir, 'kite-code.exe'),
       ...(assetOutPath.endsWith('.exe') ? [assetOutPath] : []),
     ].filter((p) => fs.existsSync(p));
     for (const signedPath of verifyTargets) {
@@ -564,7 +571,7 @@ for (const key of selected) {
   }
   if (!has('skip-av-scan') && process.platform === 'win32') {
     const avTargets = [
-      path.join(root, 'src-tauri', 'target', 'release', 'kite-code.exe'),
+      path.join(releaseTargetDir, 'kite-code.exe'),
       ...(assetOutPath.endsWith('.exe') ? [assetOutPath] : []),
     ].filter((p) => fs.existsSync(p));
     const avReport = scanFilesWithDefender(avTargets);
@@ -586,6 +593,8 @@ for (const key of selected) {
     fail(err instanceof Error ? err.message : String(err));
   }
   fs.writeFileSync(path.join(outDir, `${assetName}.sig`), signature);
+  const sha256 = computeFileSha256(assetOutPath);
+  fs.writeFileSync(path.join(outDir, `${assetName}.sha256`), formatSha256File(sha256, assetName), 'utf8');
 
   let base;
   if (github) {
@@ -619,7 +628,7 @@ for (const key of selected) {
   if (channel === 'public') {
     fs.writeFileSync(path.join(outDir, 'latest.json'), manifestJson);
   }
-  built.push({ key, assetName, mName, manifest, assetBaseUrl: base });
+  built.push({ key, assetName, sha256, mName, manifest, assetBaseUrl: base });
   console.log(`✔ ${assetName} (${formatDuration(Date.now() - buildStart)})`);
 }
 
@@ -669,19 +678,34 @@ if (github) {
   run(`git push origin HEAD v${next}`);
   step('Crear GitHub Release');
   const noteFile = path.join(outDir, 'NOTES.md');
-  fs.writeFileSync(noteFile, notes);
+  const ghNotes =
+    channel === 'public'
+      ? buildPublicGitHubReleaseNotes({
+          version: next,
+          title: releaseTitle,
+          items: finalItems,
+          assets: built,
+          authenticodeEnabled: signingConfig.enabled,
+        })
+      : notes;
+  fs.writeFileSync(noteFile, ghNotes, 'utf8');
   const assetSet = new Set(
     built.flatMap((b) => [
       path.join(outDir, b.assetName),
+      path.join(outDir, `${b.assetName}.sha256`),
       path.join(outDir, `${b.assetName}.sig`),
-      path.join(outDir, `${b.key}-${b.mName}`),
+      ...(channel === 'public' && built.length === 1 ? [] : [path.join(outDir, `${b.key}-${b.mName}`)]),
     ]),
   );
   if (channel === 'public') {
     assetSet.add(path.join(outDir, 'latest.json'));
   }
   const assets = [...assetSet];
-  const r = spawnSync('gh', ['release', 'create', `v${next}`, ...assets, '--title', `v${next}`, '--notes-file', noteFile], { cwd: root, stdio: 'inherit', windowsHide: true });
+  const ghTitle =
+    channel === 'public' && !signingConfig.enabled
+      ? `Kite Code v${next} (Windows x64 Preview)`
+      : `Kite Code v${next}`;
+  const r = spawnSync('gh', ['release', 'create', `v${next}`, ...assets, '--title', ghTitle, '--notes-file', noteFile], { cwd: root, stdio: 'inherit', windowsHide: true });
   if (r.status !== 0) { console.error('gh release create falló. Artefactos en ' + outDir); process.exit(1); }
   console.log(`\n\x1b[32m✔ Release v${next} publicada en GitHub (${formatDuration(Date.now() - publishStart)} | Total: ${formatDuration(Date.now() - releaseStart)}).\x1b[0m`);
   process.exit(0);
@@ -707,6 +731,8 @@ if (channel === 'public') {
         artifacts: built.map((b) => ({
           product: b.key,
           installer: b.assetName,
+          sha256: b.sha256,
+          checksumFile: `${b.assetName}.sha256`,
           signature: `${b.assetName}.sig`,
           manifest: 'latest.json',
           productManifest: `${b.key}-${b.mName}`,
@@ -785,7 +811,7 @@ if (!has('no-kite-cli')) {
   try {
     const cliStart = Date.now();
     run('cargo build --manifest-path src-tauri/Cargo.toml --release -p kite-cli --bin kite');
-    const cliSrc = path.join(root, 'src-tauri', 'target', 'release', process.platform === 'win32' ? 'kite.exe' : 'kite');
+    const cliSrc = path.join(releaseTargetDir, process.platform === 'win32' ? 'kite.exe' : 'kite');
     if (fs.existsSync(cliSrc)) {
       if (signingConfig.enabled && process.platform === 'win32') {
         signWindowsBinary(cliSrc, signingConfig);

@@ -295,6 +295,118 @@ export function resolveTauriOverrideConfigPath(baseDir, productKey, overrideConf
 }
 
 /**
+ * Extracts `owner/repo` from an HTTPS or SSH GitHub remote URL.
+ */
+export function parseGitHubRepoSlug(remoteUrl = '') {
+  const trimmed = String(remoteUrl || '').trim();
+  const match = trimmed.match(/github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/i);
+  return match ? match[1] : '';
+}
+
+/**
+ * Resolves the Cargo target directory, honoring `CARGO_TARGET_DIR` (important for git worktrees).
+ */
+export function resolveCargoTargetDir(repoRoot, env = process.env) {
+  const configured = typeof env?.CARGO_TARGET_DIR === 'string' ? env.CARGO_TARGET_DIR.trim() : '';
+  if (configured) {
+    return path.resolve(configured);
+  }
+  return path.join(repoRoot, 'src-tauri', 'target');
+}
+
+/**
+ * Computes the lowercase hex SHA-256 digest of a file on disk.
+ */
+export function computeFileSha256(filePath) {
+  const hash = crypto.createHash('sha256');
+  hash.update(fs.readFileSync(filePath));
+  return hash.digest('hex');
+}
+
+/**
+ * Formats a standard GNU/PowerShell-compatible `.sha256` checksum line (`<hash>  <filename>\n`).
+ */
+export function formatSha256File(sha256Hex, fileName) {
+  const cleanHash = String(sha256Hex || '').trim().toLowerCase();
+  const cleanName = path.basename(String(fileName || '').trim());
+  if (!/^[0-9a-f]{64}$/.test(cleanHash)) {
+    throw new Error(`Invalid SHA-256 digest for '${cleanName}': '${sha256Hex}'.`);
+  }
+  if (!cleanName) {
+    throw new Error('Checksum file formatting requires a non-empty file name.');
+  }
+  return `${cleanHash}  ${cleanName}\n`;
+}
+
+/**
+ * Formats English GitHub Release notes for public Windows x64 releases, including
+ * changelog bullets, SHA-256 checksum verification, and a transparent SmartScreen
+ * notice whenever Authenticode code signing is not active.
+ */
+export function buildPublicGitHubReleaseNotes({
+  version,
+  title = '',
+  items = [],
+  assets = [],
+  authenticodeEnabled = false,
+} = {}) {
+  const lines = [];
+  if (title) {
+    lines.push(`## ${title}`, '');
+  }
+
+  if (items.length > 0) {
+    lines.push('### What Changed', '');
+    for (const item of items) {
+      const prefix = item?.kind ? `**${item.kind}**: ` : '';
+      lines.push(`- ${prefix}${item.description}`);
+    }
+    lines.push('');
+  }
+
+  lines.push('### Windows 10 / 11 (x64) Installer', '');
+  if (!authenticodeEnabled) {
+    lines.push(
+      '> [!NOTE]',
+      '> **Unsigned Windows Preview Build:** This installer is scanned with Windows Defender (`0` threats) and signed with Minisign for verified in-app auto-updates, while Windows Authenticode publisher certification is in progress. On first launch, Windows SmartScreen may show *"Windows protected your PC"* — click **More info** -> **Run anyway** to install, and verify the SHA-256 checksum below first.',
+      '',
+    );
+  } else {
+    lines.push(
+      'Authenticode-signed Windows 10/11 (x64) NSIS installer with verified in-app auto-updates (`latest.json` + `.sig`).',
+      '',
+    );
+  }
+
+  if (assets.length > 0) {
+    lines.push('#### Checksums (SHA-256)', '', '```text');
+    for (const asset of assets) {
+      lines.push(`${asset.sha256}  ${asset.assetName}`);
+    }
+    lines.push('```', '');
+    const primary = assets[0];
+    lines.push(
+      'Verify in PowerShell:',
+      '```powershell',
+      `(Get-FileHash .\\${primary.assetName} -Algorithm SHA256).Hash.ToLower() -eq "${primary.sha256}"`,
+      '```',
+      '',
+    );
+  }
+
+  lines.push(
+    '### Platform Notes',
+    '',
+    '- **Windows 10 / 11 (x64):** Supported today via the NSIS installer attached below. Future updates install automatically in-app.',
+    '- **Linux & macOS Desktop:** Planned roadmap after Windows Wave 1 stabilization.',
+    '- **Standalone `kite-ctx` CLI (Windows · macOS · Linux):** Available separately at [`matiasts4/kite-ctx`](https://github.com/matiasts4/kite-ctx/releases).',
+    '',
+  );
+
+  return lines.join('\n');
+}
+
+/**
  * Mirrors `srcDir` into `dstDir` accurately: copies new/changed files and prunes
  * any stale orphaned files or directories in `dstDir` that no longer exist in `srcDir`.
  */

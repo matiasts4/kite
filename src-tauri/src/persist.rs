@@ -179,7 +179,7 @@ pub(crate) fn resolve_test_roaming_app_dir(appdata: Option<&str>, fallback: &Pat
 
 #[path = "persist_fs_perms.rs"]
 mod fs_perms;
-pub(crate) use fs_perms::write_private_file;
+#[allow(unused_imports)] pub(crate) use fs_perms::{set_private_dir_perms, set_private_file_perms, write_private_file};
 
 pub fn roaming_app_dir() -> PathBuf {
     #[cfg(test)]

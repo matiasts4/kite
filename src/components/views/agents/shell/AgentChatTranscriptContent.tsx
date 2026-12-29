@@ -4,8 +4,10 @@ import { agentShellHubMessages } from '../../../../lib/i18n/messages/agentShellH
 import { QuotaHandoffBanner } from '../../../chat/QuotaHandoffBanner';
 import { ChatApprovalCard, type ApprovalDecision } from '../../chat/ChatApprovalCard';
 import type { ApprovalPlacement } from '../../chat/approvalPlacement';
-import { isWorkItemAnswerItem } from '../../chat/chatItemHelpers';
+import { isWorkItemAnswerItem, liveActivityRowIndex } from '../../chat/chatItemHelpers';
 import { ChatItemRow, ChatWorkGroup, type groupTranscriptRows } from '../../chat/ChatItemRow';
+import { getTranscriptRowKey } from '../../chat/pane/useTranscriptVirtualizer';
+import type { TaskListTimelineEntry } from '../../chat/taskList/taskListModel';
 import { AgentReflectionCard } from '../../chat/AgentReflectionCard';
 import { SubagentGroupRow } from '../../chat/SubagentActivityCard';
 import { TurnActivityStatus } from '../../chat/TurnActivityStatus';
@@ -16,6 +18,8 @@ export interface AgentChatTranscriptContentProps {
   threadId: string;
   threadMode?: ExtendedChatThread['mode'];
   effectiveWsId: string | null;
+  workspacePath?: string | null;
+  taskListEntries?: ReadonlyMap<string, TaskListTimelineEntry>;
   activeItems: ExtendedChatThread['items'];
   transcriptRows: ReturnType<typeof groupTranscriptRows>;
   totalRows: number;
@@ -53,6 +57,8 @@ export const AgentChatTranscriptContent = React.memo(function AgentChatTranscrip
   threadId,
   threadMode,
   effectiveWsId,
+  workspacePath = null,
+  taskListEntries,
   activeItems,
   transcriptRows,
   totalRows,
@@ -86,6 +92,10 @@ export const AgentChatTranscriptContent = React.memo(function AgentChatTranscrip
   voiceTranscriptCard,
 }: AgentChatTranscriptContentProps) {
   const { t } = useMessages(agentShellHubMessages);
+  const interruptedWorkIdx = React.useMemo(
+    () => (stoppedByBuilder ? liveActivityRowIndex(transcriptRows) : -1),
+    [stoppedByBuilder, transcriptRows],
+  );
   return (
     <div className="chat-transcript__column">
       {(transcriptRows.length < totalRows || hasEarlierItems) && (
@@ -117,9 +127,8 @@ export const AgentChatTranscriptContent = React.memo(function AgentChatTranscrip
           </button>
         </div>
       )}
-      {transcriptRows.map((row, index, rows) => {
-        const rowKey =
-          row.kind === 'work' || row.kind === 'subagentGroup' ? row.id : row.item.id;
+      {transcriptRows.map((row, index) => {
+        const rowKey = getTranscriptRowKey(row);
         return (
           <React.Fragment key={rowKey}>
             {index === liveAt ? (
@@ -135,9 +144,11 @@ export const AgentChatTranscriptContent = React.memo(function AgentChatTranscrip
             {row.kind === 'work' ? (
               <ChatWorkGroup
                 items={row.items}
+                workspaceId={effectiveWsId}
+                workspacePath={workspacePath}
                 running={running && index === liveAt}
                 enterFor={enterFor}
-                interrupted={stoppedByBuilder && index === rows.length - 1}
+                interrupted={stoppedByBuilder && index === interruptedWorkIdx}
               />
             ) : row.kind === 'subagentGroup' ? (
               <SubagentGroupRow
@@ -153,8 +164,10 @@ export const AgentChatTranscriptContent = React.memo(function AgentChatTranscrip
                   item={row.item}
                   threadId={threadId}
                   workspaceId={effectiveWsId}
+                  workspacePath={workspacePath}
                   subagentRuns={subagentRuns}
                   swarmState={swarmState}
+                  taskListEntry={taskListEntries?.get(row.item.id) ?? null}
                   enter={enterFor(row.item.id)}
                   fileRestoreEnabled={isFileRestoreAllowed}
                   onRewindTranscript={

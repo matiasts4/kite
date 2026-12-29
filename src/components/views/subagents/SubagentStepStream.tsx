@@ -24,6 +24,8 @@ import {
   liveActivityRowIndex,
   type TranscriptRow,
 } from '../chat/ChatItemRow';
+import { getTranscriptRowKey } from '../chat/pane/useTranscriptVirtualizer';
+import { projectThreadTaskLists } from '../chat/taskList/taskListModel';
 import { changedFilesForTurn } from '../chat/pane/threadTurnHelpers';
 import { MarkdownMessage } from '../chat/MarkdownMessage';
 import { SubagentGroupRow } from '../chat/SubagentActivityCard';
@@ -152,6 +154,10 @@ export const SubagentStepStream: React.FC<SubagentStepStreamProps> = ({
     return copy;
   }, [ending, groupedRows]);
   const liveWorkIdx = activeRunRunning ? liveActivityRowIndex(bodyRows) : -1;
+  const taskListProjection = React.useMemo(
+    () => projectThreadTaskLists(visibleSteps),
+    [visibleSteps],
+  );
   const enterFor = (id: string) => !reduceMotion && !seenStepIdsRef.current.has(id);
   const changedFiles = React.useMemo(() => changedFilesForTurn(visibleSteps), [visibleSteps]);
   const totalAdded = React.useMemo(
@@ -359,12 +365,13 @@ export const SubagentStepStream: React.FC<SubagentStepStreamProps> = ({
                   }
                   return (
                     <ChatItemRow
-                      key={row.item.id}
+                      key={getTranscriptRowKey(row)}
                       item={row.item}
                       threadId={targetThreadId}
                       workspaceId={workspaceId}
                       subagentRuns={null}
                       swarmState={null}
+                      taskListEntry={taskListProjection.byItemId.get(row.item.id) ?? null}
                       enter={enterFor(row.item.id)}
                     />
                   );

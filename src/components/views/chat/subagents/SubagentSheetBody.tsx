@@ -3,6 +3,8 @@ import type { SubagentRun } from '../../../../types';
 import { getAppLocale } from '../../../../lib/i18n/core';
 import { ChatApprovalCard, type ApprovalDecision } from '../ChatApprovalCard';
 import { ChatItemRow, ChatWorkGroup, groupTranscriptRows, liveActivityRowIndex } from '../ChatItemRow';
+import { getTranscriptRowKey } from '../pane/useTranscriptVirtualizer';
+import { projectThreadTaskLists } from '../taskList/taskListModel';
 import { MarkdownMessage } from '../MarkdownMessage';
 import { filterInspectorSteps } from '../../subagents/subagentInspectorHelpers';
 import type { ApprovalRequest } from '../types';
@@ -38,7 +40,14 @@ export const SubagentSheetBody: React.FC<SubagentSheetBodyProps> = ({
     () => filterInspectorSteps(activeRun.items ?? [], activeRun.prompt),
     [activeRun.items, activeRun.prompt],
   );
-  const groupedRows = useMemo(() => groupTranscriptRows(visibleSteps), [visibleSteps]);
+  const taskListProjection = useMemo(
+    () => projectThreadTaskLists(visibleSteps),
+    [visibleSteps],
+  );
+  const groupedRows = useMemo(
+    () => groupTranscriptRows(visibleSteps, undefined, taskListProjection),
+    [visibleSteps, taskListProjection],
+  );
   const stateKind = classifySubagentRunState(activeRun.status);
   const isWorking = stateKind === 'working';
   const liveWorkIdx = isWorking ? liveActivityRowIndex(groupedRows) : -1;
@@ -128,12 +137,13 @@ export const SubagentSheetBody: React.FC<SubagentSheetBodyProps> = ({
               if (row.kind === 'item') {
                 return (
                   <ChatItemRow
-                    key={row.item.id}
+                    key={getTranscriptRowKey(row)}
                     item={row.item}
                     threadId={tid}
                     workspaceId={workspaceId}
                     subagentRuns={null}
                     swarmState={null}
+                    taskListEntry={taskListProjection.byItemId.get(row.item.id) ?? null}
                   />
                 );
               }

@@ -995,12 +995,11 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
   const transcriptRows = React.useMemo(
     () =>
       groupTranscriptRows(
-        filterTranscriptForVisibility(timelineItems, toolVisibility).filter(
-          (item) => !taskListProjection.hiddenItemIds.has(item.id)
-        ),
+        filterTranscriptForVisibility(timelineItems, toolVisibility),
         thread.id,
+        taskListProjection,
       ),
-    [timelineItems, toolVisibility, taskListProjection.hiddenItemIds, thread.id]
+    [timelineItems, toolVisibility, taskListProjection, thread.id]
   );
   const totalRows = transcriptRows.length;
   const displayedRows = React.useMemo(

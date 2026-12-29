@@ -402,7 +402,7 @@ describe('SingleThreadPane component', () => {
     }
   });
 
-  it('keeps real-time exploration inside one unified ChatWorkGroup across invisible items while surfacing standalone command/edit actions and splitting on visible text', () => {
+  it('keeps real-time exploration, commands, edits, and mid-burst task updates inside one unified ChatWorkGroup and splits only on visible text', () => {
     const base = {
       title: null,
       detail: null,
@@ -425,7 +425,35 @@ describe('SingleThreadPane component', () => {
           text: 'The provider has not sent an update. Stop the turn if this stays quiet.',
         },
         { ...base, id: 'a-empty', kind: 'assistant', text: ' \n ' },
+        {
+          ...base,
+          id: 'tl1',
+          kind: 'tool',
+          toolKind: 'taskList',
+          toolName: 'update_steps',
+          text: '',
+          taskList: {
+            tasks: [
+              { content: 'Inspect files', status: 'in_progress' },
+              { content: 'Run cargo test', status: 'pending' },
+            ],
+          },
+        },
         { ...base, id: 't2', kind: 'tool', toolKind: 'read', title: 'Read b.ts', filePath: 'src/b.ts', text: '' },
+        {
+          ...base,
+          id: 'tl2',
+          kind: 'tool',
+          toolKind: 'taskList',
+          toolName: 'update_steps',
+          text: '',
+          taskList: {
+            tasks: [
+              { content: 'Inspect files', status: 'completed' },
+              { content: 'Run cargo test', status: 'in_progress' },
+            ],
+          },
+        },
         { ...base, id: 'c1', kind: 'command', command: 'cargo test', title: 'cargo test', text: '', status: 'running', streaming: true },
       ],
     });
@@ -437,18 +465,15 @@ describe('SingleThreadPane component', () => {
     const groups = container.querySelectorAll('.chat-work-group');
     expect(groups).toHaveLength(1);
     const toggle = groups[0]!.querySelector('.chat-work-group__toggle') as HTMLButtonElement;
-    expect(toggle).toHaveTextContent('Read 2 files');
+    expect(toggle).toHaveTextContent('Running cargo');
+    expect(container.querySelector('.chat-work-entry[data-standalone="true"]')).toBeNull();
+    expect(container.querySelectorAll('[data-testid="chat-task-timeline-row"]')).toHaveLength(1);
 
     fireEvent.click(toggle);
     const groupItems = groups[0]!.querySelector('.chat-work-group__items') as HTMLElement;
     expect(within(groupItems).getByTitle('Read src/a.ts')).toBeInTheDocument();
     expect(within(groupItems).getByTitle('Read src/b.ts')).toBeInTheDocument();
-
-    const standaloneCmd = container.querySelector(
-      '.chat-work-entry[data-standalone="true"][data-action-kind="command"]',
-    ) as HTMLElement | null;
-    expect(standaloneCmd).not.toBeNull();
-    expect(within(standaloneCmd!).getByTitle('Running cargo')).toBeInTheDocument();
+    expect(within(groupItems).getByTitle('Running cargo')).toBeInTheDocument();
 
     const splitThread = createThread({
       status: 'idle',
@@ -462,10 +487,12 @@ describe('SingleThreadPane component', () => {
     });
 
     rerender(createElement(SingleThreadPane, { thread: splitThread, ...defaultProps, running: false }));
-    expect(container.querySelectorAll('.chat-work-group')).toHaveLength(2);
-    expect(
-      container.querySelectorAll('.chat-work-entry[data-standalone="true"][data-action-kind="edit"]'),
-    ).toHaveLength(1);
+    const splitGroups = container.querySelectorAll('.chat-work-group');
+    expect(splitGroups).toHaveLength(2);
+    expect(splitGroups[1]!.querySelector('.chat-work-group__toggle')).toHaveTextContent(
+      'Read 1 file, Changed 1 file',
+    );
+    expect(container.querySelector('.chat-work-entry[data-standalone="true"]')).toBeNull();
     expect(screen.getByText('Found the bug, checking another file next.')).toBeInTheDocument();
   });
 

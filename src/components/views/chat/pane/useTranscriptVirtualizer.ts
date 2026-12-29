@@ -42,7 +42,8 @@ export function resetTranscriptVirtualizerCacheForTest(): void {
 }
 
 export function getTranscriptRowKey(row: GroupedRow): string {
-  return row.kind === 'work' || row.kind === 'subagentGroup' ? row.id : row.item.id;
+  if (row.kind === 'work' || row.kind === 'subagentGroup') return row.id;
+  return row.taskLifecycleId ? `task:${row.taskLifecycleId}` : row.item.id;
 }
 
 export function estimateTranscriptRowHeight(row: GroupedRow): number {

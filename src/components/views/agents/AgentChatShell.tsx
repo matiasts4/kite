@@ -5,6 +5,7 @@ import { useReduceMotion } from '../../../motion/standard/context';
 import { prefersReducedMotion } from '../../../motion/contract';
 import { AgentProactiveBriefing } from './AgentProactiveBriefing';
 import { groupTranscriptRows, liveActivityRowIndex } from '../chat/ChatItemRow';
+import { projectThreadTaskLists } from '../chat/taskList/taskListModel';
 import { BackgroundTasksPill } from '../chat/BackgroundTasksPill';
 import { QueuedRunsControl } from '../chat/QueuedRunsControl';
 import { ChatComposer } from '../chat/ChatComposer';
@@ -138,6 +139,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
     : (draftWorkspaceId !== undefined ? draftWorkspaceId : workspaceId);
   const { failureBanner } = useThreadFailureBanner(activeThread, onSend);
   const currentWorkspace = workspaces?.find((w) => w.id === effectiveWsId);
+  const effectiveWorkspacePath = (currentWorkspace as { path?: string } | undefined)?.path ?? null;
   const effectiveWorkspaceName =
     currentWorkspace?.displayName ||
     currentWorkspace?.name ||
@@ -357,9 +359,13 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
     threadId,
     React.useMemo(() => timelineItems.map((item) => item.id), [timelineItems]),
   );
-  const activeTranscriptRows = React.useMemo(
-    () => groupTranscriptRows(timelineItems),
+  const taskListProjection = React.useMemo(
+    () => projectThreadTaskLists(timelineItems),
     [timelineItems],
+  );
+  const activeTranscriptRows = React.useMemo(
+    () => groupTranscriptRows(timelineItems, effectiveThreadId, taskListProjection),
+    [timelineItems, effectiveThreadId, taskListProjection],
   );
   const displayedTranscriptRows = React.useMemo(
     () => sliceAgentTranscriptRows(activeTranscriptRows, visibleLimit),
@@ -612,6 +618,8 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
                     threadId={effectiveThreadId}
                     threadMode={activeThread?.mode}
                     effectiveWsId={effectiveWsId ?? null}
+                    workspacePath={effectiveWorkspacePath}
+                    taskListEntries={taskListProjection.byItemId}
                     activeItems={timelineItems}
                     transcriptRows={displayedTranscriptRows}
                     totalRows={activeTranscriptRows.length}

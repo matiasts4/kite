@@ -2731,4 +2731,187 @@ describe('Option A AgentChatSwitcher & Unified Header (S2)', () => {
     expect(container.querySelector('[data-turn-user-id="u-v2"]')).toBeNull();
     expect(container.querySelectorAll('[data-turn-user-id]')).toHaveLength(2);
   });
+
+  it('folds agent reads, edits, and commands into one ChatWorkGroup with a single burst-anchored living task row that preserves open state across updates', async () => {
+    const diffPreviewNav = await import('../../../lib/diffPreviewNav');
+    const openDiffSpy = vi.spyOn(diffPreviewNav, 'openDiffsInRightDock').mockImplementation(() => {});
+
+    const base = {
+      title: null,
+      detail: null,
+      status: 'completed' as const,
+      streaming: false,
+      exitCode: null,
+      createdAtUnixMs: 2000,
+      attachments: [],
+    };
+    const patch = [
+      'diff --git a/src/demo.ts b/src/demo.ts',
+      '--- a/src/demo.ts',
+      '+++ b/src/demo.ts',
+      '@@ -1 +1 @@',
+      '-old',
+      '+new',
+    ].join('\n');
+
+    const threadV1: ExtendedChatThread = {
+      ...createAgentThread('agent-tasks-1', 'Unified Execution'),
+      items: [
+        { ...base, id: 'u1', kind: 'user', status: null, text: 'Ship unified tasks' },
+        { ...base, id: 'r1', kind: 'tool', toolKind: 'read', title: 'Read a.ts', filePath: 'src/a.ts', text: '' },
+        {
+          ...base,
+          id: 'tl1',
+          kind: 'tool',
+          toolKind: 'taskList',
+          toolName: 'update_steps',
+          text: '',
+          taskList: {
+            tasks: [
+              { content: 'Audit code', status: 'in_progress', activeForm: 'Auditing code' },
+              { content: 'Verify build', status: 'pending' },
+            ],
+          },
+        },
+        {
+          ...base,
+          id: 'e1',
+          kind: 'tool',
+          toolKind: 'fileChange',
+          title: 'Edit src/demo.ts',
+          filePath: 'src/demo.ts',
+          addedLines: 1,
+          removedLines: 1,
+          text: patch,
+        },
+        {
+          ...base,
+          id: 'tl2',
+          kind: 'tool',
+          toolKind: 'taskList',
+          toolName: 'update_steps',
+          text: '',
+          taskList: {
+            tasks: [
+              { content: 'Audit code', status: 'completed' },
+              { content: 'Verify build', status: 'in_progress', activeForm: 'Verifying build' },
+            ],
+          },
+        },
+        {
+          ...base,
+          id: 'c1',
+          kind: 'command',
+          command: 'npx vitest run',
+          title: 'npx vitest run',
+          text: '1 passed',
+          durationSeconds: 1.5,
+        },
+      ],
+    };
+
+    const threadV2: ExtendedChatThread = {
+      ...threadV1,
+      items: [
+        ...threadV1.items,
+        {
+          ...base,
+          id: 'tl3',
+          kind: 'tool',
+          toolKind: 'taskList',
+          toolName: 'update_steps',
+          text: '',
+          taskList: {
+            tasks: [
+              { content: 'Audit code', status: 'completed' },
+              { content: 'Verify build', status: 'completed' },
+            ],
+          },
+        },
+        { ...base, id: 'a1', kind: 'assistant', text: 'Done!' },
+      ],
+    };
+
+    const baseProps = {
+      agentId: 'agent-1',
+      agentName: 'Builder',
+      engineLabel: 'Claude',
+      workspaceId: 'ws-1',
+      workspaceName: 'kite',
+      workspaces: [{ id: 'ws-1', name: 'kite', path: 'C:\\Users\\PC\\Desktop\\Proyectos\\kite' } as any],
+      tabs: [{ id: threadV1.id, title: threadV1.title }],
+      selectedId: threadV1.id,
+      isDraft: false,
+      running: false,
+      prompt: '',
+      attachments: [],
+      totalTokens: 0,
+      dynamicModels: [],
+      onNew: vi.fn(),
+      onSelect: vi.fn(),
+      onRename: vi.fn(),
+      onArchive: vi.fn(),
+      onChangePrompt: vi.fn(),
+      onSend: vi.fn(),
+      onStop: vi.fn(),
+      onPickAttachments: vi.fn(),
+      onStageFiles: vi.fn(),
+      onStagePaths: vi.fn(),
+      onRemoveAttachment: vi.fn(),
+      onUpdateConfig: vi.fn(),
+    };
+
+    const { container, rerender } = render(
+      createElement(
+        MotionProvider,
+        null,
+        createElement(AgentChatSurface, { ...baseProps, activeThread: threadV1 }),
+      ),
+    );
+
+    const groups = container.querySelectorAll('.chat-work-group');
+    expect(groups).toHaveLength(1);
+    expect(groups[0]!.querySelector('.chat-work-group__toggle')).toHaveTextContent(
+      'Read 1 file, Changed 1 file, Ran 1 command',
+    );
+    expect(container.querySelector('.chat-work-entry[data-standalone="true"]')).toBeNull();
+
+    // Only one surviving living task row (tl1 superseded by tl2)
+    const taskRows = container.querySelectorAll('[data-testid="chat-task-timeline-row"]');
+    expect(taskRows).toHaveLength(1);
+    expect(screen.getByTestId('chat-task-row-count').textContent).toBe('1/2');
+    expect(screen.queryByTestId('chat-task-row-diffs')).toBeNull();
+
+    // Expand task row inline, then receive tl3 in the same lifecycle -> drawer stays open!
+    const taskTrigger = taskRows[0]!.querySelector('button.chat-task-row__trigger') as HTMLButtonElement;
+    fireEvent.click(taskTrigger);
+    expect(taskTrigger.getAttribute('aria-expanded')).toBe('true');
+
+    rerender(
+      createElement(
+        MotionProvider,
+        null,
+        createElement(AgentChatSurface, { ...baseProps, activeThread: threadV2 }),
+      ),
+    );
+
+    expect(container.querySelectorAll('[data-testid="chat-task-timeline-row"]')).toHaveLength(1);
+    expect(screen.getByTestId('chat-task-row-count').textContent).toBe('2/2');
+    expect(
+      container
+        .querySelector('[data-testid="chat-task-timeline-row"] button.chat-task-row__trigger')
+        ?.getAttribute('aria-expanded'),
+    ).toBe('true');
+
+    // Expand ChatWorkGroup -> Open diff forwards workspaceId + workspaceName derived from workspacePath
+    fireEvent.click(container.querySelector('.chat-work-group__toggle') as HTMLButtonElement);
+    fireEvent.click(screen.getByTestId('chat-action-open-diff'));
+    expect(openDiffSpy).toHaveBeenCalledWith({
+      workspaceId: 'ws-1',
+      workspaceName: 'kite',
+      focusPaths: ['src/demo.ts'],
+      selectedPath: 'src/demo.ts',
+    });
+    openDiffSpy.mockRestore();
+  });
 });

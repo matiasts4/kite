@@ -9,7 +9,7 @@ import {
   ChatWorkGroup,
   groupTranscriptRows,
 } from '../ChatItemRow';
-import { isThreadCompacting } from '../chatItemHelpers';
+import { isThreadCompacting, liveActivityRowIndex } from '../chatItemHelpers';
 import { dedupeSubagentRuns, SubagentGroupRow } from '../SubagentActivityCard';
 import { matchSubagentRun } from '../subagentRunHelpers';
 import { TurnActivityStatus } from '../TurnActivityStatus';
@@ -199,6 +199,11 @@ export const SingleThreadTranscript = React.memo(function SingleThreadTranscript
     [virtualizer.scrollToItemId],
   );
 
+  const interruptedWorkIdx = React.useMemo(
+    () => (stoppedByBuilder ? liveActivityRowIndex(displayedRows) : -1),
+    [stoppedByBuilder, displayedRows],
+  );
+
   const visibleRows = virtualizer.virtualized
     ? displayedRows.slice(virtualizer.startIndex, virtualizer.endIndex + 1)
     : displayedRows;
@@ -215,9 +220,10 @@ export const SingleThreadTranscript = React.memo(function SingleThreadTranscript
           <ChatWorkGroup
             items={row.items}
             workspaceId={activeWsId}
+            workspacePath={workspacePath}
             running={running && rowIdx === liveWorkIdx}
             enterFor={enterFor}
-            interrupted={stoppedByBuilder && rowIdx === displayedRows.length - 1}
+            interrupted={stoppedByBuilder && rowIdx === interruptedWorkIdx}
           />
         ) : row.kind === 'subagentGroup' ? (
           <SubagentGroupRow

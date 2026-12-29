@@ -16,6 +16,7 @@ Load before proposing, verifying, or closing changes — or packaging a release 
 - **Lowest honest tier** (`references/verifier-checklist.md` §0): **Tier 1** (micro), **Tier 2** (scoped visual), or **Tier 3** (full 4-lane).
 - **End-to-end flow discipline**: run `grill-to-odd` before drafting Tier 2/3 feature/UX ODDs, execute large vertical `T#` slices in fresh subagent contexts, run `simplify-code` pre-review on Tier 3 / multi-file diffs (~150+ lines), use `exploratory-qa` for live visual/flow sweeps, and close large ODDs with a short `reflect` + `correct` pass.
 - **Build / Release separation & local fast path**: routine local desktop iterations use `npm run update:fast` (atomic exe swap) or `npm run release:fast` (incremental local profile); reserve full non-incremental NSIS releases for public/versioned releases or installer/asset changes. Packaging runs unit tests + build only (or `--skip-tests` if green) and **never** re-runs `verify:gate`, CDP E2E, or Verifier; reserve `--profile full` for manual milestone audits.
+- **Public push -> Release drift tracking**: routine or internal pushes to `main` do not require cutting a new binary release on every commit, but after pushing user-facing changes to public `main` (`matiasts4/kite` or `matiasts4/kite-ctx`), check whether `main` is ahead of the latest GitHub Release tag and explicitly track/flag a pending public release (`--channel=public --github` / `kite-ctx` tag) so public installers and `kitecode.dev` stay synchronized.
 - **Rust monolith boundary**: place new self-contained zero-Tauri Rust domains (`> 300 LOC`) in `src-tauri/crates/kite-<domain>/` (using `[workspace.dependencies]`, `[profile.release.package.<crate>] opt-level = 2`, and `scripts/clean-artifacts.mjs`); keep `src-tauri/src/` for thin `#[tauri::command]` shims and desktop glue.
 - **No false-green closeouts**: never close Tier 2/3 ODD tasks `[x]` on `FAILED`, `INCOMPLETE`, or `FAST_ONLY`; Tier 1 closes on `--tier micro` `PASS`.
 - **Static gates**: every code tier runs `verify:ipc` and `verify:design` (including Windows hidden-subprocess hygiene rules `no-unhidden-rust-command` and `no-unhidden-node-spawn`) via `verify:gate`.
@@ -31,6 +32,7 @@ Load before proposing, verifying, or closing changes — or packaging a release 
 | Escalation (shell/UI kit, >1 area, IPC, `Risk: item 1–6`) | Escalate to **Tier 3**. |
 | Tier 3 (feature/structural/IPC/risk) | Proposer (§1) -> approval -> Builder -> `verify:gate` -> Verifier (§2B). |
 | Build / Release | Unit tests (`npm test` / `release:fast` / `--skip-tests`) + build only; no E2E. |
+| Public push to `main` | If user-facing changes are ahead of the latest GitHub Release tag, record/flag a pending public release (`--channel=public --github` or `kite-ctx` tag) instead of silently letting releases drift. |
 | Cloud sandbox / Verifier `REJECT` | Mark CDP/Cargo `[NEEDS LOCAL VERIFICATION]`; on `REJECT`, fix & re-verify (max 2 rounds). |
 
 ## Execution Steps

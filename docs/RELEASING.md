@@ -80,7 +80,14 @@ By default this targets `--base-url=https://templates.kitecode.dev/v1` and write
 
 1. Ensure `origin` points to `https://github.com/matiasts4/kite`.
 2. Set `KITE_PUBLIC_UPDATER_ENDPOINT=https://github.com/matiasts4/kite/releases/latest/download/latest.json`.
-3. Run `npm run release -- patch --channel=public --github`.
+3. Run `npm run release -- patch --channel=public --github` (or pass `--allow-unsigned-public` explicitly when publishing an unsigned preview build while Authenticode signing is not configured).
+4. Verify the published GitHub Release contains the installer `.exe`, `.sha256`, `.sig`, and `latest.json` (`https://github.com/matiasts4/kite/releases/latest/download/latest.json` returns HTTP `200`).
+
+### Public Release Cadence & Automatic Website Sync
+
+- Do not force a full installer build on every minor or docs-only push to `main`.
+- Whenever user-facing fixes, features, or milestones are pushed to public `main`, compare `origin/main` against the latest published GitHub Release tag (`git describe --tags --abbrev=0 origin/main`) and keep a pending public release reminder visible until the next installer is published.
+- Never host desktop installers or standalone archives directly on `kitecode.dev`. The website links directly to GitHub Releases and syncs its latest version metadata from GitHub `/releases/latest`, so publishing a new GitHub Release updates public download links automatically.
 
 ---
 

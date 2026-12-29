@@ -67,10 +67,10 @@ To prevent jarring height jumps when users navigate across lateral tabs and pane
 
 ## 4. Architecture & Task Discipline
 
-1. **Dual-Tier ODDs**:
-   - Public task specifications live under `odd/tasks/<slug>.md`. They must be 100% product-focused and clean of external donor or cloning references.
-   - Internal investigation tasks live under `.kite/tasks/<slug>.md` (gitignored).
-   - A correction that belongs to an existing ODD updates that document in the same change: append the user's words to `## Log`, rewrite the affected `S#`, and reopen or add the linked task. Do not leave the fix floating only in code.
+1. **Local-Only ODD Specs (`odd/` & `.kite/tasks/` — Gitignored)**:
+   - Working ODD specifications live locally under `odd/tasks/<slug>.md` (plus `odd/ROADMAP.md` and `.kite/tasks/<slug>.md`), and the entire `odd/` directory is **gitignored** so raw developer prompts and internal working logs stay private on the local machine and are NEVER committed or pushed to public GitHub repositories.
+   - Public-facing technical summaries, architecture guides, and protocol contracts live strictly under `docs/` in clean English.
+   - A correction that belongs to an existing local ODD updates that document in the same change: append the user's words to `## Log`, rewrite the affected `S#`, and reopen or add the linked task. Do not leave the fix floating only in code.
 2. **Quality Verification & Tiered Delivery Gate**:
    - Follow `.agents/skills/kite-delivery-loop/SKILL.md` proportionally to change scope:
      - **Tier 1 (Micro / Non-Visual)** — copy, static assets/wallpapers, unit tests, pure logic with no layout or IPC changes: run `npm run verify:gate -- --tier micro` (or `verify:gate:fast` when only non-UI/test files changed). Zero E2E and zero Verifier subagent; `PASS` closes the ODD task `[x]`.
@@ -85,7 +85,7 @@ To prevent jarring height jumps when users navigate across lateral tabs and pane
    - Write gate: inventory the source as a person and as an agent before any code. Cover how the feature is delivered, how it is read, how it is shown, CLI, flags, env gates, instruction/skill loading, engines, lifecycle, panes, persistence, and every other user-visible behavior of the requested feature.
    - A missing instruction channel, environment gate, skill-file install, or presentation detail is a missed feature.
    - Discovery before specs: suggest every copyable part with its behavior and look, confirm totality, then land detailed `S#` on the ODD. Do not implement one slice as the whole feature.
-   - Public `odd/tasks`, docs, UI copy, and comments stay product-focused. They never name the source product. Internal notes live under `.kite/tasks/` (gitignored).
+   - Public `docs/`, UI copy, source comments, and commit messages stay product-focused and never name external source products or include AI `Co-authored-by:` trailers. Working ODD specs live locally in gitignored `odd/tasks/` and `.kite/tasks/`.
    - Follow `.agents/skills/port-from-product/SKILL.md` when triggered.
 4. **Manual QA Task Handoff (Key Areas)**:
    - For changes touching **Voice Mode**, **Zed / SETH Assistant**, or **Agent / Orchestration**, follow `.agents/skills/qa-task-handoff/SKILL.md`: propose **one consolidated verification task** in **Kite Tasks** (with `oddPath`, `sourceAgent`, and `sourceThreadId` traceability) at closeout and wait for user confirmation unless explicitly requested.
@@ -113,8 +113,8 @@ To prevent jarring height jumps when users navigate across lateral tabs and pane
 | `src-tauri/src/` | Rust / Tauri 2 native backend (`chat/`, `acp/`, `agent_mind/`, `agents.rs`, `dispatch/`, `dispatch_wire/`, `persist.rs`, `operator_runtime.rs`, `terminal/`, `vt_engine/`). |
 | `src-tauri/crates/kite-ctx/` | Standalone pure-Rust context optimization crate (`lossless`, `cmd_filters`, `crusher`, `ccr_store`, `read_cache`, `shared_ctx`, `kv_aligner`, `ledger`, `hooks`). |
 | `src-tauri/crates/kite-{cli,dispatch-core,odd}/` | Standalone zero-Tauri companion CLI (`-p kite-cli --bin kite`), dispatch primitives/CLI parser (`kite-dispatch-core`), and ODD spec parser/store (`kite-odd`). |
-| `odd/tasks/*.md` | Public clean-room Organic Driven Development (ODD) feature specs (`Header -> ## Specs -> ## Tasks -> ## Log`). |
-| `docs/` | Project architecture, QA catalog (`docs/qa/catalog.md`), release guides, and AI Studio setup (`docs/AI_STUDIO_AGENT_SETUP.md`). |
+| `odd/tasks/*.md` *(local / gitignored)* | Local-only Organic Driven Development (ODD) feature specs (`Header -> ## Specs -> ## Tasks -> ## Log`) kept out of public git history. |
+| `docs/` | Public English documentation index (`docs/README.md`), architecture, release guides, benchmarks, and protocol specs. |
 | `.agents/skills/` | Portable LLM-first runtime skill contracts shared across local agents and GitHub-synced cloud environments. |
 | `scripts/e2e/` | Playwright CDP verification specs against real Windows Tauri WebView2 builds (`npm run verify:desktop:e2e`). |
 | `scripts/quality/` | Config-driven reusable quality gate (`gate.config.json`, `verify-ipc.mjs`, `verify-design.mjs`, `verify-gate.mjs`). |

@@ -74,7 +74,7 @@
 | Pillar | What It Delivers |
 | :--- | :--- |
 | **Multi-Model Threads & `KiteSwarm`** | Unified sessions across Antigravity, Claude Code, Codex, Gemini, Grok, OpenCode, and Cursor; cross-provider subagents, shared swarm message board, reactive background tasks, persistent watches, and word-level diff inspection. |
-| **Autonomous Agents & Routines** | Workspace-bound specialist profiles with isolated `SOUL.md`/`MEMORY.md`, triage and decisions inbox, scheduled routines, evolution campaigns, shared SQLite Project Memory, and the [`odd/ROADMAP.md`](odd/ROADMAP.md) tracker. |
+| **Autonomous Agents & Routines** | Workspace-bound specialist profiles with isolated `SOUL.md`/`MEMORY.md`, triage and decisions inbox, scheduled routines, evolution campaigns, shared SQLite Project Memory, and the built-in roadmap & ODD tracker mods. |
 | **Argos Assistant & Voice Mode** | Full-duplex Realtime and Cascaded Voice Mode across Thread, Agent, and Global Companion surfaces, backed by `kite-ctx`-compressed thread inspection and batched file outlines/slices. |
 | **`kite-ctx` Engine & Live Monitor** | Zero-ML Rust + SQLite context compression, FTS5 lossless CCR spillover (`<<ccr:HASH>>`), semantic code graph (`kite-graph`), KV-prefix alignment, and real-time token/cost telemetry. |
 | **Hybrid Layouts & Mods Gallery** | Slot-based shell layouts, official region mods (`Project Roadmap`, `ODD Tracker`, `Show`, `Quotas`, `Skills`), bundled `.webp` previews, and SHA-256 verified template marketplace packs. |
@@ -136,7 +136,7 @@ npm run verify:gate:fast       # Fast scoped quality gate
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Repository layout, local workflow, and PR verification checklist. |
 | [`SECURITY.md`](SECURITY.md) | Private vulnerability reporting, supported scope, and security practices. |
 | [`LICENSE`](LICENSE) | Apache License 2.0. |
-| [`odd/ROADMAP.md`](odd/ROADMAP.md) | Living product roadmap mapping modules and ODD specifications. |
+| [`docs/README.md`](docs/README.md) | Architecture overview and public technical documentation index. |
 | [`docs/RELEASING.md`](docs/RELEASING.md) | Dual-channel (`local` / `public`) release pipeline, Windows Authenticode signing, and CDN export. |
 | [`docs/argos-assistant/README.md`](docs/argos-assistant/README.md) | Argos Voice Mode, `inspect_thread`, `kite-ctx` bridge, and explorer handoffs. |
 | [`docs/remote-protocol-v1.md`](docs/remote-protocol-v1.md) | `kite-remote/v1` + additive `kite-remote/v2` HTTP/WebSocket remote protocol. |

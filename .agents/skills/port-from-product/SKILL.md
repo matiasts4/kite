@@ -16,7 +16,7 @@ Load whenever the user asks to match, reach feature parity with, port, or reprod
 - **Inventory before code or specs**: inspect source behavior first from primary behavior, docs, `--help`, CLI/IPC paths, and UI states. Recollection is not an inventory.
 - **Walk twice (User + Agent)**: map every human-visible surface AND every agent-visible channel (env vars, instruction loading, skills, flags, lifecycle, errors). A missed channel is a missed feature.
 - **Confirm totality first**: present the complete surface inventory (keep vs defer) and wait for explicit user confirmation before writing product code or landing implementation slices.
-- **Strict clean-room hygiene**: public `odd/tasks/*.md`, `docs/`, UI copy, source comments, and commit messages MUST NEVER name external/donor products or copying phrasing. Store private comparative notes locally in gitignored `.kite/tasks/` only (if unavailable in cloud IDE, keep comparisons strictly in chat reply, never in tracked files).
+- **Strict clean-room hygiene**: public `docs/`, UI copy, source comments, and commit messages MUST NEVER name external/donor products or copying phrasing. Working ODD specs (`odd/tasks/*.md`) and comparative notes (`.kite/tasks/`) are strictly local and gitignored — never force-add or push them.
 - **Keep ODD synchronized**: later adjustments to the feature must update the same `odd/tasks/<slug>.md` (`## Specs`, `## Tasks`, `## Log`) in the same change.
 
 ## Decision Gates

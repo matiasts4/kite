@@ -15,7 +15,7 @@ Thank you for your interest in contributing to **Kite Code** and its companion p
 | `src-tauri/crates/kite-ctx-cli/` | Standalone `kite-ctx` CLI and compact MCP server binary |
 | `src-tauri/crates/kite-cli/` | Companion `kite` CLI binary |
 | `packages/kite-ctx/` | Standalone `kite-ctx` distribution scripts, Formula, npm wrapper, and plugin manifests |
-| `odd/tasks/` | Public Organic Driven Development (ODD) feature specifications |
+| `docs/` | Public technical architecture, benchmarks, release workflow, and protocol docs |
 | `scripts/quality/` | Automated IPC, design-token, agent-contract, and security/hygiene gates |
 
 ---

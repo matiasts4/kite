@@ -6,6 +6,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.1.169] - 2026-12-29
+
+> Multi-interface LAN detection & negotiated WebSocket gzip compression
+
+### Added
+- Negotiated WebSocket RFC 1952 gzip compression (`?compress=gzip`, `>= 2 KiB` threshold, `wsGzip` capability) cutting heavy thread payload size by 75–85%.
+
+### Changed
+- Enumerate all active non-virtual LAN IPv4 interfaces on Desktop and refresh Hub peer check-in when LAN IPs change
+- Document ?compress=gzip framing in docs/remote-protocol-v1.md
+
+---
+
 ## [0.1.168] - 2026-12-29
 
 > Windows x64 Preview Release & Kite Relay v15

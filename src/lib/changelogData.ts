@@ -23,6 +23,26 @@ export type {
 /** Official historical and current releases for Kite Code Desktop */
 export const KITE_RELEASES: RawReleaseNote[] = [
   {
+    version: '0.1.169',
+    tag: 'v0.1.169',
+    date: 'Dec 29, 2026',
+    title: 'Multi-interface LAN detection & negotiated WebSocket gzip compression',
+    items: [
+      {
+        kind: 'changed',
+        description: 'Enumerate all active non-virtual LAN IPv4 interfaces on Desktop and refresh Hub peer check-in when LAN IPs change',
+      },
+      {
+        kind: 'added',
+        description: 'Negotiated WebSocket RFC 1952 gzip compression (?compress=gzip, >= 2 KiB threshold, wsGzip capability) cutting heavy thread payload size by 75-85%',
+      },
+      {
+        kind: 'changed',
+        description: 'Document ?compress=gzip framing in docs/remote-protocol-v1.md',
+      },
+    ],
+  },
+  {
     version: '0.1.168',
     tag: 'v0.1.168',
     date: 'Dec 29, 2026',

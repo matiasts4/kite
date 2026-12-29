@@ -87,7 +87,7 @@ By default this targets `--base-url=https://templates.kitecode.dev/v1` and write
 
 - Do not force a full installer build on every minor or docs-only push to `main`.
 - Whenever user-facing fixes, features, or milestones are pushed to public `main`, compare `origin/main` against the latest published GitHub Release tag (`git describe --tags --abbrev=0 origin/main`) and keep a pending public release reminder visible until the next installer is published.
-- Never host desktop installers or standalone archives directly on `kitecode.dev`. The website links directly to GitHub Releases and syncs its latest version metadata from GitHub `/releases/latest`, so publishing a new GitHub Release updates public download links automatically.
+- Never host desktop installers or standalone archives directly on `kitecode.dev`. The website links directly to GitHub `/releases`, so publishing a new GitHub Release updates public download destinations automatically with zero web edits.
 
 ---
 
@@ -105,8 +105,9 @@ Stored at `~/.tauri/kite.key` (unencrypted). **Keep an offline backup:** without
 
 On Windows `--channel public`, releases **abort by default** if no Authenticode backend is configured (pass `--allow-unsigned-public` explicitly for internal unsigned dry runs).
 
-### Supported Backends (Priority Order)
+### Supported Backends
 
+0. **SignPath Foundation OSS (`$0` via GitHub Actions — default public strategy):** See [`docs/CODE_SIGNING_POLICY.md`](CODE_SIGNING_POLICY.md). Standalone `kite-ctx` builds and signs on `windows-latest` via `signpath/github-action-submit-signing-request@v3` once `SIGNPATH_ORGANIZATION_ID` (repo variable) and `SIGNPATH_API_TOKEN` (repo secret) are configured.
 1. **Custom sign command** (`KITE_WIN_SIGN_COMMAND` or `--sign-command="..."`): must include `%1`, which Tauri substitutes with each binary path.
 2. **Microsoft Trusted Signing (recommended for public launches)** — immediate SmartScreen reputation with RFC 3161 timestamping (`http://timestamp.acs.microsoft.com`):
    ```powershell

@@ -26,7 +26,7 @@ Concise technical documentation index for **Kite Code** — a local-first native
 | **Voice & Assistant** | [`argos-assistant/README.md`](argos-assistant/README.md) | Argos Voice Mode, `inspect_thread` diagnosis, `kite-ctx` compression bridge, and explorer handoffs. |
 | **Remote Protocol** | [`remote-protocol-v1.md`](remote-protocol-v1.md) | `kite-remote/v1` + additive `kite-remote/v2` HTTP/WebSocket remote control, QR pairing, and mobile sync protocol. |
 | **Benchmarks** | [`benchmarks/kite-ctx-v1-report.md`](benchmarks/kite-ctx-v1-report.md) | Reproducible 300-turn replay benchmark results (`-89.5%` token cost, `100%` lossless recall). |
-| **Releases & Signing** | [`RELEASING.md`](RELEASING.md) | Dual-channel (`local` / `public`) release pipeline, Windows Authenticode signing, Defender checks, and CDN export. |
+| **Releases & Signing** | [`RELEASING.md`](RELEASING.md) · [`CODE_SIGNING_POLICY.md`](CODE_SIGNING_POLICY.md) | Dual-channel (`local` / `public`) release pipeline, SignPath Foundation OSS signing policy, Defender checks, and CDN export. |
 | **Visual System** | [`visual-language.md`](visual-language.md) | Semantic color, surface, border, and corner-radius token system. |
 | **Motion Standard** | [`motion-standard.md`](motion-standard.md) | Compositor-only motion timings, presence transitions, and reduced-motion rules. |
 | **Layouts & Mods** | [`layouts-and-mods-quality-bar.md`](layouts-and-mods-quality-bar.md) | Hybrid slot-based layouts, official region mods, and marketplace quality bar. |

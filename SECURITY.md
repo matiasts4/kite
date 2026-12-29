@@ -26,3 +26,4 @@ See [`THREAT-MODEL.md`](THREAT-MODEL.md) for documented trust boundaries, securi
 - **No committed secrets:** Never commit `.env`, `.key`, `.pem`, `.pfx`, `.p12`, `.sig`, or runtime SQLite databases.
 - **Static & runtime verification:** Changes touching IPC, auth, storage, or agent safety gates must include regression tests and pass `npm run verify:ipc`, `npm run verify:design`, and `npm run verify:agent-contracts`.
 - **Encrypted local credentials:** Provider keys in `kite.sqlite` use authenticated encryption (`AES-256-GCM`) with OS-protected key material; never store plaintext API keys in `localStorage` or logs.
+- **Code signing and provenance:** See [`docs/CODE_SIGNING_POLICY.md`](docs/CODE_SIGNING_POLICY.md) for our Windows Authenticode signing policy (SignPath Foundation OSS) and Privacy Policy.

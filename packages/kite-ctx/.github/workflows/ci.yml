@@ -24,3 +24,17 @@ jobs:
 
       - name: Run workspace tests
         run: cargo test --workspace -- --test-threads=1
+
+      - name: Verify Windows PE VERSIONINFO metadata
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo build --locked -p kite-ctx-cli --bin kite-ctx
+          $exe = "target/debug/kite-ctx.exe"
+          if (-not (Test-Path $exe)) { throw "Missing $exe" }
+          $vi = (Get-Item $exe).VersionInfo
+          Write-Host "ProductName=$($vi.ProductName) CompanyName=$($vi.CompanyName) FileVersion=$($vi.FileVersion) OriginalFilename=$($vi.OriginalFilename)"
+          if ($vi.ProductName -ne 'kite-ctx') { throw "Unexpected ProductName: '$($vi.ProductName)'" }
+          if ($vi.CompanyName -ne 'Kite Code') { throw "Unexpected CompanyName: '$($vi.CompanyName)'" }
+          if ($vi.OriginalFilename -ne 'kite-ctx.exe') { throw "Unexpected OriginalFilename: '$($vi.OriginalFilename)'" }
+          if ([string]::IsNullOrWhiteSpace($vi.FileVersion)) { throw "Missing FileVersion in PE metadata" }

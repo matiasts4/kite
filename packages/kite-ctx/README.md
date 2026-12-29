@@ -143,6 +143,8 @@ kite-ctx rollback <backup_id>
 
 ---
 
-## License
+## Security, Code Signing & License
 
-Apache-2.0 — see [LICENSE](LICENSE).
+- **License:** Apache-2.0 — see [LICENSE](LICENSE).
+- **Security Policy:** See [SECURITY.md](SECURITY.md) for private vulnerability reporting.
+- **Code Signing & Privacy Policy:** See [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md). Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).

@@ -7,35 +7,130 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v0.3.0)'
+        description: 'Release tag (e.g. v0.3.1)'
         required: true
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build:
+  build-windows:
+    runs-on: windows-latest
+    outputs:
+      unsigned_artifact_id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build Windows release binary
+        run: cargo build --release --locked -p kite-ctx-cli --bin kite-ctx --target x86_64-pc-windows-msvc
+
+      - name: Verify Windows PE VERSIONINFO metadata
+        shell: pwsh
+        run: |
+          $exe = "target/x86_64-pc-windows-msvc/release/kite-ctx.exe"
+          if (-not (Test-Path $exe)) { throw "Missing $exe" }
+          $vi = (Get-Item $exe).VersionInfo
+          Write-Host "ProductName=$($vi.ProductName) CompanyName=$($vi.CompanyName) FileVersion=$($vi.FileVersion) OriginalFilename=$($vi.OriginalFilename)"
+          if ($vi.ProductName -ne 'kite-ctx') { throw "Unexpected ProductName: '$($vi.ProductName)'" }
+          if ($vi.CompanyName -ne 'Kite Code') { throw "Unexpected CompanyName: '$($vi.CompanyName)'" }
+          if ($vi.OriginalFilename -ne 'kite-ctx.exe') { throw "Unexpected OriginalFilename: '$($vi.OriginalFilename)'" }
+          if ([string]::IsNullOrWhiteSpace($vi.FileVersion)) { throw "Missing FileVersion in PE metadata" }
+
+      - name: Upload unsigned Windows binary for SignPath
+        id: upload-unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-kite-ctx-x86_64-pc-windows-msvc
+          path: target/x86_64-pc-windows-msvc/release/kite-ctx.exe
+          if-no-files-found: error
+
+  package-windows:
+    needs: build-windows
+    runs-on: windows-latest
+    steps:
+      - name: Submit signing request to SignPath Foundation
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'kite-ctx' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+          github-artifact-id: ${{ needs.build-windows.outputs.unsigned_artifact_id }}
+          wait-for-completion: true
+          output-artifact-directory: ./signed-windows
+
+      - name: Download unsigned Windows binary (SignPath not yet enabled)
+        if: vars.SIGNPATH_ORGANIZATION_ID == ''
+        uses: actions/download-artifact@v4
+        with:
+          name: unsigned-kite-ctx-x86_64-pc-windows-msvc
+          path: ./unsigned-windows
+
+      - name: Verify signature (when signed) and package Windows ZIP + SHA-256
+        shell: pwsh
+        env:
+          SIGNPATH_ENABLED: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stageDir = Join-Path $PWD 'stage-windows'
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+
+          if ($env:SIGNPATH_ENABLED -eq 'true') {
+            $exeItem = Get-ChildItem -Path './signed-windows' -Recurse -Filter 'kite-ctx.exe' -File | Select-Object -First 1
+            if (-not $exeItem) {
+              $zipItem = Get-ChildItem -Path './signed-windows' -Recurse -Filter '*.zip' -File | Select-Object -First 1
+              if (-not $zipItem) { throw "SignPath output contained neither kite-ctx.exe nor a signed .zip archive." }
+              Expand-Archive -Path $zipItem.FullName -DestinationPath $stageDir -Force
+              $exeItem = Get-ChildItem -Path $stageDir -Recurse -Filter 'kite-ctx.exe' -File | Select-Object -First 1
+            }
+            if (-not $exeItem) { throw "Missing signed kite-ctx.exe after SignPath download." }
+            $sig = Get-AuthenticodeSignature -LiteralPath $exeItem.FullName
+            Write-Host "Authenticode Status=$($sig.Status) Subject=$($sig.SignerCertificate.Subject) Timestamped=$([bool]($null -ne $sig.TimeStamperCertificate))"
+            if ($sig.Status -ne 'Valid') {
+              throw "Invalid Authenticode signature on signed kite-ctx.exe: $($sig.Status) ($($sig.StatusMessage))"
+            }
+            if ($null -eq $sig.TimeStamperCertificate) {
+              throw "Signed kite-ctx.exe is missing an RFC 3161 timestamp."
+            }
+            $exePath = $exeItem.FullName
+          } else {
+            Write-Warning "SIGNPATH_ORGANIZATION_ID variable is not set; packaging unsigned Windows release archive."
+            $exePath = Join-Path $PWD 'unsigned-windows/kite-ctx.exe'
+            if (-not (Test-Path $exePath)) { throw "Missing unsigned binary at $exePath" }
+          }
+
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $archive = "dist/kite-ctx-x86_64-pc-windows-msvc.zip"
+          Compress-Archive -Path $exePath -DestinationPath $archive -Force
+          $hash = (Get-FileHash -Algorithm SHA256 -Path $archive).Hash.ToLowerInvariant()
+          "$hash  kite-ctx-x86_64-pc-windows-msvc.zip" | Set-Content -NoNewline -Encoding ascii "$archive.sha256"
+
+      - name: Upload packaged Windows release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-dist-x86_64-pc-windows-msvc
+          path: dist/*
+
+  build-unix:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            bin: kite-ctx.exe
-            archive_ext: zip
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            bin: kite-ctx
-            archive_ext: tar.gz
           - os: macos-latest
             target: aarch64-apple-darwin
-            bin: kite-ctx
-            archive_ext: tar.gz
           - os: macos-latest
             target: x86_64-apple-darwin
-            bin: kite-ctx
-            archive_ext: tar.gz
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -47,45 +142,37 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Build release binary
-        run: cargo build --release -p kite-ctx-cli --bin kite-ctx --target ${{ matrix.target }}
-
-      - name: Package Windows archive and SHA-256
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          $archive = "dist/kite-ctx-${{ matrix.target }}.zip"
-          Compress-Archive -Path "target/${{ matrix.target }}/release/${{ matrix.bin }}" -DestinationPath $archive -Force
-          $hash = (Get-FileHash -Algorithm SHA256 -Path $archive).Hash.ToLowerInvariant()
-          "$hash  kite-ctx-${{ matrix.target }}.zip" | Set-Content -NoNewline -Encoding ascii "$archive.sha256"
+        run: cargo build --release --locked -p kite-ctx-cli --bin kite-ctx --target ${{ matrix.target }}
 
       - name: Package Unix archive and SHA-256
-        if: runner.os != 'Windows'
         shell: bash
         run: |
           mkdir -p dist
           archive="kite-ctx-${{ matrix.target }}.tar.gz"
-          tar -czf "dist/${archive}" -C "target/${{ matrix.target }}/release" "${{ matrix.bin }}"
+          tar -czf "dist/${archive}" -C "target/${{ matrix.target }}/release" "kite-ctx"
           if command -v sha256sum >/dev/null 2>&1; then
             (cd dist && sha256sum "${archive}" > "${archive}.sha256")
           else
             (cd dist && shasum -a 256 "${archive}" > "${archive}.sha256")
           fi
 
-      - name: Upload release artifacts
+      - name: Upload Unix release artifact
         uses: actions/upload-artifact@v4
         with:
-          name: kite-ctx-${{ matrix.target }}
+          name: release-dist-${{ matrix.target }}
           path: dist/*
 
   publish:
-    needs: build
+    needs: [package-windows, build-unix]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/download-artifact@v4
         with:
+          pattern: release-dist-*
           path: release-assets
           merge-multiple: true
 

@@ -284,59 +284,25 @@ impl AuthStore {
     }
 
     pub fn create_pairing_with_urls(
-        &self,
-        actual_port: Option<u16>,
-        tailscale_https_url: Option<&str>,
-        public_url: Option<&str>,
-        tailscale_ipv4: Option<&str>,
+        &self, actual_port: Option<u16>, tailscale_https_url: Option<&str>, public_url: Option<&str>, tailscale_ipv4: Option<&str>,
     ) -> Result<PairingInfo, String> {
-        self.create_pairing_with_ttl_and_urls(
-            actual_port,
-            PAIRING_TTL_SECS,
-            tailscale_https_url,
-            public_url,
-            tailscale_ipv4,
-        )
+        self.create_pairing_with_ttl_and_urls_inner(actual_port, PAIRING_TTL_SECS, tailscale_https_url, public_url, None, tailscale_ipv4)
     }
 
     pub fn create_pairing_with_ttl(&self, actual_port: Option<u16>, ttl_secs: u64) -> Result<PairingInfo, String> {
-        self.create_pairing_with_ttl_and_urls(actual_port, ttl_secs, None, None, None)
+        self.create_pairing_with_ttl_and_urls_inner(actual_port, ttl_secs, None, None, None, None)
     }
 
     pub fn create_pairing_with_urls_and_relay(
-        &self,
-        actual_port: Option<u16>,
-        tailscale_https_url: Option<&str>,
-        public_url: Option<&str>,
-        relay_url: Option<&str>,
-        tailscale_ipv4: Option<&str>,
+        &self, actual_port: Option<u16>, tailscale_https_url: Option<&str>, public_url: Option<&str>, relay_url: Option<&str>, tailscale_ipv4: Option<&str>,
     ) -> Result<PairingInfo, String> {
-        self.create_pairing_with_ttl_and_urls_inner(
-            actual_port,
-            PAIRING_TTL_SECS,
-            tailscale_https_url,
-            public_url,
-            relay_url,
-            tailscale_ipv4,
-        )
+        self.create_pairing_with_ttl_and_urls_inner(actual_port, PAIRING_TTL_SECS, tailscale_https_url, public_url, relay_url, tailscale_ipv4)
     }
 
     pub fn create_pairing_with_ttl_and_urls(
-        &self,
-        actual_port: Option<u16>,
-        ttl_secs: u64,
-        tailscale_https_url: Option<&str>,
-        public_url: Option<&str>,
-        tailscale_ipv4: Option<&str>,
+        &self, actual_port: Option<u16>, ttl_secs: u64, tailscale_https_url: Option<&str>, public_url: Option<&str>, tailscale_ipv4: Option<&str>,
     ) -> Result<PairingInfo, String> {
-        self.create_pairing_with_ttl_and_urls_inner(
-            actual_port,
-            ttl_secs,
-            tailscale_https_url,
-            public_url,
-            None,
-            tailscale_ipv4,
-        )
+        self.create_pairing_with_ttl_and_urls_inner(actual_port, ttl_secs, tailscale_https_url, public_url, None, tailscale_ipv4)
     }
 
     fn create_pairing_with_ttl_and_urls_inner(
@@ -348,16 +314,25 @@ impl AuthStore {
         relay_url: Option<&str>,
         tailscale_ipv4: Option<&str>,
     ) -> Result<PairingInfo, String> {
-        let (bind_mode, port, cfg_public_url) = {
+        let (bind_mode, port, cfg_public_url, tailscale_mode) = {
             let guard = self.lock_state();
             (
                 guard.config.bind_mode.clone(),
                 actual_port.filter(|&p| p > 0).unwrap_or(guard.config.port),
                 guard.config.public_url.clone(),
+                guard.config.tailscale_mode.clone(),
             )
         };
         let effective_public_url = public_url.or(cfg_public_url.as_deref());
-        let detected_hosts = detect_candidate_hosts(&bind_mode);
+        let raw_detected_hosts = detect_candidate_hosts(&bind_mode);
+        let detected_hosts = if tailscale_mode == "off"
+            && tailscale_https_url.is_none()
+            && tailscale_ipv4.is_none()
+        {
+            crate::remote::filter_hosts_for_tailscale_mode(&raw_detected_hosts, &tailscale_mode)
+        } else {
+            raw_detected_hosts
+        };
         let hosts = build_pairing_host_entries_with_relay(
             &bind_mode,
             &detected_hosts,

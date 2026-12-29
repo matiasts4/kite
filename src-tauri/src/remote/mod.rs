@@ -388,14 +388,21 @@ impl RemoteGatewayRuntime {
             .unwrap_or_else(|| "127.0.0.1".to_string());
         let relay_status = relay_client::current_relay_status();
         let relay_url = relay_client::active_public_relay_url();
+        let effective_hosts =
+            filter_hosts_for_tailscale_mode(&candidate_hosts, &cfg.tailscale_mode);
+        let (effective_ts_https, effective_ts_ip) = if cfg.tailscale_mode == "off" {
+            (None, None)
+        } else {
+            (ts_status.https_url.as_deref(), ts_status.ipv4.as_deref())
+        };
         let candidate_urls = auth::build_candidate_urls_with_relay(
             &cfg.bind_mode,
             effective_port,
-            &candidate_hosts,
-            ts_status.https_url.as_deref(),
+            &effective_hosts,
+            effective_ts_https,
             cfg.public_url.as_deref(),
             relay_url.as_deref(),
-            ts_status.ipv4.as_deref(),
+            effective_ts_ip,
         );
 
         RemoteGatewayStatus {
@@ -422,22 +429,46 @@ impl RemoteGatewayRuntime {
     }
 }
 
+pub(crate) fn filter_hosts_for_tailscale_mode(
+    hosts: &[String],
+    tailscale_mode: &str,
+) -> Vec<String> {
+    if tailscale_mode.eq_ignore_ascii_case("off") {
+        let filtered: Vec<String> = hosts
+            .iter()
+            .filter(|h| !auth::is_tailscale_ipv4_str(h))
+            .cloned()
+            .collect();
+        if !filtered.is_empty() {
+            return filtered;
+        }
+    }
+    hosts.to_vec()
+}
+
 pub fn current_candidate_urls() -> Vec<String> {
     let rt = runtime();
     let cfg = rt.auth.config_snapshot();
     let actual_port = rt.actual_port.load(Ordering::Relaxed);
     let effective_port = if actual_port > 0 { actual_port } else { cfg.port };
-    let candidate_hosts = auth::detect_candidate_hosts(&cfg.bind_mode);
-    let ts_status = tailscale::probe_status(effective_port, &cfg.bind_mode, &cfg.tailscale_mode, false);
+    let candidate_hosts =
+        filter_hosts_for_tailscale_mode(&auth::detect_candidate_hosts(&cfg.bind_mode), &cfg.tailscale_mode);
     let relay_url = relay_client::active_public_relay_url();
+    let (ts_https, ts_ip) = if cfg.tailscale_mode == "off" {
+        (None, None)
+    } else {
+        let ts_status =
+            tailscale::probe_status(effective_port, &cfg.bind_mode, &cfg.tailscale_mode, false);
+        (ts_status.https_url, ts_status.ipv4)
+    };
     auth::build_candidate_urls_with_relay(
         &cfg.bind_mode,
         effective_port,
         &candidate_hosts,
-        ts_status.https_url.as_deref(),
+        ts_https.as_deref(),
         cfg.public_url.as_deref(),
         relay_url.as_deref(),
-        ts_status.ipv4.as_deref(),
+        ts_ip.as_deref(),
     )
 }
 
@@ -651,14 +682,19 @@ pub async fn remote_gateway_create_pairing() -> Result<PairingInfo, String> {
     let cfg = rt.auth.config_snapshot();
     let auth = Arc::clone(&rt.auth);
     tokio::task::spawn_blocking(move || {
-        let ts = tailscale::probe_status(actual_port, &cfg.bind_mode, &cfg.tailscale_mode, false);
         let relay_url = relay_client::active_public_relay_url();
+        let (ts_https, ts_ip) = if cfg.tailscale_mode == "off" {
+            (None, None)
+        } else {
+            let ts = tailscale::probe_status(actual_port, &cfg.bind_mode, &cfg.tailscale_mode, false);
+            (ts.https_url, ts.ipv4)
+        };
         auth.create_pairing_with_urls_and_relay(
             Some(actual_port),
-            ts.https_url.as_deref(),
+            ts_https.as_deref(),
             cfg.public_url.as_deref(),
             relay_url.as_deref(),
-            ts.ipv4.as_deref(),
+            ts_ip.as_deref(),
         )
     })
     .await

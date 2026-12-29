@@ -2040,6 +2040,30 @@ fn candidate_urls_and_pairing_uri_preserve_https_tailscale_alongside_lan() {
         ]
     );
 
+    // When tailscaleMode == "off", Tailscale CGNAT IPs (100.64.0.0/10) are stripped
+    // while LAN + Kite Relay URLs remain intact.
+    let filtered_hosts = super::filter_hosts_for_tailscale_mode(
+        &["192.168.1.50".to_string(), "100.95.165.4".to_string()],
+        "off",
+    );
+    assert_eq!(filtered_hosts, vec!["192.168.1.50"]);
+    let relay_only_urls = super::auth::build_candidate_urls_with_relay(
+        "lan",
+        17420,
+        &filtered_hosts,
+        None,
+        None,
+        Some("https://hub.kitecode.dev/r/peer-pc"),
+        None,
+    );
+    assert_eq!(
+        relay_only_urls,
+        vec![
+            "https://hub.kitecode.dev/r/peer-pc",
+            "http://192.168.1.50:17420",
+        ]
+    );
+
     let dir = TempDirGuard::new();
     let store = AuthStore::new(dir.config_path());
     store

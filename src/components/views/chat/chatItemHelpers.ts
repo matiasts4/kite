@@ -15,7 +15,11 @@ import {
   isShowCanvasToolItem,
   isStrictShowCanvasInvocation,
 } from './showItemHelpers';
-import { isTaskListItem } from './taskList/taskListModel';
+import {
+  isTaskListItem,
+  projectThreadTaskLists,
+  type ThreadTaskListProjection,
+} from './taskList/taskListModel';
 
 export {
   liveThoughtLine,
@@ -504,7 +508,7 @@ export function reasoningPreviewRemainder(text: string, summary: string): string
 export type TranscriptRow =
   | { kind: 'work'; id: string; items: ChatItem[] }
   | { kind: 'subagentGroup'; id: string; items: ChatItem[] }
-  | { kind: 'item'; item: ChatItem };
+  | { kind: 'item'; item: ChatItem; taskLifecycleId?: string };
 
 function isSubagentItem(item: ChatItem): boolean {
   return (
@@ -597,11 +601,21 @@ function stabilizeTranscriptRows(rows: TranscriptRow[], threadId?: string): Tran
     bucket.clear();
   }
   return rows.map((row) => {
-    const key = row.kind === 'item' ? `item:${row.item.id}` : row.id;
+    const key =
+      row.kind === 'item'
+        ? row.taskLifecycleId
+          ? `task:${row.taskLifecycleId}`
+          : `item:${row.item.id}`
+        : row.id;
     const prev = bucket.get(key);
     let chosen: TranscriptRow = row;
     if (prev && prev.kind === row.kind) {
-      if (row.kind === 'item' && prev.kind === 'item' && prev.item === row.item) {
+      if (
+        row.kind === 'item' &&
+        prev.kind === 'item' &&
+        prev.item === row.item &&
+        prev.taskLifecycleId === row.taskLifecycleId
+      ) {
         chosen = prev;
       } else if (
         (row.kind === 'work' && prev.kind === 'work' && areItemRefsEqual(prev.items, row.items)) ||
@@ -736,9 +750,9 @@ function mergeSwarmItems(acc: ChatItem, next: ChatItem): ChatItem {
 }
 
 /**
- * Returns true when a tool/command item should surface directly in the thread
- * timeline as its own per-action row (file edits and terminal executions) rather
- * than folding into a read/search `ChatWorkGroup`.
+ * Returns true when a tool/command item is an edit or terminal execution action.
+ * Inside `groupTranscriptRows`, edits and commands fold into unified collapsible
+ * `ChatWorkGroup` bursts; this helper remains for ungrouped `ChatItemRow` rendering.
  */
 export function isTimelineActionItem(item: ChatItem): boolean {
   if (item.kind !== 'tool' && item.kind !== 'command') return false;
@@ -749,8 +763,13 @@ export function isTimelineActionItem(item: ChatItem): boolean {
   return iconKind === 'edit' || iconKind === 'shell';
 }
 
-export function groupTranscriptRows(items: ChatItem[], threadId?: string): TranscriptRow[] {
+export function groupTranscriptRows(
+  items: ChatItem[],
+  threadId?: string,
+  taskProjection?: ThreadTaskListProjection,
+): TranscriptRow[] {
   const supersededNoiseIds = findSupersededTurnNoiseIds(items);
+  const resolvedTaskProjection = taskProjection ?? projectThreadTaskLists(items);
   const resolvedSwarmIds = new Set<string>();
   for (const item of items) {
     if (isNonRenderedTranscriptItem(item) || supersededNoiseIds.has(item.id)) continue;
@@ -809,25 +828,33 @@ export function groupTranscriptRows(items: ChatItem[], threadId?: string): Trans
 
   const result: TranscriptRow[] = [];
   let currentWork: ChatItem[] = [];
+  let pendingBurstTasks: Array<{ item: ChatItem; lifecycleId: string }> = [];
   let currentSubagents: ChatItem[] = [];
 
   const flushWork = () => {
-    if (currentWork.length === 0) return;
-    const hasToolOrCommand = currentWork.some(
-      (entry) => entry.kind === 'tool' || entry.kind === 'command',
-    );
-    if (hasToolOrCommand) {
-      result.push({
-        kind: 'work',
-        id: `work-${currentWork[0]?.id ?? result.length}`,
-        items: currentWork,
-      });
-    } else {
-      for (const entry of currentWork) {
-        result.push({ kind: 'item', item: entry });
+    if (currentWork.length > 0) {
+      const hasToolOrCommand = currentWork.some(
+        (entry) => entry.kind === 'tool' || entry.kind === 'command',
+      );
+      if (hasToolOrCommand) {
+        result.push({
+          kind: 'work',
+          id: `work-${currentWork[0]?.id ?? result.length}`,
+          items: currentWork,
+        });
+      } else {
+        for (const entry of currentWork) {
+          result.push({ kind: 'item', item: entry });
+        }
       }
+      currentWork = [];
     }
-    currentWork = [];
+    if (pendingBurstTasks.length > 0) {
+      for (const task of pendingBurstTasks) {
+        result.push({ kind: 'item', item: task.item, taskLifecycleId: task.lifecycleId });
+      }
+      pendingBurstTasks = [];
+    }
   };
 
   const flushSubagents = () => {
@@ -869,12 +896,30 @@ export function groupTranscriptRows(items: ChatItem[], threadId?: string): Trans
       continue;
     }
     flushSubagents();
+    if (isTaskListItem(item)) {
+      if (resolvedTaskProjection.hiddenItemIds.has(item.id)) {
+        continue;
+      }
+      const taskEntry = resolvedTaskProjection.byItemId.get(item.id);
+      if (taskEntry) {
+        if (taskEntry.isHiddenControl || taskEntry.isDuplicateNoop || taskEntry.isSuperseded) {
+          continue;
+        }
+        const existingIdx = pendingBurstTasks.findIndex(
+          (pending) => pending.lifecycleId === taskEntry.lifecycleId,
+        );
+        if (existingIdx >= 0) {
+          pendingBurstTasks[existingIdx] = { item, lifecycleId: taskEntry.lifecycleId };
+        } else {
+          pendingBurstTasks.push({ item, lifecycleId: taskEntry.lifecycleId });
+        }
+        continue;
+      }
+    }
     if (item.kind === 'tool' || item.kind === 'command') {
       if (
         isShowCanvasToolItem(item) ||
-        (isStrictShowCanvasInvocation(item) && Boolean(item.streaming)) ||
-        isTimelineActionItem(item) ||
-        isTaskListItem(item)
+        (isStrictShowCanvasInvocation(item) && Boolean(item.streaming))
       ) {
         flushWork();
         result.push({ kind: 'item', item });
@@ -895,11 +940,24 @@ export function groupTranscriptRows(items: ChatItem[], threadId?: string): Trans
   return stabilizeTranscriptRows(result, threadId);
 }
 
-/** Index of the trailing action group, so the working caption sits above it. */
+/** Index of the trailing action group, looking past burst-anchored living task rows so live work groups stay active. */
 export function liveActivityRowIndex(rows: TranscriptRow[]): number {
-  const last = rows[rows.length - 1];
+  let idx = rows.length - 1;
+  while (idx >= 0) {
+    const candidate = rows[idx];
+    if (
+      candidate?.kind === 'item' &&
+      (Boolean(candidate.taskLifecycleId) || isTaskListItem(candidate.item))
+    ) {
+      idx -= 1;
+      continue;
+    }
+    break;
+  }
+  if (idx < 0) return -1;
+  const last = rows[idx];
   if (!last) return -1;
-  if (last.kind === 'work' || last.kind === 'subagentGroup') return rows.length - 1;
+  if (last.kind === 'work' || last.kind === 'subagentGroup') return idx;
   if (
     last.kind === 'item' &&
     (last.item.kind === 'reasoning' ||
@@ -907,7 +965,7 @@ export function liveActivityRowIndex(rows: TranscriptRow[]): number {
       last.item.kind === 'command' ||
       isUngroupedSubagentOrSwarm(last.item))
   ) {
-    return rows.length - 1;
+    return idx;
   }
   return -1;
 }

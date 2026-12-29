@@ -293,7 +293,7 @@ export const ChatWorkEntry: React.FC<{
             />
           ) : null}
           {!hasLineStats && statLabel ? <span className="chat-work-entry__meta">{statLabel}</span> : null}
-          {standalone && isTerminalAction && durationLabel ? (
+          {isTerminalAction && durationLabel ? (
             <span className="chat-work-entry__meta">{durationLabel}</span>
           ) : null}
           {delegatedLabel ? <span className="chat-work-entry__meta">{delegatedLabel}</span> : null}
@@ -369,6 +369,7 @@ export const ChatWorkEntry: React.FC<{
 export const ChatWorkGroup: React.FC<{
   items: ChatItem[];
   workspaceId?: string | null;
+  workspacePath?: string | null;
   running?: boolean;
   enterFor?: (id: string) => boolean;
   interrupted?: boolean;
@@ -377,6 +378,7 @@ export const ChatWorkGroup: React.FC<{
 }> = React.memo(({
   items,
   workspaceId = null,
+  workspacePath = null,
   running,
   enterFor,
   interrupted = false,
@@ -446,6 +448,7 @@ export const ChatWorkGroup: React.FC<{
               key={item.id}
               item={item}
               workspaceId={workspaceId}
+              workspacePath={workspacePath}
               running={(running && item.streaming) || item.streaming}
               stepIndex={idx}
               enter={enterFor?.(item.id) ?? false}

@@ -40,6 +40,10 @@ export interface TaskListTimelineEntry {
   list: NormalizedTaskList;
   previous?: NormalizedTaskList;
   changes: TaskChange[];
+  /** Stable identifier for the ongoing task-list lifecycle (`${sourceKey}#${epoch}`). */
+  lifecycleId: string;
+  /** True when a newer valid snapshot in the same lifecycle supersedes this historical item. */
+  isSuperseded: boolean;
   /** True when the snapshot carries no visible changes vs its predecessor or is a control clear. */
   isHiddenControl: boolean;
   /** True when identical to the immediately preceding task-list snapshot in the same turn. */
@@ -554,6 +558,17 @@ export function projectThreadTaskLists(items: readonly ChatItem[]): ThreadTaskLi
   const byItemId = new Map<string, TaskListTimelineEntry>();
   const hiddenItemIds = new Set<string>();
   const previousByKey = new Map<string, NormalizedTaskList>();
+  const epochByKey = new Map<string, number>();
+  const activeLifecycleByKey = new Map<
+    string,
+    {
+      epoch: number;
+      lifecycleId: string;
+      lastVisibleItemId: string;
+      list: NormalizedTaskList;
+      turnIndex: number;
+    }
+  >();
   let incrementalTasks: NormalizedTask[] = [];
   let incrementalCounter = 0;
 
@@ -578,20 +593,49 @@ export function projectThreadTaskLists(items: readonly ChatItem[]): ThreadTaskLi
 
     const planId = cleanString(meta.planId);
     const sourceKey = canonicalSourceKey(planId, cleanString(meta.sourceTool));
+    const currentEpoch = epochByKey.get(sourceKey) ?? 1;
 
     // Handle explicit clear frames (`plan_removed`, empty `plan`, or markdown/file switch).
     if (meta.removed) {
       hiddenItemIds.add(item.id);
       previousByKey.delete(sourceKey);
       activeByKey.delete(sourceKey);
+      const existingLifecycle = activeLifecycleByKey.get(sourceKey);
+      const clearEpoch = existingLifecycle ? existingLifecycle.epoch : currentEpoch;
+      if (existingLifecycle) {
+        activeLifecycleByKey.delete(sourceKey);
+        epochByKey.set(sourceKey, clearEpoch + 1);
+      }
+      if (sourceKey === 'tool:task_ops') {
+        incrementalTasks = [];
+      }
       byItemId.set(item.id, {
         itemId: item.id,
         list: { tasks: [], planId, sourceKey },
         changes: [],
+        lifecycleId: `${sourceKey}#${clearEpoch}`,
+        isSuperseded: false,
         isHiddenControl: true,
         isDuplicateNoop: false,
       });
       continue;
+    }
+
+    // If a prior plan for this sourceKey reached a terminal state and a later human turn starts a
+    // brand-new plan, roll to a new lifecycle epoch so the completed plan stays preserved in its turn.
+    let activeLifecycle = activeLifecycleByKey.get(sourceKey);
+    if (
+      activeLifecycle &&
+      isTaskListTerminal(activeLifecycle.list) &&
+      turnIndex > activeLifecycle.turnIndex
+    ) {
+      epochByKey.set(sourceKey, activeLifecycle.epoch + 1);
+      activeLifecycleByKey.delete(sourceKey);
+      previousByKey.delete(sourceKey);
+      if (sourceKey === 'tool:task_ops' && meta.op?.kind === 'create') {
+        incrementalTasks = [];
+      }
+      activeLifecycle = undefined;
     }
 
     let normalizedTasks: NormalizedTask[];
@@ -621,15 +665,27 @@ export function projectThreadTaskLists(items: readonly ChatItem[]): ThreadTaskLi
       sourceKey,
     };
 
+    const epoch = activeLifecycle?.epoch ?? (epochByKey.get(sourceKey) ?? 1);
+    const lifecycleId = `${sourceKey}#${epoch}`;
+
     // Empty settled snapshot clears the active list for this plan/tool key.
     if (list.tasks.length === 0) {
       hiddenItemIds.add(item.id);
       previousByKey.delete(sourceKey);
       activeByKey.delete(sourceKey);
+      if (activeLifecycle) {
+        activeLifecycleByKey.delete(sourceKey);
+        epochByKey.set(sourceKey, epoch + 1);
+      }
+      if (sourceKey === 'tool:task_ops') {
+        incrementalTasks = [];
+      }
       byItemId.set(item.id, {
         itemId: item.id,
         list,
         changes: [],
+        lifecycleId,
+        isSuperseded: false,
         isHiddenControl: true,
         isDuplicateNoop: false,
       });
@@ -647,6 +703,24 @@ export function projectThreadTaskLists(items: readonly ChatItem[]): ThreadTaskLi
       hiddenItemIds.add(item.id);
     } else {
       lastTurnVisibleSnapshot = { turnIndex, list };
+      if (activeLifecycle) {
+        const supersededEntry = byItemId.get(activeLifecycle.lastVisibleItemId);
+        if (supersededEntry) {
+          byItemId.set(activeLifecycle.lastVisibleItemId, {
+            ...supersededEntry,
+            isSuperseded: true,
+          });
+        }
+        hiddenItemIds.add(activeLifecycle.lastVisibleItemId);
+      }
+      epochByKey.set(sourceKey, epoch);
+      activeLifecycleByKey.set(sourceKey, {
+        epoch,
+        lifecycleId,
+        lastVisibleItemId: item.id,
+        list,
+        turnIndex,
+      });
     }
 
     byItemId.set(item.id, {
@@ -654,6 +728,8 @@ export function projectThreadTaskLists(items: readonly ChatItem[]): ThreadTaskLi
       list,
       previous,
       changes,
+      lifecycleId,
+      isSuperseded: false,
       isHiddenControl: false,
       isDuplicateNoop,
     });

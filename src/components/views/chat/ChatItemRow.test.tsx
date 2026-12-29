@@ -698,13 +698,39 @@ describe('ChatItemRow Actions and Protocol Filtering', () => {
     ]);
   });
 
-  it('keeps interleaved reasoning items inside read/search work groups while surfacing commands and edits as standalone action rows', () => {
+  it('folds reads, searches, commands, edits, and interleaved reasoning into one unified ChatWorkGroup while anchoring surviving living task updates below the burst', () => {
     const withTools = groupTranscriptRows([
       mockItem({ id: 'u1', kind: 'user', text: 'inspect' }),
       mockItem({ id: 'r1', kind: 'reasoning', text: 'Checking files first.' }),
       mockItem({ id: 't1', kind: 'tool', toolKind: 'read', title: 'Read a.ts', text: '', status: 'completed' }),
+      mockItem({
+        id: 'tl1',
+        kind: 'tool',
+        toolKind: 'taskList',
+        toolName: 'update_steps',
+        text: '',
+        taskList: {
+          tasks: [
+            { content: 'Audit files', status: 'in_progress' },
+            { content: 'Run tests', status: 'pending' },
+          ],
+        },
+      }),
       mockItem({ id: 'r2', kind: 'reasoning', text: 'Checking second file.' }),
       mockItem({ id: 't2', kind: 'tool', toolKind: 'search', title: 'Search foo', text: '', status: 'completed' }),
+      mockItem({
+        id: 'tl2',
+        kind: 'tool',
+        toolKind: 'taskList',
+        toolName: 'update_steps',
+        text: '',
+        taskList: {
+          tasks: [
+            { content: 'Audit files', status: 'completed' },
+            { content: 'Run tests', status: 'in_progress' },
+          ],
+        },
+      }),
       mockItem({ id: 'c1', kind: 'command', command: 'npm test', title: 'npm test', text: '', status: 'completed' }),
       mockItem({ id: 'a1', kind: 'assistant', text: 'All good.' }),
     ]);
@@ -715,8 +741,11 @@ describe('ChatItemRow Actions and Protocol Filtering', () => {
       't1',
       'r2',
       't2',
+      'c1',
     ]);
-    expect(withTools[2]?.kind === 'item' ? withTools[2].item.id : null).toBe('c1');
+    expect(withTools[2]?.kind === 'item' ? withTools[2].item.id : null).toBe('tl2');
+    expect(withTools[2]?.kind === 'item' ? withTools[2].taskLifecycleId : null).toBeTruthy();
+    expect(withTools[3]?.kind === 'item' ? withTools[3].item.id : null).toBe('a1');
 
     const standalone = groupTranscriptRows([
       mockItem({ id: 'u2', kind: 'user', text: 'explain' }),
@@ -727,12 +756,20 @@ describe('ChatItemRow Actions and Protocol Filtering', () => {
     expect(standalone.map((r) => r.kind)).toEqual(['item', 'item', 'item']);
   });
 
-  it('keeps read/search executions unified across non-rendered notices, quiet notes, and empty/protocol assistant chunks while surfacing trailing commands and edits', () => {
+  it('keeps all execution steps unified across non-rendered items and targets the live work group even with a trailing burst-anchored task component', () => {
     const unified = groupTranscriptRows([
       mockItem({ id: 'u1', kind: 'user', text: 'inspect codebase' }),
       mockItem({ id: 't1', kind: 'tool', toolKind: 'read', title: 'Read a.ts', filePath: 'a.ts', text: '', status: 'completed' }),
       mockItem({ id: 't2', kind: 'tool', toolKind: 'read', title: 'Read b.ts', filePath: 'b.ts', text: '', status: 'completed' }),
       mockItem({ id: 'n1', kind: 'notice' as ChatItem['kind'], text: 'unrecognized frame telemetry' }),
+      mockItem({
+        id: 'tl-live',
+        kind: 'tool',
+        toolKind: 'taskList',
+        toolName: 'update_steps',
+        text: '',
+        taskList: { tasks: [{ content: 'Run tests', status: 'in_progress' }] },
+      }),
       mockItem({ id: 't3', kind: 'tool', toolKind: 'read', title: 'Read c.ts', filePath: 'c.ts', text: '', status: 'completed' }),
       mockItem({
         id: 'note-quiet',
@@ -757,9 +794,10 @@ describe('ChatItemRow Actions and Protocol Filtering', () => {
       't2',
       't3',
       'r1',
+      'c1',
     ]);
-    expect(unified[2]?.kind === 'item' ? unified[2].item.id : null).toBe('c1');
-    expect(liveActivityRowIndex(unified)).toBe(2);
+    expect(unified[2]?.kind === 'item' ? unified[2].item.id : null).toBe('tl-live');
+    expect(liveActivityRowIndex(unified)).toBe(1);
 
     const interrupted = groupTranscriptRows([
       mockItem({ id: 'u2', kind: 'user', text: 'check and fix' }),
@@ -768,8 +806,84 @@ describe('ChatItemRow Actions and Protocol Filtering', () => {
       mockItem({ id: 't5', kind: 'tool', toolKind: 'edit', title: 'Edit y.ts', filePath: 'y.ts', text: '', status: 'completed' }),
     ]);
 
-    expect(interrupted.map((r) => r.kind)).toEqual(['item', 'work', 'item', 'item']);
-    expect(interrupted[3]?.kind === 'item' ? interrupted[3].item.id : null).toBe('t5');
+    expect(interrupted.map((r) => r.kind)).toEqual(['item', 'work', 'item', 'work']);
+    expect(interrupted[3]?.kind === 'work' ? interrupted[3].items.map((i) => i.id) : []).toEqual(['t5']);
+  });
+
+  it('preserves per-action +N/-M stats, inline diff (including .md), Open diff with workspaceName, and terminal output + muted duration inside expanded ChatWorkGroup', async () => {
+    const diffPreviewNav = await import('../../../lib/diffPreviewNav');
+    const openDiffSpy = vi.spyOn(diffPreviewNav, 'openDiffsInRightDock').mockImplementation(() => {});
+
+    const mdPatch = [
+      'diff --git a/docs/guide.md b/docs/guide.md',
+      '--- a/docs/guide.md',
+      '+++ b/docs/guide.md',
+      '@@ -1,2 +1,3 @@',
+      ' # Guide',
+      '-Old paragraph',
+      '+Updated paragraph',
+      '+Extra details',
+    ].join('\n');
+
+    const { container } = render(
+      <ChatWorkGroup
+        workspaceId="ws-1"
+        workspacePath="C:\\Users\\PC\\Desktop\\Proyectos\\kite"
+        items={[
+          mockItem({
+            id: 'edit-md-group',
+            kind: 'tool',
+            toolKind: 'fileChange',
+            title: 'Edit docs/guide.md',
+            filePath: 'docs/guide.md',
+            addedLines: 2,
+            removedLines: 1,
+            text: mdPatch,
+            status: 'completed',
+          }),
+          mockItem({
+            id: 'cmd-group',
+            kind: 'command',
+            command: 'npx vitest run src/foo.test.ts',
+            title: 'npx vitest run src/foo.test.ts',
+            text: 'FAIL src/foo.test.ts\nAssertionError: expected 1 to be 2',
+            status: 'failed',
+            exitCode: 1,
+            durationSeconds: 2.4,
+          }),
+        ]}
+      />,
+    );
+
+    // Collapsed by default into one line
+    const groupToggle = container.querySelector('.chat-work-group__toggle') as HTMLButtonElement;
+    expect(groupToggle).toHaveTextContent('Changed 1 file, Ran 1 command');
+    expect(container.querySelector('.chat-work-group__items')).toBeNull();
+
+    // Expand group -> both edit and command entries keep full rich affordances
+    fireEvent.click(groupToggle);
+    expect(screen.getByText('+2')).toBeInTheDocument();
+    expect(screen.getByText('-1')).toBeInTheDocument();
+    expect(screen.getByText('2.4s')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('chat-action-open-diff'));
+    expect(openDiffSpy).toHaveBeenCalledWith({
+      workspaceId: 'ws-1',
+      workspaceName: 'kite',
+      focusPaths: ['docs/guide.md'],
+      selectedPath: 'docs/guide.md',
+    });
+
+    const triggers = container.querySelectorAll<HTMLButtonElement>('.chat-work-entry__trigger');
+    fireEvent.click(triggers[0]!);
+    await waitFor(() => {
+      expect(container.querySelector('.chat-work-entry__diff')).not.toBeNull();
+    });
+
+    fireEvent.click(triggers[1]!);
+    expect(screen.getByText(/npx vitest run src\/foo\.test\.ts/)).toBeInTheDocument();
+    expect(screen.getByText(/AssertionError: expected 1 to be 2/)).toBeInTheDocument();
+    openDiffSpy.mockRestore();
   });
 
   it('renders standalone per-action file edits with +N/-M stats, inline diff (including .md), and Open diff to RightDock', async () => {
@@ -2112,9 +2226,9 @@ describe('ChatItemRow smooth streaming reveal', () => {
       text: 'Created view hero-preview',
     });
 
-    // Grouping: read tool and failed kite_show stay grouped in work; unrelatedCmd surfaces as standalone command row (not Show); realShow ungroups as Show
+    // Grouping: unrelatedCmd, read tool, and failed kite_show stay grouped in work (not Show); realShow ungroups as Show
     const rows = groupTranscriptRows([unrelatedCmd, unrelatedTool, failedShow, realShow]);
-    expect(rows.some((r) => r.kind === 'item' && r.item.id === 'cmd-grep-show')).toBe(true);
+    expect(rows.some((r) => r.kind === 'work' && r.items.some((i) => i.id === 'cmd-grep-show'))).toBe(true);
     expect(rows.some((r) => r.kind === 'work' && r.items.some((i) => i.id === 'tool-read-show'))).toBe(true);
     expect(rows.some((r) => r.kind === 'work' && r.items.some((i) => i.id === 'tool-show-failed'))).toBe(true);
     expect(rows.some((r) => r.kind === 'item' && r.item.id === 'tool-show-real')).toBe(true);

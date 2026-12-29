@@ -149,6 +149,17 @@ describe('taskListModel', () => {
         task: { content: 'Wire UI', status: 'pending', taskId: '2' },
       },
     ]);
+    const lc = projection.byItemId.get('tu2')?.lifecycleId;
+    expect(lc).toBeTruthy();
+    expect(projection.byItemId.get('tc1')?.lifecycleId).toBe(lc);
+    expect(projection.byItemId.get('tc1')?.isSuperseded).toBe(true);
+    expect(projection.byItemId.get('tc2')?.isSuperseded).toBe(true);
+    expect(projection.byItemId.get('tu1')?.isSuperseded).toBe(true);
+    expect(projection.byItemId.get('tu2')?.isSuperseded).toBe(false);
+    expect(projection.hiddenItemIds.has('tc1')).toBe(true);
+    expect(projection.hiddenItemIds.has('tc2')).toBe(true);
+    expect(projection.hiddenItemIds.has('tu1')).toBe(true);
+    expect(projection.hiddenItemIds.has('tu2')).toBe(false);
   });
 
   it('respects plan_removed clears, ignores failed calls, and hides duplicate consecutive snapshots', () => {
@@ -273,5 +284,98 @@ describe('taskListModel', () => {
     const projection = projectThreadTaskLists(items);
     expect(projection.activeList?.tasks).toHaveLength(1);
     expect(projection.hiddenItemIds.has('t2-inflight')).toBe(true);
+  });
+
+  it('supersedes earlier snapshots within an ongoing lifecycle (including across open turns) and advances epoch after a terminal plan + later turn or explicit clear', () => {
+    const items: ChatItem[] = [
+      makeItem({ id: 'u1', kind: 'user', text: 'Build feature A' }),
+      makeItem({
+        id: 't1',
+        kind: 'tool',
+        toolKind: 'taskList',
+        taskList: {
+          tasks: [
+            { content: 'Step 1', status: 'in_progress' },
+            { content: 'Step 2', status: 'pending' },
+          ],
+        },
+      }),
+      makeItem({
+        id: 't2',
+        kind: 'tool',
+        toolKind: 'taskList',
+        taskList: {
+          tasks: [
+            { content: 'Step 1', status: 'completed' },
+            { content: 'Step 2', status: 'in_progress' },
+          ],
+        },
+      }),
+      makeItem({ id: 'u2', kind: 'user', text: 'Finish step 2' }),
+      makeItem({
+        id: 't3',
+        kind: 'tool',
+        toolKind: 'taskList',
+        taskList: {
+          tasks: [
+            { content: 'Step 1', status: 'completed' },
+            { content: 'Step 2', status: 'completed' },
+          ],
+        },
+      }),
+      makeItem({ id: 'u3', kind: 'user', text: 'Start feature B' }),
+      makeItem({
+        id: 't4',
+        kind: 'tool',
+        toolKind: 'taskList',
+        taskList: {
+          tasks: [{ content: 'New B task', status: 'in_progress' }],
+        },
+      }),
+      makeItem({
+        id: 't-clear',
+        kind: 'tool',
+        toolKind: 'taskList',
+        taskList: { removed: true, tasks: [] },
+      }),
+      makeItem({
+        id: 't5',
+        kind: 'tool',
+        toolKind: 'taskList',
+        taskList: {
+          tasks: [{ content: 'Post-clear task', status: 'pending' }],
+        },
+      }),
+    ];
+
+    const proj = projectThreadTaskLists(items);
+    const e1 = proj.byItemId.get('t1')!;
+    const e2 = proj.byItemId.get('t2')!;
+    const e3 = proj.byItemId.get('t3')!;
+    const e4 = proj.byItemId.get('t4')!;
+    const e5 = proj.byItemId.get('t5')!;
+
+    // Same ongoing lifecycle across turns 1 & 2 while open -> t1 & t2 superseded by t3
+    expect(e1.lifecycleId).toBe(e2.lifecycleId);
+    expect(e2.lifecycleId).toBe(e3.lifecycleId);
+    expect(e1.isSuperseded).toBe(true);
+    expect(e2.isSuperseded).toBe(true);
+    expect(e3.isSuperseded).toBe(false);
+    expect(proj.hiddenItemIds.has('t1')).toBe(true);
+    expect(proj.hiddenItemIds.has('t2')).toBe(true);
+    expect(proj.hiddenItemIds.has('t3')).toBe(false);
+
+    // After terminal t3 + new human turn u3 -> new epoch; t3 stays preserved, t4 does not diff against t3
+    expect(e4.lifecycleId).not.toBe(e3.lifecycleId);
+    expect(e4.isSuperseded).toBe(false);
+    expect(e4.previous).toBeUndefined();
+    expect(proj.hiddenItemIds.has('t4')).toBe(false);
+
+    // After explicit clear -> new epoch; t4 stays preserved and t5 starts fresh
+    expect(e5.lifecycleId).not.toBe(e4.lifecycleId);
+    expect(e5.isSuperseded).toBe(false);
+    expect(e5.previous).toBeUndefined();
+    expect(proj.hiddenItemIds.has('t-clear')).toBe(true);
+    expect(proj.hiddenItemIds.has('t5')).toBe(false);
   });
 });

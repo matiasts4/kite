@@ -994,10 +994,14 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
           return null;
         }
       } else {
-        if (resolvedTaskEntry.isHiddenControl || resolvedTaskEntry.isDuplicateNoop) {
+        if (
+          resolvedTaskEntry.isHiddenControl ||
+          resolvedTaskEntry.isDuplicateNoop ||
+          resolvedTaskEntry.isSuperseded
+        ) {
           return null;
         }
-        return <TaskListTimelineRow entry={resolvedTaskEntry} />;
+        return <TaskListTimelineRow key={resolvedTaskEntry.lifecycleId} entry={resolvedTaskEntry} />;
       }
     }
     const isSurfaceEntry =

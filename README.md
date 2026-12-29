@@ -1,8 +1,60 @@
+<div align="center">
+
+<img src="docs/images/kite-symbol.png" alt="Kite Code logo" width="68" height="68" />
+
 # Kite Code
 
 **Local-first native desktop workspace for autonomous coding agents, multi-model threads, parallel swarms, and deterministic context optimization — built with React, TypeScript, Rust, and Tauri 2.**
 
-Website: **[kitecode.dev](https://kitecode.dev)** · Standalone Context Engine: **[`kite-ctx`](https://github.com/matiasts4/kite-ctx)** · License: **[Apache-2.0](LICENSE)**
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-2563eb?style=flat)](#platform-support)
+[![Stack](https://img.shields.io/badge/stack-Rust%20%2B%20Tauri%202-0f766e?style=flat)](#core-capabilities)
+[![Context Engine](https://img.shields.io/badge/context-kite--ctx%20built--in-16a34a?style=flat)](https://github.com/matiasts4/kite-ctx)
+[![Agents](https://img.shields.io/badge/agents-7%20CLI%20Providers-7c3aed?style=flat)](#core-capabilities)
+[![Roadmap](https://img.shields.io/badge/roadmap-Linux%20%26%20macOS%20Next-d97706?style=flat)](#platform-support)
+[![License](https://img.shields.io/badge/license-Apache--2.0-475569?style=flat)](LICENSE)
+
+[Website](https://kitecode.dev) · [Showcase](#workspace-showcase) · [Platform Support](#platform-support) · [Core Capabilities](#core-capabilities) · [Getting Started](#getting-started) · [kite-ctx](https://github.com/matiasts4/kite-ctx)
+
+</div>
+
+<p align="center">
+  <img src="docs/images/showcase-swarm.png" alt="Kite Code native desktop workspace showing a multi-agent KiteSwarm coordination graph, active thread, and telemetry status bar" width="100%" />
+</p>
+
+---
+
+## Workspace Showcase
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/showcase-subagents.png" alt="Parallel subagents running across files with inline summary and Agents inspector" width="100%" />
+      <br />
+      <strong>Parallel Subagents &amp; Live Inspector</strong><br />
+      <sub>Launch scoped workers across files and track structured progress inline.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/showcase-browser-qa.png" alt="Embedded agentic browser verifying a live web application inside Kite Code" width="100%" />
+      <br />
+      <strong>Embedded Browser QA</strong><br />
+      <sub>Agents navigate localhost, test flows, and check console errors in-app.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/showcase-agents-inbox.png" alt="Autonomous workspace agent with Triage and Decisions Inbox approvals" width="100%" />
+      <br />
+      <strong>Autonomous Agents &amp; Decisions Inbox</strong><br />
+      <sub>Workspace-bound agents with isolated memory, approvals, and scheduled routines.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/showcase-workbench-diffs.png" alt="Native ConPTY terminal alongside live file diffs in Kite Code" width="100%" />
+      <br />
+      <strong>Unified Workbench, ConPTY &amp; Diffs</strong><br />
+      <sub>Native split terminals alongside clean commit-ready file diffs.</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 

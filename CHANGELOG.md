@@ -6,6 +6,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.1.168] - 2026-12-29
+
+> Windows x64 Preview Release & Kite Relay v15
+
+### Added
+- Publish Windows 10/11 (x64) NSIS preview installer with SHA-256 checksum, Minisign updater signature, and GitHub Releases auto-updater feed
+
+### Changed
+- Migrate Kite Hub and Kite Relay defaults, placeholders, and remote protocol documentation from hub.kitecode.dev to tunnel.kitecode.dev
+
+### Fixed
+- Expand Desktop QR pairing encoder (qrSvg.ts) and URI budget (auth.rs) from Version 10 to ISO/IEC 18004 Version 15 Level M so long Kite Relay pairing URIs render cleanly
+- Support /r/<nodeId> relay path prefixes in Desktop RemoteNodeStore URL normalization and pairing URI parsing (client.rs)
+
+---
+
 ## [0.1.167] - 2026-12-29
 
 > Kite Relay clean candidate URLs

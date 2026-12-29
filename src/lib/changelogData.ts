@@ -23,6 +23,30 @@ export type {
 /** Official historical and current releases for Kite Code Desktop */
 export const KITE_RELEASES: RawReleaseNote[] = [
   {
+    version: '0.1.168',
+    tag: 'v0.1.168',
+    date: 'Dec 29, 2026',
+    title: 'Windows x64 Preview Release & Kite Relay v15',
+    items: [
+      {
+        kind: 'added',
+        description: 'Publish Windows 10/11 (x64) NSIS preview installer with SHA-256 checksum, Minisign updater signature, and GitHub Releases auto-updater feed',
+      },
+      {
+        kind: 'changed',
+        description: 'Migrate Kite Hub and Kite Relay defaults, placeholders, and remote protocol documentation from hub.kitecode.dev to tunnel.kitecode.dev',
+      },
+      {
+        kind: 'fixed',
+        description: 'Expand Desktop QR pairing encoder (qrSvg.ts) and URI budget (auth.rs) from Version 10 to ISO/IEC 18004 Version 15 Level M so long Kite Relay pairing URIs render cleanly',
+      },
+      {
+        kind: 'fixed',
+        description: 'Support /r/<nodeId> relay path prefixes in Desktop RemoteNodeStore URL normalization and pairing URI parsing (client.rs)',
+      },
+    ],
+  },
+  {
     version: '0.1.167',
     tag: 'v0.1.167',
     date: 'Dec 29, 2026',

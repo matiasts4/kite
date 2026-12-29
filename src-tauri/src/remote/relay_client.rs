@@ -133,7 +133,7 @@ pub fn bootstrap_relay_info(hub_status: &Value) -> (Value, Vec<&'static str>) {
     let mut caps = vec![
         "v2", "v3", "hub", "argosChief", "remoteNodes", "appearanceSync", "marketplace",
         "actionLedgerUndo", "hostProfile", "crossOsPorting", "eventReplay", "contextMirror",
-        "memorySync",
+        "memorySync", "wsGzip",
     ];
     if enabled {
         caps.push("relay");

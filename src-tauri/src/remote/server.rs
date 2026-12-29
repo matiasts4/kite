@@ -335,6 +335,7 @@ where
                             "gateway.endpoints_changed",
                             json!({ "candidateUrls": current }),
                         );
+                        crate::remote::client::schedule_hub_peer_checkin_refresh();
                     }
                 }
             }
@@ -485,6 +486,7 @@ async fn handle_ws_connection(
                 PairedDeviceInfo,
                 bool,
                 Option<crate::remote::mobile_update::MobileUpdateManifest>,
+                bool,
             )>,
         >,
     > = Arc::new(Mutex::new(None));
@@ -528,13 +530,14 @@ async fn handle_ws_connection(
             return Err(reject_ws(StatusCode::UNAUTHORIZED, "Invalid or revoked device token."));
         };
         limiter_c.record_success(peer_ip);
-        *slot_c.lock().unwrap_or_else(|e| e.into_inner()) = Some((device, needs_persist, None));
+        let compress_gzip = ws_transport::query_requests_gzip(req.uri().query());
+        *slot_c.lock().unwrap_or_else(|e| e.into_inner()) = Some((device, needs_persist, None, compress_gzip));
         Ok(resp)
     })
     .await;
 
     let Ok(ws_stream) = ws_res else { return };
-    let Some((device, needs_persist, staged_manifest)) =
+    let Some((device, needs_persist, staged_manifest, compress_gzip)) =
         authed_slot.lock().unwrap_or_else(|e| e.into_inner()).take()
     else {
         return;
@@ -561,7 +564,7 @@ async fn handle_ws_connection(
         device_id: device.id.clone(),
         preview_sessions,
     });
-    ws_transport::run_server_ws_loop(
+    ws_transport::run_server_ws_loop_with_options(
         ws_stream,
         ctx,
         events,
@@ -571,6 +574,7 @@ async fn handle_ws_connection(
         kill_rx,
         shutdown_rx,
         MAX_IN_FLIGHT_RPCS,
+        compress_gzip,
     )
     .await;
 }

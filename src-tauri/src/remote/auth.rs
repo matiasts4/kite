@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
-use std::net::{IpAddr, Ipv4Addr, UdpSocket};
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -912,15 +912,6 @@ pub fn parse_tailscale_ipv4_from_text(text: &str) -> Vec<String> {
     found
 }
 
-fn detect_primary_lan_ipv4() -> Option<Ipv4Addr> {
-    let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
-    sock.connect("8.8.8.8:80").ok()?;
-    match sock.local_addr().ok()?.ip() {
-        IpAddr::V4(ip) if !ip.is_loopback() && !ip.is_unspecified() && !ip.is_link_local() => Some(ip),
-        _ => None,
-    }
-}
-
 fn detect_tailscale_ipv4s() -> Vec<String> {
     #[cfg(windows)]
     {
@@ -942,14 +933,18 @@ pub fn detect_candidate_hosts(bind_mode: &str) -> Vec<String> {
     if bind_mode == "loopback" { return vec!["127.0.0.1".to_string()]; }
     let mut hosts = Vec::new();
     let mut seen = HashSet::new();
-    if let Some(primary) = detect_primary_lan_ipv4() {
-        if !is_tailscale_cgnat(primary) && seen.insert(primary.to_string()) { hosts.push(primary.to_string()); }
+    for lan_ip in crate::remote::lan::detect_lan_ipv4s() {
+        if seen.insert(lan_ip.clone()) { hosts.push(lan_ip); }
     }
     for ts in detect_tailscale_ipv4s() {
         if seen.insert(ts.clone()) { hosts.push(ts); }
     }
     if hosts.is_empty() {
-        hosts.push(detect_primary_lan_ipv4().map(|ip| ip.to_string()).unwrap_or_else(|| "127.0.0.1".into()));
+        hosts.push(
+            crate::remote::lan::detect_primary_lan_ipv4()
+                .map(|ip| ip.to_string())
+                .unwrap_or_else(|| "127.0.0.1".into()),
+        );
     }
     hosts
 }

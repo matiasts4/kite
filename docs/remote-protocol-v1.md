@@ -154,10 +154,11 @@ Supports live local web preview over LAN and Tailscale without exposing the sess
 ## 3. WebSocket Endpoint (`/ws`)
 
 - URL: `ws://<host>:<port>/ws?ticket=<wsTicket>` (obtained via `POST /api/v1/ws-ticket`) OR `Authorization: Bearer <deviceToken>` header. Query `?token=<deviceToken>` is always rejected with `401 Unauthorized`.
+- **Optional Wire Compression (`?compress=gzip`)**: Clients advertising `?compress=gzip` (alongside `?ticket=<wsTicket>` or `Authorization: Bearer`) opt in to RFC 1952 gzip compression for outbound server JSON frames `>= 2 KiB` (`WS_COMPRESS_THRESHOLD_BYTES = 2048`), delivered as WebSocket `Binary` frames (`0x1f 0x8b...`) whenever compressed size is smaller than raw UTF-8. Smaller control/delta frames stay plain UTF-8 `Text` frames, and clients omitting `compress=gzip` always receive plain `Text` frames. Servers supporting this advertise `"wsGzip"` in `bootstrap.capabilities`.
 - Authentication and `Origin` validation (`is_allowed_cors_origin` when an `Origin` header is present) happen during the HTTP upgrade handshake. Invalid, missing, or revoked credentials are rejected with `401 Unauthorized`, and disallowed `Origin` headers are rejected with `403 Forbidden` before upgrading.
 - Revoking a device via `remote_gateway_revoke_device` removes the stored token hash and immediately closes active WebSocket connections owned by that `deviceId`.
 
-### Frame Envelope (UTF-8 JSON Text Frames)
+### Frame Envelope (UTF-8 JSON Text Frames / Optional Gzip Binary Frames)
 
 1. **Client -> Host Request**:
    ```json

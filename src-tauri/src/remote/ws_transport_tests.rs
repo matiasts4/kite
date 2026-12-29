@@ -1,9 +1,12 @@
 use super::ws_transport::{
-    jittered_backoff_ms, should_reset_backoff_at, spawn_ws_writer, ClientLiveness, EnqueueOutcome,
-    EventReplayCursor, FrameKind, OutboundQueue, HEALTHY_UPTIME_RESET, WS_OUTBOUND_BURST_WINDOW_BYTES,
-    WS_SILENCE_TIMEOUT,
+    encode_outbound_text_message, jittered_backoff_ms, query_requests_gzip,
+    should_reset_backoff_at, spawn_ws_writer, ClientLiveness, EnqueueOutcome, EventReplayCursor,
+    FrameKind, OutboundQueue, HEALTHY_UPTIME_RESET, WS_COMPRESS_THRESHOLD_BYTES,
+    WS_OUTBOUND_BURST_WINDOW_BYTES, WS_SILENCE_TIMEOUT,
 };
+use flate2::read::GzDecoder;
 use futures_util::sink;
+use std::io::Read;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio_tungstenite::tungstenite::Message;
@@ -156,4 +159,98 @@ fn event_replay_cursor_advances_monotonically_and_detects_resync() {
         "gateway.resync_required"
     ));
     assert!(!EventReplayCursor::needs_resync_from_event("thread.item"));
+}
+
+#[test]
+fn query_requests_gzip_negotiates_only_explicit_gzip() {
+    assert!(!query_requests_gzip(None));
+    assert!(!query_requests_gzip(Some("ticket=abc")));
+    assert!(!query_requests_gzip(Some("ticket=abc&compress=br")));
+    assert!(query_requests_gzip(Some("ticket=abc&compress=gzip")));
+    assert!(query_requests_gzip(Some("compress=br,GZIP&ticket=abc")));
+}
+
+#[test]
+fn encode_outbound_text_message_compresses_heavy_json_only_when_negotiated() {
+    let small = r#"{"type":"pong","ts":123}"#.to_string();
+    assert!(matches!(
+        encode_outbound_text_message(small.clone(), true),
+        Message::Text(_)
+    ));
+
+    let heavy_thread = serde_json::json!({
+        "type": "res",
+        "id": "req-1",
+        "ok": true,
+        "result": {
+            "items": (0..80).map(|i| serde_json::json!({
+                "id": format!("item-{i}"),
+                "role": "assistant",
+                "text": "Refactoring src-tauri/src/remote/ws_transport.rs with negotiated gzip frames and LAN auto-switch verification."
+            })).collect::<Vec<_>>()
+        }
+    })
+    .to_string();
+    assert!(heavy_thread.len() > WS_COMPRESS_THRESHOLD_BYTES);
+
+    // Backwards-compatible default: plain Text when not negotiated.
+    assert!(matches!(
+        encode_outbound_text_message(heavy_thread.clone(), false),
+        Message::Text(_)
+    ));
+
+    // Negotiated gzip: compact Binary RFC 1952 payload with huge savings on JSON.
+    let encoded = encode_outbound_text_message(heavy_thread.clone(), true);
+    let Message::Binary(gz_bytes) = encoded else {
+        panic!("expected Message::Binary for heavy negotiated JSON payload");
+    };
+    assert_eq!(&gz_bytes[..2], &[0x1f, 0x8b]);
+    assert!(
+        gz_bytes.len() * 4 < heavy_thread.len(),
+        "expected >75% gzip savings on JSON, got {} -> {} bytes",
+        heavy_thread.len(),
+        gz_bytes.len()
+    );
+
+    let mut decoder = GzDecoder::new(gz_bytes.as_slice());
+    let mut restored = String::new();
+    decoder.read_to_string(&mut restored).unwrap();
+    assert_eq!(restored, heavy_thread);
+}
+
+#[tokio::test]
+async fn outbound_queue_with_compression_sends_binary_gzip_for_large_frames_and_text_for_small() {
+    let (queue, rx) = OutboundQueue::with_compression(8, 1024 * 1024, true);
+    let recorded = Arc::new(Mutex::new(Vec::<Message>::new()));
+    let recorded_c = Arc::clone(&recorded);
+    let sink = sink::unfold((), move |(), msg: Message| {
+        let inner = Arc::clone(&recorded_c);
+        async move {
+            inner.lock().unwrap().push(msg);
+            Ok::<(), std::io::Error>(())
+        }
+    });
+    let queued_handle = queue.queued_bytes_handle();
+    let handle = spawn_ws_writer(Box::pin(sink), rx, Arc::clone(&queued_handle));
+
+    assert_eq!(
+        queue.try_enqueue_text(r#"{"type":"ping"}"#.to_string(), FrameKind::Control),
+        EnqueueOutcome::Enqueued
+    );
+    let large_payload = format!(r#"{{"type":"res","body":"{}"}}"#, "kite-diff-line\n".repeat(300));
+    assert_eq!(
+        queue.try_enqueue_text(large_payload.clone(), FrameKind::Control),
+        EnqueueOutcome::Enqueued
+    );
+    drop(queue);
+    handle.await.unwrap();
+
+    let frames = recorded.lock().unwrap();
+    assert_eq!(frames.len(), 2);
+    assert!(matches!(frames[0], Message::Text(_)));
+    let Message::Binary(ref gz) = frames[1] else {
+        panic!("expected compressed binary frame");
+    };
+    assert!(gz.len() < large_payload.len());
+    assert_eq!(queued_handle.load(std::sync::atomic::Ordering::Acquire), 0);
 }

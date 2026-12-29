@@ -1,8 +1,11 @@
 use crate::remote::events::RemoteEventBus;
 use crate::remote::rpc::{dispatch_frame_with_options, err_frame, RpcContext, RpcError};
+use flate2::write::GzEncoder;
+use flate2::Compression;
 use futures_util::{Sink, SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::collections::HashSet;
+use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -21,6 +24,7 @@ pub const WS_SILENCE_TIMEOUT: Duration = Duration::from_secs(45);
 pub const WS_OUTBOUND_MAX_MESSAGES: usize = 256;
 pub const WS_OUTBOUND_MAX_BYTES: usize = 32 * 1024 * 1024;
 pub const WS_OUTBOUND_BURST_WINDOW_BYTES: usize = 1024 * 1024;
+pub const WS_COMPRESS_THRESHOLD_BYTES: usize = 2048;
 pub const HEALTHY_UPTIME_RESET: Duration = Duration::from_secs(60);
 
 pub const HTTP_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
@@ -66,11 +70,43 @@ fn message_byte_len(msg: &Message) -> usize {
     }
 }
 
+pub fn query_requests_gzip(query: Option<&str>) -> bool {
+    let Some(q) = query else {
+        return false;
+    };
+    for pair in q.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k.eq_ignore_ascii_case("compress") {
+                if v.split(',').any(|part| part.trim().eq_ignore_ascii_case("gzip")) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+pub fn encode_outbound_text_message(text: String, compress_gzip: bool) -> Message {
+    if !compress_gzip || text.len() < WS_COMPRESS_THRESHOLD_BYTES {
+        return Message::Text(text);
+    }
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+    if encoder.write_all(text.as_bytes()).is_ok() {
+        if let Ok(compressed) = encoder.finish() {
+            if compressed.len() < text.len() {
+                return Message::Binary(compressed);
+            }
+        }
+    }
+    Message::Text(text)
+}
+
 #[derive(Clone)]
 pub struct OutboundQueue {
     tx: mpsc::Sender<WsOutboundFrame>,
     queued_bytes: Arc<AtomicUsize>,
     max_bytes: usize,
+    compress_gzip: bool,
 }
 
 impl OutboundQueue {
@@ -78,19 +114,32 @@ impl OutboundQueue {
         max_messages: usize,
         max_bytes: usize,
     ) -> (Self, mpsc::Receiver<WsOutboundFrame>) {
+        Self::with_compression(max_messages, max_bytes, false)
+    }
+
+    pub fn with_compression(
+        max_messages: usize,
+        max_bytes: usize,
+        compress_gzip: bool,
+    ) -> (Self, mpsc::Receiver<WsOutboundFrame>) {
         let (tx, rx) = mpsc::channel(max_messages.max(1));
         (
             Self {
                 tx,
                 queued_bytes: Arc::new(AtomicUsize::new(0)),
                 max_bytes,
+                compress_gzip,
             },
             rx,
         )
     }
 
     pub fn with_defaults() -> (Self, mpsc::Receiver<WsOutboundFrame>) {
-        Self::new(WS_OUTBOUND_MAX_MESSAGES, WS_OUTBOUND_MAX_BYTES)
+        Self::with_compression(WS_OUTBOUND_MAX_MESSAGES, WS_OUTBOUND_MAX_BYTES, false)
+    }
+
+    pub fn with_defaults_compressed(compress_gzip: bool) -> (Self, mpsc::Receiver<WsOutboundFrame>) {
+        Self::with_compression(WS_OUTBOUND_MAX_MESSAGES, WS_OUTBOUND_MAX_BYTES, compress_gzip)
     }
 
     pub fn queued_bytes(&self) -> usize {
@@ -102,7 +151,8 @@ impl OutboundQueue {
     }
 
     pub fn try_enqueue_text(&self, text: String, kind: FrameKind) -> EnqueueOutcome {
-        self.try_enqueue_message(Message::Text(text), kind)
+        let msg = encode_outbound_text_message(text, self.compress_gzip);
+        self.try_enqueue_message(msg, kind)
     }
 
     pub fn try_enqueue_message(&self, message: Message, kind: FrameKind) -> EnqueueOutcome {
@@ -180,13 +230,40 @@ pub async fn run_server_ws_loop(
     subscribed_threads: Arc<Mutex<HashSet<String>>>,
     staged_manifest: Option<crate::remote::mobile_update::MobileUpdateManifest>,
     update_only: bool,
+    kill_rx: watch::Receiver<bool>,
+    shutdown_rx: watch::Receiver<bool>,
+    max_in_flight_rpcs: usize,
+) {
+    run_server_ws_loop_with_options(
+        ws_stream,
+        ctx,
+        events,
+        subscribed_threads,
+        staged_manifest,
+        update_only,
+        kill_rx,
+        shutdown_rx,
+        max_in_flight_rpcs,
+        false,
+    )
+    .await;
+}
+
+pub async fn run_server_ws_loop_with_options(
+    ws_stream: WebSocketStream<TcpStream>,
+    ctx: Arc<RpcContext>,
+    events: Arc<RemoteEventBus>,
+    subscribed_threads: Arc<Mutex<HashSet<String>>>,
+    staged_manifest: Option<crate::remote::mobile_update::MobileUpdateManifest>,
+    update_only: bool,
     mut kill_rx: watch::Receiver<bool>,
     mut shutdown_rx: watch::Receiver<bool>,
     max_in_flight_rpcs: usize,
+    compress_gzip: bool,
 ) {
     let rpc_sem = Arc::new(Semaphore::new(max_in_flight_rpcs));
     let (ws_tx, mut ws_rx) = ws_stream.split();
-    let (outbound, out_rx) = OutboundQueue::with_defaults();
+    let (outbound, out_rx) = OutboundQueue::with_defaults_compressed(compress_gzip);
     let writer_handle = spawn_ws_writer(ws_tx, out_rx, outbound.queued_bytes_handle());
 
     if let Some(manifest) = staged_manifest {

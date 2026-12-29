@@ -9,6 +9,7 @@ pub mod file_preview;
 pub mod gallery_sync;
 pub mod host_profile;
 pub mod hub;
+pub mod lan;
 pub mod media_detach;
 pub mod memory_sync;
 pub mod mobile_update;

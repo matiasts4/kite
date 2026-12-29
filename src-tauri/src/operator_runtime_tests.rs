@@ -491,3 +491,227 @@ async fn argos_live_canary_vault_probe() {
         "xAI STT WS canary failed: {stt_report}"
     );
 }
+
+#[tokio::test]
+#[ignore]
+async fn elevenlabs_vault_quota_probe() {
+    let vault_map = crate::credentials::read_real_roaming_vault_read_only();
+    let settings_raw = vault_map
+        .get("operator_settings_json")
+        .cloned()
+        .or_else(|| crate::credentials::get_vault_credential("operator_settings_json"));
+    let settings: Value = settings_raw
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or_else(|| json!({}));
+
+    let configured_voice_id = settings
+        .get("elevenlabsVoiceId")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("21m00Tcm4TlvDq8ikWAM");
+    let configured_model = settings
+        .get("elevenlabsModel")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("eleven_v4_turbo");
+
+    let api_key = vault_map
+        .get("elevenlabs")
+        .cloned()
+        .or_else(|| crate::credentials::get_vault_credential("elevenlabs"))
+        .or_else(|| std::env::var("ELEVENLABS_API_KEY").ok())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+
+    let preview = crate::credentials::mask_key_preview(&api_key);
+    if api_key.is_empty() {
+        println!(
+            "ELEVENLABS_QUOTA_JSON:{}",
+            json!({ "configured": false, "error": "missing_key" })
+        );
+        return;
+    }
+
+    let client = shared_http_client().expect("http client");
+
+    // 1. Check /v1/user/subscription
+    let sub_report = match client
+        .get("https://api.elevenlabs.io/v1/user/subscription")
+        .timeout(Duration::from_secs(15))
+        .header("xi-api-key", &api_key)
+        .send()
+        .await
+    {
+        Ok(resp) => {
+            let status = resp.status().as_u16();
+            let text = resp.text().await.unwrap_or_default();
+            if (200..300).contains(&status) {
+                let parsed: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({}));
+                let count = parsed.get("character_count").and_then(|v| v.as_i64());
+                let limit = parsed.get("character_limit").and_then(|v| v.as_i64());
+                let remaining = match (count, limit) {
+                    (Some(c), Some(l)) => Some((l - c).max(0)),
+                    _ => None,
+                };
+                json!({
+                    "ok": true,
+                    "status": status,
+                    "tier": parsed.get("tier"),
+                    "subscriptionStatus": parsed.get("status"),
+                    "characterCount": count,
+                    "characterLimit": limit,
+                    "remainingCharacters": remaining,
+                    "nextResetUnix": parsed.get("next_character_count_reset_unix"),
+                    "canExtendCharacterLimit": parsed.get("can_extend_character_limit"),
+                    "allowedToExtendCharacterLimit": parsed.get("allowed_to_extend_character_limit"),
+                    "voiceSlotsUsed": parsed.get("voice_slots_used"),
+                    "voiceLimit": parsed.get("voice_limit"),
+                    "currency": parsed.get("currency"),
+                })
+            } else {
+                json!({
+                    "ok": false,
+                    "status": status,
+                    "error": text.chars().take(300).collect::<String>(),
+                })
+            }
+        }
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    };
+
+    // 2. Check /v1/voices
+    let voices_report = match client
+        .get("https://api.elevenlabs.io/v1/voices")
+        .timeout(Duration::from_secs(15))
+        .header("xi-api-key", &api_key)
+        .send()
+        .await
+    {
+        Ok(resp) => {
+            let status = resp.status().as_u16();
+            let text = resp.text().await.unwrap_or_default();
+            if (200..300).contains(&status) {
+                let parsed: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({}));
+                let voices = parsed
+                    .get("voices")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let has_adam = voices
+                    .iter()
+                    .any(|v| v.get("voice_id").and_then(|x| x.as_str()) == Some("pNInz6obpgDQGcFmaJgB"));
+                let configured_voice_name = voices
+                    .iter()
+                    .find(|v| v.get("voice_id").and_then(|x| x.as_str()) == Some(configured_voice_id))
+                    .and_then(|v| v.get("name"))
+                    .and_then(|x| x.as_str())
+                    .map(str::to_string);
+                let sample: Vec<Value> = voices
+                    .iter()
+                    .take(8)
+                    .map(|v| {
+                        json!({
+                            "id": v.get("voice_id"),
+                            "name": v.get("name"),
+                            "category": v.get("category"),
+                            "accent": v.pointer("/labels/accent"),
+                            "gender": v.pointer("/labels/gender"),
+                        })
+                    })
+                    .collect();
+                json!({
+                    "ok": true,
+                    "status": status,
+                    "totalVoices": voices.len(),
+                    "hasDefaultAdam": has_adam,
+                    "configuredVoiceId": configured_voice_id,
+                    "configuredVoiceName": configured_voice_name,
+                    "sample": sample,
+                })
+            } else {
+                json!({
+                    "ok": false,
+                    "status": status,
+                    "error": text.chars().take(300).collect::<String>(),
+                })
+            }
+        }
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    };
+
+    // 3. Check /v1/text-to-speech/{voice}/with-timestamps with eleven_multilingual_v2 (11 chars)
+    let ts_voice = configured_voice_id;
+    let ts_url = format!(
+        "https://api.elevenlabs.io/v1/text-to-speech/{ts_voice}/with-timestamps?output_format=mp3_44100_128"
+    );
+    let timestamps_report = match client
+        .post(&ts_url)
+        .timeout(Duration::from_secs(20))
+        .header("xi-api-key", &api_key)
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json")
+        .json(&json!({
+            "text": "Kite ready.",
+            "model_id": "eleven_multilingual_v2",
+            "voice_settings": { "stability": 0.48, "similarity_boost": 0.78, "style": 0.16, "use_speaker_boost": true, "speed": 1.05 }
+        }))
+        .send()
+        .await
+    {
+        Ok(resp) => {
+            let status = resp.status().as_u16();
+            let char_cost = resp
+                .headers()
+                .get("character-cost")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+            let text = resp.text().await.unwrap_or_default();
+            if (200..300).contains(&status) {
+                let parsed: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({}));
+                let audio_b64_len = parsed
+                    .get("audio_base64")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.len())
+                    .unwrap_or(0);
+                let alignment_chars = parsed
+                    .pointer("/alignment/characters")
+                    .or_else(|| parsed.pointer("/normalized_alignment/characters"))
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.len())
+                    .unwrap_or(0);
+                json!({
+                    "ok": audio_b64_len > 100 && alignment_chars > 0,
+                    "status": status,
+                    "model": "eleven_multilingual_v2",
+                    "voiceId": ts_voice,
+                    "characterCost": char_cost,
+                    "audioBase64Len": audio_b64_len,
+                    "alignmentChars": alignment_chars,
+                })
+            } else {
+                json!({
+                    "ok": false,
+                    "status": status,
+                    "model": "eleven_multilingual_v2",
+                    "voiceId": ts_voice,
+                    "error": text.chars().take(300).collect::<String>(),
+                })
+            }
+        }
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    };
+
+    println!(
+        "ELEVENLABS_QUOTA_JSON:{}",
+        json!({
+            "configured": true,
+            "keyPreview": preview,
+            "argosConfiguredVoiceId": configured_voice_id,
+            "argosConfiguredModel": configured_model,
+            "subscription": sub_report,
+            "voices": voices_report,
+            "withTimestampsProbe": timestamps_report,
+        })
+    );
+}

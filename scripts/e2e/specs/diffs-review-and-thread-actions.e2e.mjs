@@ -18,7 +18,7 @@ import {
 
 export const meta = {
   id: 'DIFFS-REVIEW-01',
-  title: 'Verify per-action thread edit/terminal rows, inline unified diffs, and review-first RightDock Open diff flow',
+  title: 'Verify unified collapsed ChatWorkGroup, expanded inline diffs/terminal output, and review-first RightDock Open diff flow',
 };
 
 const VITE_DIFF = [
@@ -283,27 +283,39 @@ export async function run(ctx) {
     { timeout: 20_000 },
   );
 
-  // 2. Verify Option A thread timeline structure:
-  //    - Read/search steps stay folded in a single ChatWorkGroup.
-  //    - File edits & terminal commands surface as standalone per-action rows.
+  // 2. Verify unified collapsed ChatWorkGroup (S4):
+  //    - Reads, searches, file edits, and terminal commands fold into a single collapsed ChatWorkGroup.
+  //    - Expanding the group exposes per-action edit (+N -M, inline diff, Open diff) & terminal output rows.
   const workGroups = page.locator('.chat-work-group');
   await workGroups.first().waitFor({ state: 'visible', timeout: 8_000 });
+  const groupCount = await workGroups.count();
+  if (groupCount !== 1) {
+    throw new Error(`Expected all turn tools/edits/commands folded into 1 unified ChatWorkGroup, got ${groupCount}`);
+  }
+  const standaloneCount = await page.locator('.chat-work-entry[data-standalone="true"]').count();
+  if (standaloneCount !== 0) {
+    throw new Error(`Expected 0 standalone action rows outside ChatWorkGroup, got ${standaloneCount}`);
+  }
 
-  const standaloneEdits = page.locator('.chat-work-entry[data-standalone="true"][data-action-kind="edit"]');
-  const standaloneCommands = page.locator('.chat-work-entry[data-standalone="true"][data-action-kind="command"]');
-  await standaloneEdits.first().waitFor({ state: 'visible', timeout: 8_000 });
-  await standaloneCommands.first().waitFor({ state: 'visible', timeout: 8_000 });
+  const groupToggle = workGroups.first().locator('.chat-work-group__toggle');
+  await assertVisibleAndClickableRect(groupToggle, 'Unified ChatWorkGroup toggle');
+  await groupToggle.click();
 
-  const editCount = await standaloneEdits.count();
-  const cmdCount = await standaloneCommands.count();
+  const groupEdits = workGroups.first().locator('.chat-work-entry[data-action-kind="edit"]');
+  const groupCommands = workGroups.first().locator('.chat-work-entry[data-action-kind="command"]');
+  await groupEdits.first().waitFor({ state: 'visible', timeout: 8_000 });
+  await groupCommands.first().waitFor({ state: 'visible', timeout: 8_000 });
+
+  const editCount = await groupEdits.count();
+  const cmdCount = await groupCommands.count();
   if (editCount < 2) {
-    throw new Error(`Expected >= 2 standalone per-action file edit rows (vite.config.ts + docs/guide.md), got ${editCount}`);
+    throw new Error(`Expected >= 2 file edit rows inside expanded ChatWorkGroup (vite.config.ts + docs/guide.md), got ${editCount}`);
   }
   if (cmdCount < 1) {
-    throw new Error(`Expected >= 1 standalone per-action terminal execution row, got ${cmdCount}`);
+    throw new Error(`Expected >= 1 terminal execution row inside expanded ChatWorkGroup, got ${cmdCount}`);
   }
 
-  // Verify DiffStatBadge CSS is loaded eagerly on per-action edit rows (before DiffsView ever mounts)
+  // Verify DiffStatBadge CSS is loaded eagerly on edit rows (before DiffsView ever mounts)
   const statStyle = await page.evaluate(() => {
     const badge = document.querySelector('.chat-work-entry[data-action-kind="edit"] .diffs-stat-badge');
     const add = badge?.querySelector('.diffs-stat-add');
@@ -325,9 +337,9 @@ export async function run(ctx) {
   }
 
   // Expand the Markdown edit row inline (must expand unified diff inline, not hijack to Files sidebar)
-  const guideEditRow = standaloneEdits.filter({ hasText: 'guide.md' }).first();
+  const guideEditRow = groupEdits.filter({ hasText: 'guide.md' }).first();
   const guideTrigger = guideEditRow.locator('.chat-work-entry__trigger');
-  await assertVisibleAndClickableRect(guideTrigger, 'Per-action guide.md edit trigger');
+  await assertVisibleAndClickableRect(guideTrigger, 'Expanded ChatWorkGroup guide.md edit trigger');
   await guideTrigger.click();
   await guideEditRow.locator('.chat-work-entry__diff').waitFor({ state: 'visible', timeout: 8_000 });
   await page.waitForFunction(
@@ -343,9 +355,9 @@ export async function run(ctx) {
   );
 
   // Expand the terminal command row inline and verify bounded command + output
-  const cmdRow = standaloneCommands.first();
+  const cmdRow = groupCommands.first();
   const cmdTrigger = cmdRow.locator('.chat-work-entry__trigger');
-  await assertVisibleAndClickableRect(cmdTrigger, 'Per-action terminal command trigger');
+  await assertVisibleAndClickableRect(cmdTrigger, 'Expanded ChatWorkGroup terminal command trigger');
   await cmdTrigger.click();
   await cmdRow.locator('.chat-work-entry__terminal').waitFor({ state: 'visible', timeout: 8_000 });
   const terminalText = (await cmdRow.locator('.chat-work-entry__terminal').innerText()) || '';
@@ -353,15 +365,15 @@ export async function run(ctx) {
     throw new Error(`Expected expanded terminal row to show command and output, got: ${JSON.stringify(terminalText)}`);
   }
 
-  await assertNoHorizontalOverflow(page, 'Thread per-action rows expanded (1366x840)', [
+  await assertNoHorizontalOverflow(page, 'Unified ChatWorkGroup expanded (1366x840)', [
     'section.chat-surface--thread',
   ]);
   await captureArtifactScreenshot(page, artifactsDir, '01-thread-per-action-expanded-1366x840');
 
-  // 3. Click the REAL "Open diff" button on the vite.config.ts per-action row -> RightDock opens focused & expanded!
-  const viteEditRow = standaloneEdits.filter({ hasText: 'vite.config.ts' }).first();
+  // 3. Click the REAL "Open diff" button on the vite.config.ts edit row inside ChatWorkGroup -> RightDock opens focused & expanded!
+  const viteEditRow = groupEdits.filter({ hasText: 'vite.config.ts' }).first();
   const openDiffBtn = viteEditRow.locator('[data-testid="chat-action-open-diff"]');
-  await assertVisibleAndClickableRect(openDiffBtn, 'Per-action vite.config.ts Open diff button');
+  await assertVisibleAndClickableRect(openDiffBtn, 'Expanded ChatWorkGroup vite.config.ts Open diff button');
   await openDiffBtn.click();
 
   const diffsContainer = page.locator('.diffs-container').first();

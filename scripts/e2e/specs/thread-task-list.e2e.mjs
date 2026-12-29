@@ -15,7 +15,7 @@ import {
 export const meta = {
   id: 'THREAD-TASKS-01',
   title:
-    'Verify live multi-step task list normalization, timeline diff toggle, and responsive zero-overlap Thread HUD across wide, compact, and split panes',
+    'Verify unified collapsed ChatWorkGroup, single burst-anchored living task component, and responsive zero-overlap Thread HUD across wide, compact, and split panes',
 };
 
 const SCENARIO = {
@@ -24,6 +24,37 @@ const SCENARIO = {
       driver: 'claude',
       promptIncludes: 'E2E live task list HUD',
       steps: [
+        {
+          delayMs: 100,
+          rawLine: JSON.stringify({
+            type: 'assistant',
+            message: {
+              content: [
+                {
+                  type: 'tool_use',
+                  id: 'tu_read_1',
+                  name: 'Read',
+                  input: { file_path: 'src/protocol.ts' },
+                },
+              ],
+            },
+          }),
+        },
+        {
+          delayMs: 60,
+          rawLine: JSON.stringify({
+            type: 'user',
+            message: {
+              content: [
+                {
+                  type: 'tool_result',
+                  tool_use_id: 'tu_read_1',
+                  content: 'export const protocol = 1;',
+                },
+              ],
+            },
+          }),
+        },
         {
           delayMs: 120,
           rawLine: JSON.stringify({
@@ -61,6 +92,37 @@ const SCENARIO = {
                   type: 'tool_result',
                   tool_use_id: 'tu_tasks_1',
                   content: 'Task list updated',
+                },
+              ],
+            },
+          }),
+        },
+        {
+          delayMs: 100,
+          rawLine: JSON.stringify({
+            type: 'assistant',
+            message: {
+              content: [
+                {
+                  type: 'tool_use',
+                  id: 'tu_cmd_1',
+                  name: 'Bash',
+                  input: { command: 'npx vitest run src/tasks.test.ts' },
+                },
+              ],
+            },
+          }),
+        },
+        {
+          delayMs: 80,
+          rawLine: JSON.stringify({
+            type: 'user',
+            message: {
+              content: [
+                {
+                  type: 'tool_result',
+                  tool_use_id: 'tu_cmd_1',
+                  content: '1 passed',
                 },
               ],
             },
@@ -265,20 +327,48 @@ export async function run(ctx) {
     { timeout: 20_000 },
   );
 
-  // 1. Verify compact timeline diff rows & inline full-list toggle.
+  // 1. Verify unified collapsed ChatWorkGroup (no burst split from mid-burst task updates or commands)
+  //    and single relocated living 1-line task component with inline full-list toggle.
+  const workGroups = page.locator('.chat-work-group');
+  await workGroups.first().waitFor({ state: 'visible', timeout: 10_000 });
+  const workGroupCount = await workGroups.count();
+  if (workGroupCount !== 1) {
+    throw new Error(`Expected 1 unified collapsed ChatWorkGroup, got ${workGroupCount}`);
+  }
+  const standaloneCount = await page.locator('.chat-work-entry[data-standalone="true"]').count();
+  if (standaloneCount !== 0) {
+    throw new Error(`Expected 0 standalone work entries outside ChatWorkGroup, got ${standaloneCount}`);
+  }
+
   const timelineRows = page.locator('[data-testid="chat-task-timeline-row"]');
   await timelineRows.first().waitFor({ state: 'visible', timeout: 10_000 });
   const rowCount = await timelineRows.count();
-  if (rowCount < 2) {
-    throw new Error(`Expected 2 task-list timeline rows, got ${rowCount}`);
+  if (rowCount !== 1) {
+    throw new Error(`Expected 1 surviving relocated living task row (superseded row hidden), got ${rowCount}`);
   }
-  const latestRow = timelineRows.nth(rowCount - 1);
+  const latestRow = timelineRows.first();
+  const diffClutterCount = await latestRow.locator('[data-testid="chat-task-row-diffs"]').count();
+  if (diffClutterCount !== 0) {
+    throw new Error(`Expected strictly 1-line collapsed living task row with zero diff list clutter, got ${diffClutterCount}`);
+  }
   const latestText = (await latestRow.textContent()) || '';
-  if (!latestText.includes('2/4') || !latestText.includes('Inspect protocol frames')) {
-    throw new Error(`Unexpected latest timeline row text: ${latestText}`);
+  if (!latestText.includes('2/4') || !latestText.includes('Building responsive Thread HUD')) {
+    throw new Error(`Unexpected latest living task row text: ${latestText}`);
   }
+  // Confirm living task row is anchored below the unified ChatWorkGroup
+  const orderOk = await page.evaluate(() => {
+    const wg = document.querySelector('.chat-work-group');
+    const tr = document.querySelector('[data-testid="chat-task-timeline-row"]');
+    if (!wg || !tr) return false;
+    return Boolean(wg.compareDocumentPosition(tr) & Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+  if (!orderOk) {
+    throw new Error('Expected living task component to anchor immediately below the unified ChatWorkGroup');
+  }
+
   const latestTrigger = latestRow.locator('button.chat-task-row__trigger');
-  await assertVisibleAndClickableRect(latestTrigger, 'Latest timeline task-list toggle');
+  await assertVisibleAndClickableRect(latestTrigger, 'Latest living task-list toggle');
+  await captureArtifactScreenshot(page, artifactsDir, 'thread-task-living-collapsed-wide');
   await latestTrigger.click();
   await latestRow.locator('[data-testid="chat-task-row-full"]').waitFor({ state: 'visible', timeout: 5_000 });
 

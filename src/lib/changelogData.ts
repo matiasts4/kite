@@ -23,6 +23,30 @@ export type {
 /** Official historical and current releases for Kite Code Desktop */
 export const KITE_RELEASES: RawReleaseNote[] = [
   {
+    version: '0.1.166',
+    tag: 'v0.1.166',
+    date: 'Dec 28, 2026',
+    title: 'Kite Hub (hub.kitecode.dev), Binary Reverse Relay & Living Chat Tasks',
+    items: [
+      {
+        kind: 'added',
+        description: 'Native high-throughput binary multiplexed reverse relay (/ws/relay and /r/<nodeId>/*) with automatic Desktop outbound tunnel to hub.kitecode.dev and zero-re-pair endpoint sync',
+      },
+      {
+        kind: 'added',
+        description: 'Promote Kite Relay and kitecode.dev as primary external access in Remote Settings while keeping Tailscale available under an optional Advanced disclosure',
+      },
+      {
+        kind: 'added',
+        description: 'Unified single-line collapsible ChatWorkGroup folding and burst-anchored relocating living task list across thread, agent, and subagent transcripts',
+      },
+      {
+        kind: 'fixed',
+        description: 'Re-export Unix private file and directory permission helpers in persist.rs for clean Linux headless server builds',
+      },
+    ],
+  },
+  {
     version: '0.1.165',
     tag: 'v0.1.165',
     date: 'Dec 28, 2026',

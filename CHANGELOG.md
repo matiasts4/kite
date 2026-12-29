@@ -6,6 +6,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.1.166] - 2026-12-29
+
+> Kite Hub (hub.kitecode.dev), Binary Reverse Relay & Living Chat Tasks
+
+### Added
+- Native high-throughput binary multiplexed reverse relay (/ws/relay and /r/<nodeId>/*) with automatic Desktop outbound tunnel to hub.kitecode.dev and zero-re-pair endpoint sync
+- Promote Kite Relay and kitecode.dev as primary external access in Remote Settings while keeping Tailscale available under an optional Advanced disclosure
+- Unified single-line collapsible ChatWorkGroup folding and burst-anchored relocating living task list across thread, agent, and subagent transcripts
+
+### Fixed
+- Re-export Unix private file and directory permission helpers in persist.rs for clean Linux headless server builds
+
+---
+
 ## [0.1.165] - 2026-12-28
 
 > Idle RAM, Startup Speed & Multi-Thread Optimization

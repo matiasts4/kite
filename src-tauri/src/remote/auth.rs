@@ -303,12 +303,49 @@ impl AuthStore {
         self.create_pairing_with_ttl_and_urls(actual_port, ttl_secs, None, None, None)
     }
 
+    pub fn create_pairing_with_urls_and_relay(
+        &self,
+        actual_port: Option<u16>,
+        tailscale_https_url: Option<&str>,
+        public_url: Option<&str>,
+        relay_url: Option<&str>,
+        tailscale_ipv4: Option<&str>,
+    ) -> Result<PairingInfo, String> {
+        self.create_pairing_with_ttl_and_urls_inner(
+            actual_port,
+            PAIRING_TTL_SECS,
+            tailscale_https_url,
+            public_url,
+            relay_url,
+            tailscale_ipv4,
+        )
+    }
+
     pub fn create_pairing_with_ttl_and_urls(
         &self,
         actual_port: Option<u16>,
         ttl_secs: u64,
         tailscale_https_url: Option<&str>,
         public_url: Option<&str>,
+        tailscale_ipv4: Option<&str>,
+    ) -> Result<PairingInfo, String> {
+        self.create_pairing_with_ttl_and_urls_inner(
+            actual_port,
+            ttl_secs,
+            tailscale_https_url,
+            public_url,
+            None,
+            tailscale_ipv4,
+        )
+    }
+
+    fn create_pairing_with_ttl_and_urls_inner(
+        &self,
+        actual_port: Option<u16>,
+        ttl_secs: u64,
+        tailscale_https_url: Option<&str>,
+        public_url: Option<&str>,
+        relay_url: Option<&str>,
         tailscale_ipv4: Option<&str>,
     ) -> Result<PairingInfo, String> {
         let (bind_mode, port, cfg_public_url) = {
@@ -321,19 +358,21 @@ impl AuthStore {
         };
         let effective_public_url = public_url.or(cfg_public_url.as_deref());
         let detected_hosts = detect_candidate_hosts(&bind_mode);
-        let hosts = build_pairing_host_entries(
+        let hosts = build_pairing_host_entries_with_relay(
             &bind_mode,
             &detected_hosts,
             tailscale_https_url,
             effective_public_url,
+            relay_url,
             tailscale_ipv4,
         );
-        let candidate_urls = build_candidate_urls(
+        let candidate_urls = build_candidate_urls_with_relay(
             &bind_mode,
             port,
             &detected_hosts,
             tailscale_https_url,
             effective_public_url,
+            relay_url,
             tailscale_ipv4,
         );
         let host = hosts.first().cloned().unwrap_or_else(|| "127.0.0.1".to_string());
@@ -742,14 +781,37 @@ pub fn build_candidate_urls(
     public_url: Option<&str>,
     tailscale_ipv4: Option<&str>,
 ) -> Vec<String> {
+    build_candidate_urls_with_relay(
+        bind_mode,
+        port,
+        detected_hosts,
+        tailscale_https_url,
+        public_url,
+        None,
+        tailscale_ipv4,
+    )
+}
+
+pub fn build_candidate_urls_with_relay(
+    bind_mode: &str,
+    port: u16,
+    detected_hosts: &[String],
+    tailscale_https_url: Option<&str>,
+    public_url: Option<&str>,
+    relay_url: Option<&str>,
+    tailscale_ipv4: Option<&str>,
+) -> Vec<String> {
     let mut urls = Vec::new();
     let mut seen = HashSet::new();
 
-    if let Some(https_url) = tailscale_https_url {
-        push_unique_trimmed(&mut urls, &mut seen, https_url);
-    }
     if let Some(pub_url) = public_url {
         push_unique_trimmed(&mut urls, &mut seen, pub_url);
+    }
+    if let Some(r_url) = relay_url {
+        push_unique_trimmed(&mut urls, &mut seen, r_url);
+    }
+    if let Some(https_url) = tailscale_https_url {
+        push_unique_trimmed(&mut urls, &mut seen, https_url);
     }
 
     if bind_mode != "loopback" {
@@ -786,14 +848,35 @@ pub fn build_pairing_host_entries(
     public_url: Option<&str>,
     tailscale_ipv4: Option<&str>,
 ) -> Vec<String> {
+    build_pairing_host_entries_with_relay(
+        bind_mode,
+        detected_hosts,
+        tailscale_https_url,
+        public_url,
+        None,
+        tailscale_ipv4,
+    )
+}
+
+pub fn build_pairing_host_entries_with_relay(
+    bind_mode: &str,
+    detected_hosts: &[String],
+    tailscale_https_url: Option<&str>,
+    public_url: Option<&str>,
+    relay_url: Option<&str>,
+    tailscale_ipv4: Option<&str>,
+) -> Vec<String> {
     let mut hosts = Vec::new();
     let mut seen = HashSet::new();
 
-    if let Some(https_url) = tailscale_https_url {
-        push_unique_trimmed(&mut hosts, &mut seen, https_url);
-    }
     if let Some(pub_url) = public_url {
         push_unique_trimmed(&mut hosts, &mut seen, pub_url);
+    }
+    if let Some(r_url) = relay_url {
+        push_unique_trimmed(&mut hosts, &mut seen, r_url);
+    }
+    if let Some(https_url) = tailscale_https_url {
+        push_unique_trimmed(&mut hosts, &mut seen, https_url);
     }
 
     if bind_mode != "loopback" {

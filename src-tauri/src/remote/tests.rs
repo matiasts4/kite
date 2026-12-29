@@ -2000,8 +2000,8 @@ fn candidate_urls_and_pairing_uri_preserve_https_tailscale_alongside_lan() {
     assert_eq!(
         urls,
         vec![
-            "https://desktop-kite.tail1234.ts.net",
             "https://kite-custom.example.com",
+            "https://desktop-kite.tail1234.ts.net",
             "http://192.168.1.50:17420",
             "http://100.64.0.12:17420",
         ]
@@ -2017,8 +2017,8 @@ fn candidate_urls_and_pairing_uri_preserve_https_tailscale_alongside_lan() {
     assert_eq!(
         host_entries,
         vec![
-            "https://desktop-kite.tail1234.ts.net",
             "https://kite-custom.example.com",
+            "https://desktop-kite.tail1234.ts.net",
             "192.168.1.50",
             "100.64.0.12",
         ]

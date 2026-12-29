@@ -4,26 +4,18 @@ import type { ActionReceipt } from '../operator/contract';
 import type { DraftTaskProposal } from '../operator/voice/voiceSessionStore';
 
 export type RemoteBindMode = 'lan' | 'loopback';
-
 export type RemoteTailscaleMode = 'off' | 'serve' | 'funnel';
-
+export type RemoteRelayState = 'disabled' | 'disconnected' | 'connecting' | 'connected' | 'error';
+export interface RemoteRelayStatus {
+  state: RemoteRelayState; hubNodeId: string | null; hubNodeName: string | null; hubBaseUrl: string | null;
+  peerNodeId: string | null; publicRelayUrl: string | null; activeStreams: number; lastError: string | null;
+}
 export type RemoteDevicePlatform = 'android' | 'ios' | 'web';
-
 export interface RemoteTailscaleStatus {
-  installed: boolean;
-  cliPath?: string | null;
-  backendState: string;
-  running: boolean;
-  ipv4?: string | null;
-  dnsName?: string | null;
-  magicDnsSuffix?: string | null;
-  funnelCapable: boolean;
-  configuredMode: RemoteTailscaleMode;
-  activeMode: RemoteTailscaleMode;
-  httpsUrl?: string | null;
-  directIpUrl?: string | null;
-  approvalUrl?: string | null;
-  lastError?: string | null;
+  installed: boolean; cliPath?: string | null; backendState: string; running: boolean;
+  ipv4?: string | null; dnsName?: string | null; magicDnsSuffix?: string | null;
+  funnelCapable: boolean; configuredMode: RemoteTailscaleMode; activeMode: RemoteTailscaleMode;
+  httpsUrl?: string | null; directIpUrl?: string | null; approvalUrl?: string | null; lastError?: string | null;
 }
 
 export interface RemotePairedDevice {
@@ -68,6 +60,7 @@ export interface RemoteGatewayStatus {
   lastError?: string | null;
   mobileUpdate?: MobileUpdateStatus;
   tailscale?: RemoteTailscaleStatus;
+  relay?: RemoteRelayStatus | null;
 }
 
 export interface ConfigureRemoteGatewayOptions {

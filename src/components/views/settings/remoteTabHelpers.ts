@@ -1,6 +1,7 @@
 import type {
   MobileUpdateStatus,
   RemoteGatewayStatus,
+  RemoteRelayStatus,
   RemoteTailscaleStatus,
 } from '../../../lib/ipc/remote';
 import { translate, type AppLocale } from '../../../lib/i18n';
@@ -36,6 +37,17 @@ export const DEFAULT_TAILSCALE_STATUS: RemoteTailscaleStatus = {
   lastError: null,
 };
 
+export const DEFAULT_RELAY_STATUS: RemoteRelayStatus = {
+  state: 'disabled',
+  hubNodeId: null,
+  hubNodeName: null,
+  hubBaseUrl: null,
+  peerNodeId: null,
+  publicRelayUrl: null,
+  activeStreams: 0,
+  lastError: null,
+};
+
 export const DEFAULT_GATEWAY_STATUS: RemoteGatewayStatus = {
   enabled: false,
   running: false,
@@ -46,6 +58,7 @@ export const DEFAULT_GATEWAY_STATUS: RemoteGatewayStatus = {
   tailscaleMode: 'off',
   connectedClients: 0,
   mobileUpdate: DEFAULT_MOBILE_UPDATE,
+  relay: DEFAULT_RELAY_STATUS,
 };
 
 export function extractErrorMessage(err: unknown, fallback: string): string {

@@ -243,6 +243,7 @@ impl HubStore {
         let host_os = std::env::consts::OS;
         let can_host_hub = can_host_hub_on_os(host_os).is_ok();
         let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let active_relay_nodes = crate::remote::relay::global_relay_registry().active_node_ids();
         json!({
             "isHub": guard.is_hub,
             "revision": guard.revision,
@@ -252,6 +253,7 @@ impl HubStore {
             "hostMovedTo": guard.host_moved_to,
             "sharedNodeCount": guard.nodes.iter().filter(|n| !n.removed).count(),
             "checkedInPeerCount": guard.checked_in_peers.len(),
+            "activeRelayNodes": active_relay_nodes,
         })
     }
 
@@ -446,6 +448,11 @@ fn sanitize_single_peer_url(raw: &str) -> Option<String> {
     if trimmed.is_empty() || trimmed.len() > 256 {
         return None;
     }
+    if trimmed.contains("/r/") {
+        if let Ok(Some(valid_relay)) = crate::remote::relay::validate_relay_url(trimmed) {
+            return Some(valid_relay);
+        }
+    }
     let lower = trimmed.to_ascii_lowercase();
     if !(lower.starts_with("http://") || lower.starts_with("https://")) {
         return None;
@@ -531,11 +538,13 @@ pub async fn build_local_peer_checkin_params(online: bool) -> Value {
         .or_else(|| candidate_urls.first())
         .cloned()
         .unwrap_or_default();
+    let public_relay_url = crate::remote::relay_client::active_public_relay_url();
     json!({
         "nodeId": stable_local_peer_node_id(),
         "name": digest.name,
         "baseUrl": preferred_base_url,
         "candidateUrls": candidate_urls,
+        "publicRelayUrl": public_relay_url,
         "hostOs": std::env::consts::OS,
         "online": online,
         "liveRunCount": digest.live_run_count,
@@ -725,6 +734,24 @@ pub async fn handle_hub_rpc(
                 });
             }
             let hub_state = global_hub_store().state_snapshot();
+            let hub_public_url = crate::remote::runtime()
+                .auth
+                .config_snapshot()
+                .public_url;
+            let relay_registry = crate::remote::relay::global_relay_registry();
+            for peer in &mut peer_digests {
+                if relay_registry.has_active_tunnel(&peer.node_id) {
+                    peer.reachable = true;
+                    if let Some(ref pub_url) = hub_public_url {
+                        let raw_relay = format!("{}/r/{}", pub_url.trim_end_matches('/'), peer.node_id);
+                        if let Ok(Some(relay_url)) = crate::remote::relay::validate_relay_url(&raw_relay) {
+                            if !peer.candidate_urls.iter().any(|u| u.eq_ignore_ascii_case(&relay_url)) {
+                                peer.candidate_urls.insert(0, relay_url);
+                            }
+                        }
+                    }
+                }
+            }
             let mut snapshot = HubStore::build_snapshot(local_digest, peer_digests, now);
             if let Some(obj) = snapshot.as_object_mut() {
                 obj.insert("isHub".to_string(), json!(hub_state.is_hub));

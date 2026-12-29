@@ -1321,13 +1321,17 @@ fn build_bootstrap_payload(live_runs: Vec<Value>, latest_event_seq: u64) -> Valu
         })
         .collect();
 
+    let hub_status = crate::remote::hub::global_hub_store().status();
+    let (relay_info, capabilities) = crate::remote::relay_client::bootstrap_relay_info(&hub_status);
+
     let mut payload = json!({
         "protocol": "kite-remote/v1",
         "locale": crate::remote::current_app_locale(),
         "hostName": host_name(),
         "appVersion": env!("CARGO_PKG_VERSION"),
         "hostProfile": host_profile,
-        "hubStatus": crate::remote::hub::global_hub_store().status(),
+        "hubStatus": hub_status,
+        "relay": relay_info,
         "latestEventSeq": latest_event_seq,
         "candidateUrls": crate::remote::current_candidate_urls(),
         "workspaces": workspaces,
@@ -1339,21 +1343,7 @@ fn build_bootstrap_payload(live_runs: Vec<Value>, latest_event_seq: u64) -> Valu
         "appearance": crate::remote::gallery_sync::current_appearance_snapshot(),
         "protocolVersion": 3,
         "supportsMemorySync": true,
-        "capabilities": [
-            "v2",
-            "v3",
-            "hub",
-            "argosChief",
-            "remoteNodes",
-            "appearanceSync",
-            "marketplace",
-            "actionLedgerUndo",
-            "hostProfile",
-            "crossOsPorting",
-            "eventReplay",
-            "contextMirror",
-            "memorySync"
-        ],
+        "capabilities": capabilities,
         "voiceCapabilities": {
             "cloudSttConfigured": grok_stt_configured || openai_stt_configured,
             "grokSttConfigured": grok_stt_configured,

@@ -88,6 +88,27 @@ export const settingsRuntimeMessages = defineMessages({
     mobileEmulatorMultiTitle: 'Allow multiple simultaneous emulators',
     mobileEmulatorMultiDesc:
       'Disabled by default to protect host RAM from launching duplicate headless AVDs.',
+    remoteExternalAccessTitle: 'External access (kitecode.dev)',
+    remoteRelayTitle: 'Kite Relay tunnel',
+    remoteRelayStatusActive: 'Relay active',
+    remoteRelayStatusConnecting: 'Connecting',
+    remoteRelayStatusDisconnected: 'No Hub connected',
+    remoteRelayStatusError: 'Relay error',
+    remoteRelayPublicUrlTitle: 'Public relay URL',
+    remoteRelayHubLabel: 'Hub: {hub}',
+    remoteRelayStreamsOne: '1 active stream',
+    remoteRelayStreamsMany: '{count} active streams',
+    remoteRelayDisconnectedHint:
+      'Connect a Kite Hub remote node (for example https://hub.kitecode.dev) to enable high-bandwidth remote access without Tailscale.',
+    remoteRelayConnectingHint:
+      'Establishing an outbound encrypted tunnel to your Kite Hub…',
+    remoteRelayErrorFallback: 'Could not establish the Kite Relay tunnel.',
+    remotePublicUrlLabel: 'Fixed public URL (optional)',
+    remotePublicUrlDesc:
+      'Optional: set a custom HTTPS domain or reverse proxy URL for pairing links.',
+    remotePublicUrlPlaceholder: 'https://hub.kitecode.dev',
+    remoteTsAdvancedTitle: 'Advanced: Tailscale (optional private VPN)',
+    remoteTsAdvancedExpandHint: 'Expand to configure Serve, Funnel, or Tailscale status checks.',
   },
   es: {
     ...settingsRuntimeEs,
@@ -175,5 +196,26 @@ export const settingsRuntimeMessages = defineMessages({
     mobileEmulatorMultiTitle: 'Permitir múltiples emuladores simultáneos',
     mobileEmulatorMultiDesc:
       'Desactivado por defecto para proteger la RAM del equipo y evitar AVDs duplicados.',
+    remoteExternalAccessTitle: 'Acceso externo (kitecode.dev)',
+    remoteRelayTitle: 'Túnel Kite Relay',
+    remoteRelayStatusActive: 'Relay activo',
+    remoteRelayStatusConnecting: 'Conectando',
+    remoteRelayStatusDisconnected: 'Sin Hub conectado',
+    remoteRelayStatusError: 'Error de relay',
+    remoteRelayPublicUrlTitle: 'URL pública de relay',
+    remoteRelayHubLabel: 'Hub: {hub}',
+    remoteRelayStreamsOne: '1 flujo activo',
+    remoteRelayStreamsMany: '{count} flujos activos',
+    remoteRelayDisconnectedHint:
+      'Conecta un nodo remoto Kite Hub (por ejemplo https://hub.kitecode.dev) para habilitar acceso remoto de alto ancho de banda sin Tailscale.',
+    remoteRelayConnectingHint:
+      'Estableciendo un túnel cifrado saliente hacia tu Kite Hub…',
+    remoteRelayErrorFallback: 'No se pudo establecer el túnel de Kite Relay.',
+    remotePublicUrlLabel: 'URL pública fija (opcional)',
+    remotePublicUrlDesc:
+      'Opcional: define un dominio HTTPS propio o proxy inverso para los enlaces de emparejamiento.',
+    remotePublicUrlPlaceholder: 'https://hub.kitecode.dev',
+    remoteTsAdvancedTitle: 'Avanzado: Tailscale (VPN privada opcional)',
+    remoteTsAdvancedExpandHint: 'Despliega para configurar Serve, Funnel o verificar Tailscale.',
   },
 });

@@ -37,12 +37,12 @@ struct FailureRecord {
 }
 
 #[derive(Default)]
-struct IpRateLimiter {
+pub(super) struct IpRateLimiter {
     entries: Mutex<HashMap<IpAddr, FailureRecord>>,
 }
 
 impl IpRateLimiter {
-    fn check(&self, ip: Option<IpAddr>) -> Option<u64> {
+    pub(super) fn check(&self, ip: Option<IpAddr>) -> Option<u64> {
         let ip = ip?;
         let now = Instant::now();
         let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
@@ -57,7 +57,7 @@ impl IpRateLimiter {
         None
     }
 
-    fn record_failure(&self, ip: Option<IpAddr>) {
+    pub(super) fn record_failure(&self, ip: Option<IpAddr>) {
         let Some(ip) = ip else { return };
         let now = Instant::now();
         let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
@@ -76,7 +76,7 @@ impl IpRateLimiter {
         }
     }
 
-    fn record_success(&self, ip: Option<IpAddr>) {
+    pub(super) fn record_success(&self, ip: Option<IpAddr>) {
         let Some(ip) = ip else { return };
         self.entries
             .lock()
@@ -85,7 +85,7 @@ impl IpRateLimiter {
     }
 }
 
-fn is_allowed_cors_origin(origin: &str, configured_public_url: Option<&str>) -> bool {
+pub(super) fn is_allowed_cors_origin(origin: &str, configured_public_url: Option<&str>) -> bool {
     let trimmed = origin.trim();
     if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
         return false;
@@ -125,6 +125,9 @@ fn is_allowed_cors_origin(origin: &str, configured_public_url: Option<&str>) -> 
         authority
     };
     if matches!(host, "localhost" | "127.0.0.1" | "::1") {
+        return true;
+    }
+    if lower.starts_with("https://") && (host == "kitecode.dev" || host.ends_with(".kitecode.dev")) {
         return true;
     }
     if host.ends_with(".ts.net") {
@@ -364,20 +367,14 @@ async fn handle_connection(
         })
     });
 
-    if is_ws_upgrade && (path == "/ws" || path.starts_with("/ws/")) {
-        handle_ws_connection(
-            stream,
-            auth,
-            events,
-            preview_sessions,
-            rate_limiter,
-            peer_ip,
-            shutdown_rx,
-            mobile_feed_dir,
-        )
-        .await;
+    if is_ws_upgrade && path == "/ws/relay" {
+        crate::remote::relay::handle_relay_tunnel_ws(stream, auth, rate_limiter, peer_ip, shutdown_rx).await;
+    } else if let Some((relay_node_id, _)) = crate::remote::relay::parse_relay_request_path(path) {
+        crate::remote::relay::handle_relay_client_connection(stream, relay_node_id, rate_limiter, peer_ip).await;
+    } else if is_ws_upgrade && (path == "/ws" || path.starts_with("/ws/")) {
+        handle_ws_connection(stream, auth, events, preview_sessions, rate_limiter, peer_ip, shutdown_rx, mobile_feed_dir).await;
     } else {
-        handle_http_connection(stream, auth, events, preview_sessions, rate_limiter, peer_ip).await;
+        handle_http_connection(stream, auth, events, preview_sessions, rate_limiter, peer_ip, mobile_feed_dir).await;
     }
 }
 
@@ -403,7 +400,7 @@ async fn peek_http_head(stream: &TcpStream) -> Option<Vec<u8>> {
     }
 }
 
-fn reject_ws(status: StatusCode, message: &str) -> ErrorResponse {
+pub(super) fn reject_ws(status: StatusCode, message: &str) -> ErrorResponse {
     HttpResponse::builder()
         .status(status)
         .header("Content-Type", "application/json")
@@ -411,13 +408,13 @@ fn reject_ws(status: StatusCode, message: &str) -> ErrorResponse {
         .unwrap_or_else(|_| HttpResponse::new(Some(message.to_string())))
 }
 
-enum WsAuthCredential {
+pub(super) enum WsAuthCredential {
     Bearer(String),
     Ticket(String),
     RejectedQueryToken,
 }
 
-fn extract_ws_credential(req: &Request) -> Option<WsAuthCredential> {
+pub(super) fn extract_ws_credential(req: &Request) -> Option<WsAuthCredential> {
     if let Some(auth_val) = req.headers().get("authorization").and_then(|v| v.to_str().ok()) {
         let trimmed = auth_val.trim();
         if trimmed.len() > 7 && trimmed[..7].eq_ignore_ascii_case("bearer ") {
@@ -757,6 +754,7 @@ async fn handle_http_connection(
     preview_sessions: Arc<PreviewSessionStore>,
     rate_limiter: Arc<IpRateLimiter>,
     peer_ip: Option<IpAddr>,
+    mobile_feed_dir: Option<PathBuf>,
 ) {
     let (buf, header_end, sep_len) =
         match ws_transport::read_http_head_bounded(&mut stream, ws_transport::HTTP_MAX_HEADER_BYTES).await {
@@ -1174,10 +1172,12 @@ async fn handle_http_connection(
             if !require_http_scope(&mut stream, &device, "observe", path, cors_origin.as_deref()).await {
                 return;
             }
-            let latest = tokio::task::spawn_blocking(crate::remote::mobile_update::read_latest_manifest)
-                .await
-                .ok()
-                .flatten();
+            let latest = tokio::task::spawn_blocking(move || match mobile_feed_dir {
+                Some(dir) => crate::remote::mobile_update::read_latest_manifest_in(&dir)
+                    .or_else(crate::remote::mobile_update::read_latest_manifest),
+                None => crate::remote::mobile_update::read_latest_manifest(),
+            })
+            .await.ok().flatten();
             let Some((manifest, apk_path)) = latest else {
                 let _ = write_http(
                     &mut stream,
@@ -2001,7 +2001,7 @@ fn extract_http_credential(auth_header: Option<&str>, raw_query: &str) -> Option
     None
 }
 
-fn parse_query_str(raw_query: &str, key: &str) -> Option<String> {
+pub(super) fn parse_query_str(raw_query: &str, key: &str) -> Option<String> {
     raw_query.split('&').find_map(|kv| {
         let (k, v) = kv.split_once('=')?;
         if k == key {
@@ -3067,7 +3067,7 @@ async fn stream_http_file(
     Ok(())
 }
 
-async fn write_http(stream: &mut TcpStream, status: u16, reason: &str, json_body: Option<Value>) -> std::io::Result<()> {
+pub(super) async fn write_http(stream: &mut TcpStream, status: u16, reason: &str, json_body: Option<Value>) -> std::io::Result<()> {
     write_http_cors(stream, status, reason, json_body, None).await
 }
 

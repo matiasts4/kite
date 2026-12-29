@@ -30,6 +30,7 @@ import { openRemoteWorkspace } from '../../../lib/remoteNodeNav';
 import { generateQrSvgData } from '../../../lib/remote/qrSvg';
 import { SegmentedIndicator } from '../../ui/SegmentedIndicator';
 import { CheckIcon, CopyIcon, RefreshCwIcon } from './icons';
+import { RemoteExternalAccessSection } from './RemoteExternalAccessSection';
 import { RemoteSyncControlsCard } from './RemoteSyncControlsCard';
 import {
   areSettingsSnapshotsEqual,
@@ -40,6 +41,7 @@ import {
 } from './settingsHydrationCache';
 import {
   DEFAULT_GATEWAY_STATUS,
+  DEFAULT_RELAY_STATUS,
   DEFAULT_TAILSCALE_STATUS,
   extractErrorMessage,
   formatCountdown,
@@ -112,28 +114,6 @@ function formatMobileVersion(update: MobileUpdateStatus): string | null {
   if (version) return `v${version}`;
   if (code != null) return `Build ${code}`;
   return null;
-}
-
-function formatTailscaleBadge(
-  ts: RemoteTailscaleStatus,
-  locale?: AppLocale
-): {
-  label: string;
-  tone: 'running' | 'warning' | 'neutral';
-} {
-  if (!ts.installed) {
-    return { label: translate(settingsRuntimeMessages, 'remoteTsNotInstalled', undefined, locale), tone: 'warning' };
-  }
-  if (!ts.running) {
-    return { label: translate(settingsRuntimeMessages, 'remoteTsPendingLogin', undefined, locale), tone: 'warning' };
-  }
-  if (ts.activeMode === 'funnel') {
-    return { label: translate(settingsRuntimeMessages, 'remoteTsFunnelPublic', undefined, locale), tone: 'running' };
-  }
-  if (ts.activeMode === 'serve') {
-    return { label: translate(settingsRuntimeMessages, 'remoteTsServeHttps', undefined, locale), tone: 'running' };
-  }
-  return { label: translate(settingsRuntimeMessages, 'remoteTsPrivateVpn', undefined, locale), tone: 'running' };
 }
 
 function formatRemoteNodeBadge(
@@ -552,7 +532,7 @@ export const RemoteTab: React.FC = () => {
   };
 
   const tailscale = tailscaleOverride ?? status.tailscale ?? DEFAULT_TAILSCALE_STATUS;
-  const tailscaleBadge = formatTailscaleBadge(tailscale, locale);
+  const relay = status.relay ?? DEFAULT_RELAY_STATUS;
   const selectedTailscaleMode: RemoteTailscaleMode =
     tailscale.activeMode !== 'off'
       ? tailscale.activeMode
@@ -963,184 +943,23 @@ export const RemoteTab: React.FC = () => {
         </div>
       </section>
 
-      <section className="settings-group" aria-labelledby="remote-tailscale-heading">
-        <div className="remote-tab__group-head">
-          <h2 id="remote-tailscale-heading" className="settings-group__title">
-            {t('remoteExternalAccessTitle')}
-          </h2>
-          <button
-            type="button"
-            className="secondary-button remote-tab__copy-btn"
-            disabled={tailscaleBusy || loading}
-            onClick={() => void handleRefreshTailscale()}
-          >
-            {tailscaleBusy ? t('remoteChecking') : t('remoteCheck')}
-          </button>
-        </div>
-        <div className="ui-card">
-          <div className="ui-card__row settings-row">
-            <div className="settings-row__copy">
-              <h3 className="settings-row__title">
-                <span>{t('remoteTailscaleTunnelTitle')}</span>
-                <span className="settings-badge" data-tone={tailscaleBadge.tone}>
-                  {tailscaleBadge.label}
-                </span>
-              </h3>
-              <p>
-                {!tailscale.installed
-                  ? t('remoteTailscaleNotInstalledDesc')
-                  : !tailscale.running
-                    ? t('remoteTailscalePendingDesc', { state: tailscale.backendState })
-                    : [
-                        tailscale.ipv4 ? `IP: ${tailscale.ipv4}` : null,
-                        tailscale.dnsName ? `Host: ${tailscale.dnsName}` : null,
-                      ]
-                        .filter(Boolean)
-                        .join(' · ') || t('remoteTailscaleConnectedFallback')}
-              </p>
-            </div>
-            {tailscale.installed && tailscale.running && (
-              <div className="settings-row__control">
-                <fieldset aria-label={t('remoteTailscaleModeAria')} className="ui-segmented">
-                  <button
-                    type="button"
-                    aria-pressed={selectedTailscaleMode === 'off'}
-                    className="ui-segmented__item"
-                    disabled={tailscaleBusy || saving || loading}
-                    onClick={() => void handleSelectTailscaleMode('off')}
-                  >
-                    {selectedTailscaleMode === 'off' && (
-                      <SegmentedIndicator group="settings-remote-tailscale-mode" />
-                    )}
-                    <span>{t('remoteTailscaleModeOff')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={selectedTailscaleMode === 'serve'}
-                    className="ui-segmented__item"
-                    disabled={tailscaleBusy || saving || loading}
-                    onClick={() => void handleSelectTailscaleMode('serve')}
-                  >
-                    {selectedTailscaleMode === 'serve' && (
-                      <SegmentedIndicator group="settings-remote-tailscale-mode" />
-                    )}
-                    <span>{t('remoteTailscaleModeServe')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={selectedTailscaleMode === 'funnel'}
-                    className="ui-segmented__item"
-                    disabled={tailscaleBusy || saving || loading}
-                    onClick={() => void handleSelectTailscaleMode('funnel')}
-                  >
-                    {selectedTailscaleMode === 'funnel' && (
-                      <SegmentedIndicator group="settings-remote-tailscale-mode" />
-                    )}
-                    <span>{t('remoteTailscaleModeFunnel')}</span>
-                  </button>
-                </fieldset>
-              </div>
-            )}
-          </div>
-
-          <div className="remote-tab__tailscale-details">
-            {!tailscale.installed && (
-              <div className="remote-tab__urls">
-                <h4 className="remote-tab__urls-title">{t('remoteTailscaleInstallTitle')}</h4>
-                <div className="remote-tab__url-row">
-                  <code className="remote-tab__url">winget install Tailscale.Tailscale</code>
-                  <button
-                    type="button"
-                    className="secondary-button remote-tab__copy-btn"
-                    onClick={() => void handleCopyValue('winget install Tailscale.Tailscale')}
-                  >
-                    {copiedTarget === 'winget install Tailscale.Tailscale' ? t('commonCopied') : t('commonCopy')}
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {tailscale.installed && tailscale.running && tailscale.httpsUrl && (
-              <div className="remote-tab__urls">
-                <h4 className="remote-tab__urls-title">{t('remoteTailscaleHttpsTitle')}</h4>
-                <div className="remote-tab__url-row">
-                  <code className="remote-tab__url">{tailscale.httpsUrl}</code>
-                  <button
-                    type="button"
-                    className="secondary-button remote-tab__copy-btn"
-                    onClick={() => void handleCopyValue(tailscale.httpsUrl!)}
-                  >
-                    {copiedTarget === tailscale.httpsUrl ? t('commonCopied') : t('commonCopy')}
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {tailscale.installed && tailscale.running && (
-              <p className="remote-tab__hint">
-                {t('remoteTailscaleFunnelHint')}
-              </p>
-            )}
-
-            {tailscale.approvalUrl && (
-              <div className="remote-tab__callout" data-tone="warning">
-                <p className="remote-tab__hint">
-                  {t('remoteTailscaleApprovalHint')}
-                </p>
-                <div className="remote-tab__url-row">
-                  <code className="remote-tab__url">{tailscale.approvalUrl}</code>
-                  <button
-                    type="button"
-                    className="secondary-button remote-tab__copy-btn"
-                    onClick={() => void handleCopyValue(tailscale.approvalUrl!)}
-                  >
-                    {copiedTarget === tailscale.approvalUrl ? t('remoteLinkCopied') : t('remoteCopyLink')}
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {(tailscaleError || tailscale.lastError) && (
-              <p className="remote-tab__hint" data-tone="failed">
-                {tailscaleError || tailscale.lastError}
-              </p>
-            )}
-          </div>
-
-          <div className="ui-card__row settings-row">
-            <div className="settings-row__copy">
-              <h3 className="settings-row__title">
-                <label htmlFor="remote-public-url">{t('remotePublicUrlLabel')}</label>
-              </h3>
-              <p>{t('remotePublicUrlDesc')}</p>
-            </div>
-            <div className="settings-row__control">
-              <div className="remote-tab__public-url-actions">
-                <input
-                  id="remote-public-url"
-                  type="url"
-                  className="ui-field remote-tab__public-url-input"
-                  placeholder={t('remotePublicUrlPlaceholder')}
-                  value={publicUrlInput}
-                  disabled={saving || loading || tailscaleBusy}
-                  onChange={(e) => setPublicUrlInput(e.target.value)}
-                />
-                <button
-                  type="button"
-                  className="secondary-button remote-tab__btn"
-                  disabled={saving || loading || tailscaleBusy}
-                  onClick={() => void handleSavePublicUrl()}
-                >
-                  {t('remoteSaveUrl')}
-                </button>
-                {publicUrlSavedNotice && (
-                  <span className="remote-tab__save-feedback">{t('commonSaved')}</span>
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
+      <RemoteExternalAccessSection
+        relay={relay}
+        tailscale={tailscale}
+        selectedTailscaleMode={selectedTailscaleMode}
+        tailscaleBusy={tailscaleBusy}
+        tailscaleError={tailscaleError}
+        publicUrlInput={publicUrlInput}
+        publicUrlSavedNotice={publicUrlSavedNotice}
+        saving={saving}
+        loading={loading}
+        copiedTarget={copiedTarget}
+        onPublicUrlChange={setPublicUrlInput}
+        onSavePublicUrl={() => void handleSavePublicUrl()}
+        onRefreshTailscale={() => void handleRefreshTailscale()}
+        onSelectTailscaleMode={(mode) => void handleSelectTailscaleMode(mode)}
+        onCopyValue={(value, targetKey) => void handleCopyValue(value, targetKey)}
+      />
 
       <section className="settings-group" aria-labelledby="remote-pairing-heading">
         <h2 id="remote-pairing-heading" className="settings-group__title">

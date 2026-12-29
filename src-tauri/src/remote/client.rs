@@ -729,6 +729,38 @@ impl RemoteNodeStore {
                         let _ = store_hub.send_hub_peer_checkin_for_node(&node_id_hub).await;
                     });
                 }
+                let effective_relay_base = if outcome.relay_enabled {
+                    outcome
+                        .relay_base_url
+                        .clone()
+                        .or_else(|| {
+                            let base = record.base_url.trim();
+                            if base.to_ascii_lowercase().starts_with("https://") {
+                                Some(base.trim_end_matches('/').to_string())
+                            } else {
+                                None
+                            }
+                        })
+                } else if outcome.is_hub
+                    && record
+                        .base_url
+                        .trim()
+                        .to_ascii_lowercase()
+                        .starts_with("https://")
+                {
+                    Some(record.base_url.trim().trim_end_matches('/').to_string())
+                } else {
+                    None
+                };
+                if let Some(relay_base) = effective_relay_base {
+                    crate::remote::relay_client::sync_hub_relay_tunnel(
+                        target_id.clone(),
+                        updated_node.name.clone(),
+                        record.base_url.clone(),
+                        record.device_token.clone(),
+                        relay_base,
+                    );
+                }
                 self.emit_nodes_changed();
                 Ok(RemoteNodeBootstrapResult {
                     node: updated_node,
@@ -791,6 +823,7 @@ impl RemoteNodeStore {
                 pending_outbox,
             )
         };
+        crate::remote::relay_client::stop_hub_relay_tunnel(&target_id);
         self.emit_nodes_changed();
         Ok(info)
     }
@@ -827,6 +860,7 @@ impl RemoteNodeStore {
                 })
                 .collect()
         };
+        crate::remote::relay_client::stop_hub_relay_tunnel(&target_id);
         self.emit_nodes_changed();
         Ok(nodes)
     }
@@ -2244,6 +2278,8 @@ impl RemoteNodeStore {
             supports_context_mirror: parse_supports_context_mirror(result),
             supports_memory_sync: parse_supports_memory_sync(result),
             is_hub: parse_is_hub(result),
+            relay_enabled: parse_relay_enabled(result),
+            relay_base_url: parse_relay_base_url(result),
         })
     }
 
@@ -2855,6 +2891,8 @@ struct BootstrapOutcome {
     supports_context_mirror: bool,
     supports_memory_sync: bool,
     is_hub: bool,
+    relay_enabled: bool,
+    relay_base_url: Option<String>,
 }
 
 fn parse_is_hub(result: &Value) -> bool {
@@ -2863,6 +2901,24 @@ fn parse_is_hub(result: &Value) -> bool {
         .and_then(|v| v.get("isHub"))
         .and_then(Value::as_bool)
         .unwrap_or(false)
+}
+
+fn parse_relay_enabled(result: &Value) -> bool {
+    result
+        .get("relay")
+        .and_then(|v| v.get("enabled"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+fn parse_relay_base_url(result: &Value) -> Option<String> {
+    result
+        .get("relay")
+        .and_then(|v| v.get("baseUrl"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.trim_end_matches('/').to_string())
 }
 
 fn parse_supports_context_mirror(result: &Value) -> bool {
@@ -4262,8 +4318,30 @@ pub fn start_auto_connect_remote_nodes() {
 }
 
 pub fn shutdown_remote_node_sessions() {
+    crate::remote::relay_client::stop_all_relay_tunnels();
     if let Some(store) = DEFAULT_STORE.get() {
         store.shutdown_all_sessions();
+    }
+}
+
+pub fn schedule_hub_peer_checkin_refresh() {
+    let Some(store) = DEFAULT_STORE.get() else {
+        return;
+    };
+    let hub_ids: Vec<String> = {
+        let guard = store.lock_state();
+        guard
+            .runtime
+            .iter()
+            .filter(|(_, rt)| rt.status == "connected" && rt.is_hub)
+            .map(|(id, _)| id.clone())
+            .collect()
+    };
+    for node_id in hub_ids {
+        let store_c = store.clone();
+        spawn_background(async move {
+            let _ = store_c.send_hub_peer_checkin_for_node(&node_id).await;
+        });
     }
 }
 

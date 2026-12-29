@@ -17,6 +17,8 @@ pub mod preview_proxy;
 pub mod push;
 pub mod push_quota_rpc;
 pub mod receipts;
+pub mod relay;
+pub mod relay_client;
 pub mod rpc;
 pub mod server;
 pub mod session_lifecycle;
@@ -38,6 +40,8 @@ mod hub_tests;
 mod media_detach_tests;
 #[cfg(test)]
 mod push_tests;
+#[cfg(test)]
+mod relay_tests;
 #[cfg(test)]
 mod sync_controls_tests;
 #[cfg(test)]
@@ -91,6 +95,8 @@ pub struct RemoteGatewayStatus {
     pub last_error: Option<String>,
     pub mobile_update: Value,
     pub tailscale: tailscale::TailscaleStatus,
+    #[serde(default)]
+    pub relay: relay_client::RemoteRelayStatus,
 }
 
 struct RunningServer {
@@ -380,12 +386,15 @@ impl RemoteGatewayRuntime {
             .first()
             .cloned()
             .unwrap_or_else(|| "127.0.0.1".to_string());
-        let candidate_urls = auth::build_candidate_urls(
+        let relay_status = relay_client::current_relay_status();
+        let relay_url = relay_client::active_public_relay_url();
+        let candidate_urls = auth::build_candidate_urls_with_relay(
             &cfg.bind_mode,
             effective_port,
             &candidate_hosts,
             ts_status.https_url.as_deref(),
             cfg.public_url.as_deref(),
+            relay_url.as_deref(),
             ts_status.ipv4.as_deref(),
         );
 
@@ -408,6 +417,7 @@ impl RemoteGatewayRuntime {
             last_error: self.last_error.lock().unwrap_or_else(|e| e.into_inner()).clone(),
             mobile_update,
             tailscale: ts_status,
+            relay: relay_status,
         }
     }
 }
@@ -419,14 +429,31 @@ pub fn current_candidate_urls() -> Vec<String> {
     let effective_port = if actual_port > 0 { actual_port } else { cfg.port };
     let candidate_hosts = auth::detect_candidate_hosts(&cfg.bind_mode);
     let ts_status = tailscale::probe_status(effective_port, &cfg.bind_mode, &cfg.tailscale_mode, false);
-    auth::build_candidate_urls(
+    let relay_url = relay_client::active_public_relay_url();
+    auth::build_candidate_urls_with_relay(
         &cfg.bind_mode,
         effective_port,
         &candidate_hosts,
         ts_status.https_url.as_deref(),
         cfg.public_url.as_deref(),
+        relay_url.as_deref(),
         ts_status.ipv4.as_deref(),
     )
+}
+
+pub fn on_relay_state_changed() {
+    let Some(rt) = RUNTIME.get() else {
+        return;
+    };
+    let urls = current_candidate_urls();
+    rt.events.publish(
+        "gateway.endpoints_changed",
+        json!({
+            "candidateUrls": urls,
+            "relay": relay_client::current_relay_status(),
+        }),
+    );
+    client::schedule_hub_peer_checkin_refresh();
 }
 
 pub fn current_port() -> u16 {
@@ -502,6 +529,7 @@ pub fn sync_daemon_remote_gateway(enabled: Option<bool>) {
 }
 
 pub fn shutdown_remote_gateway() {
+    relay_client::stop_all_relay_tunnels();
     let Some(rt) = RUNTIME.get() else {
         return;
     };
@@ -624,10 +652,12 @@ pub async fn remote_gateway_create_pairing() -> Result<PairingInfo, String> {
     let auth = Arc::clone(&rt.auth);
     tokio::task::spawn_blocking(move || {
         let ts = tailscale::probe_status(actual_port, &cfg.bind_mode, &cfg.tailscale_mode, false);
-        auth.create_pairing_with_urls(
+        let relay_url = relay_client::active_public_relay_url();
+        auth.create_pairing_with_urls_and_relay(
             Some(actual_port),
             ts.https_url.as_deref(),
             cfg.public_url.as_deref(),
+            relay_url.as_deref(),
             ts.ipv4.as_deref(),
         )
     })

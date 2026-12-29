@@ -39,6 +39,7 @@ vi.mock('../../../lib/ipc/remote', () => ({
 }));
 
 import { RemoteTab } from './RemoteTab';
+import { resetAllSettingsHydrationCachesForTest } from './settingsHydrationCache';
 
 const BASE_STATUS: RemoteGatewayStatus = {
   enabled: false,
@@ -66,6 +67,7 @@ describe('RemoteTab', () => {
     vi.clearAllMocks();
     localStorage.clear();
     resetAppLocaleForTests();
+    resetAllSettingsHydrationCachesForTest();
     mockGetStatus.mockResolvedValue({ ...BASE_STATUS });
     mockListDevices.mockResolvedValue([...INITIAL_DEVICES]);
     mockConfigure.mockImplementation(async (opts) => ({
@@ -402,15 +404,29 @@ describe('RemoteTab', () => {
     ).toBeInTheDocument();
   });
 
-  it('shows Tailscale install guidance when CLI is missing and refreshes on Check', async () => {
+  it('shows Relay disconnected guidance, https://hub.kitecode.dev placeholder, and keeps Tailscale collapsed by default', async () => {
     const user = userEvent.setup();
     render(<RemoteTab />);
 
-    const tsSection = await screen.findByRole('region', {
-      name: 'External access (Tailscale)',
+    const externalSection = await screen.findByRole('region', {
+      name: 'External access (kitecode.dev)',
     });
-    const scoped = within(tsSection);
+    const scoped = within(externalSection);
+
+    expect(scoped.getByText('No Hub connected')).toHaveAttribute('data-tone', 'neutral');
+    expect(scoped.getByText(/https:\/\/hub\.kitecode\.dev/)).toBeInTheDocument();
+    const publicUrlField = scoped.getByLabelText('Fixed public URL (optional)');
+    expect(publicUrlField).toHaveAttribute('placeholder', 'https://hub.kitecode.dev');
+
+    const disclosureBtn = scoped.getByRole('button', {
+      name: /Advanced: Tailscale \(optional private VPN\)/i,
+    });
+    expect(disclosureBtn).toHaveAttribute('aria-expanded', 'false');
     expect(scoped.getByText('Not installed')).toHaveAttribute('data-tone', 'warning');
+    expect(scoped.queryByText('winget install Tailscale.Tailscale')).not.toBeInTheDocument();
+
+    await user.click(disclosureBtn);
+    expect(disclosureBtn).toHaveAttribute('aria-expanded', 'true');
     expect(scoped.getByText('winget install Tailscale.Tailscale')).toBeInTheDocument();
 
     mockGetTailscaleStatus.mockResolvedValueOnce({
@@ -437,7 +453,53 @@ describe('RemoteTab', () => {
     expect(await scoped.findByText('Pending login')).toBeInTheDocument();
   });
 
-  it('switches Tailscale mode to Funnel, renders approvalUrl, and saves/clears publicUrl', async () => {
+  it('shows Relay connected state with publicRelayUrl, hub label, active streams, and copy action', async () => {
+    const user = userEvent.setup();
+    mockGetStatus.mockResolvedValue({
+      ...BASE_STATUS,
+      enabled: true,
+      running: true,
+      relay: {
+        state: 'connected',
+        hubNodeId: 'hub-1',
+        hubNodeName: 'Kite Hub EU',
+        hubBaseUrl: 'https://hub.kitecode.dev',
+        peerNodeId: 'peer-pc',
+        publicRelayUrl: 'https://hub.kitecode.dev/r/peer-pc',
+        activeStreams: 3,
+        lastError: null,
+      },
+    });
+
+    render(<RemoteTab />);
+
+    const externalSection = await screen.findByRole('region', {
+      name: 'External access (kitecode.dev)',
+    });
+    const scoped = within(externalSection);
+
+    expect(scoped.getByText('Relay active')).toHaveAttribute('data-tone', 'running');
+    expect(scoped.getByText('Hub: Kite Hub EU')).toBeInTheDocument();
+    expect(scoped.getByText('3 active streams')).toBeInTheDocument();
+    expect(scoped.getByText('https://hub.kitecode.dev/r/peer-pc')).toBeInTheDocument();
+
+    const copyWriteSpy = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: copyWriteSpy },
+    });
+    const relayRow = scoped
+      .getByText('https://hub.kitecode.dev/r/peer-pc')
+      .closest('.remote-tab__url-row');
+    expect(relayRow).not.toBeNull();
+    await user.click(within(relayRow as HTMLElement).getByRole('button', { name: 'Copy' }));
+    expect(copyWriteSpy).toHaveBeenCalledWith('https://hub.kitecode.dev/r/peer-pc');
+    expect(
+      await within(relayRow as HTMLElement).findByRole('button', { name: 'Copied' })
+    ).toBeInTheDocument();
+  });
+
+  it('switches Tailscale mode to Funnel inside Advanced disclosure, renders approvalUrl, and saves/clears publicUrl', async () => {
     const user = userEvent.setup();
     const runningTs: RemoteTailscaleStatus = {
       installed: true,
@@ -459,7 +521,7 @@ describe('RemoteTab', () => {
       ...BASE_STATUS,
       enabled: true,
       running: true,
-      publicUrl: 'https://existing.tail1234.ts.net',
+      publicUrl: 'https://existing.kitecode.dev',
       tailscaleMode: 'off',
       tailscale: runningTs,
     });
@@ -478,10 +540,17 @@ describe('RemoteTab', () => {
     });
 
     render(<RemoteTab />);
-    const tsSection = await screen.findByRole('region', {
-      name: 'External access (Tailscale)',
+    const externalSection = await screen.findByRole('region', {
+      name: 'External access (kitecode.dev)',
     });
-    const scoped = within(tsSection);
+    const scoped = within(externalSection);
+
+    const disclosureBtn = scoped.getByRole('button', {
+      name: /Advanced: Tailscale \(optional private VPN\)/i,
+    });
+    expect(disclosureBtn).toHaveAttribute('aria-expanded', 'false');
+    await user.click(disclosureBtn);
+    expect(disclosureBtn).toHaveAttribute('aria-expanded', 'true');
 
     expect(await scoped.findByText('Private VPN')).toBeInTheDocument();
     expect(scoped.getByText(/100\.88\.14\.9/)).toBeInTheDocument();
@@ -499,15 +568,15 @@ describe('RemoteTab', () => {
       scoped.getByText('https://desktop-kite.tail1234.ts.net')
     ).toBeInTheDocument();
 
-    const publicUrlField = scoped.getByLabelText('External fixed URL (optional)');
-    expect(publicUrlField).toHaveValue('https://existing.tail1234.ts.net');
+    const publicUrlField = scoped.getByLabelText('Fixed public URL (optional)');
+    expect(publicUrlField).toHaveValue('https://existing.kitecode.dev');
     fireEvent.change(publicUrlField, {
-      target: { value: 'https://custom-kite.tail1234.ts.net' },
+      target: { value: 'https://custom-hub.kitecode.dev' },
     });
     await user.click(scoped.getByRole('button', { name: 'Save URL' }));
     await waitFor(() => {
       expect(mockConfigure).toHaveBeenCalledWith({
-        publicUrl: 'https://custom-kite.tail1234.ts.net',
+        publicUrl: 'https://custom-hub.kitecode.dev',
       });
     });
 

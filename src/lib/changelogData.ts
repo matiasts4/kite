@@ -23,6 +23,18 @@ export type {
 /** Official historical and current releases for Kite Code Desktop */
 export const KITE_RELEASES: RawReleaseNote[] = [
   {
+    version: '0.1.167',
+    tag: 'v0.1.167',
+    date: 'Dec 29, 2026',
+    title: 'Kite Relay clean candidate URLs',
+    items: [
+      {
+        kind: 'changed',
+        description: 'Stop advertising Tailscale `*.ts.net` and `100.64.0.0/10` candidate URLs from Desktop when Tailscale mode is `off` so Kite Mobile uses Kite Relay (`hub.kitecode.dev/r/<nodeId>`) and LAN cleanly without legacy Tailscale routes lingering.',
+      },
+    ],
+  },
+  {
     version: '0.1.166',
     tag: 'v0.1.166',
     date: 'Dec 28, 2026',

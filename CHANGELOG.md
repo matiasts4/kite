@@ -6,6 +6,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.1.167] - 2026-12-29
+
+> Kite Relay clean candidate URLs
+
+### Changed
+- Stop advertising Tailscale `*.ts.net` and `100.64.0.0/10` candidate URLs from Desktop when Tailscale mode is `off` so Kite Mobile uses Kite Relay (`hub.kitecode.dev/r/<nodeId>`) and LAN cleanly without legacy Tailscale routes lingering.
+
+---
+
 ## [0.1.166] - 2026-12-29
 
 > Kite Hub (hub.kitecode.dev), Binary Reverse Relay & Living Chat Tasks

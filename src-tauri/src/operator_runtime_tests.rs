@@ -715,3 +715,124 @@ async fn elevenlabs_vault_quota_probe() {
         })
     );
 }
+
+#[tokio::test]
+#[ignore]
+async fn elevenlabs_vault_synthesize_reel() {
+    let req_path = std::env::var("KITE_REEL_VO_REQ")
+        .expect("KITE_REEL_VO_REQ env var must point to synthesis request JSON");
+    let out_path = std::env::var("KITE_REEL_VO_OUT")
+        .expect("KITE_REEL_VO_OUT env var must point to output response JSON");
+
+    let req_raw = std::fs::read_to_string(&req_path).expect("read KITE_REEL_VO_REQ");
+    let req_json: Value = serde_json::from_str(&req_raw).expect("parse KITE_REEL_VO_REQ");
+
+    let text = req_json
+        .get("text")
+        .or_else(|| req_json.get("script"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .expect("request JSON must contain non-empty 'text' or 'script'");
+    let voice_id = req_json
+        .get("voiceId")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("pNInz6obpgDQGcFmaJgB");
+    let model_id = req_json
+        .get("modelId")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("eleven_multilingual_v2");
+    let stability = req_json.get("stability").and_then(|v| v.as_f64()).unwrap_or(0.48);
+    let similarity_boost = req_json
+        .get("similarityBoost")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.78);
+    let style = req_json.get("style").and_then(|v| v.as_f64()).unwrap_or(0.16);
+    let speed = req_json.get("speed").and_then(|v| v.as_f64()).unwrap_or(1.05);
+
+    let vault_map = crate::credentials::read_real_roaming_vault_read_only();
+    let api_key = vault_map
+        .get("elevenlabs")
+        .cloned()
+        .or_else(|| crate::credentials::get_vault_credential("elevenlabs"))
+        .or_else(|| std::env::var("ELEVENLABS_API_KEY").ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .expect("Missing ElevenLabs API key in Kite vault or ELEVENLABS_API_KEY");
+
+    let client = shared_http_client().expect("http client");
+    let url = format!(
+        "https://api.elevenlabs.io/v1/text-to-speech/{voice_id}/with-timestamps?output_format=mp3_44100_128"
+    );
+    let resp = client
+        .post(&url)
+        .timeout(Duration::from_secs(60))
+        .header("xi-api-key", &api_key)
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json")
+        .json(&json!({
+            "text": text,
+            "model_id": model_id,
+            "voice_settings": {
+                "stability": stability,
+                "similarity_boost": similarity_boost,
+                "style": style,
+                "use_speaker_boost": true,
+                "speed": speed
+            }
+        }))
+        .send()
+        .await
+        .expect("ElevenLabs HTTP request failed");
+
+    let status = resp.status().as_u16();
+    let char_cost = resp
+        .headers()
+        .get("character-cost")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let body = resp.text().await.expect("read ElevenLabs response body");
+    assert!(
+        (200..300).contains(&status),
+        "ElevenLabs synthesis failed (HTTP {status}): {}",
+        body.chars().take(300).collect::<String>()
+    );
+
+    let parsed: Value = serde_json::from_str(&body).expect("parse ElevenLabs JSON response");
+    let audio_b64_len = parsed
+        .get("audio_base64")
+        .and_then(|v| v.as_str())
+        .map(|s| s.len())
+        .unwrap_or(0);
+    let alignment_chars = parsed
+        .pointer("/alignment/characters")
+        .or_else(|| parsed.pointer("/normalized_alignment/characters"))
+        .and_then(|v| v.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0);
+    assert!(audio_b64_len > 1000, "unexpectedly small audio_base64 ({audio_b64_len})");
+    assert!(alignment_chars > 0, "missing alignment characters");
+
+    if let Some(parent) = std::path::Path::new(&out_path).parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp_path = format!("{out_path}.tmp");
+    std::fs::write(&tmp_path, &body).expect("write temp ElevenLabs response JSON");
+    std::fs::rename(&tmp_path, &out_path).expect("rename ElevenLabs response JSON");
+
+    println!(
+        "ELEVENLABS_SYNTH_JSON:{}",
+        json!({
+            "ok": true,
+            "status": status,
+            "voiceId": voice_id,
+            "modelId": model_id,
+            "characterCost": char_cost,
+            "audioBase64Len": audio_b64_len,
+            "alignmentChars": alignment_chars,
+            "outPath": out_path,
+        })
+    );
+}

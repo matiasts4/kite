@@ -414,6 +414,10 @@ pub fn count_surfaces_by_engine() -> (usize, usize) {
     (wv, blood)
 }
 
+pub fn active_blood_session_count() -> usize {
+    tab_registry().lock().map(|reg| reg.len()).unwrap_or(0)
+}
+
 pub fn is_blood_surface(surface_id: &str) -> bool {
     has_blood_surface(surface_id)
         || crate::browser::surfaces()
@@ -541,6 +545,7 @@ pub async fn open_blood_surface(
                 },
             );
         }
+        super::daemon::cancel_idle_shutdown_timer();
         let _ = call_surface_cdp(surface_id, "Page.enable", json!({}), 3000).await;
         let _ = call_surface_cdp(surface_id, "Runtime.enable", json!({}), 3000).await;
         let _ = call_surface_cdp(surface_id, "Network.enable", json!({}), 3000).await;
@@ -906,10 +911,12 @@ pub use super::screencast::{
 
 /// Closes a Blood Browser target remotely and drops its local WebSocket task.
 pub fn close_blood_surface(surface_id: &str) {
-    let removed = tab_registry()
+    let (removed, remaining) = tab_registry()
         .lock()
         .ok()
-        .and_then(|mut reg| reg.remove(surface_id));
+        .map(|mut reg| (reg.remove(surface_id), reg.len()))
+        .unwrap_or((None, 0));
+    let had_surface = removed.is_some();
     if let Some(handle) = removed {
         let endpoint = format!(
             "{}/json/close/{}",
@@ -930,6 +937,9 @@ pub fn close_blood_surface(surface_id: &str) {
             }
             let _ = req.send().await;
         });
+    }
+    if had_surface && remaining == 0 {
+        super::daemon::schedule_idle_shutdown_if_unused(None);
     }
 }
 

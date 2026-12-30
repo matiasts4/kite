@@ -64,32 +64,36 @@ async fn live_blood_browser_install_cdp_and_localhost_smoke() {
         }
     });
 
-    // 2. Ensure binary installed (SHA-256 verified)
-    let transport = if crate::blood_browser::config::native_cdp_supported() {
-        kite_browser_core::engine::BloodTransportMode::Native
-    } else {
-        kite_browser_core::engine::BloodTransportMode::Docker
-    };
-    let managed = crate::blood_browser::config::managed_binary_path_for_transport(transport)
-        .expect("managed binary path");
-    if !managed.exists() {
-        let inst = crate::blood_browser::installer::install_blood_browser_for_transport(
-            transport,
-            None,
-        )
-        .await
-        .expect("SHA-256 verified install");
-        eprintln!("[smoke] installed {} sha256={}", inst.version, inst.sha256);
-    }
+    // 2. Start strictly from a cold stopped daemon (no manual install/start prerequisite)
+    //    and invoke `kite_browser(action="open")` directly to verify automatic bootstrap!
+    close_all_blood_surfaces();
+    crate::blood_browser::daemon::stop_blood_daemon();
+    assert!(!crate::blood_browser::daemon::current_daemon_snapshot().running);
 
-    // 3. Start daemon & open real localhost page over persistent Blood CDP WS
     let t0 = Instant::now();
     let url = format!("http://localhost:{port}/");
     let sid = "blood-smoke-tab-1";
-    let frame = open_blood_surface(None, sid, &url, 1024, 640)
-        .await
-        .expect("open_blood_surface");
+    let open_req = json!({
+        "action": "open",
+        "url": &url,
+        "surfaceId": sid,
+        "sessionId": "blood-ctx-smoke-session",
+        "agent": "smoke-agent",
+        "provider": "local",
+        "model": "blood-smoke",
+        "includeSnapshot": true,
+    });
+    let open_res = crate::browser_cdp::execute_browser_action(None, &open_req).await;
     let open_ms = t0.elapsed().as_millis();
+    assert_eq!(open_res.get("ok").and_then(Value::as_bool), Some(true), "cold auto-bootstrap open failed: {open_res}");
+    assert_eq!(open_res.get("engine").and_then(Value::as_str), Some("blood"));
+    assert!(open_res.get("snapshot").is_some(), "expected snapshot in open: {open_res}");
+    assert!(open_res.get("hostFacts").is_some(), "expected hostFacts in open: {open_res}");
+    assert!(crate::blood_browser::daemon::current_daemon_snapshot().running, "daemon must auto-start on agent open");
+
+    let frame = capture_blood_frame(sid, "png", 100)
+        .await
+        .expect("capture_blood_frame");
     let b64 = frame.get("dataBase64").and_then(Value::as_str).unwrap_or("");
     assert!(b64.len() > 200, "expected real JPEG/PNG base64 frame, got {} bytes", b64.len());
 
@@ -125,29 +129,13 @@ async fn live_blood_browser_install_cdp_and_localhost_smoke() {
         .and_then(|r| r.get("value"))
         .and_then(Value::as_str)
         .unwrap_or("");
-    eprintln!("[smoke] open_ms={open_ms} frame_b64_len={} eval={raw_val}", b64.len());
+    eprintln!("[smoke] cold_auto_open_ms={open_ms} frame_b64_len={} eval={raw_val}", b64.len());
     assert!(raw_val.contains("Kite Blood Smoke"), "unexpected eval: {raw_val}");
     assert!(raw_val.contains("42"), "JS did not execute: {raw_val}");
 
     // 5. Verify full unified `kite_browser` + `kite-ctx` parity on Blood via `execute_browser_action`:
     //    snapshot (full -> unchanged stub), act (click + extract), batch + autoSaveIntent recipe,
     //    replay recipe, screenshot + SHA-256 dedup, metrics, console telemetry, and close.
-    let open_req = json!({
-        "action": "open",
-        "url": &url,
-        "surfaceId": sid,
-        "sessionId": "blood-ctx-smoke-session",
-        "agent": "smoke-agent",
-        "provider": "local",
-        "model": "blood-smoke",
-        "includeSnapshot": true,
-    });
-    let open_res = crate::browser_cdp::execute_browser_action(None, &open_req).await;
-    assert_eq!(open_res.get("ok").and_then(Value::as_bool), Some(true), "open failed: {open_res}");
-    assert_eq!(open_res.get("engine").and_then(Value::as_str), Some("blood"));
-    assert!(open_res.get("snapshot").is_some(), "expected snapshot in open: {open_res}");
-    assert!(open_res.get("hostFacts").is_some(), "expected hostFacts in open: {open_res}");
-
     // Second snapshot on unchanged page must hit kite-ctx unchanged stub or semantic delta
     let snap2 = crate::browser_cdp::execute_browser_action(
         None,

@@ -11,7 +11,6 @@ import {
   installBloodBrowserRuntime,
   isTauriEnvironment,
   setBrowserEngineMode,
-  startBloodBrowserRuntime,
   stopBloodBrowserRuntime,
 } from '../../../lib/ipc';
 import { SegmentedIndicator } from '../../ui/SegmentedIndicator';
@@ -87,15 +86,15 @@ function getLiveStatus(
     return {
       tone: 'busy',
       title: 'Blood Agent Runtime · Downloading & verifying SHA-256...',
-      detail: 'Preparing the official MIT runtime for AI agent tabs.',
+      detail: 'Pre-installing the official MIT runtime for AI agent tabs.',
     };
   }
 
-  if (busyAction === 'start') {
+  if (busyAction === 'stop') {
     return {
       tone: 'busy',
-      title: 'Blood Agent Runtime · Starting...',
-      detail: 'Launching loopback CDP endpoint for AI agents.',
+      title: 'Blood Agent Runtime · Stopping...',
+      detail: 'Closing agent runtime to reclaim memory.',
     };
   }
 
@@ -108,23 +107,36 @@ function getLiveStatus(
     return {
       tone: 'running',
       title: 'Hybrid Mode · Blood Agents Running',
-      detail: `Your tabs: WebView2 · Agents: ${transportLabel} (${endpoint}) · ${tabLabel}`,
+      detail: `Your tabs: WebView2 · Agents: ${transportLabel} (${endpoint}) · ${tabLabel} · Auto-stops when idle`,
+    };
+  }
+
+  const hasHostRuntime =
+    status.nativeCdpSupported || status.wslDistros.length > 0 || status.dockerAvailable;
+
+  if (!hasHostRuntime && status.bloodRuntime.transport !== 'external') {
+    return {
+      tone: hasError ? 'error' : 'standby',
+      title: 'Hybrid Mode · WebView2 Fallback',
+      detail:
+        'No Native, WSL2, or Docker runtime detected. Agents automatically use WebView2 until a Blood runtime is available.',
     };
   }
 
   if (!status.bloodInstalled && status.bloodRuntime.transport !== 'external') {
     return {
-      tone: 'standby',
-      title: 'Hybrid Mode · Blood Setup Required',
+      tone: hasError ? 'error' : 'standby',
+      title: 'Hybrid Mode · Automatic (First-Run Auto-Install)',
       detail:
-        'Your tabs use WebView2. Install Blood once for fast ~31 MiB agent tabs (auto-falls back to WebView2 until ready).',
+        'Your tabs use WebView2. Agents automatically install (SHA-256) and launch Blood on first browser run, then stop it when idle.',
     };
   }
 
   return {
     tone: hasError ? 'error' : 'standby',
-    title: 'Hybrid Mode · Blood Agents Ready (Standby)',
-    detail: 'Your tabs use WebView2. Blood starts automatically when an AI agent opens a page.',
+    title: 'Hybrid Mode · Automatic (Standby · 0 RAM)',
+    detail:
+      'Your tabs use WebView2. Agents automatically launch Blood on demand and stop it when idle.',
   };
 }
 
@@ -224,30 +236,11 @@ export const BrowserEngineCard: React.FC = () => {
     setFeedback(null);
     try {
       const res = await setBrowserEngineMode({ agentEngine });
-      const nextStatus = res?.status;
-      if (nextStatus) setStatus(nextStatus);
-
+      if (res?.status) setStatus(res.status);
       if (agentEngine === 'blood') {
-        const canAutoStart =
-          Boolean(nextStatus) &&
-          (nextStatus!.bloodInstalled || nextStatus!.bloodRuntime.transport === 'external') &&
-          !nextStatus!.bloodRunning;
-
-        if (canAutoStart) {
-          setBusyAction('start');
-          try {
-            const startRes = await startBloodBrowserRuntime();
-            if (startRes?.status) setStatus(startRes.status);
-            const endpoint = startRes?.status?.bloodCdpUrl ?? 'loopback';
-            setFeedback(`AI agents now use Blood Browser (CDP ready at ${endpoint}). Your tabs stay on WebView2.`);
-          } catch (startErr) {
-            setError(formatErrorMessage(startErr));
-          }
-        } else {
-          setFeedback(
-            'AI agents configured for Blood Browser (falls back to WebView2 until installed).'
-          );
-        }
+        setFeedback(
+          'AI agents will automatically launch Blood Browser when needed (auto-stops when idle). Your tabs stay on WebView2.'
+        );
       } else {
         setFeedback('AI agents switched to WebView2 (shares your browser session).');
       }
@@ -297,26 +290,13 @@ export const BrowserEngineCard: React.FC = () => {
     setBusyAction('install');
     setError(null);
     setFeedback(null);
-    const shouldAutoStartAfterInstall = !status.bloodInstalled;
     try {
       const res = await installBloodBrowserRuntime({ transport: status.bloodRuntime.transport });
       if (res?.status) setStatus(res.status);
-      const installedMessage = `Installed Blood Browser ${res?.version ?? ''} (SHA-256 verified).`.trim();
-
-      if (shouldAutoStartAfterInstall && res?.ok !== false && !res?.status?.bloodRunning) {
-        setBusyAction('start');
-        try {
-          const startRes = await startBloodBrowserRuntime();
-          if (startRes?.status) setStatus(startRes.status);
-          const endpoint = startRes?.status?.bloodCdpUrl ?? 'loopback';
-          setFeedback(`${installedMessage} Agent CDP ready at ${endpoint}.`);
-        } catch (startErr) {
-          setFeedback(installedMessage);
-          setError(formatErrorMessage(startErr));
-        }
-      } else {
-        setFeedback(installedMessage);
-      }
+      const versionSuffix = res?.version ? ` ${res.version}` : '';
+      setFeedback(
+        `Pre-installed Blood Browser${versionSuffix} (SHA-256 verified). Agents will auto-launch it on demand.`
+      );
     } catch (err) {
       setError(formatErrorMessage(err));
     } finally {
@@ -324,21 +304,15 @@ export const BrowserEngineCard: React.FC = () => {
     }
   };
 
-  const handleStartStopDaemon = async (start: boolean) => {
-    if (busyAction) return;
-    setBusyAction(start ? 'start' : 'stop');
+  const handleStopDaemon = async () => {
+    if (busyAction || !status.bloodRunning) return;
+    setBusyAction('stop');
     setError(null);
     setFeedback(null);
     try {
-      const res = start
-        ? await startBloodBrowserRuntime()
-        : await stopBloodBrowserRuntime();
+      const res = await stopBloodBrowserRuntime();
       if (res?.status) setStatus(res.status);
-      setFeedback(
-        start
-          ? `Blood Agent Runtime ready at ${res?.status?.bloodCdpUrl ?? 'loopback'}.`
-          : 'Stopped Blood Agent Runtime.'
-      );
+      setFeedback('Stopped Blood Agent Runtime. Agents will auto-launch it again when needed.');
     } catch (err) {
       setError(formatErrorMessage(err));
     } finally {
@@ -354,10 +328,6 @@ export const BrowserEngineCard: React.FC = () => {
 
   const liveStatus = getLiveStatus(status, busyAction, error);
   const showBloodControls = status.engineMode !== 'disabled' && status.agentEngine === 'blood';
-  const needsInstall =
-    showBloodControls &&
-    !status.bloodInstalled &&
-    status.bloodRuntime.transport !== 'external';
 
   return (
     <section className="settings-group" aria-labelledby="settings-browser-engine-title">
@@ -469,8 +439,8 @@ export const BrowserEngineCard: React.FC = () => {
               {status.bloodRunning
                 ? `Running (${status.bloodCdpUrl ?? 'CDP'})`
                 : status.bloodInstalled
-                  ? `Installed (${status.bloodVersion ?? 'ready'})`
-                  : 'Not installed'}
+                  ? `Auto-ready (${status.bloodVersion ?? 'installed'})`
+                  : 'Auto-install on first agent run'}
             </span>
             <span className="browser-settings__chip">
               Host runtimes: {hostCapabilities.length > 0 ? hostCapabilities.join(' · ') : 'External CDP only'}
@@ -535,53 +505,40 @@ export const BrowserEngineCard: React.FC = () => {
 
             <div className="ui-card__row settings-row">
               <div className="settings-row__copy">
-                <h3 className="settings-row__title">Agent runtime lifecycle</h3>
+                <h3 className="settings-row__title">Automatic agent runtime</h3>
                 <p>
-                  Downloads official MIT release binaries with SHA-256 verification. Notice stored
-                  in THIRD_PARTY_NOTICES.md.
+                  Agents automatically install (SHA-256 verified), launch, and idle-stop Blood
+                  Browser as a prerequisite of <code>kite_browser</code>. Manual actions are
+                  optional. Notice stored in THIRD_PARTY_NOTICES.md.
                 </p>
               </div>
               <div className="browser-settings__engine-actions">
                 {status.bloodRuntime.transport !== 'external' && (
                   <button
                     type="button"
-                    className={
-                      needsInstall
-                        ? 'primary-button browser-settings__action-btn'
-                        : 'secondary-button browser-settings__action-btn'
-                    }
+                    className="secondary-button browser-settings__action-btn"
                     data-testid="browser-blood-install-btn"
                     disabled={busyAction !== null}
                     onClick={() => void handleInstallBlood()}
                   >
                     {busyAction === 'install'
                       ? 'Installing...'
-                      : busyAction === 'start' && needsInstall
-                        ? 'Starting...'
-                        : status.bloodInstalled
-                          ? 'Reinstall / Update'
-                          : 'Install & Start Blood Runtime'}
+                      : status.bloodInstalled
+                        ? 'Update Binary'
+                        : 'Pre-install Now'}
                   </button>
                 )}
-                <button
-                  type="button"
-                  className={
-                    status.bloodRunning || needsInstall
-                      ? 'secondary-button browser-settings__action-btn'
-                      : 'primary-button browser-settings__action-btn'
-                  }
-                  data-testid="browser-blood-toggle-btn"
-                  disabled={busyAction !== null || (!status.bloodInstalled && status.bloodRuntime.transport !== 'external')}
-                  onClick={() => void handleStartStopDaemon(!status.bloodRunning)}
-                >
-                  {busyAction === 'start'
-                    ? 'Starting...'
-                    : busyAction === 'stop'
-                      ? 'Stopping...'
-                      : status.bloodRunning
-                        ? 'Stop Runtime'
-                        : 'Start Runtime'}
-                </button>
+                {status.bloodRunning && (
+                  <button
+                    type="button"
+                    className="secondary-button browser-settings__action-btn"
+                    data-testid="browser-blood-stop-btn"
+                    disabled={busyAction !== null}
+                    onClick={() => void handleStopDaemon()}
+                  >
+                    {busyAction === 'stop' ? 'Stopping...' : 'Stop Now'}
+                  </button>
+                )}
               </div>
             </div>
           </>

@@ -100,10 +100,13 @@ describe('BrowserEngineCard (Hybrid Mode)', () => {
     render(<BrowserEngineCard />);
     await waitFor(() => {
       expect(screen.getByTestId('browser-engine-webview2-count')).toHaveTextContent('WebView2: 2 active');
-      expect(screen.getByTestId('browser-engine-live-status')).toHaveTextContent('Hybrid Mode · Blood Setup Required');
+      expect(screen.getByTestId('browser-engine-live-status')).toHaveTextContent(
+        'Hybrid Mode · Automatic (First-Run Auto-Install)'
+      );
     });
 
     expect(screen.queryByTestId('browser-engine-mode-blood')).toBeNull();
+    expect(screen.queryByTestId('browser-blood-stop-btn')).toBeNull();
     expect(screen.getByTestId('browser-agent-engine-blood')).toHaveAttribute('aria-pressed', 'true');
 
     fireEvent.click(screen.getByTestId('browser-engine-mode-disabled'));
@@ -116,28 +119,26 @@ describe('BrowserEngineCard (Hybrid Mode)', () => {
     });
   });
 
-  it('installs and auto-starts Blood Agent Runtime while keeping human WebView2 tabs active', async () => {
+  it('pre-installs Blood binary without prematurely launching an idle runtime container', async () => {
     render(<BrowserEngineCard />);
     await waitFor(() => {
-      expect(screen.getByTestId('browser-blood-install-btn')).toHaveTextContent(
-        'Install & Start Blood Runtime'
-      );
+      expect(screen.getByTestId('browser-blood-install-btn')).toHaveTextContent('Pre-install Now');
     });
 
     fireEvent.click(screen.getByTestId('browser-blood-install-btn'));
     await waitFor(() => {
-      expect(ipcMocks.installBloodBrowserRuntime).toHaveBeenCalled();
-      expect(ipcMocks.startBloodBrowserRuntime).toHaveBeenCalled();
+      expect(ipcMocks.installBloodBrowserRuntime).toHaveBeenCalledTimes(1);
+      expect(ipcMocks.startBloodBrowserRuntime).not.toHaveBeenCalled();
       expect(screen.getByTestId('browser-engine-feedback')).toHaveTextContent('SHA-256 verified');
       expect(screen.getByTestId('browser-engine-live-status')).toHaveTextContent(
-        'Hybrid Mode · Blood Agents Running'
+        'Hybrid Mode · Automatic (Standby · 0 RAM)'
       );
       expect(screen.getByTestId('browser-engine-webview2-count')).toHaveTextContent('WebView2: 2 active');
-      expect(screen.getByTestId('browser-engine-blood-state')).toHaveTextContent('Running');
+      expect(screen.getByTestId('browser-engine-blood-state')).toHaveTextContent('Auto-ready (v0.1.14)');
     });
   });
 
-  it('auto-starts Blood Agent Runtime when switching AI agents from WebView2 back to Blood', async () => {
+  it('enables automatic Blood agent mode without eagerly starting a container while idle', async () => {
     ipcMocks.getBrowserEngineStatus.mockResolvedValueOnce({
       ok: true,
       status: { ...BASE_STATUS, agentEngine: 'webview2', bloodInstalled: true, bloodVersion: 'v0.1.14' },
@@ -163,43 +164,65 @@ describe('BrowserEngineCard (Hybrid Mode)', () => {
 
     await waitFor(() => {
       expect(ipcMocks.setBrowserEngineMode).toHaveBeenCalledWith({ agentEngine: 'blood' });
-      expect(ipcMocks.startBloodBrowserRuntime).toHaveBeenCalledTimes(1);
+      expect(ipcMocks.startBloodBrowserRuntime).not.toHaveBeenCalled();
       expect(screen.getByTestId('browser-engine-live-status')).toHaveTextContent(
-        'Hybrid Mode · Blood Agents Running'
+        'Hybrid Mode · Automatic (Standby · 0 RAM)'
       );
-      expect(screen.getByTestId('browser-engine-live-status')).toHaveTextContent('Docker');
-      expect(screen.getByTestId('browser-engine-live-status')).toHaveTextContent('http://127.0.0.1:19222');
+      expect(screen.getByTestId('browser-engine-feedback')).toHaveTextContent(
+        'automatically launch Blood Browser when needed'
+      );
     });
   });
 
-  it('surfaces plain-string Tauri startup errors clearly while keeping Blood agent engine selected', async () => {
+  it('shows running auto-launched runtime status with Stop Now override and handles host fallback', async () => {
     ipcMocks.getBrowserEngineStatus.mockResolvedValueOnce({
       ok: true,
-      status: { ...BASE_STATUS, agentEngine: 'webview2', bloodInstalled: true, bloodVersion: 'v0.1.14' },
-    });
-    ipcMocks.setBrowserEngineMode.mockResolvedValueOnce({
-      ok: true,
-      closedWebview2Surfaces: 0,
       status: {
         ...BASE_STATUS,
-        agentEngine: 'blood',
         bloodInstalled: true,
         bloodVersion: 'v0.1.14',
-        bloodRunning: false,
+        bloodRunning: true,
+        bloodCdpUrl: 'http://127.0.0.1:19222',
+        activeBloodSurfaces: 1,
       },
     });
-    ipcMocks.startBloodBrowserRuntime.mockRejectedValueOnce('Docker daemon is not running');
 
     render(<BrowserEngineCard />);
-    await waitFor(() => expect(ipcMocks.getBrowserEngineStatus).toHaveBeenCalled());
+    await waitFor(() => {
+      expect(screen.getByTestId('browser-engine-live-status')).toHaveTextContent(
+        'Hybrid Mode · Blood Agents Running'
+      );
+      expect(screen.getByTestId('browser-engine-live-status')).toHaveTextContent('Auto-stops when idle');
+      expect(screen.getByTestId('browser-blood-stop-btn')).toHaveTextContent('Stop Now');
+    });
 
-    fireEvent.click(screen.getByTestId('browser-agent-engine-blood'));
+    fireEvent.click(screen.getByTestId('browser-blood-stop-btn'));
 
     await waitFor(() => {
-      expect(screen.getByRole('alert')).toHaveTextContent('Docker daemon is not running');
-      expect(screen.getByTestId('browser-agent-engine-blood')).toHaveAttribute('aria-pressed', 'true');
+      expect(ipcMocks.stopBloodBrowserRuntime).toHaveBeenCalledTimes(1);
       expect(screen.getByTestId('browser-engine-live-status')).toHaveTextContent(
-        'Hybrid Mode · Blood Agents Ready (Standby)'
+        'Hybrid Mode · Automatic (Standby · 0 RAM)'
+      );
+      expect(screen.queryByTestId('browser-blood-stop-btn')).toBeNull();
+    });
+  });
+
+  it('reports automatic WebView2 fallback when no Native, WSL2, or Docker runtime is available', async () => {
+    ipcMocks.getBrowserEngineStatus.mockResolvedValueOnce({
+      ok: true,
+      status: {
+        ...BASE_STATUS,
+        effectiveTransport: null,
+        dockerAvailable: false,
+        wslDistros: [],
+        nativeCdpSupported: false,
+      },
+    });
+
+    render(<BrowserEngineCard />);
+    await waitFor(() => {
+      expect(screen.getByTestId('browser-engine-live-status')).toHaveTextContent(
+        'Hybrid Mode · WebView2 Fallback'
       );
     });
   });

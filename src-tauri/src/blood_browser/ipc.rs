@@ -84,6 +84,7 @@ pub async fn set_browser_engine_mode(
         }
 
         crate::browser_policy::save_policy_to_disk(&policy)?;
+        super::daemon::clear_auto_install_cooldown();
 
         // Zero-RAM guarantee: disabling the browser immediately tears down all WebView2 child
         // HWNDs and any managed headless Chromium process without deleting WebView2 code.
@@ -150,6 +151,8 @@ pub async fn install_blood_browser_runtime(
             }
         });
 
+    let _boot_guard = super::daemon::bootstrap_lock().lock().await;
+    super::daemon::clear_auto_install_cooldown();
     let installed = install_blood_browser_for_transport(
         target_transport,
         pinned_version.as_deref(),
@@ -173,6 +176,7 @@ pub async fn start_blood_browser_runtime(
     app: tauri::AppHandle,
     _request: Option<Value>,
 ) -> Result<Value, String> {
+    super::daemon::clear_auto_install_cooldown();
     let cfg = super::active_blood_runtime_config();
     let conn = ensure_blood_daemon_running(&cfg).await?;
     let status = collect_engine_status();

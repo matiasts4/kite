@@ -69,7 +69,11 @@ pub async fn ensure_ca_bundle() -> Result<PathBuf, String> {
             std::fs::create_dir_all(parent)
                 .map_err(|err| format!("Failed to create CA bundle directory: {err}"))?;
         }
-        let tmp = target_clone.with_extension(format!("crt.tmp-{}", std::process::id()));
+        let tmp = target_clone.with_extension(format!(
+            "crt.tmp-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
         std::fs::write(&tmp, normalized.as_bytes())
             .map_err(|err| format!("Failed to write staged CA bundle {}: {err}", tmp.display()))?;
         if target_clone.exists() {
@@ -306,7 +310,11 @@ pub async fn install_blood_browser_for_transport(
             ));
         }
 
-        let tmp_path = engines_dir.join(format!("{binary_name}.tmp-{}", std::process::id()));
+        let tmp_path = engines_dir.join(format!(
+            "{binary_name}.tmp-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
         std::fs::write(&tmp_path, &decompressed)
             .map_err(|err| format!("Failed to write staged binary {}: {err}", tmp_path.display()))?;
 

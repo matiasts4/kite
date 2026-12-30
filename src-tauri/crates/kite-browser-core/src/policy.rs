@@ -125,6 +125,8 @@ fn default_true() -> bool {
     true
 }
 
+use crate::engine::{BloodRuntimeConfig, BrowserEngineMode};
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BrowserActuationPolicy {
@@ -142,6 +144,10 @@ pub struct BrowserActuationPolicy {
     pub download_rules: Vec<DomainRule>,
     #[serde(default)]
     pub download_dir: Option<String>,
+    #[serde(default)]
+    pub engine_mode: BrowserEngineMode,
+    #[serde(default)]
+    pub blood_runtime: BloodRuntimeConfig,
 }
 
 impl Default for BrowserActuationPolicy {
@@ -154,6 +160,8 @@ impl Default for BrowserActuationPolicy {
             allow_cross_origin_iframes: false,
             download_rules: Vec::new(),
             download_dir: None,
+            engine_mode: BrowserEngineMode::Webview2,
+            blood_runtime: BloodRuntimeConfig::default(),
         }
     }
 }

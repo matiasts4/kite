@@ -129,11 +129,42 @@
   border-radius: var(--vl-radius-xs, 4px);
   background: var(--chip-fill);
   color: var(--text-secondary);
+  font-family: var(--font-mono, monospace);
   font-size: var(--text-meta, 11px);
   font-weight: var(--weight-medium, 500);
   font-variant-numeric: tabular-nums;
   line-height: 1.1;
   white-space: nowrap;
+}
+
+.thread-hud-tasks__progress-track,
+.chat-task-row__progress-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: color-mix(in srgb, var(--separator) 70%, transparent);
+  pointer-events: none;
+}
+
+.thread-hud-tasks__progress-fill,
+.chat-task-row__progress-fill {
+  display: block;
+  height: 100%;
+  width: var(--task-progress, 0%);
+  background: var(--accent);
+  transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.thread-hud-tasks--done .thread-hud-tasks__progress-fill,
+.chat-task-row--done .chat-task-row__progress-fill {
+  background: var(--status-running);
+}
+
+.thread-hud-tasks--failed .thread-hud-tasks__progress-fill,
+.chat-task-row--failed .chat-task-row__progress-fill {
+  background: var(--status-failed);
 }
 
 .thread-hud-tasks__chevron {
@@ -194,24 +225,38 @@
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
 }
 
 .chat-task-checklist__item {
+  position: relative;
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  padding: 5px 6px;
-  border-radius: var(--vl-radius-sm, 6px);
-  font-size: var(--text-row, 12px);
-  line-height: var(--leading-row, 16px);
+  padding: 7px 10px;
+  border-radius: var(--control-radius, 8px);
+  font-size: 13px;
+  line-height: 1.4;
   color: var(--text-secondary);
+  transition: background-color var(--duration-ink, 120ms) var(--ease-ink, ease);
 }
 
 .chat-task-checklist--compact .chat-task-checklist__item {
-  padding: 3px 6px;
-  font-size: var(--text-caption, 11px);
-  line-height: var(--leading-caption, 14px);
+  padding: 5px 8px;
+  font-size: var(--text-row, 12.5px);
+  line-height: 1.35;
+}
+
+.chat-task-checklist__index {
+  flex: none;
+  min-width: 18px;
+  margin-top: 2px;
+  font-family: var(--font-mono, monospace);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+  color: var(--text-tertiary, var(--text-faint));
+  user-select: none;
 }
 
 .chat-task-checklist__icon {
@@ -234,24 +279,36 @@
 }
 
 .chat-task-checklist__item--in_progress {
-  background: color-mix(in srgb, var(--accent) 9%, transparent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
   color: var(--text-primary);
   font-weight: var(--weight-medium, 500);
 }
 
+.chat-task-checklist__item--in_progress::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
+  border-radius: var(--pill-radius, 9999px);
+  background: var(--accent);
+}
+
+.chat-task-checklist__item--in_progress .chat-task-checklist__index,
 .chat-task-checklist__item--in_progress .chat-task-checklist__icon {
   color: var(--accent);
 }
 
 .chat-task-checklist__item--completed .chat-task-checklist__icon {
   color: var(--status-running);
-  opacity: 0.85;
+  opacity: 0.9;
 }
 
 .chat-task-checklist__item--completed .chat-task-checklist__label {
   color: var(--text-tertiary, var(--text-faint));
   text-decoration: line-through;
-  text-decoration-color: color-mix(in srgb, currentColor 55%, transparent);
+  text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
 }
 
 .chat-task-checklist__item--skipped .chat-task-checklist__icon {
@@ -264,7 +321,12 @@
   text-decoration-color: color-mix(in srgb, currentColor 50%, transparent);
 }
 
-.chat-task-checklist__item--failed .chat-task-checklist__icon {
+.chat-task-checklist__item--failed {
+  background: color-mix(in srgb, var(--status-failed) 8%, transparent);
+}
+
+.chat-task-checklist__item--failed .chat-task-checklist__icon,
+.chat-task-checklist__item--failed .chat-task-checklist__index {
   color: var(--status-failed);
 }
 
@@ -272,41 +334,45 @@
   color: var(--text-primary);
 }
 
-/* Living Burst-Anchored Inline Task Component (strictly 1 calm line when collapsed) */
+/* Living Burst-Anchored Inline Task Component (calm stepped surface in conversation) */
 .chat-task-row {
   display: flex;
   flex-direction: column;
   width: 100%;
   min-width: 0;
-  margin: 4px 0 var(--space-1, 4px);
-  border: 1px solid var(--separator);
-  border-radius: var(--control-radius, 8px);
-  background: color-mix(in srgb, var(--surface-panel, var(--block-fill)) 68%, transparent);
+  margin: 8px 0;
+  border: 1px solid var(--glass-border, var(--vl-stroke, var(--separator)));
+  border-radius: var(--card-radius, 12px);
+  background: color-mix(in srgb, var(--surface-panel, var(--composer, var(--block-fill))) 84%, transparent);
   overflow: hidden;
   box-sizing: border-box;
-  transition: border-color var(--duration-ink, 120ms) var(--ease-ink, ease);
+  transition:
+    border-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    background-color var(--duration-ink, 120ms) var(--ease-ink, ease);
 }
 
 .chat-task-row:hover,
 .chat-task-row--expanded {
-  border-color: var(--control-stroke, var(--block-stroke));
+  border-color: var(--control-stroke, var(--vl-stroke-strong, var(--block-stroke)));
+  background: var(--surface-panel, var(--composer, var(--block-fill)));
 }
 
 .chat-task-row__trigger {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 10px;
   width: 100%;
   min-width: 0;
-  min-height: var(--control-row, 28px);
-  padding: 0 9px 0 10px;
+  min-height: 36px;
+  padding: 0 12px 2px;
   border: 0;
   border-radius: 0;
   background: transparent;
   color: var(--text-secondary);
   font-family: inherit;
-  font-size: var(--text-row, 12px);
-  line-height: var(--leading-row, 16px);
+  font-size: 13px;
+  line-height: 1.35;
   text-align: left;
   cursor: pointer;
   transition:
@@ -316,7 +382,7 @@
 
 .chat-task-row__trigger:hover,
 .chat-task-row--expanded .chat-task-row__trigger {
-  background: var(--hover-fill);
+  background: color-mix(in srgb, var(--hover-fill) 65%, transparent);
   color: var(--text-primary);
 }
 
@@ -329,8 +395,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
   flex: none;
   color: var(--text-secondary);
 }
@@ -362,27 +428,31 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 2px 6px;
-  border-radius: var(--vl-radius-xs, 4px);
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--vl-radius-sm, 6px);
+  border: 1px solid var(--separator);
   background: var(--chip-fill);
-  font-size: var(--text-meta, 11px);
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
   font-weight: var(--weight-medium, 500);
   font-variant-numeric: tabular-nums;
-  line-height: 1.1;
+  line-height: 1;
   color: var(--text-secondary);
   white-space: nowrap;
 }
 
 .chat-task-row__toggle-label {
   flex: none;
-  font-size: var(--text-meta, 11px);
-  color: var(--text-faint);
+  font-size: var(--text-meta, 11.5px);
+  font-weight: var(--weight-medium, 500);
+  color: var(--text-tertiary, var(--text-faint));
   white-space: nowrap;
 }
 
 .chat-task-row__trigger:hover .chat-task-row__toggle-label,
 .chat-task-row--expanded .chat-task-row__toggle-label {
-  color: var(--text-secondary);
+  color: var(--text-primary);
 }
 
 .chat-task-row__chevron {
@@ -396,17 +466,17 @@
 }
 
 .chat-task-row__full {
-  padding: 6px 8px 8px;
+  padding: 8px 10px 10px;
   border-top: 1px solid var(--separator);
-  background: transparent;
+  background: color-mix(in srgb, var(--background) 28%, transparent);
 }
 
 .chat-task-row__explanation {
-  margin: 0 0 4px;
-  padding: 0 6px;
+  margin: 0 0 6px;
+  padding: 0 10px;
   color: var(--text-secondary);
-  font-size: var(--text-caption, 11px);
-  line-height: var(--leading-caption, 14px);
+  font-size: var(--text-caption, 12px);
+  line-height: 1.45;
 }
 
 /* ── Container-Query Responsiveness (`chat-thread` on `.chat-surface--thread`) ── */

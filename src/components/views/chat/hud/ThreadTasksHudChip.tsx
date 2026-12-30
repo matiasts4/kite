@@ -186,6 +186,9 @@ export const ThreadTasksHudChip: React.FC<ThreadTasksHudChipProps> = ({
     total: progress.total,
   });
 
+  const progressPct =
+    progress.total > 0 ? Math.min(100, Math.round((doneCount / progress.total) * 100)) : 0;
+
   const popoverStyle = {
     '--thread-hud-popover-max-h': `${popoverMaxHeight}px`,
   } as React.CSSProperties;
@@ -198,6 +201,7 @@ export const ThreadTasksHudChip: React.FC<ThreadTasksHudChipProps> = ({
       data-tone={tone}
       data-open={open ? 'true' : 'false'}
       data-layout={isDocked ? 'docked' : 'compact'}
+      style={{ '--task-progress': `${progressPct}%` } as React.CSSProperties}
     >
       <button
         ref={triggerRef}
@@ -237,6 +241,9 @@ export const ThreadTasksHudChip: React.FC<ThreadTasksHudChipProps> = ({
           className={`thread-hud-tasks__chevron${open ? ' thread-hud-tasks__chevron--open' : ''}`}
           aria-hidden="true"
         />
+        <span className="thread-hud-tasks__progress-track" aria-hidden="true">
+          <span className="thread-hud-tasks__progress-fill" />
+        </span>
       </button>
 
       {open ? (
@@ -252,7 +259,7 @@ export const ThreadTasksHudChip: React.FC<ThreadTasksHudChipProps> = ({
             <p className="thread-hud-tasks__explanation">{taskList.explanation}</p>
           ) : null}
           <div className="thread-hud-tasks__popover-body">
-            <TaskChecklistItems tasks={taskList.tasks} />
+            <TaskChecklistItems tasks={taskList.tasks} numbered />
           </div>
         </div>
       ) : null}

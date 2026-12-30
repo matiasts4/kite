@@ -4,7 +4,6 @@ import { useReduceMotion } from '../../../motion/standard/context';
 import { pinThreadItem } from '../../../lib/ipc/learningGovernance';
 import { prefersReducedMotion } from '../../../motion/contract';
 import {
-  AlertCircleIcon,
   FileCodeIcon,
   FolderIcon,
   CheckIcon,
@@ -72,6 +71,7 @@ import {
 } from './taskList/taskListModel';
 import { TaskListTimelineRow } from './taskList/TaskListTimelineRow';
 import { CompactionDividerRow, type CompactionDividerRowProps } from './CompactionDividerRow';
+import { ChatErrorCard } from './ChatErrorCard';
 import { AssistantCitationChip } from './ChatCitationChip';
 import { useSmoothStreamingText } from './useSmoothStreamingText';
 import { McpAppFrame } from '../plugins/McpAppFrame';
@@ -400,15 +400,15 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
     threadId && item.id ? (
       <button
         type="button"
-        className="chat-turn__action-btn"
+        className="chat-turn__action-btn chat-turn__action-btn--icon"
         aria-pressed={isPinned}
         aria-label={isPinned ? t('unpinMessageAria') : t('pinMessageAria')}
         title={isPinned ? t('pinnedMessageTitle') : t('pinMessageTitle')}
         disabled={pinBusy}
         onClick={() => void handleTogglePin()}
       >
-        <Pin size={12} aria-hidden="true" />
-        <span>{isPinned ? t('pinnedMessage') : t('pinMessage')}</span>
+        <Pin size={13} strokeWidth={1.75} aria-hidden="true" />
+        <span className="sr-only">{isPinned ? t('pinnedMessage') : t('pinMessage')}</span>
       </button>
     ) : null;
 
@@ -576,23 +576,27 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
         >
           <button
             type="button"
-            className="chat-turn__action-btn"
+            className={`chat-turn__action-btn chat-turn__action-btn--icon${
+              copiedUser ? ' chat-turn__action-btn--copied' : ''
+            }`}
             title={copiedUser ? t('copiedExclaim') : t('copyMessage')}
+            aria-label={copiedUser ? t('copiedExclaim') : t('copyMessage')}
             onClick={() => {
               navigator.clipboard?.writeText(cleanUserCopyText);
               setCopiedUser(true);
               setTimeout(() => setCopiedUser(false), 1500);
             }}
           >
-            {copiedUser ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
-            <span>{copiedUser ? t('copied') : t('copy')}</span>
+            {copiedUser ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
+            <span className="sr-only">{copiedUser ? t('copied') : t('copy')}</span>
           </button>
           {pinActionButton}
           {onEditUserMessage && (
             <button
               type="button"
-              className="chat-turn__action-btn"
+              className="chat-turn__action-btn chat-turn__action-btn--icon"
               title={t('editFromHere')}
+              aria-label={t('editFromHere')}
               aria-expanded={rewindOpen}
               onClick={(event) => {
                 const trigger = event.currentTarget;
@@ -608,8 +612,8 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
                 });
               }}
             >
-              <PencilIcon size={12} />
-              <span>{t('editFromHere')}</span>
+              <PencilIcon size={13} />
+              <span className="sr-only">{t('editFromHere')}</span>
             </button>
           )}
           {rewindOpen && onEditUserMessage ? (
@@ -879,16 +883,19 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
             )}
             <button
               type="button"
-              className="chat-turn__action-btn"
+              className={`chat-turn__action-btn chat-turn__action-btn--icon${
+                copiedAssistant ? ' chat-turn__action-btn--copied' : ''
+              }`}
               title={copiedAssistant ? t('copiedExclaim') : t('copyResponse')}
+              aria-label={copiedAssistant ? t('copiedExclaim') : t('copyResponse')}
               onClick={() => {
                 navigator.clipboard?.writeText(cleanAssistantText);
                 setCopiedAssistant(true);
                 setTimeout(() => setCopiedAssistant(false), 1500);
               }}
             >
-              {copiedAssistant ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
-              <span>{copiedAssistant ? t('copied') : t('copy')}</span>
+              {copiedAssistant ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
+              <span className="sr-only">{copiedAssistant ? t('copied') : t('copy')}</span>
             </button>
             {pinActionButton}
           </div>
@@ -1070,13 +1077,10 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
   // Error Row
   if (item.kind === 'error') {
     return (
-      <div className="chat-turn chat-turn--error chat-error-row" role="alert">
-        <AlertCircleIcon size={14} />
-        <div>
-          {item.title && <strong>{item.title}</strong>}
-          <p>{item.text}</p>
-        </div>
-      </div>
+      <ChatErrorCard
+        message={item.text}
+        title={item.title}
+      />
     );
   }
 

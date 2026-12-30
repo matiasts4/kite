@@ -16,18 +16,22 @@ import { chatViewCoreMessages } from '../../../../lib/i18n/messages/chatViewCore
 
 export interface TaskListTimelineRowProps {
   entry: TaskListTimelineEntry;
+  defaultExpanded?: boolean;
 }
 
 export const TaskListTimelineRow: React.FC<TaskListTimelineRowProps> = ({
   entry,
+  defaultExpanded = false,
 }) => {
   const { t } = useMessages(chatViewCoreMessages);
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(defaultExpanded);
   const panelId = useId();
 
   const { list } = entry;
   const progress = useMemo(() => summarizeTaskListProgress(list), [list]);
   const doneCount = progress.completed + progress.skipped;
+  const progressPct =
+    progress.total > 0 ? Math.min(100, Math.round((doneCount / progress.total) * 100)) : 0;
 
   const tone =
     progress.failed > 0
@@ -73,6 +77,7 @@ export const TaskListTimelineRow: React.FC<TaskListTimelineRowProps> = ({
       data-item-id={entry.itemId}
       data-lifecycle-id={entry.lifecycleId}
       data-tone={tone}
+      style={{ '--task-progress': `${progressPct}%` } as React.CSSProperties}
     >
       <button
         type="button"
@@ -84,13 +89,13 @@ export const TaskListTimelineRow: React.FC<TaskListTimelineRowProps> = ({
       >
         <span className="chat-task-row__icon" aria-hidden="true">
           {tone === 'failed' ? (
-            <AlertCircle size={13} strokeWidth={2} />
+            <AlertCircle size={14} strokeWidth={2} />
           ) : tone === 'done' ? (
-            <CheckCircle2 size={13} strokeWidth={2} />
+            <CheckCircle2 size={14} strokeWidth={2} />
           ) : tone === 'active' ? (
-            <CircleDot size={13} strokeWidth={2.1} />
+            <CircleDot size={14} strokeWidth={2.1} />
           ) : (
-            <ListTodo size={13} strokeWidth={1.9} />
+            <ListTodo size={14} strokeWidth={1.9} />
           )}
         </span>
         <span className="chat-task-row__headline">{headline}</span>
@@ -105,11 +110,14 @@ export const TaskListTimelineRow: React.FC<TaskListTimelineRowProps> = ({
           {expanded ? t('tasksHideFullList') : t('tasksShowFullList')}
         </span>
         <ChevronRight
-          size={12}
+          size={13}
           strokeWidth={2}
           className={`chat-task-row__chevron${expanded ? ' chat-task-row__chevron--open' : ''}`}
           aria-hidden="true"
         />
+        <span className="chat-task-row__progress-track" aria-hidden="true">
+          <span className="chat-task-row__progress-fill" />
+        </span>
       </button>
 
       <div
@@ -122,7 +130,7 @@ export const TaskListTimelineRow: React.FC<TaskListTimelineRowProps> = ({
             {list.explanation ? (
               <p className="chat-task-row__explanation">{list.explanation}</p>
             ) : null}
-            <TaskChecklistItems tasks={list.tasks} compact />
+            <TaskChecklistItems tasks={list.tasks} numbered />
           </div>
         </div>
       </div>

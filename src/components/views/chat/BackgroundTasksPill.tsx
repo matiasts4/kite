@@ -38,6 +38,8 @@ import { composerMenuStyle } from './composer/composerMenu';
 export interface BackgroundTasksPillProps {
   threadId: string | null | undefined;
   className?: string;
+  /** Optional static preview tasks (for interactive UI labs without Tauri IPC). */
+  previewTasks?: BackgroundTaskItem[];
 }
 
 interface BackgroundTasksUpdatedPayload {
@@ -75,9 +77,12 @@ const normalizeThreadKey = (id: string | null | undefined) => (id ?? '').trim().
 export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
   threadId,
   className = '',
+  previewTasks,
 }) => {
   const { t } = useMessages(backgroundTasksMessages);
-  const [snapshot, setSnapshot] = useState<BackgroundTasksSnapshot>(EMPTY_SNAPSHOT);
+  const [snapshot, setSnapshot] = useState<BackgroundTasksSnapshot>(() =>
+    previewTasks ? normalizeBackgroundTasksSnapshot({ tasks: previewTasks }) : EMPTY_SNAPSHOT,
+  );
   const [open, setOpen] = useState(false);
   const [coords, setCoords] = useState<PopoverCoords | null>(null);
   const [pendingById, setPendingById] = useState<Record<string, 'stopping' | 'unwatching'>>({});
@@ -108,7 +113,15 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
     setSnapshot(next);
   }, []);
 
+  const isPreviewMode = previewTasks !== undefined;
+
   useEffect(() => {
+    if (!isPreviewMode) return;
+    setSnapshot(normalizeBackgroundTasksSnapshot({ tasks: previewTasks ?? [] }));
+  }, [isPreviewMode, previewTasks]);
+
+  useEffect(() => {
+    if (isPreviewMode) return;
     setOpen(false);
     setCoords(null);
     setPendingById({});
@@ -117,10 +130,10 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
     setActionError(null);
     setSnapshot(EMPTY_SNAPSHOT);
     if (!isSkipThread) void refreshTasks();
-  }, [threadId, isSkipThread, refreshTasks]);
+  }, [threadId, isSkipThread, isPreviewMode, refreshTasks]);
 
   useEffect(() => {
-    if (isSkipThread || !threadId) return;
+    if (isPreviewMode || isSkipThread || !threadId) return;
     let cancelled = false;
     let unlistenTauri: (() => void) | null = null;
     const normalizedCurrent = normalizeThreadKey(threadId);
@@ -169,6 +182,15 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
 
   const normalizedThreadKey = normalizeThreadKey(threadId);
   const visibleTasks = useMemo(() => {
+    if (isPreviewMode) {
+      return snapshot.tasks
+        .filter((task) => isActiveStatus(task.status))
+        .slice()
+        .sort((a, b) => {
+          const diff = STATUS_WEIGHT[a.status] - STATUS_WEIGHT[b.status];
+          return diff !== 0 ? diff : (b.updatedAtUnixMs || b.startedAtUnixMs) - (a.updatedAtUnixMs || a.startedAtUnixMs);
+        });
+    }
     if (isSkipThread || !normalizedThreadKey) return [];
     return snapshot.tasks
       .filter(
@@ -182,7 +204,7 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
         const diff = STATUS_WEIGHT[a.status] - STATUS_WEIGHT[b.status];
         return diff !== 0 ? diff : (b.updatedAtUnixMs || b.startedAtUnixMs) - (a.updatedAtUnixMs || a.startedAtUnixMs);
       });
-  }, [isSkipThread, normalizedThreadKey, snapshot.tasks]);
+  }, [isPreviewMode, isSkipThread, normalizedThreadKey, snapshot.tasks]);
 
   const stoppableTasks = useMemo(
     () => visibleTasks.filter((task) => task.targetKind !== 'provider_task'),
@@ -358,6 +380,7 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
 
   const dotVariant = waitingCount > 0 ? 'waiting' : 'running';
   const pillLabel = t(activeCount === 1 ? 'pillOne' : 'pillMany', { count: activeCount });
+  const leadTaskTitle = visibleTasks[0]?.title?.trim() || '';
 
   return (
     <div className={className ? `bg-tasks-strip ${className}` : 'bg-tasks-strip'}>
@@ -373,6 +396,11 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
       >
         <span className={`bg-tasks-pill__dot bg-tasks-pill__dot--${dotVariant}`} aria-hidden="true" />
         <span className="bg-tasks-pill__label">{pillLabel}</span>
+        {activeCount === 1 && leadTaskTitle ? (
+          <span className="bg-tasks-pill__lead" title={leadTaskTitle}>
+            {leadTaskTitle}
+          </span>
+        ) : null}
         {waitingCount > 0 && (
           <span className="bg-tasks-pill__waiting">{t('waitingBadge', { waiting: waitingCount })}</span>
         )}
@@ -390,7 +418,7 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
             role="dialog"
             aria-label={t('ariaRegionLabel')}
             data-testid="background-tasks-popover"
-            className="kite-floating-card bg-tasks-popover"
+            className="canto-kite-scope kite-floating-card bg-tasks-popover"
             style={composerMenuStyle(anchoredPopoverPositionStyle(coords))}
           >
             <div className="bg-tasks-popover__header">

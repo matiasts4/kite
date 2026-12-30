@@ -32,7 +32,8 @@ export const TaskStatusGlyph: React.FC<{
 export const TaskChecklistItems: React.FC<{
   tasks: readonly NormalizedTask[];
   compact?: boolean;
-}> = ({ tasks, compact = false }) => {
+  numbered?: boolean;
+}> = ({ tasks, compact = false, numbered = false }) => {
   const { t } = useMessages(chatViewCoreMessages);
 
   const statusLabel = (status: TaskListStatus): string => {
@@ -52,24 +53,32 @@ export const TaskChecklistItems: React.FC<{
 
   return (
     <ul
-      className={`chat-task-checklist${compact ? ' chat-task-checklist--compact' : ''}`}
+      className={`chat-task-checklist${compact ? ' chat-task-checklist--compact' : ''}${
+        numbered ? ' chat-task-checklist--numbered' : ''
+      }`}
       role="list"
     >
       {tasks.map((task, idx) => {
         const displayLabel =
           task.status === 'in_progress' && task.activeForm ? task.activeForm : task.content;
+        const stepNum = String(idx + 1).padStart(2, '0');
         return (
           <li
             key={task.taskId ? `${task.taskId}-${idx}` : `${task.content}-${idx}`}
             className={`chat-task-checklist__item chat-task-checklist__item--${task.status}`}
             data-task-status={task.status}
           >
+            {numbered ? (
+              <span className="chat-task-checklist__index" aria-hidden="true">
+                {stepNum}
+              </span>
+            ) : null}
             <span
               className="chat-task-checklist__icon"
               title={statusLabel(task.status)}
               aria-label={statusLabel(task.status)}
             >
-              <TaskStatusGlyph status={task.status} size={compact ? 12 : 13} />
+              <TaskStatusGlyph status={task.status} size={compact ? 12 : 14} />
             </span>
             <span className="chat-task-checklist__label" title={task.content}>
               {displayLabel}

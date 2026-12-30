@@ -12,9 +12,9 @@
   padding: 0;
   margin: var(--space-2) 0 var(--space-4);
   border-radius: var(--card-radius);
-  border: 1px solid var(--glass-border, var(--vl-stroke));
-  background: var(--glass-elevated-bg, var(--composer));
-  box-shadow: var(--shadow-composer);
+  border: 1px solid var(--control-stroke, var(--glass-border, var(--vl-stroke)));
+  background: var(--surface-panel, var(--glass-elevated-bg, var(--composer)));
+  box-shadow: 0 8px 24px -10px rgba(0, 0, 0, 0.32);
   color: var(--text-primary);
   min-width: 0;
   max-width: 100%;
@@ -28,18 +28,18 @@
 .chat-approval-card::before {
   content: '';
   position: absolute;
-  top: 12px;
-  bottom: 12px;
+  top: 0;
+  bottom: 0;
   left: 0;
-  width: 2px;
-  border-radius: var(--pill-radius);
+  width: 3px;
+  border-radius: var(--card-radius) 0 0 var(--card-radius);
   background: var(--warning);
   pointer-events: none;
 }
 
 .chat-approval-card--high-risk,
 .chat-approval-card--sensitive {
-  border-color: color-mix(in srgb, var(--status-failed) 30%, var(--glass-border, var(--vl-stroke)));
+  border-color: color-mix(in srgb, var(--status-failed) 38%, var(--glass-border, var(--vl-stroke)));
 }
 
 .chat-approval-card--high-risk::before,
@@ -68,15 +68,15 @@
 .chat-approval-card__main {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 12px 16px;
+  gap: 0;
+  padding: 0;
   min-width: 0;
 }
 
 .chat-approval-card--docked .chat-approval-card__main,
 .chat-approval-card--panel .chat-approval-card__main {
-  gap: 8px;
-  padding: 10px 12px;
+  gap: 0;
+  padding: 0;
 }
 
 .chat-approval-card__head {
@@ -85,13 +85,22 @@
   justify-content: space-between;
   gap: 8px;
   min-width: 0;
-  min-height: var(--vl-control-sm);
+  min-height: 36px;
+  padding: 8px 12px 8px 14px;
+  border-bottom: 1px solid var(--separator);
+  border-radius: var(--card-radius) var(--card-radius) 0 0;
+  background: color-mix(in srgb, var(--warning) 6%, var(--pane, transparent));
+}
+
+.chat-approval-card--high-risk .chat-approval-card__head,
+.chat-approval-card--sensitive .chat-approval-card__head {
+  background: color-mix(in srgb, var(--status-failed) 7%, var(--pane, transparent));
 }
 
 .chat-approval-card__band {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
   flex: 1 1 auto;
   flex-wrap: wrap;
@@ -104,12 +113,19 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--vl-radius-sm);
+  border: 1px solid color-mix(in srgb, var(--warning) 28%, transparent);
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
   color: var(--warning-text);
   flex: 0 0 auto;
 }
 
 .chat-approval-card--high-risk .chat-approval-card__icon,
 .chat-approval-card--sensitive .chat-approval-card__icon {
+  border-color: color-mix(in srgb, var(--status-failed) 30%, transparent);
+  background: color-mix(in srgb, var(--status-failed) 12%, transparent);
   color: var(--status-failed);
 }
 
@@ -260,16 +276,22 @@
 .chat-approval-card__body {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
+  padding: 12px 14px;
   min-width: 0;
+}
+
+.chat-approval-card--docked .chat-approval-card__body,
+.chat-approval-card--panel .chat-approval-card__body {
+  padding: 10px 12px;
 }
 
 .chat-approval-card__title {
   margin: 0;
   color: var(--text-primary);
-  font-size: var(--text-body);
+  font-size: 13.5px;
   font-weight: var(--weight-semibold);
-  line-height: var(--leading-body);
+  line-height: 1.35;
   overflow-wrap: anywhere;
 }
 
@@ -418,69 +440,107 @@
 
 .chat-approval-card__detail-shell {
   position: relative;
+  display: flex;
+  flex-direction: column;
   border-radius: var(--control-radius);
-  border: 1px solid var(--glass-inner-border, var(--separator));
-  background: var(--block-fill, color-mix(in srgb, var(--text-primary) 4%, transparent));
+  border: 1px solid var(--separator, var(--glass-inner-border));
+  background: var(--glass-terminal-bg, var(--terminal-canvas, var(--block-fill)));
+  overflow: hidden;
+}
+
+.chat-approval-card__detail-chrome {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+  padding: 2px 6px 2px 10px;
+  border-bottom: 1px solid var(--separator);
+  background: color-mix(in srgb, var(--text-primary) 3%, transparent);
+}
+
+.chat-approval-card__detail-kind {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-tertiary, var(--text-secondary));
+  user-select: none;
 }
 
 .chat-approval-card__copy-btn {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  z-index: 2;
   display: inline-flex;
   align-items: center;
   gap: 4px;
   height: var(--vl-control-sm);
   min-height: var(--vl-control-sm);
-  padding: 0 8px;
+  padding: 0 7px;
   border-radius: var(--vl-radius-sm);
-  border: 1px solid var(--separator);
-  background: var(--glass-elevated-bg, var(--composer));
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--text-secondary);
   font-size: var(--text-meta);
   font-weight: var(--weight-medium);
   cursor: pointer;
   transition:
     color var(--duration-ink) var(--ease-ink),
-    background-color var(--duration-ink) var(--ease-ink);
+    background-color var(--duration-ink) var(--ease-ink),
+    border-color var(--duration-ink) var(--ease-ink);
 }
 
 .chat-approval-card__copy-btn:hover {
   background: var(--hover-fill);
+  border-color: var(--separator);
   color: var(--text-primary);
 }
 
+.chat-approval-card__detail-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  max-height: 220px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.chat-approval-card__detail-prompt {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+  line-height: 1.55;
+  color: var(--accent);
+  user-select: none;
+  opacity: 0.85;
+}
+
 .chat-approval-card__body .chat-approval-card__detail {
+  flex: 1 1 auto;
+  min-width: 0;
   display: block;
   margin: 0;
-  padding: 10px 72px 10px 12px;
+  padding: 0;
   border: 0;
-  border-radius: var(--control-radius);
+  border-radius: 0;
   background: transparent;
   color: var(--text-primary);
   font-family: var(--font-mono);
   font-size: var(--text-caption);
   line-height: 1.55;
-  max-height: 220px;
-  overflow: auto;
-  overscroll-behavior: contain;
   white-space: pre-wrap;
   text-overflow: clip;
   overflow-wrap: anywhere;
   box-sizing: border-box;
 }
 
-/* Quiet separated action bar */
+/* Tactile Decision Deck */
 .chat-approval-card__actions {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
-  padding: 8px 16px;
+  padding: 10px 14px;
   border-top: 1px solid var(--separator);
-  background: color-mix(in srgb, var(--text-primary) 2%, transparent);
+  background: color-mix(in srgb, var(--background) 32%, transparent);
   border-radius: 0 0 var(--card-radius) var(--card-radius);
 }
 
@@ -505,9 +565,10 @@
   display: inline-flex;
   align-items: stretch;
   border-radius: var(--control-radius);
-  border: 1px solid transparent;
-  background: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--text-primary) 16%, transparent);
+  background: var(--text-primary);
   overflow: hidden;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
 }
 
 .chat-approval-card__allow-btn {
@@ -515,36 +576,36 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: var(--control-row);
-  min-height: var(--control-row);
-  padding: 0 12px;
+  height: var(--vl-control-md);
+  min-height: var(--vl-control-md);
+  padding: 0 14px;
   border: 0;
   border-radius: 0;
   background: transparent;
-  color: var(--on-accent);
+  color: var(--background, var(--pane));
   font-size: var(--text-caption);
   font-weight: var(--weight-semibold);
   cursor: pointer;
   white-space: nowrap;
   transition:
-    background-color var(--duration-ink) var(--ease-ink),
+    opacity var(--duration-ink) var(--ease-ink),
     transform var(--duration-press) var(--ease-snappy);
 }
 
 .chat-approval-card__allow-btn--solo {
   border-radius: var(--control-radius);
-  border: 1px solid transparent;
-  background: var(--accent);
-  color: var(--on-accent);
+  border: 1px solid color-mix(in srgb, var(--text-primary) 16%, transparent);
+  background: var(--text-primary);
+  color: var(--background, var(--pane));
 }
 
 .chat-approval-card__allow-btn:hover:not(:disabled),
 .chat-approval-card__split-caret:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--on-accent) 12%, transparent);
+  opacity: 0.88;
 }
 
 .chat-approval-card__allow-btn--solo:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 88%, var(--text-primary));
+  opacity: 0.9;
 }
 
 .chat-approval-card__allow-btn:active:not(:disabled) {
@@ -554,7 +615,7 @@
 .chat-approval-card__allow-btn:disabled,
 .chat-approval-card__split-caret:disabled,
 .chat-approval-card__allow-all-btn:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
   cursor: not-allowed;
 }
 
@@ -563,8 +624,8 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: var(--control-row);
-  min-height: var(--control-row);
+  height: var(--vl-control-md);
+  min-height: var(--vl-control-md);
   padding: 0 10px;
   border-radius: var(--control-radius);
   border: 1px solid color-mix(in srgb, var(--warning) 36%, var(--separator));
@@ -590,16 +651,16 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: var(--control-row);
-  height: var(--control-row);
-  min-height: var(--control-row);
+  width: var(--vl-control-md);
+  height: var(--vl-control-md);
+  min-height: var(--vl-control-md);
   padding: 0;
   border: 0;
-  border-left: 1px solid color-mix(in srgb, var(--on-accent) 24%, transparent);
+  border-left: 1px solid color-mix(in srgb, var(--background, var(--pane)) 20%, transparent);
   background: transparent;
-  color: var(--on-accent);
+  color: var(--background, var(--pane));
   cursor: pointer;
-  transition: background-color var(--duration-ink) var(--ease-ink);
+  transition: opacity var(--duration-ink) var(--ease-ink);
 }
 
 .chat-approval-card__scope-menu {
@@ -692,9 +753,9 @@
   align-items: center;
   justify-content: center;
   gap: 4px;
-  height: var(--control-row);
-  min-height: var(--control-row);
-  padding: 0 10px;
+  height: var(--vl-control-md);
+  min-height: var(--vl-control-md);
+  padding: 0 12px;
   border-radius: var(--control-radius);
   font-size: var(--text-caption);
   font-weight: var(--weight-medium);

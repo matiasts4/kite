@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Check, HelpCircle, Paperclip, Send } from 'lucide-react';
+import { ArrowRight, Check, HelpCircle, Paperclip, Send } from 'lucide-react';
 import { useMessages } from '../../../lib/i18n/react';
 import { chatComposerToolsMessages } from '../../../lib/i18n/messages/chatComposerTools';
 import './styles/pending-user-input.css';
@@ -100,12 +100,32 @@ export function ComposerPendingUserInputPanel({
     >
       <header className="pending-input-card__head">
         <div className="pending-input-card__title-group">
-          <HelpCircle size={14} strokeWidth={1.75} className="pending-input-card__icon" aria-hidden="true" />
+          <span className="pending-input-card__icon-tile" aria-hidden="true">
+            <HelpCircle size={13} strokeWidth={1.85} className="pending-input-card__icon" />
+          </span>
           <h3 className="pending-input-card__heading">{question.header}</h3>
         </div>
-        <p className="pending-input-card__step">
-          {t('stepOfTotal', { current: index + 1, total: questions.length })}
-        </p>
+        <div className="pending-input-card__progress">
+          {questions.length > 1 ? (
+            <span className="pending-input-card__bars" aria-hidden="true">
+              {questions.map((q, qIdx) => (
+                <span
+                  key={q.id}
+                  className={`pending-input-card__bar${
+                    qIdx < index
+                      ? ' pending-input-card__bar--done'
+                      : qIdx === index
+                        ? ' pending-input-card__bar--current'
+                        : ''
+                  }`}
+                />
+              ))}
+            </span>
+          ) : null}
+          <p className="pending-input-card__step">
+            {t('stepOfTotal', { current: index + 1, total: questions.length })}
+          </p>
+        </div>
       </header>
 
       <ul className="pending-input-card__options">
@@ -128,8 +148,10 @@ export function ComposerPendingUserInputPanel({
                 </kbd>
                 <span className="pending-input-card__option-label">{option}</span>
                 {isSelected ? (
-                  <Check size={14} strokeWidth={2} className="pending-input-card__option-check" aria-hidden="true" />
-                ) : null}
+                  <Check size={14} strokeWidth={2.2} className="pending-input-card__option-check" aria-hidden="true" />
+                ) : (
+                  <ArrowRight size={13} strokeWidth={1.75} className="pending-input-card__option-arrow" aria-hidden="true" />
+                )}
               </button>
             </li>
           );
@@ -138,24 +160,26 @@ export function ComposerPendingUserInputPanel({
 
       {question.allowCustomAnswer ? (
         <form className="pending-input-card__custom-form" onSubmit={handleCustomSubmit}>
-          <input
-            type="text"
-            className="pending-input-card__input"
-            aria-label={t('customAnswerAria')}
-            placeholder={t('customAnswerPlaceholder')}
-            value={custom}
-            onChange={(event) => setCustom(event.target.value)}
-          />
-          {!question.multiSelect ? (
-            <button
-              type="submit"
-              className="pending-input-card__btn pending-input-card__btn--primary"
-              disabled={!custom.trim()}
-            >
-              <Send size={13} aria-hidden="true" />
-              <span>{t('sendAnswerLabel')}</span>
-            </button>
-          ) : null}
+          <div className="pending-input-card__input-shell">
+            <input
+              type="text"
+              className="pending-input-card__input"
+              aria-label={t('customAnswerAria')}
+              placeholder={t('customAnswerPlaceholder')}
+              value={custom}
+              onChange={(event) => setCustom(event.target.value)}
+            />
+            {!question.multiSelect ? (
+              <button
+                type="submit"
+                className="pending-input-card__btn pending-input-card__btn--primary pending-input-card__btn--inline"
+                disabled={!custom.trim()}
+              >
+                <Send size={12} aria-hidden="true" />
+                <span>{t('sendAnswerLabel')}</span>
+              </button>
+            ) : null}
+          </div>
         </form>
       ) : null}
 

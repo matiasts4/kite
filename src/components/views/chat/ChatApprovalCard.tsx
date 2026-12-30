@@ -414,32 +414,48 @@ export const ChatApprovalCard: React.FC<ChatApprovalCardProps> = ({
                     <UnifiedDiffView diff={approval.detail} />
                   </div>
                 ) : (
-                  <div className="chat-approval-card__detail-shell">
-                    <button
-                      type="button"
-                      className="chat-approval-card__copy-btn"
-                      aria-label={copiedDetail ? t('copiedDetailAria') : t('copyDetailAria')}
-                      onClick={() => void handleCopyDetail()}
-                    >
-                      {copiedDetail ? (
-                        <>
-                          <Check size={11} aria-hidden="true" />
-                          <span>{t('copied')}</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy size={11} aria-hidden="true" />
-                          <span>{t('copy')}</span>
-                        </>
-                      )}
-                    </button>
-                    <code
-                      className="chat-approval-card__detail"
-                      data-testid="chat-approval-detail"
-                      tabIndex={0}
-                    >
-                      {approval.detail}
-                    </code>
+                  <div
+                    className={`chat-approval-card__detail-shell${
+                      approval.risk === 'command' ? ' chat-approval-card__detail-shell--cmd' : ''
+                    }`}
+                  >
+                    <div className="chat-approval-card__detail-chrome">
+                      <span className="chat-approval-card__detail-kind">
+                        {approval.risk === 'command' ? 'shell' : approval.toolName || 'payload'}
+                      </span>
+                      <button
+                        type="button"
+                        className="chat-approval-card__copy-btn"
+                        aria-label={copiedDetail ? t('copiedDetailAria') : t('copyDetailAria')}
+                        onClick={() => void handleCopyDetail()}
+                      >
+                        {copiedDetail ? (
+                          <>
+                            <Check size={11} aria-hidden="true" />
+                            <span>{t('copied')}</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy size={11} aria-hidden="true" />
+                            <span>{t('copy')}</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <div className="chat-approval-card__detail-body">
+                      {approval.risk === 'command' ? (
+                        <span className="chat-approval-card__detail-prompt" aria-hidden="true">
+                          $
+                        </span>
+                      ) : null}
+                      <code
+                        className="chat-approval-card__detail"
+                        data-testid="chat-approval-detail"
+                        tabIndex={0}
+                      >
+                        {approval.detail}
+                      </code>
+                    </div>
                   </div>
                 )}
               </div>

@@ -124,7 +124,7 @@ pub(super) fn is_allowed_cors_origin(origin: &str, configured_public_url: Option
     } else {
         authority
     };
-    if matches!(host, "localhost" | "127.0.0.1" | "::1") {
+    if matches!(host, "localhost" | "127.0.0.1" | "::1") || host.ends_with(".local") {
         return true;
     }
     if lower.starts_with("https://") && (host == "kitecode.dev" || host.ends_with(".kitecode.dev")) {
@@ -134,7 +134,7 @@ pub(super) fn is_allowed_cors_origin(origin: &str, configured_public_url: Option
         return true;
     }
     if let Ok(ip) = host.parse::<Ipv4Addr>() {
-        return is_tailscale_cgnat(ip);
+        return is_tailscale_cgnat(ip) || crate::remote::lan::is_private_lan_ipv4(ip);
     }
     false
 }
@@ -232,6 +232,10 @@ async fn start_server_inner(
     crate::remote::mobile_update::spawn_update_watcher(Arc::clone(&events), shutdown_rx.clone());
     #[cfg(not(test))]
     spawn_endpoint_watcher(Arc::clone(&events), shutdown_rx.clone());
+    #[cfg(not(test))]
+    if bind_addr.ip().is_unspecified() {
+        crate::remote::lan_discovery::spawn_lan_discovery_responder(local_addr.port(), shutdown_rx.clone());
+    }
     crate::remote::events::spawn_activity_watcher(Arc::clone(&events), shutdown_rx.clone());
 
     let preview_sessions_loop = Arc::clone(&preview_sessions);
@@ -318,7 +322,9 @@ where
                     if *shutdown_rx.borrow() {
                         break;
                     }
-                    if events.connected_clients() == 0 {
+                    if events.connected_clients() == 0
+                        && crate::remote::relay_client::active_public_relay_url().is_none()
+                    {
                         continue;
                     }
                     let tick_probe = Arc::clone(&probe);
@@ -331,11 +337,12 @@ where
                     }
                     if !current.is_empty() && last_urls.as_ref() != Some(&current) {
                         last_urls = Some(current.clone());
-                        events.publish(
-                            "gateway.endpoints_changed",
+                        events.publish("gateway.endpoints_changed", json!({ "candidateUrls": &current }));
+                        crate::remote::client::schedule_hub_peer_checkin_refresh();
+                        crate::core_daemon::broadcast_daemon_ui_event(
+                            "kite:remote-endpoints-changed",
                             json!({ "candidateUrls": current }),
                         );
-                        crate::remote::client::schedule_hub_peer_checkin_refresh();
                     }
                 }
             }
@@ -1120,10 +1127,19 @@ async fn handle_http_connection(
                 &mut stream,
                 200,
                 "OK",
-                Some(json!({ "ok": true, "deviceId": device.id, "scopes": device.scopes })),
+                Some(json!({
+                    "ok": true, "deviceId": device.id, "scopes": device.scopes,
+                    "hostName": host_name(), "candidateUrls": crate::remote::current_candidate_urls(),
+                })),
                 cors_origin.as_deref(),
             )
             .await;
+        }
+        ("GET", "/api/v1/hub/peers") => {
+            let Some(device) = verify_http_token(&mut stream, &auth, &rate_limiter, peer_ip, auth_header.as_deref(), raw_query, cors_origin.as_deref()).await else { return };
+            if !require_http_scope(&mut stream, &device, "observe", path, cors_origin.as_deref()).await { return }
+            let payload = crate::remote::hub::hub_peers_http_payload().await;
+            let _ = write_http_cors(&mut stream, 200, "OK", Some(payload), cors_origin.as_deref()).await;
         }
         ("GET", "/api/v1/mobile/update") => {
             let Some(device) = verify_http_token(

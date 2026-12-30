@@ -28,9 +28,9 @@ mod handshake;
 #[path = "rpc_session.rs"]
 mod rpc_session;
 
+pub(crate) use rpc_session::AsyncRpcCompletion;
 use rpc_session::{
     execute_session_attach_rpc, execute_session_create_rpc, spawn_async_session_rpc,
-    AsyncRpcCompletion,
 };
 
 static CORE_DAEMON_RUNNING: AtomicBool = AtomicBool::new(false);
@@ -733,6 +733,12 @@ where
                                                 params,
                                                 &NEXT_CHANNEL_ID,
                                                 async_rpc_tx.clone(),
+                                            );
+                                            continue;
+                                        }
+                                        if super::remote_gateway_rpc::is_remote_gateway_rpc(method) {
+                                            super::remote_gateway_rpc::spawn_async_remote_gateway_rpc(
+                                                method, id, params, async_rpc_tx.clone(),
                                             );
                                             continue;
                                         }

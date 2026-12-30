@@ -288,6 +288,9 @@ impl CoreConnection {
                                                                     .get("data")
                                                                     .cloned()
                                                                     .unwrap_or(Value::Null);
+                                                                if event_name == "kite:remote-endpoints-changed" {
+                                                                    crate::remote::client::schedule_hub_peer_checkin_refresh();
+                                                                }
                                                                 if let Some(app) = crate::get_app_handle() {
                                                                     use tauri::Emitter;
                                                                     let _ = app.emit(event_name, event_data);
@@ -434,7 +437,10 @@ impl CoreConnection {
 pub fn send_core_daemon_rpc(method: &str, params: Option<Value>) -> Result<Value, String> {
     let timeout = if method == "session.list" || method == "core.status" {
         CORE_PROBE_TIMEOUT
-    } else if method == "session.create" || method == "session.attach_rpc" {
+    } else if method == "session.create"
+        || method == "session.attach_rpc"
+        || method.starts_with("remote.gateway.")
+    {
         CORE_SPAWN_RPC_TIMEOUT
     } else {
         CORE_RPC_TIMEOUT

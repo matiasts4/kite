@@ -5572,6 +5572,93 @@ async fn s3_ws_ticket_query_rejection_cors_allowlist_and_rate_limit() {
         .unwrap();
     assert!(evil_origin.headers().get("access-control-allow-origin").is_none());
 
+    // 3b. Private RFC1918 LAN & .local origins (Android RN WebSocketModule sends Origin matching target URL)
+    for lan_origin in [
+        "http://192.168.1.6:17420",
+        "http://10.0.0.25:17420",
+        "http://172.16.4.8:17420",
+        "http://desktop-55p5vms.local:17420",
+    ] {
+        let lan_health = client
+            .get(format!("{base}/api/v1/health"))
+            .header("Origin", lan_origin)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            lan_health.headers().get("access-control-allow-origin").unwrap(),
+            lan_origin,
+            "expected LAN origin {lan_origin} to be allowed"
+        );
+    }
+    let public_ip_origin = client
+        .get(format!("{base}/api/v1/health"))
+        .header("Origin", "http://8.8.8.8:17420")
+        .send()
+        .await
+        .unwrap();
+    assert!(public_ip_origin.headers().get("access-control-allow-origin").is_none());
+
+    // WS upgrade with Android-style RFC1918 Origin succeeds; evil Origin gets 403
+    let lan_ticket_resp = client
+        .post(format!("{base}/api/v1/ws-ticket"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    let lan_ticket = lan_ticket_resp.json::<Value>().await.unwrap()["ticket"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut lan_ws_req = format!("ws://{addr}/ws?ticket={lan_ticket}")
+        .into_client_request()
+        .unwrap();
+    lan_ws_req
+        .headers_mut()
+        .insert("Origin", "http://192.168.1.6:17420".parse().unwrap());
+    let (ws_lan_ok, _) = tokio_tungstenite::connect_async(lan_ws_req)
+        .await
+        .expect("WS upgrade with private LAN Origin must succeed");
+    drop(ws_lan_ok);
+
+    let mut evil_ws_req = format!("ws://{addr}/ws?ticket=unused")
+        .into_client_request()
+        .unwrap();
+    evil_ws_req
+        .headers_mut()
+        .insert("Origin", "https://evil.example.com".parse().unwrap());
+    let evil_ws_err = tokio_tungstenite::connect_async(evil_ws_req).await.unwrap_err();
+    match evil_ws_err {
+        WsError::Http(resp) => assert_eq!(resp.status(), StatusCode::FORBIDDEN),
+        other => panic!("expected 403 on evil WS origin, got {other:?}"),
+    }
+
+    // 3c. Authenticated /api/v1/session exposes hostName & candidateUrls; /api/v1/hub/peers enforces auth
+    let sess_resp = client
+        .get(format!("{base}/api/v1/session"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sess_resp.status(), reqwest::StatusCode::OK);
+    let sess_json: Value = sess_resp.json().await.unwrap();
+    assert_eq!(sess_json["ok"], true);
+    assert!(sess_json["hostName"].as_str().is_some_and(|s| !s.is_empty()));
+    assert!(sess_json["candidateUrls"].is_array());
+
+    let hub_unauth = client.get(format!("{base}/api/v1/hub/peers")).send().await.unwrap();
+    assert_eq!(hub_unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+    let hub_ok = client
+        .get(format!("{base}/api/v1/hub/peers"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(hub_ok.status(), reqwest::StatusCode::OK);
+    let hub_json: Value = hub_ok.json().await.unwrap();
+    assert_eq!(hub_json["ok"], true);
+    assert!(hub_json["peers"].is_array());
+
     // 4. Per-IP exponential rate-limit lockout on failed /api/v1/pair
     let _p2 = auth.create_pairing(Some(addr.port())).unwrap();
     let mut got_429 = false;

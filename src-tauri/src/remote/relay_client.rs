@@ -110,6 +110,20 @@ fn update_status(hub_node_id: &str, f: impl FnOnce(&mut RemoteRelayStatus)) -> b
     entry.status.state != prev_state || entry.status.public_relay_url != prev_url
 }
 
+fn mirrored_relay_slot() -> &'static Mutex<Option<RemoteRelayStatus>> {
+    static MIRRORED: OnceLock<Mutex<Option<RemoteRelayStatus>>> = OnceLock::new();
+    MIRRORED.get_or_init(|| Mutex::new(None))
+}
+
+pub fn set_mirrored_relay_status(status: RemoteRelayStatus) {
+    let mut guard = mirrored_relay_slot().lock().unwrap_or_else(|e| e.into_inner());
+    if status.state == "disabled" && status.public_relay_url.is_none() {
+        *guard = None;
+    } else {
+        *guard = Some(status);
+    }
+}
+
 pub fn current_relay_status() -> RemoteRelayStatus {
     let guard = manager().lock().unwrap_or_else(|e| e.into_inner());
     let chosen = guard
@@ -118,12 +132,17 @@ pub fn current_relay_status() -> RemoteRelayStatus {
         .and_then(|id| guard.tunnels.get(id))
         .or_else(|| guard.tunnels.values().find(|t| t.status.state == "connected"))
         .or_else(|| guard.tunnels.values().next());
-    let Some(entry) = chosen else {
-        return RemoteRelayStatus::default();
-    };
-    let mut snap = entry.status.clone();
-    snap.active_streams = entry.active_streams.load(Ordering::Relaxed);
-    snap
+    if let Some(entry) = chosen {
+        let mut snap = entry.status.clone();
+        snap.active_streams = entry.active_streams.load(Ordering::Relaxed);
+        return snap;
+    }
+    drop(guard);
+    mirrored_relay_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_default()
 }
 
 pub fn bootstrap_relay_info(hub_status: &Value) -> (Value, Vec<&'static str>) {
@@ -148,11 +167,21 @@ pub fn bootstrap_relay_info(hub_status: &Value) -> (Value, Vec<&'static str>) {
 
 pub fn active_public_relay_url() -> Option<String> {
     let guard = manager().lock().unwrap_or_else(|e| e.into_inner());
-    guard
+    if let Some(url) = guard
         .tunnels
         .values()
         .find(|t| t.status.state == "connected" && t.status.public_relay_url.is_some())
         .and_then(|t| t.status.public_relay_url.clone())
+    {
+        return Some(url);
+    }
+    drop(guard);
+    mirrored_relay_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .filter(|s| s.state == "connected")
+        .and_then(|s| s.public_relay_url.clone())
 }
 
 pub fn sync_hub_relay_tunnel(

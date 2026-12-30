@@ -10,6 +10,7 @@ pub mod gallery_sync;
 pub mod host_profile;
 pub mod hub;
 pub mod lan;
+pub mod lan_discovery;
 pub mod media_detach;
 pub mod memory_sync;
 pub mod mobile_update;
@@ -473,7 +474,7 @@ pub fn current_candidate_urls() -> Vec<String> {
     )
 }
 
-pub fn on_relay_state_changed() {
+pub(crate) fn publish_local_endpoints_changed() {
     let Some(rt) = RUNTIME.get() else {
         return;
     };
@@ -485,6 +486,15 @@ pub fn on_relay_state_changed() {
             "relay": relay_client::current_relay_status(),
         }),
     );
+}
+
+pub fn on_relay_state_changed() {
+    if crate::core_daemon::is_external_daemon_owner() {
+        crate::core_daemon::remote_gateway_rpc::notify_daemon_relay_status_background(
+            relay_client::current_relay_status(),
+        );
+    }
+    publish_local_endpoints_changed();
     client::schedule_hub_peer_checkin_refresh();
 }
 
@@ -574,13 +584,11 @@ pub fn shutdown_remote_gateway() {
     rt.events.disconnect_all();
 }
 
-#[tauri::command]
-pub async fn remote_gateway_status() -> RemoteGatewayStatus {
+pub(crate) async fn local_gateway_status() -> RemoteGatewayStatus {
     runtime().status_snapshot().await
 }
 
-#[tauri::command]
-pub async fn remote_gateway_configure(
+pub(crate) async fn local_gateway_configure(
     enabled: Option<bool>,
     port: Option<u16>,
     bind_mode: Option<String>,
@@ -622,22 +630,7 @@ pub async fn remote_gateway_configure(
     Ok(status)
 }
 
-#[tauri::command]
-pub async fn remote_gateway_tailscale_status(refresh: Option<bool>) -> tailscale::TailscaleStatus {
-    let rt = runtime();
-    let cfg = rt.auth.config_snapshot();
-    let actual_port = rt.actual_port.load(Ordering::Relaxed);
-    let effective_port = if actual_port > 0 { actual_port } else { cfg.port };
-    let bind_c = cfg.bind_mode.clone();
-    let mode_c = cfg.tailscale_mode.clone();
-    let force = refresh.unwrap_or(false);
-    tokio::task::spawn_blocking(move || tailscale::probe_status(effective_port, &bind_c, &mode_c, force))
-        .await
-        .unwrap_or_else(|_| tailscale::probe_status(effective_port, &cfg.bind_mode, &cfg.tailscale_mode, false))
-}
-
-#[tauri::command]
-pub async fn remote_gateway_configure_tailscale(mode: String) -> Result<RemoteGatewayStatus, String> {
+pub(crate) async fn local_gateway_configure_tailscale(mode: String) -> Result<RemoteGatewayStatus, String> {
     let norm_mode = tailscale::normalize_tailscale_mode(&mode)?;
     let rt = runtime();
     let auth = Arc::clone(&rt.auth);
@@ -667,8 +660,7 @@ pub async fn remote_gateway_configure_tailscale(mode: String) -> Result<RemoteGa
     Ok(status)
 }
 
-#[tauri::command]
-pub async fn remote_gateway_create_pairing() -> Result<PairingInfo, String> {
+pub(crate) async fn local_gateway_create_pairing() -> Result<PairingInfo, String> {
     let rt = runtime();
     let mut actual_port = rt.actual_port.load(Ordering::Relaxed);
     if actual_port == 0 {
@@ -702,13 +694,11 @@ pub async fn remote_gateway_create_pairing() -> Result<PairingInfo, String> {
     .map_err(|e| format!("Failed creating pairing session: {e}"))?
 }
 
-#[tauri::command]
-pub async fn remote_gateway_list_devices() -> Vec<PairedDeviceInfo> {
+pub(crate) fn local_gateway_list_devices() -> Vec<PairedDeviceInfo> {
     devices_snapshot_with_connected(runtime())
 }
 
-#[tauri::command]
-pub async fn remote_gateway_revoke_device(device_id: String) -> Result<Vec<PairedDeviceInfo>, String> {
+pub(crate) async fn local_gateway_revoke_device(device_id: String) -> Result<Vec<PairedDeviceInfo>, String> {
     let rt = runtime();
     let auth = Arc::clone(&rt.auth);
     let id_c = device_id.clone();
@@ -724,6 +714,95 @@ pub async fn remote_gateway_revoke_device(device_id: String) -> Result<Vec<Paire
         );
     }
     Ok(devices_snapshot_with_connected(rt))
+}
+
+#[tauri::command]
+pub async fn remote_gateway_status() -> RemoteGatewayStatus {
+    if crate::core_daemon::is_external_daemon_owner() {
+        if let Ok(status) = crate::core_daemon::remote_gateway_rpc::proxy_gateway_status(
+            relay_client::current_relay_status(),
+        )
+        .await
+        {
+            return status;
+        }
+    }
+    local_gateway_status().await
+}
+
+#[tauri::command]
+pub async fn remote_gateway_configure(
+    enabled: Option<bool>,
+    port: Option<u16>,
+    bind_mode: Option<String>,
+    auto_start: Option<bool>,
+    public_url: Option<String>,
+    tailscale_mode: Option<String>,
+) -> Result<RemoteGatewayStatus, String> {
+    if crate::core_daemon::is_external_daemon_owner() {
+        return crate::core_daemon::remote_gateway_rpc::proxy_gateway_configure(
+            enabled,
+            port,
+            bind_mode,
+            auto_start,
+            public_url,
+            tailscale_mode,
+            relay_client::current_relay_status(),
+        )
+        .await;
+    }
+    local_gateway_configure(enabled, port, bind_mode, auto_start, public_url, tailscale_mode).await
+}
+
+#[tauri::command]
+pub async fn remote_gateway_tailscale_status(refresh: Option<bool>) -> tailscale::TailscaleStatus {
+    let rt = runtime();
+    let cfg = rt.auth.config_snapshot();
+    let actual_port = rt.actual_port.load(Ordering::Relaxed);
+    let effective_port = if actual_port > 0 { actual_port } else { cfg.port };
+    let bind_c = cfg.bind_mode.clone();
+    let mode_c = cfg.tailscale_mode.clone();
+    let force = refresh.unwrap_or(false);
+    tokio::task::spawn_blocking(move || tailscale::probe_status(effective_port, &bind_c, &mode_c, force))
+        .await
+        .unwrap_or_else(|_| tailscale::probe_status(effective_port, &cfg.bind_mode, &cfg.tailscale_mode, false))
+}
+
+#[tauri::command]
+pub async fn remote_gateway_configure_tailscale(mode: String) -> Result<RemoteGatewayStatus, String> {
+    if crate::core_daemon::is_external_daemon_owner() {
+        return crate::core_daemon::remote_gateway_rpc::proxy_gateway_configure_tailscale(mode).await;
+    }
+    local_gateway_configure_tailscale(mode).await
+}
+
+#[tauri::command]
+pub async fn remote_gateway_create_pairing() -> Result<PairingInfo, String> {
+    if crate::core_daemon::is_external_daemon_owner() {
+        return crate::core_daemon::remote_gateway_rpc::proxy_gateway_create_pairing(
+            relay_client::current_relay_status(),
+        )
+        .await;
+    }
+    local_gateway_create_pairing().await
+}
+
+#[tauri::command]
+pub async fn remote_gateway_list_devices() -> Vec<PairedDeviceInfo> {
+    if crate::core_daemon::is_external_daemon_owner() {
+        if let Ok(devices) = crate::core_daemon::remote_gateway_rpc::proxy_gateway_list_devices().await {
+            return devices;
+        }
+    }
+    local_gateway_list_devices()
+}
+
+#[tauri::command]
+pub async fn remote_gateway_revoke_device(device_id: String) -> Result<Vec<PairedDeviceInfo>, String> {
+    if crate::core_daemon::is_external_daemon_owner() {
+        return crate::core_daemon::remote_gateway_rpc::proxy_gateway_revoke_device(device_id).await;
+    }
+    local_gateway_revoke_device(device_id).await
 }
 
 #[tauri::command]

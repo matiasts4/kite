@@ -697,61 +697,7 @@ pub async fn handle_hub_rpc(
         "hub.snapshot" => {
             let now = now_unix_ms();
             let local_digest = crate::remote::watch_digest::collect_local_hub_digest(now).await;
-            let mut peer_digests = global_hub_store().peer_digests_at(now);
-            let peer_nodes = crate::remote::client::remote_node_list()
-                .await
-                .unwrap_or_default();
-            for node in peer_nodes {
-                let norm_url = node.base_url.trim().trim_end_matches('/').to_ascii_lowercase();
-                let already_present = peer_digests.iter().any(|p| {
-                    p.node_id == node.id
-                        || (!norm_url.is_empty()
-                            && p.base_url.trim().trim_end_matches('/').to_ascii_lowercase()
-                                == norm_url)
-                });
-                if already_present {
-                    continue;
-                }
-                let reachable = node.status.eq_ignore_ascii_case("connected");
-                peer_digests.push(HubNodeDigest {
-                    node_id: node.id,
-                    name: node.name,
-                    base_url: node.base_url.clone(),
-                    candidate_urls: sanitize_peer_urls(&[node.base_url]),
-                    host_os: node.host_profile.map(|p| p.os),
-                    reachable,
-                    last_seen_unix_ms: node.last_connected_at_unix_ms.map(|v| v as i64),
-                    live_run_count: if reachable {
-                        node.live_run_count.unwrap_or(0)
-                    } else {
-                        0
-                    },
-                    pending_approval_count: node.pending_approval_count.unwrap_or(0),
-                    error_count: usize::from(node.last_error.is_some()),
-                    workspace_count: node.workspace_count.unwrap_or(0),
-                    threads: Vec::new(),
-                    approvals: Vec::new(),
-                });
-            }
-            let hub_state = global_hub_store().state_snapshot();
-            let hub_public_url = crate::remote::runtime()
-                .auth
-                .config_snapshot()
-                .public_url;
-            let relay_registry = crate::remote::relay::global_relay_registry();
-            for peer in &mut peer_digests {
-                if relay_registry.has_active_tunnel(&peer.node_id) {
-                    peer.reachable = true;
-                    if let Some(ref pub_url) = hub_public_url {
-                        let raw_relay = format!("{}/r/{}", pub_url.trim_end_matches('/'), peer.node_id);
-                        if let Ok(Some(relay_url)) = crate::remote::relay::validate_relay_url(&raw_relay) {
-                            if !peer.candidate_urls.iter().any(|u| u.eq_ignore_ascii_case(&relay_url)) {
-                                peer.candidate_urls.insert(0, relay_url);
-                            }
-                        }
-                    }
-                }
-            }
+            let (peer_digests, hub_state) = collect_peer_digests_with_relay(now).await;
             let mut snapshot = HubStore::build_snapshot(local_digest, peer_digests, now);
             if let Some(obj) = snapshot.as_object_mut() {
                 obj.insert("isHub".to_string(), json!(hub_state.is_hub));
@@ -868,4 +814,74 @@ pub async fn handle_hub_rpc(
             format!("Unknown hub RPC method '{method}'."),
         )),
     }
+}
+
+pub(crate) async fn collect_peer_digests_with_relay(now: i64) -> (Vec<HubNodeDigest>, HubRoleState) {
+    let mut peer_digests = global_hub_store().peer_digests_at(now);
+    let peer_nodes = crate::remote::client::remote_node_list()
+        .await
+        .unwrap_or_default();
+    for node in peer_nodes {
+        let norm_url = node.base_url.trim().trim_end_matches('/').to_ascii_lowercase();
+        let already_present = peer_digests.iter().any(|p| {
+            p.node_id == node.id
+                || (!norm_url.is_empty()
+                    && p.base_url.trim().trim_end_matches('/').to_ascii_lowercase() == norm_url)
+        });
+        if already_present {
+            continue;
+        }
+        let reachable = node.status.eq_ignore_ascii_case("connected");
+        peer_digests.push(HubNodeDigest {
+            node_id: node.id,
+            name: node.name,
+            base_url: node.base_url.clone(),
+            candidate_urls: sanitize_peer_urls(&[node.base_url]),
+            host_os: node.host_profile.map(|p| p.os),
+            reachable,
+            last_seen_unix_ms: node.last_connected_at_unix_ms.map(|v| v as i64),
+            live_run_count: if reachable {
+                node.live_run_count.unwrap_or(0)
+            } else {
+                0
+            },
+            pending_approval_count: node.pending_approval_count.unwrap_or(0),
+            error_count: usize::from(node.last_error.is_some()),
+            workspace_count: node.workspace_count.unwrap_or(0),
+            threads: Vec::new(),
+            approvals: Vec::new(),
+        });
+    }
+    let hub_state = global_hub_store().state_snapshot();
+    let hub_public_url = crate::remote::runtime().auth.config_snapshot().public_url;
+    let relay_registry = crate::remote::relay::global_relay_registry();
+    for peer in &mut peer_digests {
+        if relay_registry.has_active_tunnel(&peer.node_id) {
+            peer.reachable = true;
+            if let Some(ref pub_url) = hub_public_url {
+                let raw_relay = format!("{}/r/{}", pub_url.trim_end_matches('/'), peer.node_id);
+                if let Ok(Some(relay_url)) = crate::remote::relay::validate_relay_url(&raw_relay) {
+                    if !peer
+                        .candidate_urls
+                        .iter()
+                        .any(|u| u.eq_ignore_ascii_case(&relay_url))
+                    {
+                        peer.candidate_urls.insert(0, relay_url);
+                    }
+                }
+            }
+        }
+    }
+    (peer_digests, hub_state)
+}
+
+pub(crate) async fn hub_peers_http_payload() -> Value {
+    let now = now_unix_ms();
+    let (peers, hub_state) = collect_peer_digests_with_relay(now).await;
+    json!({
+        "ok": true,
+        "isHub": hub_state.is_hub,
+        "generatedAtUnixMs": now,
+        "peers": peers,
+    })
 }

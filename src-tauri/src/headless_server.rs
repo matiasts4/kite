@@ -271,6 +271,7 @@ async fn wait_for_shutdown_signal() {
 
 fn shutdown_headless_subsystems() {
     crate::browser_cdp::shutdown_managed_headless_chromium();
+    crate::blood_browser::shutdown_blood_browser_runtime();
     crate::remote::shutdown_remote_gateway();
     crate::dispatch_wire::shutdown();
     crate::plugin_runtime::shutdown_plugin_runtime();

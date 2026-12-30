@@ -19,6 +19,7 @@ mod dpi_helpers;
 pub const ERR_INVALID: &str = "browser_invalid_request";
 pub const ERR_NOT_FOUND: &str = "browser_not_found";
 pub const ERR_UNAVAILABLE: &str = "browser_unavailable";
+pub const ERR_DISABLED: &str = "browser_disabled";
 
 const MAX_URL_LENGTH: usize = 2048;
 const MAX_BOUNDS_VALUE: f64 = 32768.0;
@@ -361,6 +362,7 @@ pub struct SurfaceRecord {
     pub bounds_seq: u64,
     pub favicon_url: Option<String>,
     pub dark_background: bool,
+    pub engine: String,
 }
 
 pub fn surfaces() -> &'static Mutex<HashMap<String, SurfaceRecord>> {
@@ -464,7 +466,8 @@ pub fn surface_view(record: &SurfaceRecord) -> Value {
         "zoomFactor": record.zoom_factor,
         "spawnedPopups": record.spawned_popups,
         "faviconUrl": record.favicon_url,
-        "suspended": record.suspended
+        "suspended": record.suspended,
+        "engine": record.engine
     })
 }
 
@@ -828,6 +831,11 @@ pub fn open_surface(request: &Value) -> Result<SurfacePlacement, String> {
         bounds_seq: 0,
         favicon_url: None,
         dark_background,
+        engine: if crate::blood_browser::is_blood_engine_active() {
+            "blood".to_string()
+        } else {
+            "webview2".to_string()
+        },
     };
     let placement = placement_of(&record);
     surfaces().lock().unwrap().insert(surface_id, record);
@@ -2985,6 +2993,9 @@ async fn mount_browser_with_url(
     initial_url_override: Option<&str>,
 ) -> Result<(), String> {
     remember_app_handle(app);
+    if crate::blood_browser::is_browser_disabled() {
+        return Err(ERR_DISABLED.to_string());
+    }
     if placement.visible {
         hide_other_visible_surfaces_except(app, Some(&placement.surface_id));
     }
@@ -3113,8 +3124,26 @@ async fn mount_browser_with_url(
 
 #[tauri::command]
 pub async fn create_browser_surface(app: tauri::AppHandle, request: Option<Value>) -> Result<Value, String> {
+    if crate::blood_browser::is_browser_disabled() {
+        return Err(ERR_DISABLED.to_string());
+    }
     let req = body(&request).ok_or_else(|| ERR_INVALID.to_string())?;
     let placement = open_surface(req)?;
+    if crate::blood_browser::session::is_blood_surface(&placement.surface_id) {
+        if let Err(err) = crate::blood_browser::session::open_blood_surface(
+            Some(&app),
+            &placement.surface_id,
+            &placement.url,
+            placement.width.max(320.0) as u32,
+            placement.height.max(240.0) as u32,
+        )
+        .await
+        {
+            surfaces().lock().unwrap().remove(&placement.surface_id);
+            return Err(err);
+        }
+        return Ok(surfaces().lock().unwrap().get(&placement.surface_id).map(surface_view).unwrap_or(placement.view));
+    }
     if let Err(err) = mount_browser(&app, &placement).await {
         if let Some(surface_id) = placement.view.get("surfaceId").and_then(Value::as_str) {
             surfaces().lock().unwrap().remove(surface_id);
@@ -3128,6 +3157,15 @@ pub async fn create_browser_surface(app: tauri::AppHandle, request: Option<Value
 pub async fn navigate_browser_surface(app: tauri::AppHandle, request: Option<Value>) -> Result<Value, String> {
     let req = body(&request).ok_or_else(|| ERR_INVALID.to_string())?;
     let placement = navigate_surface(req)?;
+    if crate::blood_browser::session::is_blood_surface(&placement.surface_id) {
+        let _ = crate::blood_browser::session::navigate_blood_surface(
+            Some(&app),
+            &placement.surface_id,
+            &placement.url,
+        )
+        .await?;
+        return Ok(surfaces().lock().unwrap().get(&placement.surface_id).map(surface_view).unwrap_or(placement.view));
+    }
     match app.get_webview(&placement.label) {
         Some(webview) => {
             wake_surface_if_suspended(&placement.surface_id, &webview);
@@ -3151,6 +3189,9 @@ pub async fn update_browser_surface_presentation(
 ) -> Result<Value, String> {
     let req = body(&request).ok_or_else(|| ERR_INVALID.to_string())?;
     let placement = present_surface(req)?;
+    if crate::blood_browser::session::is_blood_surface(&placement.surface_id) {
+        return Ok(placement.view);
+    }
     if placement.visible {
         hide_other_visible_surfaces_except(&app, Some(&placement.surface_id));
         if placement.owner_thread_id.is_none() {
@@ -3219,6 +3260,9 @@ pub fn resize_browser_surface_bounds(
     let req = body(&request).ok_or_else(|| ERR_INVALID.to_string())?;
     let (sid, label, x, y, width, height, can_show, expected_bounds_seq) =
         update_surface_bounds_fast(req)?;
+    if crate::blood_browser::session::is_blood_surface(&sid) {
+        return Ok(json!({ "ok": true }));
+    }
     if can_show && !is_browser_globally_occluded() {
         if let Some(webview) = app.get_webview(&label) {
             apply_webview_bounds_coalesced(
@@ -3253,6 +3297,17 @@ pub async fn control_browser_surface(app: tauri::AppHandle, request: Option<Valu
     if action == "openExternal" {
         let _ = app.opener().open_url(&placement.url, None::<&str>);
         return Ok(placement.view);
+    }
+    if crate::blood_browser::session::is_blood_surface(&placement.surface_id) {
+        let _ = crate::blood_browser::session::control_blood_surface(
+            Some(&app),
+            &placement.surface_id,
+            &action,
+        )
+        .await;
+        let fresh = surfaces().lock().unwrap().get(&placement.surface_id).map(surface_view).unwrap_or(placement.view);
+        let _ = app.emit("browser:surface-updated", fresh.clone());
+        return Ok(fresh);
     }
     if action == "resetViewport" {
         if let Some(webview) = app.get_webview(&placement.label) {
@@ -3361,6 +3416,7 @@ pub async fn close_browser_surface(app: tauri::AppHandle, request: Option<Value>
     let req = body(&request).ok_or_else(|| ERR_INVALID.to_string())?;
     if let Ok((sid, _)) = target_ids(req) {
         crate::browser_cdp::clear_surface_cdp_state(&sid);
+        crate::blood_browser::session::close_blood_surface(&sid);
     }
     if let Some(label) = close_surface(req)? {
         if let Some(webview) = app.get_webview(&label) {
@@ -3811,9 +3867,12 @@ pub async fn capture_browser_surface_screenshot(
 ) -> Result<Value, String> {
     let req = body(&request).ok_or_else(|| ERR_INVALID.to_string())?;
     let surface_id = required_str(req, "surfaceId")?;
-    let wv = webview_for_surface(&app, surface_id).ok_or_else(|| ERR_NOT_FOUND.to_string())?;
     let format = req.get("format").and_then(Value::as_str).unwrap_or("png");
     let quality = req.get("quality").and_then(Value::as_u64).unwrap_or(82) as u8;
+    if crate::blood_browser::session::is_blood_surface(surface_id) {
+        return crate::blood_browser::session::capture_blood_frame(surface_id, format, quality).await;
+    }
+    let wv = webview_for_surface(&app, surface_id).ok_or_else(|| ERR_NOT_FOUND.to_string())?;
     let record_cost = req
         .get("recordCost")
         .and_then(Value::as_bool)

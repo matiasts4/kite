@@ -3524,4 +3524,210 @@ describe('useChatSession split view', () => {
 
     expect(result.current.threadsMap['t-switch-race-1']?.items?.[2]?.id).toBe(followUpId);
   });
+
+  it('merges hydrated history ahead of an optimistic prompt sent during isHydratingTail and ignores poisoned hydrating stubs', async () => {
+    const poisonedSummary = {
+      id: 't-opt-race',
+      title: 'Long Thread',
+      provider: 'claude',
+      status: 'idle',
+    };
+    const realThread = {
+      id: 't-opt-race',
+      title: 'Long Thread',
+      provider: 'claude',
+      status: 'idle',
+      hasEarlierItems: true,
+      loadedFromIndex: 100,
+      totalItemsCount: 102,
+      items: [
+        { id: 'old-1', kind: 'user', text: 'Original prompt' },
+        { id: 'old-2', kind: 'assistant', text: 'Original answer' },
+      ],
+    };
+    // Seed a legacy poisoned localStorage stub (empty + isHydratingTail: true)
+    localStorage.setItem(CHAT_SUMMARIES_STORAGE_KEY, JSON.stringify([poisonedSummary]));
+    localStorage.setItem(
+      `${CHAT_THREAD_STORAGE_PREFIX}t-opt-race`,
+      JSON.stringify({ ...poisonedSummary, items: [], isHydratingTail: true })
+    );
+
+    let resolveSwitchLoad!: (val: unknown) => void;
+    let resolveStartTurn!: (val: unknown) => void;
+    vi.mocked(invokeCommand).mockImplementation((cmd, args) => {
+      if (cmd === 'list_chat_summaries') return Promise.resolve({ summaries: [poisonedSummary] });
+      if (cmd === 'load_chat_thread') {
+        const tid = (args as { threadId?: string })?.threadId;
+        if (tid === 't-opt-race') {
+          return new Promise((resolve) => {
+            resolveSwitchLoad = resolve;
+          });
+        }
+      }
+      if (cmd === 'start_chat_turn') {
+        return new Promise((resolve) => {
+          resolveStartTurn = resolve;
+        });
+      }
+      if (cmd === 'list_chat_provider_models') return Promise.resolve({ models: [] });
+      if (cmd === 'list_provider_agents') return Promise.resolve({ agents: [] });
+      if (cmd === 'list_live_chat_runs') return Promise.resolve([]);
+      return Promise.resolve(null);
+    });
+
+    const { result } = renderHook(() =>
+      useChatSession({
+        workspaceId: 'ws-1',
+        threadId: null,
+        agents: [],
+        ownsNewThreadRequests: true,
+      })
+    );
+
+    await waitFor(() => {
+      expect(result.current.knownThreadsList.some((t) => t.id === 't-opt-race')).toBe(true);
+    });
+
+    let switchPromise!: Promise<void>;
+    act(() => {
+      switchPromise = result.current.handleLoadThread('t-opt-race');
+    });
+    expect(result.current.threadsMap['t-opt-race']?.isHydratingTail).toBe(true);
+
+    // User sends "continua" while load_chat_thread is still pending
+    act(() => {
+      result.current.setPromptMap((prev) => ({ ...prev, 't-opt-race': 'continua' }));
+    });
+    let sendPromise!: Promise<boolean>;
+    act(() => {
+      sendPromise = result.current.handleSendPrompt('t-opt-race');
+    });
+    const sentId = result.current.threadsMap['t-opt-race']?.items?.[0]?.id;
+    expect(sentId).toBeTruthy();
+
+    // Real history resolves while start_chat_turn is still in flight: MUST merge old items BEFORE sentId
+    await act(async () => {
+      resolveSwitchLoad(realThread);
+      await switchPromise;
+    });
+
+    const merged = result.current.threadsMap['t-opt-race'];
+    expect(merged?.isHydratingTail).toBe(false);
+    expect(merged?.hasEarlierItems).toBe(true);
+    expect(merged?.status).toBe('running');
+    expect(merged?.items?.map((it) => it.id)).toEqual(['old-1', 'old-2', sentId]);
+
+    await act(async () => {
+      resolveStartTurn({
+        schemaVersion: 1,
+        runId: 'run-opt-race',
+        thread: {
+          ...realThread,
+          status: 'running',
+          items: [
+            ...realThread.items,
+            { id: sentId, kind: 'user', text: 'continua' },
+          ],
+        },
+      });
+      await sendPromise;
+    });
+  });
+
+  it('drops stale load_chat_thread response if start_chat_turn already hydrated the thread first', async () => {
+    const summary = {
+      id: 't-opt-send-wins',
+      title: 'Send Wins Thread',
+      provider: 'claude',
+      status: 'idle',
+    };
+    const realThread = {
+      id: 't-opt-send-wins',
+      title: 'Send Wins Thread',
+      provider: 'claude',
+      status: 'idle',
+      items: [{ id: 'old-1', kind: 'user', text: 'Old message' }],
+    };
+    localStorage.setItem(CHAT_SUMMARIES_STORAGE_KEY, JSON.stringify([summary]));
+
+    let resolveSwitchLoad!: (val: unknown) => void;
+    let resolveStartTurn!: (val: unknown) => void;
+    vi.mocked(invokeCommand).mockImplementation((cmd, args) => {
+      if (cmd === 'list_chat_summaries') return Promise.resolve({ summaries: [summary] });
+      if (cmd === 'load_chat_thread') {
+        const tid = (args as { threadId?: string })?.threadId;
+        if (tid === 't-opt-send-wins') {
+          return new Promise((resolve) => {
+            resolveSwitchLoad = resolve;
+          });
+        }
+      }
+      if (cmd === 'start_chat_turn') {
+        return new Promise((resolve) => {
+          resolveStartTurn = resolve;
+        });
+      }
+      if (cmd === 'list_chat_provider_models') return Promise.resolve({ models: [] });
+      if (cmd === 'list_provider_agents') return Promise.resolve({ agents: [] });
+      if (cmd === 'list_live_chat_runs') return Promise.resolve([]);
+      return Promise.resolve(null);
+    });
+
+    const { result } = renderHook(() =>
+      useChatSession({
+        workspaceId: 'ws-1',
+        threadId: null,
+        agents: [],
+        ownsNewThreadRequests: true,
+      })
+    );
+
+    await waitFor(() => {
+      expect(result.current.knownThreadsList.some((t) => t.id === 't-opt-send-wins')).toBe(true);
+    });
+
+    let switchPromise!: Promise<void>;
+    act(() => {
+      switchPromise = result.current.handleLoadThread('t-opt-send-wins');
+    });
+    act(() => {
+      result.current.setPromptMap((prev) => ({ ...prev, 't-opt-send-wins': 'First to finish' }));
+    });
+    let sendPromise!: Promise<boolean>;
+    act(() => {
+      sendPromise = result.current.handleSendPrompt('t-opt-send-wins');
+    });
+    const sentId = result.current.threadsMap['t-opt-send-wins']!.items![0]!.id;
+
+    // start_chat_turn finishes BEFORE the stale load_chat_thread
+    await act(async () => {
+      resolveStartTurn({
+        schemaVersion: 1,
+        runId: 'run-wins',
+        thread: {
+          ...realThread,
+          status: 'running',
+          items: [
+            ...realThread.items,
+            { id: sentId, kind: 'user', text: 'First to finish' },
+            { id: 'a-new', kind: 'assistant', text: 'Live answer', streaming: true },
+          ],
+        },
+      });
+      await sendPromise;
+    });
+
+    // Stale load_chat_thread resolves last — must NOT clobber the newer hydrated thread
+    await act(async () => {
+      resolveSwitchLoad(realThread);
+      await switchPromise;
+    });
+
+    expect(result.current.threadsMap['t-opt-send-wins']?.status).toBe('running');
+    expect(result.current.threadsMap['t-opt-send-wins']?.items?.map((it) => it.id)).toEqual([
+      'old-1',
+      sentId,
+      'a-new',
+    ]);
+  });
 });

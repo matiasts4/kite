@@ -971,4 +971,67 @@ describe('useChatTurnActions', () => {
     expect(pendingQueuedRunsRef.current['t-compact-race']).toEqual(reconciled.queuedRuns);
     unmount();
   });
+
+  it('treats { error } or missing-thread start_chat_turn responses as failures instead of clearing threadsMap entry', async () => {
+    const thread: ExtendedChatThread = {
+      id: 't-err-payload',
+      provider: 'antigravity',
+      mode: 'agent',
+      status: 'idle',
+      workspaceId: 'ws-1',
+      items: [],
+    } as unknown as ExtendedChatThread;
+
+    let threadsMap: Record<string, ExtendedChatThread> = { 't-err-payload': thread };
+    const threadsMapRef = { current: threadsMap };
+    const setThreadsMap = vi.fn((updater: any) => {
+      threadsMap = typeof updater === 'function' ? updater(threadsMap) : updater;
+      threadsMapRef.current = threadsMap;
+    });
+    const inFlightSendsRef = { current: new Map<string, { sendSeq: number; userItemId: string }>() };
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    vi.mocked(invokeCommand).mockResolvedValueOnce({
+      error: 'start turn task failed: join error',
+    });
+
+    try {
+      const { result, unmount } = renderHook(() =>
+        useChatTurnActions({
+          agentId: null,
+          threadsMap,
+          threadsMapRef,
+          setThreadsMap,
+          promptMap: { 't-err-payload': 'continua' },
+          setPromptMap: vi.fn(),
+          attachmentsMap: {},
+          writeAttachments: vi.fn(),
+          threadWithResolvedBinding: (t) => t,
+          notifyThreadsChanged: vi.fn(),
+          isMountedRef: { current: true },
+          activePollRunsRef: { current: new Set<string>() },
+          inFlightSendsRef,
+        })
+      );
+
+      let ok = true;
+      await act(async () => {
+        ok = await result.current.handleSendPrompt('t-err-payload');
+      });
+
+      expect(ok).toBe(false);
+      expect(result.current.isRunning['t-err-payload']).toBe(false);
+      expect(inFlightSendsRef.current.has('t-err-payload')).toBe(false);
+      expect(threadsMap['t-err-payload']).toBeDefined();
+      expect(threadsMap['t-err-payload'].status).toBe('error');
+      expect(
+        threadsMap['t-err-payload'].items.some(
+          (it) => it.kind === 'error' && it.text.includes('join error')
+        )
+      ).toBe(true);
+      unmount();
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
 });

@@ -1,21 +1,28 @@
 /* Reasoning / Thought Presentation */
 .chat-reasoning-row {
   margin: 0 0 var(--space-2);
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   background: none;
   border: 0;
-  overflow: visible;
+  overflow: hidden;
 }
 .chat-reasoning-row--streaming {
   background: none;
   border: 0;
 }
-.chat-reasoning-row__trigger {
+.chat-reasoning-row > .chat-reasoning-row__trigger {
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   min-height: 24px;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   gap: 6px;
   padding: 0 2px;
+  overflow: hidden;
   background: transparent;
   border: none;
   cursor: pointer;
@@ -28,6 +35,10 @@
 .chat-reasoning-row__trigger:hover {
   background: var(--hover-fill);
   color: var(--text-primary);
+}
+.chat-reasoning-row__trigger:focus-visible {
+  outline: 2px solid var(--focus-ring, var(--accent));
+  outline-offset: -2px;
 }
 .chat-reasoning-row__icon-wrap {
   width: 24px;
@@ -49,7 +60,12 @@
   font-weight: var(--weight-medium);
   font-size: var(--text-row);
   color: var(--text-secondary);
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .chat-reasoning-row__headline {
   flex: 1;

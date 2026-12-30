@@ -1203,4 +1203,102 @@ describe('pollTurnUpdates synchronization & settlement', () => {
     expect(threadsMap['thread-fifo'].pendingApproval).toBeNull();
     expect(threadsMap['thread-fifo'].pendingApprovals).toBeUndefined();
   });
+
+  it('inserts a new upsert event before beforeItemId when provided', async () => {
+    const runningThread = makeRunningThread();
+    runningThread.items = [
+      {
+        id: 'u-1',
+        kind: 'user',
+        text: 'Summarize',
+        title: null,
+        detail: null,
+        status: 'completed',
+        streaming: false,
+        exitCode: null,
+        createdAtUnixMs: 1000,
+        attachments: [],
+      },
+      {
+        id: 'call-1',
+        kind: 'tool',
+        text: 'ok',
+        title: 'Read a.ts',
+        detail: null,
+        status: 'completed',
+        streaming: false,
+        exitCode: null,
+        createdAtUnixMs: 1100,
+        attachments: [],
+      },
+      {
+        id: 'asst-1',
+        kind: 'assistant',
+        text: 'All done.',
+        title: null,
+        detail: null,
+        status: 'completed',
+        streaming: false,
+        exitCode: null,
+        createdAtUnixMs: 1050,
+        attachments: [],
+      },
+    ];
+
+    let threadsMap: Record<string, ExtendedChatThread> = {
+      'thread-sync-1': runningThread,
+    };
+    const setThreadsMap = vi.fn((updater) => {
+      threadsMap = typeof updater === 'function' ? updater(threadsMap) : updater;
+    });
+    const activePollRunsRef = { current: new Set<string>(['run-before-id']) };
+
+    vi.mocked(invokeCommand).mockResolvedValueOnce({
+      schemaVersion: 1,
+      runId: 'run-before-id',
+      nextSequence: 1,
+      finished: true,
+      hasMore: false,
+      resyncRequired: false,
+      events: [
+        {
+          sequence: 1,
+          kind: 'upsert',
+          beforeItemId: 'asst-1',
+          item: {
+            id: 't_run-before-id_12',
+            kind: 'tool',
+            text: "Error invalid tool call: invalid arguments",
+            title: 'call mcp tool',
+            detail: null,
+            status: 'failed',
+            streaming: false,
+            exitCode: null,
+            createdAtUnixMs: 1200,
+            attachments: [],
+          },
+        },
+      ],
+    });
+
+    await pollTurnUpdates({
+      runId: 'run-before-id',
+      threadId: 'thread-sync-1',
+      afterSeq: 0,
+      agentId: null,
+      isMountedRef: { current: true },
+      activePollRunsRef,
+      setThreadsMap,
+      setIsRunning: vi.fn(),
+      notifyThreadsChanged: vi.fn(),
+      isThreadVisible: () => true,
+    });
+
+    expect(threadsMap['thread-sync-1'].items.map((it) => it.id)).toEqual([
+      'u-1',
+      'call-1',
+      't_run-before-id_12',
+      'asst-1',
+    ]);
+  });
 });

@@ -47,6 +47,7 @@ import {
   emitSessionThreadTouched,
   evictExcessHydratedThreads,
   mergeFullHydratedThread,
+  mergeHydratingThreadSnapshot,
   resolveLoadTailOptions,
 } from './threadCache';
 import {
@@ -196,6 +197,20 @@ export function useThreadHydration({
     const inFlightSend = inFlightSendsRef.current.get(threadId);
     setThreadsMap((prev) => {
       const existing = prev[threadId];
+      if (existing?.isHydratingTail && !boundThread.isHydratingTail) {
+        const merged = mergeHydratingThreadSnapshot(existing, boundThread, {
+          preserveInFlightRunning: Boolean(inFlightSend && existing.status === 'running'),
+          preserveQueue: inFlightQueue === undefined,
+        });
+        touchHydratedLru(threadId);
+        const { [threadId]: _reordered, ...rest } = prev;
+        return evictExcessHydratedThreads(
+          { ...rest, [threadId]: merged },
+          getProtectedThreadIds(threadId),
+          hydratedLruRef.current,
+          MAX_HYDRATED_THREADS_IN_MEMORY
+        );
+      }
       if (
         inFlightSend &&
         existing &&
@@ -400,8 +415,8 @@ export function useThreadHydration({
       return;
     }
 
-    const hasImmediateSnapshot = Boolean(cached && cached.id);
-    let hasFrame0Layout = hasImmediateSnapshot;
+    const hasImmediateSnapshot = Boolean(cached && cached.id && !cached.isHydratingTail);
+    let hasFrame0Layout = Boolean(cached && cached.id);
     if (cached && cached.id) {
       const resolvedCached =
         options?.userInitiated && cached.unread
@@ -429,6 +444,15 @@ export function useThreadHydration({
     }
 
     const sendSeqAtStart = sendSeqRef.current[threadId] ?? 0;
+    const rejectSwitch = () => {
+      if (hasFrame0Layout) {
+        setThreadsMap((prev) =>
+          prev[threadId]?.isHydratingTail ? { ...prev, [threadId]: { ...prev[threadId], isHydratingTail: false } } : prev
+        );
+      }
+      activeSwitchTargetRef.current = null;
+      setSwitchRejectedSeq((n) => n + 1);
+    };
     try {
       const fresh = await loadThreadDeduplicated(threadId, agentId, {
         tailLimit: DEFAULT_TAIL_LIMIT,
@@ -436,13 +460,9 @@ export function useThreadHydration({
       if (!isMountedRef.current || switchRequestSeqRef.current !== requestSeq) {
         return;
       }
-      if (
-        hasImmediateSnapshot &&
-        (inFlightSendsRef.current.has(threadId) ||
-          (sendSeqRef.current[threadId] ?? 0) !== sendSeqAtStart)
-      ) {
-        return;
-      }
+      const currentThread = threadsMapRef.current[threadId];
+      const sendChanged = inFlightSendsRef.current.has(threadId) || (sendSeqRef.current[threadId] ?? 0) !== sendSeqAtStart;
+      if (sendChanged && (hasImmediateSnapshot || (currentThread && !currentThread.isHydratingTail))) return;
       if (fresh && fresh.id && threadMatchesAgentScope(fresh, agentId)) {
         const resolvedFresh: ExtendedChatThread =
           options?.userInitiated && fresh.unread
@@ -456,28 +476,12 @@ export function useThreadHydration({
           void checkLiveRunsRef.current();
         }
       } else if (!hasImmediateSnapshot && switchRequestSeqRef.current === requestSeq) {
-        if (hasFrame0Layout) {
-          setThreadsMap((prev) => {
-            const cur = prev[threadId];
-            if (!cur?.isHydratingTail) return prev;
-            return { ...prev, [threadId]: { ...cur, isHydratingTail: false } };
-          });
-        }
-        activeSwitchTargetRef.current = null;
-        setSwitchRejectedSeq((n) => n + 1);
+        rejectSwitch();
       }
     } catch (err) {
       console.error('[ChatView] Failed to load chat thread:', err);
       if (isMountedRef.current && !hasImmediateSnapshot && switchRequestSeqRef.current === requestSeq) {
-        if (hasFrame0Layout) {
-          setThreadsMap((prev) => {
-            const cur = prev[threadId];
-            if (!cur?.isHydratingTail) return prev;
-            return { ...prev, [threadId]: { ...cur, isHydratingTail: false } };
-          });
-        }
-        activeSwitchTargetRef.current = null;
-        setSwitchRejectedSeq((n) => n + 1);
+        rejectSwitch();
       }
     } finally {
       if (switchRequestSeqRef.current === requestSeq) {

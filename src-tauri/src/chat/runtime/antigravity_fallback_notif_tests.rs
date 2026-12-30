@@ -204,3 +204,241 @@ fn poll_transcript_catchup_guards_completion_while_kite_subagent_is_active() {
         TranscriptVerdict::Completed { step_index: 2 }
     ));
 }
+
+#[test]
+fn validation_error_backfill_marks_failed_preserves_timestamp_and_inserts_before_final_reply() {
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let tid = format!("fb-val-err-{suffix}");
+    let rid = format!("run-fb-val-err-{suffix}");
+    let asst_id = format!("asst-{suffix}");
+    let dir = std::env::temp_dir().join(format!("kite_fb_val_err_{suffix}"));
+    let _ = fs::create_dir_all(&dir);
+    let _guard = Guard {
+        tid: tid.clone(),
+        rid: rid.clone(),
+        dir: dir.clone(),
+    };
+
+    let t_user = 1_798_568_520_000i64;
+    let t_asst_started = 1_798_568_560_000i64;
+    let t_call_1 = 1_798_568_570_000i64;
+    let t_step_12 = 1_798_568_575_000i64;
+    let t_call_2 = 1_798_568_580_000i64;
+
+    threads().lock().unwrap().push(json!({
+        "id": tid,
+        "status": "running",
+        "title": "Validation Backfill Test",
+        "provider": "antigravity",
+        "items": [
+            { "id": "u1", "kind": "user", "text": "summarize", "createdAtUnixMs": t_user },
+            { "id": "call_ok_1", "kind": "tool", "toolKind": "read", "toolName": "read_file", "title": "Read a.ts", "status": "completed", "streaming": false, "createdAtUnixMs": t_call_1 },
+            { "id": "call_ok_2", "kind": "tool", "toolKind": "execute", "toolName": "call_mcp_tool", "title": "MCP Tool mem_session_summary", "status": "completed", "streaming": false, "createdAtUnixMs": t_call_2 },
+            // Moved to tail while preserving earlier stream start timestamp.
+            { "id": asst_id, "kind": "assistant", "text": "All done.", "status": "completed", "streaming": false, "createdAtUnixMs": t_asst_started }
+        ]
+    }));
+    live_turns().lock().unwrap().runs.insert(
+        rid.clone(),
+        TurnRun {
+            revision: "rev-val-err".into(),
+            events: Vec::new(),
+            next_sequence: 0,
+            assistant_id: asst_id.clone(),
+            assistant_text: "All done.".to_string(),
+            child: None,
+            stdin: None,
+            closing: false,
+            finished: false,
+            started_at_ms: t_user,
+            finished_at_ms: None,
+            routine_id: None,
+            delivered_through: 0,
+            file_baselines: HashMap::new(),
+        },
+    );
+    live_turns()
+        .lock()
+        .unwrap()
+        .by_thread
+        .insert(tid.clone(), rid.clone());
+
+    let transcript = [
+        json!({ "step_index": 10, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-12-29T18:22:00Z", "content": "summarize" }),
+        json!({
+            "step_index": 11,
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "created_at": "2026-12-29T18:22:54Z",
+            "tool_calls": [{
+                "name": "call_mcp_tool",
+                "args": { "cwd": "C:\\Users\\PC\\Desktop\\Proyectos\\kite", "project": "kite", "title": "summary" }
+            }],
+            "content": ""
+        }),
+        json!({
+            "step_index": 12,
+            "type": "GENERIC",
+            "status": "DONE",
+            "created_at": "2026-12-29T18:22:55Z",
+            "content": "Error invalid tool call: invalid arguments:\n- missing properties 'ServerName', 'ToolName'"
+        }),
+        json!({
+            "step_index": 13,
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "created_at": "2026-12-29T18:23:49Z",
+            "tool_calls": [],
+            "content": "All done."
+        }),
+    ]
+    .iter()
+    .map(|v| v.to_string())
+    .collect::<Vec<_>>()
+    .join("\n");
+    fs::write(dir.join("transcript_full.jsonl"), format!("{transcript}\n")).unwrap();
+
+    let mut state = TranscriptCatchupState {
+        baseline_step_index: Some(9),
+        baseline_initialized: true,
+        ..Default::default()
+    };
+    let res = poll_transcript_catchup_in_dir(
+        &tid,
+        &rid,
+        &asst_id,
+        None,
+        &dir,
+        t_user,
+        None,
+        &mut state,
+        true,
+    );
+    assert!(res.projected_updates);
+
+    let items = threads()
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == tid)
+        .and_then(|t| t["items"].as_array().cloned())
+        .unwrap();
+    let expected_id = format!("t_{rid}_12");
+    let ids: Vec<&str> = items.iter().filter_map(|it| it["id"].as_str()).collect();
+    assert_eq!(
+        ids,
+        vec!["u1", "call_ok_1", expected_id.as_str(), "call_ok_2", asst_id.as_str()],
+        "backfilled tool step must slot chronologically before later items and final assistant reply"
+    );
+    let backfilled = items.iter().find(|it| it["id"] == expected_id).unwrap();
+    assert_eq!(backfilled["status"], json!("failed"));
+    assert_eq!(backfilled["streaming"], json!(false));
+    assert_eq!(backfilled["createdAtUnixMs"], json!(t_step_12));
+
+    let upsert_ev = live_turns()
+        .lock()
+        .unwrap()
+        .runs
+        .get(&rid)
+        .unwrap()
+        .events
+        .iter()
+        .find(|ev| {
+            ev.get("kind").and_then(serde_json::Value::as_str) == Some("upsert")
+                && ev.pointer("/item/id").and_then(serde_json::Value::as_str) == Some(expected_id.as_str())
+        })
+        .cloned()
+        .expect("live upsert event for backfilled item");
+    assert_eq!(upsert_ev.get("beforeItemId").and_then(serde_json::Value::as_str), Some("call_ok_2"));
+}
+
+#[test]
+fn backfill_without_timestamp_inserts_before_trailing_assistant_reply() {
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let tid = format!("fb-nots-{suffix}");
+    let rid = format!("run-fb-nots-{suffix}");
+    let asst_id = format!("asst-{suffix}");
+    let dir = std::env::temp_dir().join(format!("kite_fb_nots_{suffix}"));
+    let _ = fs::create_dir_all(&dir);
+    let _guard = Guard {
+        tid: tid.clone(),
+        rid: rid.clone(),
+        dir: dir.clone(),
+    };
+
+    threads().lock().unwrap().push(json!({
+        "id": tid,
+        "status": "running",
+        "title": "No Timestamp Backfill",
+        "provider": "antigravity",
+        "items": [
+            { "id": "u1", "kind": "user", "text": "go" },
+            { "id": asst_id, "kind": "assistant", "text": "Finished.", "status": "completed", "streaming": false }
+        ]
+    }));
+    live_turns().lock().unwrap().runs.insert(
+        rid.clone(),
+        TurnRun {
+            revision: "rev-nots".into(),
+            events: Vec::new(),
+            next_sequence: 0,
+            assistant_id: asst_id.clone(),
+            assistant_text: "Finished.".to_string(),
+            child: None,
+            stdin: None,
+            closing: false,
+            finished: false,
+            started_at_ms: now_ms(),
+            finished_at_ms: None,
+            routine_id: None,
+            delivered_through: 0,
+            file_baselines: HashMap::new(),
+        },
+    );
+    live_turns()
+        .lock()
+        .unwrap()
+        .by_thread
+        .insert(tid.clone(), rid.clone());
+
+    let transcript = [
+        json!({ "step_index": 1, "type": "USER_INPUT", "status": "DONE", "content": "go" }),
+        json!({ "step_index": 2, "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": [{ "name": "call_mcp_tool", "args": { "cwd": "/repo/kite" } }], "content": "" }),
+        json!({ "step_index": 3, "type": "GENERIC", "status": "DONE", "content": "Error invalid tool call: invalid arguments" }),
+        json!({ "step_index": 4, "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": [], "content": "Finished." }),
+    ]
+    .iter()
+    .map(|v| v.to_string())
+    .collect::<Vec<_>>()
+    .join("\n");
+    fs::write(dir.join("transcript_full.jsonl"), format!("{transcript}\n")).unwrap();
+
+    let mut state = TranscriptCatchupState {
+        baseline_step_index: Some(0),
+        baseline_initialized: true,
+        ..Default::default()
+    };
+    let _ = poll_transcript_catchup_in_dir(
+        &tid,
+        &rid,
+        &asst_id,
+        None,
+        &dir,
+        now_ms(),
+        None,
+        &mut state,
+        true,
+    );
+
+    let items = threads()
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == tid)
+        .and_then(|t| t["items"].as_array().cloned())
+        .unwrap();
+    let expected_id = format!("t_{rid}_3");
+    let ids: Vec<&str> = items.iter().filter_map(|it| it["id"].as_str()).collect();
+    assert_eq!(ids, vec!["u1", expected_id.as_str(), asst_id.as_str()]);
+    assert_eq!(items[1]["status"], json!("failed"));
+}

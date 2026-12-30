@@ -291,6 +291,7 @@ export async function pollTurnUpdates({
         status?: 'idle' | 'running' | 'waiting' | 'error';
         item?: ChatItem;
         itemId?: string;
+        beforeItemId?: string;
         text?: string;
         offset?: number;
         ok?: boolean;
@@ -417,7 +418,11 @@ export async function pollTurnUpdates({
                   items.push(moved);
                 }
               } else {
-                items.push(ev.item);
+                const beforeIdx = ev.beforeItemId
+                  ? items.findIndex((it) => it.id === ev.beforeItemId)
+                  : -1;
+                if (beforeIdx >= 0) items.splice(beforeIdx, 0, ev.item);
+                else items.push(ev.item);
               }
             } else if (ev.kind === 'remove' && ev.itemId) {
               items = items.filter((it) => it.id !== ev.itemId);

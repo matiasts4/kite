@@ -1576,9 +1576,16 @@ describe('ChatItemRow smooth streaming reveal', () => {
 
     expect(chatWorkCss).toMatch(/\.chat-collapsible\s*\{[\s\S]*?grid-template-columns:\s*minmax\(0,\s*1fr\);[\s\S]*?min-width:\s*0;/);
     expect(chatWorkCss).toMatch(/\.chat-collapsible__inner\s*\{[\s\S]*?min-width:\s*0;\s*max-width:\s*100%;/);
+    expect(chatWorkCss).toMatch(/\.chat-reasoning-row\s*\{[\s\S]*?min-width:\s*0;[\s\S]*?max-width:\s*100%;[\s\S]*?overflow:\s*hidden;/);
+    expect(chatWorkCss).not.toMatch(/\.chat-reasoning-row\s*\{[^}]*overflow:\s*visible;/);
+    expect(chatWorkCss).toMatch(/\.chat-reasoning-row\s*>\s*\.chat-reasoning-row__trigger\s*\{[\s\S]*?width:\s*100%;[\s\S]*?min-width:\s*0;[\s\S]*?max-width:\s*100%;[\s\S]*?display:\s*flex;[\s\S]*?overflow:\s*hidden;/);
+    expect(chatWorkCss).toMatch(/\.chat-reasoning-row__label\s*\{[\s\S]*?flex:\s*0 1 auto;[\s\S]*?min-width:\s*0;[\s\S]*?max-width:\s*100%;[\s\S]*?overflow:\s*hidden;[\s\S]*?text-overflow:\s*ellipsis;[\s\S]*?white-space:\s*nowrap;/);
+    expect(chatCoreCss).toMatch(/\.chat-reasoning-row__preview\s*\{[\s\S]*?flex:\s*1 1 0%;[\s\S]*?min-width:\s*0;[\s\S]*?max-width:\s*100%;[\s\S]*?overflow:\s*hidden;[\s\S]*?text-overflow:\s*ellipsis;[\s\S]*?white-space:\s*nowrap;/);
+    expect(chatWorkCss).toMatch(/\.chat-reasoning-row__headline\s*\{[\s\S]*?flex:\s*1;[\s\S]*?min-width:\s*0;[\s\S]*?overflow:\s*hidden;[\s\S]*?text-overflow:\s*ellipsis;[\s\S]*?white-space:\s*nowrap;/);
     expect(chatWorkCss).toMatch(/\.chat-reasoning-row__content\s*\{[\s\S]*?overflow-wrap:\s*anywhere;/);
     expect(chatWorkCss).toMatch(/\.chat-work-group,\s*\.chat-work-group__items\s*\{\s*min-width:\s*0;\s*max-width:\s*100%;\s*\}/);
     expect(chatWorkCss).toMatch(/\.chat-work-entry\s*\{[\s\S]*?min-width:\s*0;\s*max-width:\s*100%;/);
+    expect(chatWorkCss).toMatch(/\.chat-work-entry strong,\s*\.chat-work-group__label\s*\{[\s\S]*?flex:\s*0 1 auto;[\s\S]*?min-width:\s*0;[\s\S]*?overflow:\s*hidden;[\s\S]*?text-overflow:\s*ellipsis;[\s\S]*?white-space:\s*nowrap;/);
     expect(chatWorkCss).toMatch(/\.chat-working-caption\s*\{[\s\S]*?max-width:\s*100%;\s*overflow:\s*hidden;/);
 
     expect(chatSubagentsCss).toMatch(/\.chat-subagent-card\s*\{[\s\S]*?min-width:\s*0;\s*max-width:\s*100%;/);

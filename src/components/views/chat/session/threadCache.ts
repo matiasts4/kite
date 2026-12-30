@@ -537,6 +537,33 @@ export function mergeThreadMetadataUpdate(
   };
 }
 
+export function mergeHydratingThreadSnapshot(
+  existing: ExtendedChatThread,
+  incoming: ExtendedChatThread,
+  options: { preserveInFlightRunning: boolean; preserveQueue: boolean }
+): ExtendedChatThread {
+  const incomingItems = incoming.items ?? [];
+  const incomingIds = new Set(incomingItems.map((item) => item.id));
+  const localTail = (existing.items ?? []).filter((item) => !incomingIds.has(item.id));
+  const mergedItems = localTail.length > 0 ? [...incomingItems, ...localTail] : incomingItems;
+  const preserveError =
+    !options.preserveInFlightRunning &&
+    existing.status === 'error' &&
+    localTail.some((item) => item.kind === 'error');
+  const base =
+    options.preserveQueue && existing.queuedRuns && existing.queuedRuns.length > 0 && (incoming.queuedRuns?.length ?? 0) === 0
+      ? { ...incoming, queuedRuns: existing.queuedRuns }
+      : incoming;
+  return {
+    ...base,
+    items: mergedItems,
+    status: options.preserveInFlightRunning ? 'running' : preserveError ? 'error' : incoming.status,
+    ...(options.preserveInFlightRunning ? { stoppedByBuilder: false, turnFailure: undefined } : {}),
+    totalItemsCount: Math.max(incoming.totalItemsCount ?? 0, mergedItems.length),
+    isHydratingTail: false,
+  };
+}
+
 export function resolveDefaultProvider(
   agentEngine: string | undefined,
   currentAgentEngine: string | undefined

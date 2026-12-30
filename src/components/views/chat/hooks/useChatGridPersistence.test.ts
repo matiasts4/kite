@@ -16,6 +16,7 @@ import {
   isRoutineThreadSummary,
   pickPreferredAgentThread,
   pruneThreadsMapLru,
+  readCachedThread,
   readLastSelectedAgentThread,
   stripExternalizedAttachmentPreviews,
   toLocalHydrationStub,
@@ -836,6 +837,77 @@ describe('useChatGridPersistence hook', () => {
       for (const tid of createdVoiceThreads) {
         voiceSessionStore.clearThreadVoiceTurns(tid);
       }
+    }
+  });
+
+  it('never persists isHydratingTail shells (debounced or on unmount) and self-heals poisoned localStorage stubs', () => {
+    vi.useFakeTimers();
+    try {
+      const baseProps = {
+        agentId: null,
+        workspaceId: 'ws-1',
+        draftConfig: { provider: 'antigravity' as const, mode: 'acceptEdits' as const, model: null, effort: null },
+        setThreadsMap: vi.fn(),
+        knownThreadsList: [],
+        setKnownThreadsList: vi.fn(),
+        threadWithResolvedBinding: (t: ExtendedChatThread) => t,
+        attachmentsMapRef: { current: {} },
+        writeAttachments: vi.fn(),
+        isMountedRef: { current: true },
+      };
+
+      const hydratingShell = {
+        id: 't-shell-only',
+        title: 'Shell Only',
+        status: 'idle',
+        items: [],
+        isHydratingTail: true,
+      } as unknown as ExtendedChatThread;
+
+      const { rerender, unmount } = renderHook(
+        ({ threadsMap }) => useChatGridPersistence({ ...baseProps, threadsMap }),
+        { initialProps: { threadsMap: { 't-shell-only': hydratingShell } } }
+      );
+
+      // Debounced flush must skip optimistic hydrating shells
+      act(() => {
+        vi.advanceTimersByTime(THREAD_LOCAL_PERSIST_DEBOUNCE_MS + 10);
+      });
+      expect(localStorage.getItem(`${CHAT_THREAD_STORAGE_PREFIX}t-shell-only`)).toBeNull();
+
+      // Unmount flush must also skip optimistic hydrating shells
+      const hydratingWithOptimistic = {
+        ...hydratingShell,
+        items: [{ id: 'u-opt', kind: 'user', text: 'continua' }],
+        status: 'running',
+      } as unknown as ExtendedChatThread;
+      rerender({ threadsMap: { 't-shell-only': hydratingWithOptimistic } });
+      unmount();
+      expect(localStorage.getItem(`${CHAT_THREAD_STORAGE_PREFIX}t-shell-only`)).toBeNull();
+
+      // Once hydrated (isHydratingTail: false), persistence writes the real thread cleanly
+      const hydrated = {
+        ...hydratingShell,
+        isHydratingTail: false,
+        items: [{ id: 'm-real', kind: 'user', text: 'real history' }],
+      } as unknown as ExtendedChatThread;
+      renderHook(() =>
+        useChatGridPersistence({ ...baseProps, threadsMap: { 't-shell-only': hydrated } })
+      );
+      act(() => {
+        vi.advanceTimersByTime(THREAD_LOCAL_PERSIST_DEBOUNCE_MS + 10);
+      });
+      expect(localStorage.getItem(`${CHAT_THREAD_STORAGE_PREFIX}t-shell-only`)).toContain('real history');
+
+      // Legacy poisoned stub with isHydratingTail: true must be ignored and evicted on read
+      localStorage.setItem(
+        `${CHAT_THREAD_STORAGE_PREFIX}t-poisoned`,
+        JSON.stringify({ id: 't-poisoned', title: 'Poisoned', items: [], isHydratingTail: true })
+      );
+      expect(readCachedThread('t-poisoned')).toBeNull();
+      expect(localStorage.getItem(`${CHAT_THREAD_STORAGE_PREFIX}t-poisoned`)).toBeNull();
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

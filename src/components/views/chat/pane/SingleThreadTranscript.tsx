@@ -302,7 +302,7 @@ export const SingleThreadTranscript = React.memo(function SingleThreadTranscript
               </button>
             </div>
           )}
-          {isHydratingTail && displayedRows.length === 0 ? (
+          {isHydratingTail ? (
             <div
               className="chat-transcript__skeleton"
               data-testid="thread-tail-skeleton"

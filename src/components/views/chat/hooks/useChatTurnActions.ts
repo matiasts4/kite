@@ -464,6 +464,12 @@ export function useChatTurnActions({
       }
 
       if (!isMountedRef.current) return true;
+      if (!res || !res.thread || !res.thread.id) {
+        const errMsg =
+          (res as { error?: string } | null)?.error ||
+          'Failed to start chat turn: missing thread response.';
+        throw new Error(errMsg);
+      }
       const queuedBehindCompaction = Boolean(
         res.queuedBehindCompaction || res.compactionAlreadyActive
       );

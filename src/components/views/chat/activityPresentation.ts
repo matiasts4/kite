@@ -535,7 +535,7 @@ function plainTarget(detail: string | null | undefined): string {
   return text;
 }
 
-const HINT_KEYS = ['query', 'q', 'pattern', 'search', 'url', 'prompt', 'name', 'key', 'symbol', 'cwd', 'path'];
+const HINT_KEYS = ['query', 'q', 'pattern', 'search', 'url', 'prompt', 'name', 'key', 'symbol', 'path'];
 
 function argumentHint(item: ActivityItem): string {
   const record = detailRecord(item);

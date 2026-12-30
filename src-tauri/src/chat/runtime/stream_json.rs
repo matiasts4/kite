@@ -947,7 +947,29 @@ pub fn chars_chunks(text: &str, size: usize) -> Vec<String> {
     chunks
 }
 
+fn insert_item_before_later_assistant(thread: &mut Value, item: &Value) -> Option<String> {
+    let list = thread.get_mut("items").and_then(Value::as_array_mut)?;
+    let turn_start = list.iter().rposition(|it| it.get("kind").and_then(Value::as_str) == Some("user")).map_or(0, |i| i + 1);
+    let mut trailing_asst = list.len();
+    while trailing_asst > turn_start && list[trailing_asst - 1].get("kind").and_then(Value::as_str) == Some("assistant") { trailing_asst -= 1; }
+    let ts = item.get("createdAtUnixMs").and_then(Value::as_i64).filter(|&v| v > 0);
+    let insert_at = ts
+        .and_then(|t| (turn_start..trailing_asst).find(|&i| list[i].get("createdAtUnixMs").and_then(Value::as_i64).is_some_and(|v| v > t)))
+        .unwrap_or(trailing_asst);
+    let before_id = (insert_at < list.len()).then(|| list[insert_at].get("id").and_then(Value::as_str).map(str::to_string)).flatten();
+    if insert_at < list.len() { list.insert(insert_at, item.clone()); } else { list.push(item.clone()); }
+    crate::chat::thread_index::index_thread(thread);
+    before_id
+}
+
 pub fn record_acp_tool_update(thread_id: &str, run_id: &str, tool: crate::acp::AcpToolCall) {
+    record_acp_tool_update_at(thread_id, run_id, tool, None, false);
+}
+
+pub(super) fn record_acp_tool_update_at(
+    thread_id: &str, run_id: &str, tool: crate::acp::AcpToolCall,
+    created_at_ms: Option<i64>, before_later_assistant: bool,
+) {
     let runtime_active = super::state::is_thread_runtime_active(thread_id);
     let mut item = crate::chat::subagents::acp_tool_to_chat_item(&tool);
     let streaming = tool.status == "running" || tool.status == "pending";
@@ -1011,6 +1033,7 @@ pub fn record_acp_tool_update(thread_id: &str, run_id: &str, tool: crate::acp::A
         .and_then(Value::as_str)
         .is_some_and(|s| matches!(s, "completed" | "failed" | "stopped" | "cancelled"));
     let parent_active = runtime_active || thread_active;
+    let is_existing = existing.is_some();
     if let Some(ex) = existing {
         for key in ["toolName", "toolKind", "title", "detail"] {
             let incoming_generic = item
@@ -1103,6 +1126,8 @@ pub fn record_acp_tool_update(thread_id: &str, run_id: &str, tool: crate::acp::A
                 item["taskList"] = v;
             }
         }
+    } else if let Some(ts) = created_at_ms.filter(|&v| v > 0) {
+        item["createdAtUnixMs"] = json!(ts);
     }
 
     let item_tool_name = item
@@ -1142,23 +1167,21 @@ pub fn record_acp_tool_update(thread_id: &str, run_id: &str, tool: crate::acp::A
         super::pipeline::maybe_record_autonomous_tool_item(thread_id, run_id, &mut item);
     }
 
+    let before_item_id = {
+        let mut all_threads = threads().lock().unwrap();
+        all_threads.iter_mut().find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id)).and_then(|thread| {
+            let before_id = if !is_existing && before_later_assistant { insert_item_before_later_assistant(thread, &item) } else { upsert_item(thread, &item); None };
+            touch(thread);
+            before_id
+        })
+    };
     {
+        let mut ev = json!({ "kind": "upsert", "item": item.clone() });
+        if let Some(ref before_id) = before_item_id { ev["beforeItemId"] = json!(before_id); }
         let mut live = live_turns().lock().unwrap();
-        if let Some(run) = live.runs.get_mut(run_id) {
-            push_event(run, json!({ "kind": "upsert", "item": item.clone() }));
-        }
+        if let Some(run) = live.runs.get_mut(run_id) { push_event(run, ev); }
     }
     live_cv().notify_all();
-    {
-        let mut all_threads = threads().lock().unwrap();
-        if let Some(thread) = all_threads
-            .iter_mut()
-            .find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id))
-        {
-            upsert_item(thread, &item);
-            touch(thread);
-        }
-    }
     // Schedule diff calculation only after thread["items"] holds the item so kite-diff-worker can patch it reliably.
     crate::chat::checkpoints::schedule_turn_tool_diff(thread_id, run_id, &item, streaming);
     if retracted_unspawned_invoke {

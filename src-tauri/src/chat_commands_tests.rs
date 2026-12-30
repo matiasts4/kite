@@ -1478,3 +1478,34 @@ fn create_agent_chat_inherits_primary_place_workspace_when_omitted_and_respects_
     let _ = std::fs::remove_dir_all(&ws_primary_dir);
     let _ = std::fs::remove_dir_all(&ws_override_dir);
 }
+
+#[test]
+fn test_get_thread_orchestration_snapshot_includes_parent_metadata() {
+    let tid = "test-orch-snapshot-parent-meta-1111";
+    let _cleanup = RemoveThread(tid.to_string());
+    let mut thread = blank_thread(tid, None, "Evaluar portar Kite a Blood", "antigravity", Some("ws-kite"));
+    thread["model"] = json!("gemini-neon");
+    thread["status"] = json!("running");
+    thread["subagentRuns"] = json!([
+        {
+            "subagentId": "sub-1",
+            "role": "hunter",
+            "provider": "antigravity",
+            "model": "gemini-helium",
+            "items": [{ "id": "step-1", "kind": "assistant", "text": "verbose step" }]
+        }
+    ]);
+    {
+        let mut all = threads().lock().unwrap();
+        all.push(thread);
+    }
+
+    let snap = threads_cmd::get_thread_orchestration_snapshot(Some(json!({ "threadId": tid })));
+    assert_eq!(snap["threadId"], json!(tid));
+    assert_eq!(snap["title"], json!("Evaluar portar Kite a Blood"));
+    assert_eq!(snap["provider"], json!("antigravity"));
+    assert_eq!(snap["model"], json!("gemini-neon"));
+    assert_eq!(snap["workspaceId"], json!("ws-kite"));
+    assert_eq!(snap["status"], json!("running"));
+    assert_eq!(snap["subagentRuns"][0]["items"], json!([]));
+}

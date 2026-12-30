@@ -2,6 +2,7 @@ use serde_json::Value;
 
 mod attachments_cmd;
 mod background_tasks_cmd;
+mod orchestration_snapshot;
 mod subagents_ui;
 pub(crate) mod threads_cmd;
 mod turns_cmd;

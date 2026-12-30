@@ -256,7 +256,7 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
       activeRawStatus === 'waitinginput' ||
       activeRawStatus === 'awaiting_input');
   const activeProviderEngine = normalizeProviderEngine(
-    activeRun?.provider ?? thread?.provider,
+    activeRun?.provider || thread?.provider || undefined,
     activeRun?.model,
   );
   const leadingHasSubagentProviderLogo =
@@ -430,7 +430,7 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
                 aria-label={t('mainThreadAria', { title: parentThreadDisplayTitle })}
                 title={t('focusMainThreadTitle', { title: thread.title || thread.id })}
               >
-                <BrandLogo engine={thread.provider} size={11} />
+                {thread.provider ? <BrandLogo engine={thread.provider} size={11} /> : null}
                 <span className="subagent-inspector__parent-link-text">
                   {parentThreadDisplayTitle}
                 </span>
@@ -504,7 +504,7 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
                   {!hasSwarmAvatar && (
                     <SubagentRoleIcon
                       scope="subagent"
-                      provider={activeRun.provider ?? thread?.provider}
+                      provider={activeRun.provider || thread?.provider || undefined}
                       model={activeRun.model}
                       typeName={activeRun.typeName}
                       role={activeRun.role}
@@ -584,12 +584,12 @@ export const SubagentInspectorHeader: React.FC<SubagentInspectorHeaderProps> = (
               aria-label={t('hierarchyAria')}
               className="subagent-inspector__hierarchy-text"
             >
-              <BrandLogo engine={thread?.provider} size={11} />
+              {thread?.provider ? <BrandLogo engine={thread.provider} size={11} /> : null}
               <span>{t('hierarchyMainLabel', { model: parentModelLabel })}</span>
               <ArrowRight size={11} aria-hidden="true" className="subagent-inspector__hierarchy-arrow" />
               <span className="sr-only"> ➔ </span>
-              {!leadingHasSubagentProviderLogo && (
-                <BrandLogo engine={activeRun.provider ?? thread?.provider} size={11} />
+              {!leadingHasSubagentProviderLogo && (activeRun.provider || thread?.provider) && (
+                <BrandLogo engine={activeRun.provider || thread?.provider || undefined} size={11} />
               )}
               <span>{t('hierarchySubagentLabel', { model: resolvedSubagentModel })}</span>
             </span>

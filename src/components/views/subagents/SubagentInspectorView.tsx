@@ -217,7 +217,7 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
     }
   }, [visibleSteps]);
 
-  const parentModelLabel = formatInspectorModelName(thread?.model, thread?.provider, locale);
+  const parentModelLabel = formatInspectorModelName(thread?.model, thread?.provider || null, locale);
   const showingThreadOverview =
     scope === 'thread' && mode === 'subagent' && runs.length > 1 && !activeRun;
   const fromGlobalView = isGlobalScope && Boolean(globalTarget);
@@ -620,7 +620,7 @@ export const SubagentInspectorView: React.FC<SubagentInspectorViewProps> = ({
           threadId={thread?.id ?? null}
           swarmState={swarmState}
           parentModelLabel={parentModelLabel}
-          parentProvider={thread?.provider ?? null}
+          parentProvider={thread?.provider || null}
           subagentRuns={runs}
           onInspectWorker={handleInspectWorker}
           onSwarmUpdated={(nextSwarm) =>

@@ -1676,6 +1676,32 @@ describe('SingleThreadPane component', () => {
     expect(screen.getByTestId('thread-composer-region')).toBeInTheDocument();
   });
 
+  it('keeps thread-tail-skeleton visible while isHydratingTail is true even when an optimistic prompt row is present', () => {
+    const hydratingWithPrompt = createThread({
+      id: 'thread-hydrating-with-prompt',
+      isHydratingTail: true,
+      items: [
+        {
+          id: 'opt-1',
+          kind: 'user',
+          text: 'continua',
+          title: null,
+          detail: null,
+          status: 'completed',
+          streaming: false,
+          exitCode: null,
+          createdAtUnixMs: 1000,
+          attachments: [],
+        },
+      ],
+    });
+
+    render(<SingleThreadPane {...defaultProps} thread={hydratingWithPrompt} />);
+
+    expect(screen.getByTestId('thread-tail-skeleton')).toBeInTheDocument();
+    expect(screen.getByText('continua')).toBeInTheDocument();
+  });
+
   it('reveals the entire conversation in a single click on Show earlier messages (>248 local rows and backend tail)', async () => {
     const buildItems = (start: number, count: number): ChatItem[] =>
       Array.from({ length: count }, (_, idx) => {

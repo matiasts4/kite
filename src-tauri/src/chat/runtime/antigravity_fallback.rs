@@ -25,7 +25,7 @@ use super::antigravity_planner_error::{
     extract_terminal_step_error, is_error_step, is_failed_planner_status, is_failed_planner_step,
 };
 use super::state::{emit_notice_item, live_cv, live_turns};
-use super::stream_json::{emit_fallback_step_deltas, record_acp_tool_update};
+use super::stream_json::{emit_fallback_step_deltas, record_acp_tool_update_at};
 use super::turn::append_event;
 
 pub const STALL_PROBE_DELAY: Duration = Duration::from_secs(12);
@@ -870,6 +870,7 @@ impl AsyncStepTracker {
             }
             "GENERIC" => {
                 let step_failed = matches!(step.status.as_str(), "ERROR" | "FAILED")
+                    || is_validation_error_content(&step.content)
                     || step
                         .content
                         .contains("Encountered error in step execution:");
@@ -1608,28 +1609,21 @@ fn supersede_fallback_tool_item(
 }
 
 fn record_tool_step(
-    thread_id: &str,
-    run_id: &str,
-    tool_id: String,
-    tc: TranscriptToolCall,
-    status: &str,
-    output: Option<String>,
+    thread_id: &str, run_id: &str, tool_id: String, tc: TranscriptToolCall,
+    status: &str, output: Option<String>, created_at_ms: Option<i64>, before_later_assistant: bool,
 ) {
     let acp_tool = build_acp_tool_call(
-        tool_id,
-        &tc.name,
-        tc.args,
-        status.to_string(),
-        output,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
+        tool_id, &tc.name, tc.args, status.to_string(), output,
+        None, None, None, None, None, None, None,
     );
-    record_acp_tool_update(thread_id, run_id, acp_tool);
+    record_acp_tool_update_at(thread_id, run_id, acp_tool, created_at_ms, before_later_assistant);
+}
+
+fn is_validation_error_content(content: &str) -> bool {
+    let trimmed = content.trim_start();
+    let prefix = "error invalid tool call";
+    trimmed.get(..prefix.len()).is_some_and(|h| h.eq_ignore_ascii_case(prefix))
+        && trimmed.as_bytes().get(prefix.len()).is_none_or(|b| *b == b':' || b.is_ascii_whitespace())
 }
 
 fn generic_step_status(step: &TranscriptStep, is_background_task: bool) -> (&'static str, bool) {
@@ -1639,7 +1633,8 @@ fn generic_step_status(step: &TranscriptStep, is_background_task: bool) -> (&'st
     match step.status.as_str() {
         "ERROR" | "FAILED" => ("failed", true),
         "RUNNING" => ("running", false),
-        _ if step.content.contains("Encountered error in step execution:") => ("failed", true),
+        _ if is_validation_error_content(&step.content)
+            || step.content.contains("Encountered error in step execution:") => ("failed", true),
         _ => ("completed", true),
     }
 }
@@ -2004,6 +1999,11 @@ pub fn poll_transcript_catchup_in_dir(
         .filter(|s| is_error_step(s))
         .map(|s| s.step_index)
         .max();
+    let latest_assistant_text_step = turn_slice
+        .iter()
+        .filter(|s| s.step_type == "PLANNER_RESPONSE" && !is_failed_planner_step(s) && !s.content.trim().is_empty())
+        .map(|s| s.step_index)
+        .max();
 
     let mut projected = false;
     let mut saw_system_or_subagent = false;
@@ -2082,14 +2082,8 @@ pub fn poll_transcript_catchup_in_dir(
                         if let Some((gen_step_idx, tool_id, tc)) =
                             state.pending_bg_task_tools.remove(&sender)
                         {
-                            record_tool_step(
-                                thread_id,
-                                run_id,
-                                tool_id,
-                                tc,
-                                "completed",
-                                (!output.is_empty()).then_some(output),
-                            );
+                            let out = (!output.is_empty()).then_some(output);
+                            record_tool_step(thread_id, run_id, tool_id, tc, "completed", out, None, false);
                             state.completed_generic_steps.insert(gen_step_idx);
                             projected = true;
                         }
@@ -2101,14 +2095,8 @@ pub fn poll_transcript_catchup_in_dir(
                         if let Some((gen_step_idx, tool_id, tc)) =
                             state.pending_bg_task_tools.remove(&sender)
                         {
-                            record_tool_step(
-                                thread_id,
-                                run_id,
-                                tool_id,
-                                tc,
-                                "stopped",
-                                (!output.is_empty()).then_some(output),
-                            );
+                            let out = (!output.is_empty()).then_some(output);
+                            record_tool_step(thread_id, run_id, tool_id, tc, "stopped", out, None, false);
                             state.completed_generic_steps.insert(gen_step_idx);
                             projected = true;
                         }
@@ -2119,7 +2107,7 @@ pub fn poll_transcript_catchup_in_dir(
                     let pending: Vec<(String, (i64, String, TranscriptToolCall))> =
                         state.pending_bg_task_tools.drain().collect();
                     for (sender, (gen_step_idx, tool_id, tc)) in pending {
-                        record_tool_step(thread_id, run_id, tool_id, tc, "stopped", None);
+                        record_tool_step(thread_id, run_id, tool_id, tc, "stopped", None, None, false);
                         state.completed_generic_steps.insert(gen_step_idx);
                         state.settled_task_ids.insert(sender);
                         projected = true;
@@ -2196,24 +2184,20 @@ pub fn poll_transcript_catchup_in_dir(
                             } else {
                                 (!gen_step.content.trim().is_empty()).then(|| gen_step.content.clone())
                             };
-                            record_tool_step(thread_id, run_id, tool_id, tc, status, out);
+                            let before_asst = latest_assistant_text_step.is_some_and(|last| expected_step < last);
+                            record_tool_step(thread_id, run_id, tool_id, tc, status, out, gen_step.created_at_ms.or(step.created_at_ms), before_asst);
                             if is_done {
                                 state.completed_generic_steps.insert(expected_step);
                             }
                             projected = true;
                         } else if interrupted_tool {
-                            record_tool_step(
-                                thread_id,
-                                run_id,
-                                tool_id,
-                                tc,
-                                "failed",
-                                Some(INTERRUPTED_TOOL_TEXT.to_string()),
-                            );
+                            let before_asst = latest_assistant_text_step.is_some_and(|last| expected_step < last);
+                            record_tool_step(thread_id, run_id, tool_id, tc, "failed", Some(INTERRUPTED_TOOL_TEXT.to_string()), step.created_at_ms, before_asst);
                             state.completed_generic_steps.insert(expected_step);
                             projected = true;
                         } else if state.emitted_running_tool_steps.insert(expected_step) {
-                            record_tool_step(thread_id, run_id, tool_id, tc, "running", None);
+                            let before_asst = latest_assistant_text_step.is_some_and(|last| expected_step < last);
+                            record_tool_step(thread_id, run_id, tool_id, tc, "running", None, step.created_at_ms, before_asst);
                             projected = true;
                         }
                     }
@@ -2254,7 +2238,8 @@ pub fn poll_transcript_catchup_in_dir(
                         if is_done || state.emitted_running_tool_steps.insert(step.step_index) {
                             if let Some((tool_id, tc)) = state.pending_tool_map.get(&step.step_index).cloned() {
                                 let out = (!step.content.trim().is_empty()).then(|| step.content.clone());
-                                record_tool_step(thread_id, run_id, tool_id, tc, status, out);
+                                let before_asst = latest_assistant_text_step.is_some_and(|last| step.step_index < last);
+                                record_tool_step(thread_id, run_id, tool_id, tc, status, out, step.created_at_ms, before_asst);
                                 projected = true;
                             }
                         }

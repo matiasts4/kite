@@ -423,6 +423,34 @@ describe('tool labels', () => {
     ).toBe('Working');
   });
 
+  it('does not leak cwd basename as an argument hint on MCP or generic tool calls', () => {
+    expect(
+      activityTraceLabel(
+        item({
+          kind: 'tool',
+          title: 'call mcp tool',
+          toolName: 'call_mcp_tool',
+          toolKind: 'mcpToolCall',
+          status: 'failed',
+          detail: '{"cwd":"C:\\\\Users\\\\PC\\\\Desktop\\\\Proyectos\\\\kite","project":"kite","title":"summary"}',
+          text: "Error invalid tool call: invalid arguments:\n- missing properties 'ServerName', 'ToolName'",
+        }),
+      ),
+    ).toBe('call mcp tool');
+    expect(
+      activityTraceLabel(
+        item({
+          kind: 'tool',
+          title: 'kite-memory · mem_current_project',
+          toolName: 'call_mcp_tool',
+          serverName: 'kite-memory',
+          toolKind: 'mcpToolCall',
+          detail: '{"Arguments":{"cwd":"C:\\\\Users\\\\PC\\\\Desktop\\\\Proyectos\\\\kite"},"ServerName":"kite-memory","ToolName":"mem_current_project"}',
+        }),
+      ),
+    ).toBe('kite-memory · mem_current_project');
+  });
+
   it('localizes activity labels cleanly when locale is es', () => {
     expect(workingLine(1_000, 4_200, 'es')).toBe('Trabajando · 3s');
     expect(workingLine(null, 5_000, 'es')).toBe('Trabajando…');

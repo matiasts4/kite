@@ -27,36 +27,65 @@ describe('BloodCanvasViewport', () => {
       ok: true,
       surfaceId: 'surf-blood-1',
       dataBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB',
-      mimeType: 'image/jpeg',
+      mimeType: 'image/png',
       width: 1000,
       height: 600,
       deviceScaleFactor: 1.5,
       engine: 'blood',
     });
-    ipcMocks.dispatchBloodBrowserInput.mockResolvedValue({
-      ok: true,
-      surfaceId: 'surf-blood-1',
-      skipped: true,
-      streamed: true,
-      engine: 'blood',
+    ipcMocks.dispatchBloodBrowserInput.mockImplementation(async (_sid, input) => {
+      if (input.kind === 'watch') {
+        return {
+          ok: true,
+          surfaceId: 'surf-blood-1',
+          dataBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB',
+          mimeType: 'image/png',
+          width: 1000,
+          height: 600,
+          deviceScaleFactor: 1.5,
+          streamed: true,
+          engine: 'blood',
+        };
+      }
+      return {
+        ok: true,
+        surfaceId: 'surf-blood-1',
+        skipped: true,
+        streamed: true,
+        engine: 'blood',
+      };
     });
   });
 
-  it('captures initial JPEG frame and forwards non-blocking mouse, keyboard, and coalesced wheel input', async () => {
+  it('starts on-demand watch on mount, forwards input, opens in WebView2, and unwatches on unmount', async () => {
     const origRaf = globalThis.requestAnimationFrame;
     const rafQueue: FrameRequestCallback[] = [];
     globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
       rafQueue.push(cb);
       return rafQueue.length;
     }) as typeof requestAnimationFrame;
+    const onOpenInWebView2 = vi.fn();
 
     try {
-      render(<BloodCanvasViewport surfaceId="surf-blood-1" url="http://localhost:5173" />);
+      const { unmount } = render(
+        <BloodCanvasViewport
+          surfaceId="surf-blood-1"
+          url="http://localhost:5173"
+          onOpenInWebView2={onOpenInWebView2}
+        />
+      );
 
       await waitFor(() => {
         expect(screen.getByTestId('blood-viewport-frame')).toBeInTheDocument();
       });
-      expect(ipcMocks.captureBloodBrowserFrame).toHaveBeenCalledWith('surf-blood-1', 'jpeg', 82);
+      expect(screen.getByTestId('blood-viewport-badge')).toHaveTextContent('Agent · Blood');
+      expect(ipcMocks.dispatchBloodBrowserInput).toHaveBeenCalledWith(
+        'surf-blood-1',
+        expect.objectContaining({ kind: 'watch' })
+      );
+
+      fireEvent.click(screen.getByTestId('blood-open-in-webview2'));
+      expect(onOpenInWebView2).toHaveBeenCalledWith('http://localhost:5173');
 
       const viewport = screen.getByTestId('blood-canvas-viewport');
       fireEvent.mouseDown(viewport, { clientX: 50, clientY: 30, button: 0, detail: 1 });
@@ -119,6 +148,11 @@ describe('BloodCanvasViewport', () => {
             skipCapture: true,
           })
         );
+      });
+
+      unmount();
+      expect(ipcMocks.dispatchBloodBrowserInput).toHaveBeenCalledWith('surf-blood-1', {
+        kind: 'unwatch',
       });
     } finally {
       globalThis.requestAnimationFrame = origRaf;

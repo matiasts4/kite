@@ -78,3 +78,18 @@
   font-size: var(--text-micro, 10px);
   padding: 0 2px;
 }
+
+.blood-canvas-viewport__open-wv {
+  border: 0;
+  border-left: 1px solid var(--panel-stroke);
+  background: transparent;
+  color: var(--accent, var(--text-primary));
+  cursor: pointer;
+  font-size: var(--text-micro, 10px);
+  font-weight: var(--weight-semibold, 600);
+  padding: 0 4px 0 6px;
+}
+
+.blood-canvas-viewport__open-wv:hover {
+  text-decoration: underline;
+}

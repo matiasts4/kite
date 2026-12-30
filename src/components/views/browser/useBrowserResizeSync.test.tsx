@@ -76,4 +76,46 @@ describe('useBrowserResizeSync retained-surface-attached recovery', () => {
     expect(refreshPresentation).toHaveBeenCalledTimes(1);
     expect(refreshPresentation).toHaveBeenCalledWith(true);
   });
+
+  it('hides the native HWND during splitter drag when a freeze-frame is ready and restores on release', () => {
+    const refreshPresentation = vi.fn();
+    const setLiveDragging = vi.fn();
+    const setDragHidden = vi.fn();
+    const session = {
+      refreshPresentation,
+      setLiveDragging,
+      setDragHidden,
+    } as unknown as BrowserSurfaceSession;
+
+    function FreezeHost() {
+      const anchorRef = useRef<HTMLDivElement | null>(null);
+      useBrowserResizeSync({
+        anchorRef,
+        session,
+        isDeviceMode: false,
+        onAnchorBoxChange: () => undefined,
+        canFreezeDuringDrag: () => true,
+      });
+      return <div ref={anchorRef} />;
+    }
+
+    render(<FreezeHost />);
+    refreshPresentation.mockClear();
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent('kite:browser-drag-state', { detail: { dragging: true } }));
+    });
+    expect(setDragHidden).toHaveBeenCalledWith(true);
+
+    // Per-frame drag bounds events must not push SetWindowPos updates while frozen.
+    act(() => {
+      window.dispatchEvent(new CustomEvent('kite:browser-drag-bounds', { detail: {} }));
+    });
+    expect(refreshPresentation).not.toHaveBeenCalled();
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent('kite:browser-drag-state', { detail: { dragging: false } }));
+    });
+    expect(setDragHidden).toHaveBeenCalledWith(false);
+  });
 });

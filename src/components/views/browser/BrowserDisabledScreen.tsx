@@ -18,27 +18,18 @@ export const BrowserDisabledScreen: React.FC<BrowserDisabledScreenProps> = ({
     >
       <strong>Embedded Browser Disabled (0 RAM)</strong>
       <p>
-        WebView2 and Blood Browser are both turned off so no background browser processes consume
-        memory. Choose an engine whenever you need it.
+        Both WebView2 and Blood Agent Runtime are turned off so no background browser processes
+        consume memory. Re-enable whenever you want to browse or let AI agents inspect pages.
       </p>
       <div className="browser-settings__engine-actions">
         <button
           type="button"
           className="primary-button browser-settings__action-btn"
-          data-testid="browser-disabled-enable-blood"
-          disabled={busy}
-          onClick={() => onSelectEngine('blood')}
-        >
-          Use Blood Browser
-        </button>
-        <button
-          type="button"
-          className="secondary-button browser-settings__action-btn"
           data-testid="browser-disabled-enable-webview2"
           disabled={busy}
           onClick={() => onSelectEngine('webview2')}
         >
-          Use WebView2
+          Enable Browser (WebView2)
         </button>
       </div>
     </div>

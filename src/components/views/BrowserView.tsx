@@ -437,12 +437,12 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
     },
     [],
   );
-  useBrowserResizeSync({
-    anchorRef,
-    session,
-    isDeviceMode,
-    onAnchorBoxChange: handleAnchorBoxChange,
-  });
+  const freezeFrameSrcRef = useRef(freezeFrameSrc);
+  freezeFrameSrcRef.current = freezeFrameSrc;
+  const viewEngineRef = useRef(view?.engine);
+  viewEngineRef.current = view?.engine;
+  const canFreezeDuringDrag = useCallback(() => Boolean(freezeFrameSrcRef.current && viewEngineRef.current !== 'blood'), []);
+  useBrowserResizeSync({ anchorRef, session, isDeviceMode, onAnchorBoxChange: handleAnchorBoxChange, canFreezeDuringDrag });
 
   // Record visited URLs into persisted history once a page finishes loading.
   useEffect(() => {
@@ -684,8 +684,7 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
     phase === 'ready' &&
     !hasNavError &&
     Boolean(freezeFrameSrc) &&
-    freezeFrameAspectOk &&
-    (effectiveOccluded || !isDraggingResize);
+    (isDraggingResize || freezeFrameAspectOk);
 
   return (
     <div
@@ -861,7 +860,7 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
           <BrowserFreezeUnderlay
             visible={canRenderFreezeBackdrop && view?.engine !== 'blood'}
             src={freezeFrameSrc}
-            occluded={effectiveOccluded}
+            occluded={effectiveOccluded || isDraggingResize}
             showDevicePreview={showDevicePreview}
             localFittedBounds={localFittedBounds}
             freezeFrame={freezeFrame}
@@ -886,7 +885,11 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
           {/* Native WebView2 Mounting Anchor or Interactive Blood Canvas Viewport */}
           <div className="browser-runtime__anchor" ref={anchorRef}>
             {engineMode !== 'disabled' && phase === 'ready' && view?.engine === 'blood' && (
-              <BloodCanvasViewport surfaceId={view.surfaceId} url={view.displayUrl} />
+              <BloodCanvasViewport
+                surfaceId={view.surfaceId}
+                url={view.displayUrl}
+                onOpenInWebView2={(targetUrl) => void session.detachToBlank().then(() => session.openAddress(targetUrl))}
+              />
             )}
             {showDevicePreview && localFittedBounds !== null && (
               <>

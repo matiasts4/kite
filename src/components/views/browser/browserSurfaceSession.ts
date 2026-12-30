@@ -133,14 +133,7 @@ interface DeferredOutwardExpand {
   framesRemaining: number;
 }
 
-/**
- * Number of animation frames to wait before moving a native child WebView2 HWND outward
- * past its previous boundary. In Chromium/WebView2 on Windows, DOM layout changes written
- * inside rAF N are painted, rasterized, and swapped to DWM after rAF N+1; waiting 2 frames
- * ensures the parent divider line is already visible on screen before Win32 SetWindowPos
- * expands the child HWND (preventing border overshoot on both left and right edges while
- * keeping continuous streaming and 0-frame lag on shrink).
- */
+// Wait 2 rAFs before outward HWND expansion so parent DWM paints first (0-frame lag on shrink).
 const OUTWARD_EXPAND_PAINT_FRAMES = 2;
 const MAX_DEFERRED_EXPAND_QUEUE = 4;
 
@@ -162,6 +155,7 @@ export class BrowserSurfaceSession {
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private pollInFlight = false;
   private occluded = false;
+  private dragHidden = false;
   private liveDragging = false;
   private disposed = false;
   private pendingCloseTarget: BrowserTargetRef | null = null;
@@ -210,6 +204,14 @@ export class BrowserSurfaceSession {
     else this.updatePolling();
   };
 
+  /** Temporarily hides the native WebView2 HWND during splitter drag while a freeze-frame renders. */
+  setDragHidden = (hidden: boolean): void => {
+    if (this.disposed || this.dragHidden === hidden) return;
+    this.dragHidden = hidden;
+    if (hidden) this.clearExpandPipeline();
+    this.refreshPresentation(true);
+  };
+
   /** Recomputes bounds and visibility from the anchor and queues a presentation update if needed. */
   refreshPresentation = (forceFullPresent = false): void => {
     const view = this.state.view;
@@ -238,7 +240,7 @@ export class BrowserSurfaceSession {
     const request: PresentationRequest = {
       target: targetOf(this.owner, view.surfaceId, view.descriptorId),
       bounds: this.lastBounds,
-      visible: measured !== null && anchor !== null && anchor.visible && !this.occluded,
+      visible: measured !== null && anchor !== null && anchor.visible && !this.occluded && !this.dragHidden,
       generation: this.generation,
       forceFullPresent,
     };

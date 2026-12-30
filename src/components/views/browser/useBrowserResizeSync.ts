@@ -13,6 +13,7 @@ export interface UseBrowserResizeSyncOptions {
   session: BrowserSurfaceSession;
   isDeviceMode: boolean;
   onAnchorBoxChange: (next: { width: number; height: number } | null) => void;
+  canFreezeDuringDrag?: () => boolean;
 }
 
 /**
@@ -30,11 +31,14 @@ export function useBrowserResizeSync({
   session,
   isDeviceMode,
   onAnchorBoxChange,
+  canFreezeDuringDrag,
 }: UseBrowserResizeSyncOptions): void {
   const isDeviceModeRef = useRef<boolean>(isDeviceMode);
   isDeviceModeRef.current = isDeviceMode;
   const onAnchorBoxChangeRef = useRef(onAnchorBoxChange);
   onAnchorBoxChangeRef.current = onAnchorBoxChange;
+  const canFreezeDuringDragRef = useRef(canFreezeDuringDrag);
+  canFreezeDuringDragRef.current = canFreezeDuringDrag;
 
   useEffect(() => {
     if (!isDeviceMode) {
@@ -59,6 +63,7 @@ export function useBrowserResizeSync({
     let dragSyncedThisFrame = false;
     let trailingNeeded = false;
     let draggingNow = false;
+    let frozenDuringDrag = false;
     let lastWindowScaleFactor: number | null = null;
     let wasMinimized = false;
     let active = true;
@@ -89,6 +94,10 @@ export function useBrowserResizeSync({
 
     const onObservedResize = () => {
       if (draggingNow) {
+        if (frozenDuringDrag) {
+          syncAnchorBox();
+          return;
+        }
         // RightDock/Sidebar drag already dispatches BROWSER_DRAG_BOUNDS_EVENT in the same rAF.
         // Skip duplicate same-frame layout read + IPC push while preserving fallback syncs.
         if (dragSyncedThisFrame) return;
@@ -138,8 +147,22 @@ export function useBrowserResizeSync({
         cancelAnimationFrame(postDragSettleRafId);
         postDragSettleRafId = null;
       }
-      if (!draggingNow) {
-        syncNow(false);
+      if (draggingNow) {
+        if (
+          typeof session.setDragHidden === 'function' &&
+          Boolean(canFreezeDuringDragRef.current?.())
+        ) {
+          frozenDuringDrag = true;
+          session.setDragHidden(true);
+        }
+      } else {
+        const wasFrozen = frozenDuringDrag;
+        frozenDuringDrag = false;
+        if (wasFrozen && typeof session.setDragHidden === 'function') {
+          session.setDragHidden(false);
+        } else {
+          syncNow(false);
+        }
         if (typeof requestAnimationFrame === 'function') {
           postDragSettleRafId = requestAnimationFrame(() => {
             postDragSettleRafId = null;
@@ -156,6 +179,10 @@ export function useBrowserResizeSync({
     const onDragBounds = (event: Event) => {
       const detail = (event as CustomEvent<{ forceFullPresent?: boolean }> | undefined)?.detail;
       const force = Boolean(detail?.forceFullPresent);
+      if (draggingNow && frozenDuringDrag && !force) {
+        syncAnchorBox();
+        return;
+      }
       if (draggingNow && !force) {
         armDragFrameDedup();
       }
@@ -235,6 +262,9 @@ export function useBrowserResizeSync({
         window.clearTimeout(windowResizeSettleTimer);
       }
       if (draggingNow) {
+        if (frozenDuringDrag && typeof session.setDragHidden === 'function') {
+          session.setDragHidden(false);
+        }
         session.setLiveDragging(false);
       }
       observer.disconnect();

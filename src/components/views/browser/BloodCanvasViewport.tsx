@@ -7,6 +7,7 @@ import './blood-viewport.css';
 export interface BloodCanvasViewportProps {
   surfaceId: string;
   url: string;
+  onOpenInWebView2?: (url: string) => void;
 }
 
 const HOVER_THROTTLE_MS = 33;
@@ -61,7 +62,11 @@ interface PendingWheelState {
  * (with `<img>` fallback in jsdom), coalesces wheel bursts per animation frame,
  * forwards throttled hover moves, and syncs host `devicePixelRatio` cleanly.
  */
-export const BloodCanvasViewport: React.FC<BloodCanvasViewportProps> = ({ surfaceId, url }) => {
+export const BloodCanvasViewport: React.FC<BloodCanvasViewportProps> = ({
+  surfaceId,
+  url,
+  onOpenInWebView2,
+}) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [frame, setFrame] = useState<BloodBrowserFrameDto | null>(null);
@@ -146,22 +151,53 @@ export const BloodCanvasViewport: React.FC<BloodCanvasViewportProps> = ({ surfac
     [surfaceId, applyIncomingFrame]
   );
 
-  // Subscribe to live screencast frames and capture one initial crisp JPEG on tab switch.
+  // Start on-demand screencast + crisp lossless PNG on watch, and stop screencast on unmount.
   useEffect(() => {
     let active = true;
-    const captureFn = readOptionalFn<
-      (sid: string, fmt?: 'png' | 'jpeg', quality?: number) => Promise<BloodBrowserFrameDto>
-    >('captureBloodBrowserFrame');
-    if (captureFn) {
-      void captureFn(surfaceId, 'jpeg', 82)
+    const rect = containerRef.current?.getBoundingClientRect();
+    const watchWidth = rect && rect.width >= 80 ? Math.max(320, Math.round(rect.width)) : undefined;
+    const watchHeight = rect && rect.height >= 80 ? Math.max(240, Math.round(rect.height)) : undefined;
+    const watchDpr = readClampedDpr();
+    if (watchWidth && watchHeight) {
+      lastSizeRef.current = { width: watchWidth, height: watchHeight, dpr: watchDpr };
+    }
+    const dispatchFn = readOptionalFn<
+      (sid: string, input: BloodBrowserInputPayload) => Promise<BloodBrowserFrameDto>
+    >('dispatchBloodBrowserInput');
+    if (dispatchFn) {
+      void dispatchFn(surfaceId, {
+        kind: 'watch',
+        ...(watchWidth && watchHeight ? { width: watchWidth, height: watchHeight } : {}),
+        deviceScaleFactor: watchDpr,
+      })
         .then((res) => {
           if (active && res?.dataBase64) {
             applyIncomingFrame(res);
           }
         })
         .catch(() => {
-          /* First frame may arrive via browser:blood-frame once navigation settles */
+          const captureFn = readOptionalFn<
+            (sid: string, fmt?: 'png' | 'jpeg', quality?: number) => Promise<BloodBrowserFrameDto>
+          >('captureBloodBrowserFrame');
+          if (captureFn) {
+            void captureFn(surfaceId, 'png', 100)
+              .then((res) => {
+                if (active && res?.dataBase64) applyIncomingFrame(res);
+              })
+              .catch(() => undefined);
+          }
         });
+    } else {
+      const captureFn = readOptionalFn<
+        (sid: string, fmt?: 'png' | 'jpeg', quality?: number) => Promise<BloodBrowserFrameDto>
+      >('captureBloodBrowserFrame');
+      if (captureFn) {
+        void captureFn(surfaceId, 'png', 100)
+          .then((res) => {
+            if (active && res?.dataBase64) applyIncomingFrame(res);
+          })
+          .catch(() => undefined);
+      }
     }
 
     let unlisten: (() => void) | null = null;
@@ -184,6 +220,9 @@ export const BloodCanvasViewport: React.FC<BloodCanvasViewportProps> = ({ surfac
     return () => {
       active = false;
       unlisten?.();
+      if (dispatchFn) {
+        void dispatchFn(surfaceId, { kind: 'unwatch' }).catch(() => undefined);
+      }
     };
   }, [surfaceId, url, applyIncomingFrame]);
 
@@ -384,7 +423,22 @@ export const BloodCanvasViewport: React.FC<BloodCanvasViewportProps> = ({ surfac
           className={`blood-canvas-viewport__dot${streaming ? ' blood-canvas-viewport__dot--live' : ''}`}
           aria-hidden="true"
         />
-        <span>Blood Engine</span>
+        <span>Agent · Blood</span>
+        {onOpenInWebView2 && url && url !== 'about:blank' && (
+          <button
+            type="button"
+            className="blood-canvas-viewport__open-wv"
+            data-testid="blood-open-in-webview2"
+            title="Open this page in a native 60 FPS WebView2 tab"
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenInWebView2(url);
+            }}
+          >
+            WebView2 ↗
+          </button>
+        )}
         <button
           type="button"
           className="blood-canvas-viewport__refresh"

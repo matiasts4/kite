@@ -1,6 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
-import type { BloodTransportMode, BrowserEngineMode, BrowserEngineStatus } from '../../../types';
+import type {
+  AgentBrowserEngine,
+  BloodTransportMode,
+  BrowserEngineMode,
+  BrowserEngineStatus,
+} from '../../../types';
 import {
   getBrowserEngineStatus,
   installBloodBrowserRuntime,
@@ -13,8 +18,12 @@ import { SegmentedIndicator } from '../../ui/SegmentedIndicator';
 
 const ENGINE_OPTIONS: ReadonlyArray<{ id: BrowserEngineMode; label: string }> = [
   { id: 'webview2', label: 'WebView2' },
-  { id: 'blood', label: 'Blood Browser' },
   { id: 'disabled', label: 'Off (0 RAM)' },
+];
+
+const AGENT_ENGINE_OPTIONS: ReadonlyArray<{ id: AgentBrowserEngine; label: string }> = [
+  { id: 'blood', label: 'Blood Browser' },
+  { id: 'webview2', label: 'WebView2' },
 ];
 
 const TRANSPORT_OPTIONS: ReadonlyArray<{ id: BloodTransportMode; label: string }> = [
@@ -62,31 +71,31 @@ function getLiveStatus(
     };
   }
 
-  if (status.engineMode === 'webview2') {
+  if (status.agentEngine === 'webview2') {
     const count = status.activeWebview2Surfaces;
     return {
       tone: hasError ? 'error' : 'running',
       title: 'WebView2 · Active',
       detail:
         count === 1
-          ? '1 active WebView2 surface.'
-          : `${count} active WebView2 surfaces.`,
+          ? 'Human & agent tabs use WebView2 (1 active surface).'
+          : `Human & agent tabs use WebView2 (${count} active surfaces).`,
     };
   }
 
   if (busyAction === 'install') {
     return {
       tone: 'busy',
-      title: 'Blood Browser · Downloading & verifying SHA-256...',
-      detail: 'Preparing the official MIT runtime.',
+      title: 'Blood Agent Runtime · Downloading & verifying SHA-256...',
+      detail: 'Preparing the official MIT runtime for AI agent tabs.',
     };
   }
 
   if (busyAction === 'start') {
     return {
       tone: 'busy',
-      title: 'Blood Browser · Starting runtime...',
-      detail: 'Launching CDP endpoint.',
+      title: 'Blood Agent Runtime · Starting...',
+      detail: 'Launching loopback CDP endpoint for AI agents.',
     };
   }
 
@@ -95,31 +104,33 @@ function getLiveStatus(
     const transportLabel = TRANSPORT_LABELS[transportKey] ?? transportKey;
     const endpoint = status.bloodCdpUrl ?? 'loopback CDP';
     const tabs = status.activeBloodSurfaces;
-    const tabLabel = tabs === 1 ? '1 active tab' : `${tabs} active tabs`;
+    const tabLabel = tabs === 1 ? '1 agent tab' : `${tabs} agent tabs`;
     return {
       tone: 'running',
-      title: 'Blood Browser · Running',
-      detail: `${transportLabel} · ${endpoint} · ${tabLabel}`,
+      title: 'Hybrid Mode · Blood Agents Running',
+      detail: `Your tabs: WebView2 · Agents: ${transportLabel} (${endpoint}) · ${tabLabel}`,
     };
   }
 
   if (!status.bloodInstalled && status.bloodRuntime.transport !== 'external') {
     return {
-      tone: 'error',
-      title: 'Blood Browser · Setup required',
-      detail: 'Install the official MIT runtime once to launch Blood Browser.',
+      tone: 'standby',
+      title: 'Hybrid Mode · Blood Setup Required',
+      detail:
+        'Your tabs use WebView2. Install Blood once for fast ~31 MiB agent tabs (auto-falls back to WebView2 until ready).',
     };
   }
 
   return {
     tone: hasError ? 'error' : 'standby',
-    title: 'Blood Browser · Ready (Standby)',
-    detail: 'Starts automatically when you open a browser tab, or click Start Runtime.',
+    title: 'Hybrid Mode · Blood Agents Ready (Standby)',
+    detail: 'Your tabs use WebView2. Blood starts automatically when an AI agent opens a page.',
   };
 }
 
 const DEFAULT_STATUS: BrowserEngineStatus = {
   engineMode: 'webview2',
+  agentEngine: 'blood',
   bloodRuntime: { transport: 'auto', binaryPath: null, externalCdpUrl: null, wslDistro: null },
   effectiveTransport: null,
   bloodInstalled: false,
@@ -188,8 +199,7 @@ export const BrowserEngineCard: React.FC = () => {
     setFeedback(null);
     try {
       const res = await setBrowserEngineMode({ engineMode: mode });
-      const nextStatus = res?.status;
-      if (nextStatus) setStatus(nextStatus);
+      if (res?.status) setStatus(res.status);
       const closed = res?.closedWebview2Surfaces ?? 0;
       if (mode === 'disabled') {
         setFeedback(
@@ -197,7 +207,27 @@ export const BrowserEngineCard: React.FC = () => {
             ? `Embedded browser disabled. Closed ${closed} WebView2 surface(s) to free memory.`
             : 'Embedded browser disabled. Zero browser processes active.'
         );
-      } else if (mode === 'blood') {
+      } else {
+        setFeedback('Embedded WebView2 browser enabled.');
+      }
+    } catch (err) {
+      setError(formatErrorMessage(err));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleAgentEngineChange = async (agentEngine: AgentBrowserEngine) => {
+    if (busyAction || agentEngine === status.agentEngine) return;
+    setBusyAction('agent');
+    setError(null);
+    setFeedback(null);
+    try {
+      const res = await setBrowserEngineMode({ agentEngine });
+      const nextStatus = res?.status;
+      if (nextStatus) setStatus(nextStatus);
+
+      if (agentEngine === 'blood') {
         const canAutoStart =
           Boolean(nextStatus) &&
           (nextStatus!.bloodInstalled || nextStatus!.bloodRuntime.transport === 'external') &&
@@ -209,23 +239,17 @@ export const BrowserEngineCard: React.FC = () => {
             const startRes = await startBloodBrowserRuntime();
             if (startRes?.status) setStatus(startRes.status);
             const endpoint = startRes?.status?.bloodCdpUrl ?? 'loopback';
-            setFeedback(
-              closed > 0
-                ? `Switched to Blood Browser (closed ${closed} WebView2 surface(s)). CDP ready at ${endpoint}.`
-                : `Switched to Blood Browser. CDP ready at ${endpoint}.`
-            );
+            setFeedback(`AI agents now use Blood Browser (CDP ready at ${endpoint}). Your tabs stay on WebView2.`);
           } catch (startErr) {
             setError(formatErrorMessage(startErr));
           }
         } else {
           setFeedback(
-            closed > 0
-              ? `Switched to Blood Browser. Closed ${closed} WebView2 surface(s) (WebView2 code preserved).`
-              : 'Switched to Blood Browser (WebView2 dormant).'
+            'AI agents configured for Blood Browser (falls back to WebView2 until installed).'
           );
         }
       } else {
-        setFeedback('Switched back to native WebView2 engine.');
+        setFeedback('AI agents switched to WebView2 (shares your browser session).');
       }
     } catch (err) {
       setError(formatErrorMessage(err));
@@ -285,7 +309,7 @@ export const BrowserEngineCard: React.FC = () => {
           const startRes = await startBloodBrowserRuntime();
           if (startRes?.status) setStatus(startRes.status);
           const endpoint = startRes?.status?.bloodCdpUrl ?? 'loopback';
-          setFeedback(`${installedMessage} CDP ready at ${endpoint}.`);
+          setFeedback(`${installedMessage} Agent CDP ready at ${endpoint}.`);
         } catch (startErr) {
           setFeedback(installedMessage);
           setError(formatErrorMessage(startErr));
@@ -312,8 +336,8 @@ export const BrowserEngineCard: React.FC = () => {
       if (res?.status) setStatus(res.status);
       setFeedback(
         start
-          ? `Blood Browser CDP ready at ${res?.status?.bloodCdpUrl ?? 'loopback'}.`
-          : 'Stopped Blood Browser runtime.'
+          ? `Blood Agent Runtime ready at ${res?.status?.bloodCdpUrl ?? 'loopback'}.`
+          : 'Stopped Blood Agent Runtime.'
       );
     } catch (err) {
       setError(formatErrorMessage(err));
@@ -329,8 +353,9 @@ export const BrowserEngineCard: React.FC = () => {
   ].filter(Boolean);
 
   const liveStatus = getLiveStatus(status, busyAction, error);
+  const showBloodControls = status.engineMode !== 'disabled' && status.agentEngine === 'blood';
   const needsInstall =
-    status.engineMode === 'blood' &&
+    showBloodControls &&
     !status.bloodInstalled &&
     status.bloodRuntime.transport !== 'external';
 
@@ -342,14 +367,14 @@ export const BrowserEngineCard: React.FC = () => {
       <div className="ui-card" data-testid="browser-engine-card">
         <div className="ui-card__row settings-row">
           <div className="settings-row__copy">
-            <h3 className="settings-row__title">Active rendering engine</h3>
+            <h3 className="settings-row__title">Embedded browser</h3>
             <p>
-              Switch engines without deleting WebView2. Choosing Blood Browser or Off immediately
-              closes active WebView2 surfaces to save memory.
+              Your tabs always render in native WebView2 (60 FPS GPU). Switch Off to close all
+              browser surfaces and reclaim 100% of browser memory.
             </p>
           </div>
           <div className="settings-row__control">
-            <fieldset aria-label="Active browser rendering engine" className="ui-segmented">
+            <fieldset aria-label="Embedded browser state" className="ui-segmented">
               {ENGINE_OPTIONS.map((opt) => (
                 <button
                   key={opt.id}
@@ -369,6 +394,38 @@ export const BrowserEngineCard: React.FC = () => {
             </fieldset>
           </div>
         </div>
+
+        {status.engineMode !== 'disabled' && (
+          <div className="ui-card__row settings-row">
+            <div className="settings-row__copy">
+              <h3 className="settings-row__title">AI agent browser engine</h3>
+              <p>
+                Blood Browser runs <code>kite_browser</code> agent tabs at ~31 MiB RAM with full{' '}
+                <code>kite-ctx</code> parity, live tab watching, and automatic WebView2 fallback.
+              </p>
+            </div>
+            <div className="settings-row__control">
+              <fieldset aria-label="AI agent browser engine" className="ui-segmented">
+                {AGENT_ENGINE_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={status.agentEngine === opt.id}
+                    className="ui-segmented__item"
+                    data-testid={`browser-agent-engine-${opt.id}`}
+                    disabled={busyAction !== null}
+                    onClick={() => void handleAgentEngineChange(opt.id)}
+                  >
+                    {status.agentEngine === opt.id && (
+                      <SegmentedIndicator group="settings-browser-agent-engine" />
+                    )}
+                    <span>{opt.label}</span>
+                  </button>
+                ))}
+              </fieldset>
+            </div>
+          </div>
+        )}
 
         <div className="ui-card__row browser-settings__live-row">
           <div
@@ -408,7 +465,12 @@ export const BrowserEngineCard: React.FC = () => {
               }`}
               data-testid="browser-engine-blood-state"
             >
-              Blood: {status.bloodRunning ? `Running (${status.bloodCdpUrl ?? 'CDP'})` : status.bloodInstalled ? `Installed (${status.bloodVersion ?? 'ready'})` : 'Not installed'}
+              Blood Agents:{' '}
+              {status.bloodRunning
+                ? `Running (${status.bloodCdpUrl ?? 'CDP'})`
+                : status.bloodInstalled
+                  ? `Installed (${status.bloodVersion ?? 'ready'})`
+                  : 'Not installed'}
             </span>
             <span className="browser-settings__chip">
               Host runtimes: {hostCapabilities.length > 0 ? hostCapabilities.join(' · ') : 'External CDP only'}
@@ -416,11 +478,11 @@ export const BrowserEngineCard: React.FC = () => {
           </div>
         </div>
 
-        {status.engineMode === 'blood' && (
+        {showBloodControls && (
           <>
             <div className="ui-card__row settings-row">
               <div className="settings-row__copy">
-                <h3 className="settings-row__title">Blood Browser transport</h3>
+                <h3 className="settings-row__title">Blood agent transport</h3>
                 <p>
                   Upstream MIT runtime (`context-dot-dev/blood-browser`). Auto prefers Native on
                   Linux/macOS and WSL2 or Docker Desktop on Windows.
@@ -473,7 +535,7 @@ export const BrowserEngineCard: React.FC = () => {
 
             <div className="ui-card__row settings-row">
               <div className="settings-row__copy">
-                <h3 className="settings-row__title">Runtime lifecycle</h3>
+                <h3 className="settings-row__title">Agent runtime lifecycle</h3>
                 <p>
                   Downloads official MIT release binaries with SHA-256 verification. Notice stored
                   in THIRD_PARTY_NOTICES.md.
@@ -498,7 +560,7 @@ export const BrowserEngineCard: React.FC = () => {
                         ? 'Starting...'
                         : status.bloodInstalled
                           ? 'Reinstall / Update'
-                          : 'Install & Start Blood Browser'}
+                          : 'Install & Start Blood Runtime'}
                   </button>
                 )}
                 <button

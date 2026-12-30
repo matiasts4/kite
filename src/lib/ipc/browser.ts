@@ -1,4 +1,5 @@
 import type {
+  AgentBrowserEngine,
   BloodRuntimeConfig,
   BloodTransportMode,
   BrowserActuationPolicy,
@@ -599,6 +600,7 @@ export async function getBrowserEngineStatus(): Promise<{
 
 export async function setBrowserEngineMode(params: {
   engineMode?: BrowserEngineMode;
+  agentEngine?: AgentBrowserEngine;
   bloodTransport?: BloodTransportMode;
   externalCdpUrl?: string | null;
   binaryPath?: string | null;
@@ -684,6 +686,8 @@ export type BloodBrowserInputPayload =
     }
   | { kind: 'text'; text: string; skipCapture?: boolean }
   | { kind: 'resize'; width: number; height: number; deviceScaleFactor?: number }
+  | { kind: 'watch'; width?: number; height?: number; deviceScaleFactor?: number }
+  | { kind: 'unwatch' }
   | { kind: 'refresh' };
 
 export async function dispatchBloodBrowserInput(

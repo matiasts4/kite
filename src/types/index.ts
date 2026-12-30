@@ -785,7 +785,9 @@ export interface BrowserDomainRule {
   decision: unknown;
 }
 
-export type BrowserEngineMode = 'webview2' | 'blood' | 'disabled';
+export type BrowserEngineMode = 'webview2' | 'disabled';
+
+export type AgentBrowserEngine = 'blood' | 'webview2';
 
 export type BloodTransportMode = 'auto' | 'native' | 'wsl' | 'docker' | 'external';
 
@@ -798,6 +800,7 @@ export interface BloodRuntimeConfig {
 
 export interface BrowserEngineStatus {
   engineMode: BrowserEngineMode;
+  agentEngine: AgentBrowserEngine;
   bloodRuntime: BloodRuntimeConfig;
   effectiveTransport: BloodTransportMode | null;
   bloodInstalled: boolean;
@@ -822,6 +825,7 @@ export interface BrowserActuationPolicy {
   downloadRules?: BrowserDomainRule[];
   downloadDir?: string | null;
   engineMode?: BrowserEngineMode;
+  agentEngine?: AgentBrowserEngine;
   bloodRuntime?: BloodRuntimeConfig;
 }
 

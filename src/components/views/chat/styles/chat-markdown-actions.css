@@ -398,6 +398,10 @@
   top: calc(100% + 4px);
   right: 0;
 }
+.chat-turn--assistant .chat-turn__actions {
+  top: -12px;
+  right: 0;
+}
 .chat-turn--user > .chat-turn__actions::before {
   content: "";
   position: absolute;

@@ -75,6 +75,7 @@ describe('useChatTurnActions', () => {
       requestId: 'req-1',
     });
     expect(setThreadsMap).toHaveBeenCalled();
+    expect(notifyThreadsChanged).toHaveBeenCalledTimes(1);
   });
 
   it('handles cancelling turn correctly', async () => {
@@ -117,20 +118,34 @@ describe('useChatTurnActions', () => {
     expect(result.current.isRunning['t-1']).toBe(false);
   });
 
-  it('handles user input response', async () => {
+  it('handles user input response and notifies sidebar immediately', async () => {
     vi.mocked(invokeCommand).mockResolvedValueOnce(undefined);
+    const notifyThreadsChanged = vi.fn();
+    let threadsMap: Record<string, ExtendedChatThread> = {
+      't-1': {
+        id: 't-1',
+        provider: 'antigravity',
+        mode: 'agent',
+        status: 'waiting',
+        pendingUserInput: { requestId: 'u-1', questions: [] },
+        items: [],
+      } as unknown as ExtendedChatThread,
+    };
+    const setThreadsMap = vi.fn((updater) => {
+      threadsMap = typeof updater === 'function' ? updater(threadsMap) : updater;
+    });
 
     const { result } = renderHook(() =>
       useChatTurnActions({
         agentId: null,
-        threadsMap: {},
-        setThreadsMap: vi.fn(),
+        threadsMap,
+        setThreadsMap,
         promptMap: {},
         setPromptMap: vi.fn(),
         attachmentsMap: {},
         writeAttachments: vi.fn(),
         threadWithResolvedBinding: (t) => t,
-        notifyThreadsChanged: vi.fn(),
+        notifyThreadsChanged,
         isMountedRef: { current: true },
         activePollRunsRef: { current: new Set() },
       })
@@ -144,6 +159,9 @@ describe('useChatTurnActions', () => {
       threadId: 't-1',
       answers: { question1: 'answer1' },
     });
+    expect(threadsMap['t-1']?.status).toBe('running');
+    expect(threadsMap['t-1']?.pendingUserInput).toBeNull();
+    expect(notifyThreadsChanged).toHaveBeenCalledTimes(1);
   });
 
   it('does not cancel pollers on other active threads when cancelling a thread without an active poller', async () => {

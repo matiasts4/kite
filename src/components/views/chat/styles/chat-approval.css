@@ -134,6 +134,8 @@
   line-height: 1.2;
   font-weight: var(--weight-semibold);
   color: var(--warning-text);
+  text-transform: none;
+  letter-spacing: normal;
   white-space: nowrap;
 }
 
@@ -161,6 +163,8 @@
   font-size: var(--text-meta);
   line-height: 1.25;
   font-weight: var(--weight-medium);
+  text-transform: none;
+  letter-spacing: normal;
   white-space: nowrap;
 }
 

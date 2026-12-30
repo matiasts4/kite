@@ -1,0 +1,217 @@
+/* ==========================================================================
+   Kite Code — Human-Friendly Diagnostic Error Surface (ChatErrorCard)
+   Calm structured recovery card with collapsible raw technical diagnostics.
+   ========================================================================== */
+
+.chat-error-card {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 12px 14px 12px 16px;
+  margin: 8px 0;
+  border-radius: var(--card-radius, 12px);
+  border: 1px solid color-mix(in srgb, var(--status-failed) 28%, var(--vl-stroke, var(--separator)));
+  background: color-mix(in srgb, var(--status-failed) 5%, var(--surface-panel, var(--composer)));
+  color: var(--text-primary);
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.chat-error-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 3px;
+  background: var(--status-failed);
+  pointer-events: none;
+}
+
+.chat-error-card--network {
+  border-color: color-mix(in srgb, var(--warning) 30%, var(--vl-stroke, var(--separator)));
+  background: color-mix(in srgb, var(--warning) 5%, var(--surface-panel, var(--composer)));
+}
+
+.chat-error-card--network::before,
+.chat-error-card--warning::before {
+  background: var(--warning);
+}
+
+.chat-error-card__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--vl-radius-sm, 6px);
+  border: 1px solid color-mix(in srgb, var(--status-failed) 26%, transparent);
+  background: color-mix(in srgb, var(--status-failed) 12%, transparent);
+  color: var(--danger-ink, var(--status-failed));
+  flex: none;
+  margin-top: 1px;
+}
+
+.chat-error-card--network .chat-error-card__icon,
+.chat-error-card--warning .chat-error-card__icon {
+  border-color: color-mix(in srgb, var(--warning) 28%, transparent);
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
+  color: var(--warning-text, var(--warning));
+}
+
+.chat-error-card__content {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.chat-error-card__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.chat-error-card__copy {
+  flex: 1 1 220px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.chat-error-card__headline {
+  font-size: 13px;
+  font-weight: var(--weight-semibold, 600);
+  line-height: 1.35;
+  color: var(--text-primary);
+}
+
+.chat-error-card__summary {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.chat-error-card__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  flex-wrap: wrap;
+}
+
+.chat-error-card__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: var(--control-row, 28px);
+  padding: 0 10px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--separator, var(--vl-stroke));
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: var(--text-meta, 11.5px);
+  font-weight: var(--weight-medium, 500);
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    border-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    color var(--duration-ink, 120ms) var(--ease-ink, ease);
+}
+
+.chat-error-card__btn:hover {
+  background: var(--hover-fill);
+  border-color: var(--control-stroke, var(--vl-stroke-strong));
+  color: var(--text-primary);
+}
+
+.chat-error-card__btn--primary {
+  border-color: transparent;
+  background: var(--text-primary);
+  color: var(--background, var(--pane));
+  font-weight: var(--weight-semibold, 600);
+}
+
+.chat-error-card__btn--primary:hover {
+  background: var(--text-primary);
+  color: var(--background, var(--pane));
+  opacity: 0.88;
+}
+
+.chat-error-card__btn:focus-visible,
+.chat-error-card__copy-btn:focus-visible {
+  outline: 2px solid var(--vl-focus, var(--accent));
+  outline-offset: -2px;
+}
+
+.chat-error-card__chevron {
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.chat-error-card__chevron--open {
+  transform: rotate(180deg);
+}
+
+.chat-error-card__drawer {
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--separator);
+  background: var(--glass-terminal-bg, var(--terminal-canvas, var(--block-fill)));
+  overflow: hidden;
+}
+
+.chat-error-card__drawer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 3px 6px 3px 10px;
+  border-bottom: 1px solid var(--separator);
+  font-family: var(--font-mono, monospace);
+  font-size: 10.5px;
+  color: var(--text-tertiary, var(--text-secondary));
+}
+
+.chat-error-card__copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 7px;
+  border: 0;
+  border-radius: var(--vl-radius-sm, 6px);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: var(--weight-medium, 500);
+  cursor: pointer;
+}
+
+.chat-error-card__copy-btn:hover {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+.chat-error-card__raw {
+  margin: 0;
+  padding: 8px 10px;
+  max-height: 140px;
+  overflow: auto;
+  font-family: var(--font-mono, monospace);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}

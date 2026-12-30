@@ -211,6 +211,7 @@ export function useChatTurnActions({
       if (isMountedRef.current) {
         setThreadsMap((prev) => ({ ...prev, [threadId]: updated }));
       }
+      notifyThreadsChanged();
     } catch (err) {
       console.error('[ChatView] respond_chat_approval error:', err);
     }
@@ -252,6 +253,7 @@ export function useChatTurnActions({
             }
           : prev;
       });
+      notifyThreadsChanged();
       return true;
     } catch (err) {
       console.error('[ChatView] cancel_chat_turn error:', err);
@@ -584,6 +586,22 @@ export function useChatTurnActions({
         threadId,
         answers,
       });
+      if (isMountedRef.current) {
+        setThreadsMap((prev) => {
+          const existing = prev[threadId];
+          if (!existing) return prev;
+          const nextStatus = existing.pendingApproval ? 'waiting' : 'running';
+          return {
+            ...prev,
+            [threadId]: {
+              ...existing,
+              pendingUserInput: null,
+              status: nextStatus,
+            },
+          };
+        });
+      }
+      notifyThreadsChanged();
     } catch (err) {
       console.error('[ChatView] respond_chat_user_input error:', err);
     }

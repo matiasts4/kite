@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { ThreadErrorBanner } from './ThreadErrorBanner';
+import { isDockedFailure, ThreadErrorBanner } from './ThreadErrorBanner';
 
 describe('ThreadErrorBanner', () => {
   it('dismisses an error and schedules resume at reset', () => {
@@ -19,6 +19,30 @@ describe('ThreadErrorBanner', () => {
     expect(onResumeAtReset).toHaveBeenCalledWith(resetAt);
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
     expect(onDismiss).toHaveBeenCalledOnce();
+  });
+
+  it('docks networkError failures with human-friendly copy, collapsible details, and Retry action', () => {
+    const onResume = vi.fn();
+    const failure = {
+      kind: 'networkError' as const,
+      provider: 'antigravity',
+      message: 'API error (attempt 3): request failed: Post "https://api.test": dial tcp: i/o timeout',
+    };
+    expect(isDockedFailure(failure)).toBe(true);
+
+    render(
+      <ThreadErrorBanner
+        failure={failure}
+        onDismiss={vi.fn()}
+        onResume={onResume}
+      />
+    );
+
+    expect(screen.getByText('Connection interrupted')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Details' }));
+    expect(screen.getByText(/dial tcp: i\/o timeout/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(onResume).toHaveBeenCalledOnce();
   });
 
   it('dispatches kite:usage-limit-detected when rendering a usageLimit failure', () => {

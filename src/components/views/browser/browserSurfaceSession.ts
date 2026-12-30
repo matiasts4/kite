@@ -19,8 +19,12 @@ import {
   type BrowserViewport,
 } from './browserGeometry';
 import {
+  isBrowserNotFound,
+  messageOf,
   sameSurfaceListEntry,
   sameView,
+  sleepMs,
+  targetOf,
   upsertSurfaceList,
 } from './browserSurfaceViewUtils';
 
@@ -88,23 +92,6 @@ function initialState(viewport: BrowserViewport): BrowserSessionState {
   return { viewport, phase: 'blank', view: null, busy: false, error: null };
 }
 
-function targetOf(owner: BrowserOwnerRef, surfaceId: string, descriptorId?: string): BrowserTargetRef {
-  return { ...owner, descriptorId: descriptorId || owner.descriptorId, surfaceId };
-}
-
-function messageOf(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message.length > 0 ? error.message : fallback;
-}
-
-function isBrowserNotFound(error: unknown): boolean {
-  const text = error instanceof Error ? error.message : String(error);
-  return text.includes('browser_not_found');
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 function samePresentation(left: PresentationRequest | null, right: PresentationRequest): boolean {
   return (
     left !== null &&
@@ -129,7 +116,7 @@ async function closeSurfaceSafely(
     await api.present({ target, bounds, visible: false }).catch(() => undefined);
   }
   for (const delay of CLOSE_RETRY_DELAYS_MS) {
-    if (delay > 0) await sleep(delay);
+    if (delay > 0) await sleepMs(delay);
     try {
       const result = await api.close({ target });
       if (result.closed) return true;
@@ -148,12 +135,13 @@ interface DeferredOutwardExpand {
 
 /**
  * Number of animation frames to wait before moving a native child WebView2 HWND outward
- * past its previous boundary. Waiting 1 frame lets the DOM layout change written in rAF N
- * commit and paint on the parent WebView2 divider before Win32 SetWindowPos expands the
- * child HWND—halving perceived lag versus 2 frames while preventing border overshoot and
- * keeping 0-frame lag on shrink.
+ * past its previous boundary. In Chromium/WebView2 on Windows, DOM layout changes written
+ * inside rAF N are painted, rasterized, and swapped to DWM after rAF N+1; waiting 2 frames
+ * ensures the parent divider line is already visible on screen before Win32 SetWindowPos
+ * expands the child HWND (preventing border overshoot on both left and right edges while
+ * keeping continuous streaming and 0-frame lag on shrink).
  */
-const OUTWARD_EXPAND_PAINT_FRAMES = 1;
+const OUTWARD_EXPAND_PAINT_FRAMES = 2;
 const MAX_DEFERRED_EXPAND_QUEUE = 4;
 
 export class BrowserSurfaceSession {

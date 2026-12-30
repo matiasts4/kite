@@ -434,23 +434,27 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
 
       session.setLiveDragging(true);
 
-      // 1. Expanding left waits 1 paint frame before moving child HWND outward (0 sync calls, pushed on rAF 1).
+      // 1. Expanding left waits 2 paint frames before moving child HWND outward (0 sync calls, 0 after rAF 1, pushed on rAF 2).
       currentBounds = { x: 760, y: 100, width: 606, height: 700 };
       session.refreshPresentation();
       // Same-frame ResizeObserver duplicate coalesces without accelerating or duplicating.
       session.refreshPresentation();
       expect(resizeBounds).not.toHaveBeenCalled();
 
-      // Frame 1: parent paints x=760 -> pushes x=760; user keeps dragging to x=720 in the next frame.
+      // Frame 1: parent commits x=760 -> still waiting for DWM swap; user keeps dragging to x=720.
+      flushNextFrame();
+      expect(resizeBounds).not.toHaveBeenCalled();
+      currentBounds = { x: 720, y: 100, width: 646, height: 700 };
+      session.refreshPresentation();
+
+      // Frame 2: x=760 matures and pushes cleanly once parent divider is painted.
       flushNextFrame();
       expect(resizeBounds).toHaveBeenCalledTimes(1);
       expect(resizeBounds).toHaveBeenLastCalledWith(
         expect.objectContaining({ bounds: expect.objectContaining({ x: 760, width: 606 }) })
       );
-      currentBounds = { x: 720, y: 100, width: 646, height: 700 };
-      session.refreshPresentation();
 
-      // Frame 2: x=720 matures and flushes smoothly without ever freezing during continuous drag.
+      // Frame 3: x=720 matures and flushes smoothly without ever freezing during continuous drag.
       flushNextFrame();
       expect(resizeBounds).toHaveBeenCalledTimes(2);
       expect(resizeBounds).toHaveBeenLastCalledWith(
@@ -480,10 +484,11 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
         expect.objectContaining({ bounds: expect.objectContaining({ x: 820, width: 546 }) })
       );
       flushNextFrame();
+      flushNextFrame();
       // Stale x=700 must never fire after reversal.
       expect(resizeBounds).toHaveBeenCalledTimes(1);
 
-      // 4. Simultaneous vertical shrink + horizontal expand shrinks vertically immediately and defers horizontal expand by 1 frame.
+      // 4. Simultaneous vertical shrink + horizontal expand shrinks vertically immediately and defers horizontal expand by 2 frames.
       resizeBounds.mockClear();
       currentBounds = { x: 760, y: 120, width: 606, height: 680 };
       session.refreshPresentation();
@@ -491,6 +496,8 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
       expect(resizeBounds).toHaveBeenLastCalledWith(
         expect.objectContaining({ bounds: expect.objectContaining({ x: 820, y: 120, width: 546, height: 680 }) })
       );
+      flushNextFrame();
+      expect(resizeBounds).toHaveBeenCalledTimes(1);
       flushNextFrame();
       expect(resizeBounds).toHaveBeenCalledTimes(2);
       expect(resizeBounds).toHaveBeenLastCalledWith(
@@ -503,11 +510,34 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
       session.refreshPresentation();
       await session.setOccluded(true);
       flushNextFrame();
+      flushNextFrame();
       expect(resizeBounds).not.toHaveBeenCalled();
     } finally {
       globalThis.requestAnimationFrame = prevRaf;
       globalThis.cancelAnimationFrame = prevCancelRaf;
     }
+  });
+
+  it('surfaces descriptive plain-string Tauri rejection messages instead of swallowing them', async () => {
+    const { BrowserSurfaceSession } = await import('./browserSurfaceSession');
+    const session = new BrowserSurfaceSession(
+      { workspaceId: 'ws-1', paneId: 'pane-1', descriptorId: 'desc-err', ownerThreadId: null },
+      {
+        create: vi.fn(async () => Promise.reject('blood_not_installed: Click Install Blood Browser first.')),
+        navigate: vi.fn(),
+        control: vi.fn(),
+        read: vi.fn(),
+        present: vi.fn(),
+        close: vi.fn(async () => ({ closed: true })),
+      },
+      () => ({ x: 0, y: 40, width: 800, height: 600 }),
+      () => true
+    );
+
+    const ok = await session.openAddress('https://example.com');
+    expect(ok).toBe(false);
+    expect(session.getSnapshot().phase).toBe('error');
+    expect(session.getSnapshot().error).toBe('blood_not_installed: Click Install Blood Browser first.');
   });
 
   it('plumbs proportional device zoom through resizeBounds/present and recovers when live resizeBounds fails', async () => {

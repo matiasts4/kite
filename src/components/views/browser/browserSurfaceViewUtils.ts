@@ -1,4 +1,37 @@
 import type { BrowserSurfaceView } from '../../../types';
+import type { BrowserOwnerRef, BrowserTargetRef } from '../../../lib/ipc';
+
+export function targetOf(
+  owner: BrowserOwnerRef,
+  surfaceId: string,
+  descriptorId?: string
+): BrowserTargetRef {
+  return { ...owner, descriptorId: descriptorId || owner.descriptorId, surfaceId };
+}
+
+export function messageOf(error: unknown, fallback: string): string {
+  if (error instanceof Error && error.message.trim().length > 0) return error.message;
+  if (typeof error === 'string') {
+    const trimmed = error.trim();
+    if (
+      trimmed.length > 0 &&
+      trimmed !== 'browser_unavailable' &&
+      trimmed !== 'browser_invalid'
+    ) {
+      return trimmed;
+    }
+  }
+  return fallback;
+}
+
+export function isBrowserNotFound(error: unknown): boolean {
+  const text = error instanceof Error ? error.message : String(error);
+  return text.includes('browser_not_found');
+}
+
+export function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function sameEmulatedViewport(
   left: BrowserSurfaceView['emulatedViewport'],
@@ -40,6 +73,7 @@ export function sameSurfaceListEntry(a: BrowserSurfaceView, b: BrowserSurfaceVie
     a.designMode === b.designMode &&
     a.canGoBack === b.canGoBack &&
     a.canGoForward === b.canGoForward &&
+    (a.engine ?? 'webview2') === (b.engine ?? 'webview2') &&
     sameNavigationError(a.navigationError, b.navigationError)
   );
 }
@@ -79,6 +113,7 @@ export function sameView(left: BrowserSurfaceView, right: BrowserSurfaceView): b
     left.isolated === right.isolated &&
     (left.zoomFactor ?? 1) === (right.zoomFactor ?? 1) &&
     (left.faviconUrl ?? null) === (right.faviconUrl ?? null) &&
+    (left.engine ?? 'webview2') === (right.engine ?? 'webview2') &&
     sameNavigationError(left.navigationError, right.navigationError) &&
     sameEmulatedViewport(left.emulatedViewport, right.emulatedViewport)
   );

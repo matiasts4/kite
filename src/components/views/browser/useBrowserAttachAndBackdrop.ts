@@ -337,10 +337,10 @@ export function useBrowserAttachAndBackdrop({
       ) {
         return;
       }
-      // Skip screenshot capture when the pointer exits across the left border toward the resize splitter.
+      // Skip screenshot capture when the pointer exits across either horizontal border toward a resize splitter.
       if (event && anchorRef?.current) {
         const rect = anchorRef.current.getBoundingClientRect();
-        if (event.clientX <= rect.left + 16) {
+        if (event.clientX <= rect.left + 16 || event.clientX >= rect.right - 16) {
           return;
         }
       }

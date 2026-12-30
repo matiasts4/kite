@@ -57,30 +57,48 @@ pub(crate) fn build_ax_tree_fallback_from_dom_rects(rects: &[DomInteractiveRect]
 }
 
 pub(super) async fn fetch_merged_ax_tree(
-    webview: &tauri::Webview,
+    target: CdpTarget<'_>,
     top_origin: &str,
     allow_cross_origin_iframes: bool,
 ) -> Result<Value, String> {
     let mut raw_ax = match call_cdp(
-        webview,
+        target,
         "Accessibility.getFullAXTree",
         json!({ "depth": 18 }),
         DEFAULT_CDP_TIMEOUT_MS,
     )
     .await
     {
-        Ok(ax) => ax,
+        Ok(ax)
+            if ax
+                .get("nodes")
+                .and_then(Value::as_array)
+                .is_some_and(|n| !n.is_empty()) =>
+        {
+            ax
+        }
+        Ok(_) => {
+            let dom_rects = scan_dom_interactive_geometry(target).await;
+            return Ok(build_ax_tree_fallback_from_dom_rects(&dom_rects));
+        }
         Err(primary_err) => match call_cdp(
-            webview,
+            target,
             "Accessibility.getFullAXTree",
             json!({ "depth": 10 }),
             7000,
         )
         .await
         {
-            Ok(shallow_ax) => shallow_ax,
-            Err(_) => {
-                let dom_rects = scan_dom_interactive_geometry(webview).await;
+            Ok(shallow_ax)
+                if shallow_ax
+                    .get("nodes")
+                    .and_then(Value::as_array)
+                    .is_some_and(|n| !n.is_empty()) =>
+            {
+                shallow_ax
+            }
+            _ => {
+                let dom_rects = scan_dom_interactive_geometry(target).await;
                 if !dom_rects.is_empty() {
                     return Ok(build_ax_tree_fallback_from_dom_rects(&dom_rects));
                 }
@@ -89,7 +107,7 @@ pub(super) async fn fetch_merged_ax_tree(
         },
     };
 
-    let Ok(frame_tree) = call_cdp(webview, "Page.getFrameTree", json!({}), 3000).await else {
+    let Ok(frame_tree) = call_cdp(target, "Page.getFrameTree", json!({}), 3000).await else {
         return Ok(raw_ax);
     };
 
@@ -136,7 +154,7 @@ pub(super) async fn fetch_merged_ax_tree(
             continue;
         }
         let Ok(child_ax) = call_cdp(
-            webview,
+            target,
             "Accessibility.getFullAXTree",
             json!({ "frameId": fid, "depth": 14 }),
             3500,
@@ -191,9 +209,9 @@ pub(super) async fn fetch_merged_ax_tree(
     Ok(raw_ax)
 }
 
-pub(super) async fn scan_dom_interactive_geometry(webview: &tauri::Webview) -> Vec<DomInteractiveRect> {
+pub(super) async fn scan_dom_interactive_geometry(target: CdpTarget<'_>) -> Vec<DomInteractiveRect> {
     let Ok(eval) = call_cdp(
-        webview,
+        target,
         "Runtime.evaluate",
         json!({
             "expression": SCAN_INTERACTIVE_GEOMETRY_JS,
@@ -339,8 +357,8 @@ pub(super) fn filter_snapshot_nodes(
 }
 
 
-pub async fn capture_ax_snapshot(
-    webview: &tauri::Webview,
+pub async fn capture_ax_snapshot<'a>(
+    target: impl Into<CdpTarget<'a>>,
     surface_id: &str,
     session_id: &str,
     mode: BrowserReadMode,
@@ -350,7 +368,7 @@ pub async fn capture_ax_snapshot(
     model: &str,
 ) -> Result<Value, String> {
     capture_ax_snapshot_with_options(
-        webview,
+        target.into(),
         surface_id,
         session_id,
         mode,
@@ -364,8 +382,8 @@ pub async fn capture_ax_snapshot(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub async fn capture_ax_snapshot_with_options(
-    webview: &tauri::Webview,
+pub async fn capture_ax_snapshot_with_options<'a>(
+    target: impl Into<CdpTarget<'a>>,
     surface_id: &str,
     session_id: &str,
     mode: BrowserReadMode,
@@ -375,9 +393,10 @@ pub async fn capture_ax_snapshot_with_options(
     provider: &str,
     model: &str,
 ) -> Result<Value, String> {
-    ensure_telemetry_attached(surface_id, webview).await?;
-    auto_dismiss_dialog_if_present(webview, surface_id).await;
-    let (live_url, title) = read_page_meta(webview).await;
+    let target = target.into();
+    ensure_telemetry_attached(surface_id, target).await?;
+    auto_dismiss_dialog_if_present(target, surface_id).await;
+    let (live_url, title) = read_page_meta(target).await;
     if !title.is_empty() {
         browser::update_surface_title(surface_id, &title);
     }
@@ -413,13 +432,13 @@ pub async fn capture_ax_snapshot_with_options(
     let policy = cached_browser_policy();
     let origin = extract_origin(&effective_url);
     let canonical_route = canonicalize_route(&effective_url);
-    let raw_ax = fetch_merged_ax_tree(webview, &origin, policy.allow_cross_origin_iframes).await?;
+    let raw_ax = fetch_merged_ax_tree(target, &origin, policy.allow_cross_origin_iframes).await?;
 
     let interactive_only = matches!(mode, BrowserReadMode::InteractiveOnly);
     let (parsed_nodes, parsed_index, parsed_text) =
         parse_cdp_ax_tree(&raw_ax, &effective_url, &title, interactive_only);
 
-    let dom_rects = scan_dom_interactive_geometry(webview).await;
+    let dom_rects = scan_dom_interactive_geometry(target).await;
     let (ax_nodes, index, raw_text) = if dom_rects.is_empty() {
         (parsed_nodes, parsed_index, parsed_text)
     } else {

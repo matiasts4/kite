@@ -51,8 +51,8 @@ pub fn has_locator_drifted(
 /// Runs a batched multi-step action sequence in one round-trip, stopping immediately
 /// on user takeover, sensitive page transition, or unrecoverable failure.
 #[allow(clippy::too_many_arguments)]
-pub async fn execute_batch(
-    webview: &tauri::Webview,
+pub async fn execute_batch<'a>(
+    target: impl Into<CdpTarget<'a>>,
     surface_id: &str,
     session_id: &str,
     steps: &[Value],
@@ -64,6 +64,7 @@ pub async fn execute_batch(
     model: &str,
     app: Option<&tauri::AppHandle>,
 ) -> Value {
+    let webview: CdpTarget<'_> = target.into();
     let mut results: Vec<Value> = Vec::with_capacity(steps.len());
     let mut captured_recipe_steps: Vec<BrowserActionStep> = Vec::with_capacity(steps.len());
     let mut healed_steps: Vec<usize> = Vec::new();
@@ -108,7 +109,9 @@ pub async fn execute_batch(
                 1500,
             )
             .await;
-        } else if browser::is_surface_attached_visible(surface_id) {
+        } else if browser::is_surface_attached_visible(surface_id)
+            || crate::blood_browser::session::is_blood_surface_watched(surface_id)
+        {
             ensure_live_overlay_navigation_persistence(webview, surface_id).await;
         }
 
@@ -390,8 +393,8 @@ pub async fn execute_batch(
 /// Executes a verified `BrowserRecipe` deterministically at ~0 LLM tokens with 2-strike
 /// quarantine and structured self-healing diagnostics if a step fails.
 #[allow(clippy::too_many_arguments)]
-pub async fn replay_recipe_on_surface(
-    webview: &tauri::Webview,
+pub async fn replay_recipe_on_surface<'a>(
+    target: impl Into<CdpTarget<'a>>,
     surface_id: &str,
     session_id: &str,
     intent: &str,
@@ -402,6 +405,7 @@ pub async fn replay_recipe_on_surface(
     model: &str,
     app: Option<&tauri::AppHandle>,
 ) -> Value {
+    let webview: CdpTarget<'_> = target.into();
     let Ok(engine) = crate::context_monitor::shared_context_engine() else {
         return json!({ "ok": false, "error": "kite-ctx store unavailable for recipe replay" });
     };

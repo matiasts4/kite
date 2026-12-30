@@ -33,8 +33,8 @@ pub struct ScreenshotOptions<'a> {
 }
 
 /// Captures an on-demand screenshot via CDP with SHA-256 deduplication and telemetry logging.
-pub async fn capture_screenshot(
-    webview: &tauri::Webview,
+pub async fn capture_screenshot<'a>(
+    target: impl Into<CdpTarget<'a>>,
     surface_id: &str,
     session_id: &str,
     format: &str,
@@ -43,7 +43,7 @@ pub async fn capture_screenshot(
     dedup: bool,
 ) -> Result<Value, String> {
     capture_screenshot_with_options(
-        webview,
+        target.into(),
         surface_id,
         session_id,
         ScreenshotOptions {
@@ -64,18 +64,22 @@ pub async fn capture_screenshot(
     .await
 }
 
-pub async fn capture_screenshot_with_options(
-    webview: &tauri::Webview,
+pub async fn capture_screenshot_with_options<'a>(
+    target: impl Into<CdpTarget<'a>>,
     surface_id: &str,
     session_id: &str,
     opts: ScreenshotOptions<'_>,
 ) -> Result<Value, String> {
+    let target = target.into();
     let app_handle_opt =
         browser::cached_app_handle().or_else(|| crate::get_app_handle().cloned());
-    let _surface_lease = app_handle_opt
-        .as_ref()
-        .map(|app_handle| browser::acquire_surface_cdp_lease(app_handle, surface_id, webview));
-    ensure_telemetry_attached(surface_id, webview).await?;
+    let _surface_lease = match (app_handle_opt.as_ref(), target) {
+        (Some(app_handle), CdpTarget::WebView2(webview)) => {
+            Some(browser::acquire_surface_cdp_lease(app_handle, surface_id, webview))
+        }
+        _ => None,
+    };
+    ensure_telemetry_attached(surface_id, target).await?;
     let fmt = if opts.format.eq_ignore_ascii_case("png") {
         "png"
     } else {
@@ -111,7 +115,7 @@ pub async fn capture_screenshot_with_options(
             })
             .unwrap_or_default();
         if boxes.is_empty() {
-            let rects = scan_dom_interactive_geometry(webview).await;
+            let rects = scan_dom_interactive_geometry(target).await;
             boxes = rects
                 .into_iter()
                 .filter(|r| !r.occluded && r.in_viewport)
@@ -130,7 +134,7 @@ pub async fn capture_screenshot_with_options(
             som_count = boxes.len();
             let inject_js = build_som_overlay_script(&boxes);
             let _ = call_cdp(
-                webview,
+                target,
                 "Runtime.evaluate",
                 json!({ "expression": inject_js, "returnByValue": true }),
                 3000,
@@ -152,7 +156,7 @@ pub async fn capture_screenshot_with_options(
     let mut used_clip = false;
     let mut viewport_dims: Option<(f64, f64)> = None;
     if !opts.full_resolution && !opts.full_page {
-        if let Ok(metrics) = call_cdp(webview, "Page.getLayoutMetrics", json!({}), 2500).await {
+        if let Ok(metrics) = call_cdp(target, "Page.getLayoutMetrics", json!({}), 2500).await {
             let vp = metrics
                 .get("cssLayoutViewport")
                 .or_else(|| metrics.get("layoutViewport"));
@@ -180,7 +184,7 @@ pub async fn capture_screenshot_with_options(
 
     if opts.hide_agent_overlay {
         let _ = call_cdp(
-            webview,
+            target,
             "Runtime.evaluate",
             json!({ "expression": HIDE_LIVE_AGENT_OVERLAY_FOR_CAPTURE_JS }),
             1000,
@@ -189,14 +193,17 @@ pub async fn capture_screenshot_with_options(
     }
 
     let was_hidden = !browser::is_surface_visible(surface_id);
-    let _capture_vis = app_handle_opt.as_ref().map(|app_handle| {
-        browser::acquire_offscreen_capture_visibility(app_handle, surface_id, webview)
-    });
-    if was_hidden {
+    let _capture_vis = match (app_handle_opt.as_ref(), target) {
+        (Some(app_handle), CdpTarget::WebView2(webview)) => {
+            Some(browser::acquire_offscreen_capture_visibility(app_handle, surface_id, webview))
+        }
+        _ => None,
+    };
+    if was_hidden && matches!(target, CdpTarget::WebView2(_)) {
         // Give Chromium a brief animation-frame turn after waking offscreen visibility so
         // WebView2 commits a real painted frame before Page.captureScreenshot.
         let _ = call_cdp(
-            webview,
+            target,
             "Runtime.evaluate",
             json!({
                 "expression": "new Promise(r => { let done = false; const finish = () => { if (!done) { done = true; r(true); } }; requestAnimationFrame(() => requestAnimationFrame(finish)); setTimeout(finish, 80); })",
@@ -208,19 +215,19 @@ pub async fn capture_screenshot_with_options(
         .await;
     }
 
-    let mut shot_res = call_cdp(webview, "Page.captureScreenshot", params.clone(), DEFAULT_CDP_TIMEOUT_MS).await;
+    let mut shot_res = call_cdp(target, "Page.captureScreenshot", params.clone(), DEFAULT_CDP_TIMEOUT_MS).await;
     if shot_res.is_err() && used_clip {
         if let Some(obj) = params.as_object_mut() {
             obj.remove("clip");
         }
         applied_scale = 1.0;
-        shot_res = call_cdp(webview, "Page.captureScreenshot", params, DEFAULT_CDP_TIMEOUT_MS).await;
+        shot_res = call_cdp(target, "Page.captureScreenshot", params, DEFAULT_CDP_TIMEOUT_MS).await;
     }
     drop(_capture_vis);
 
     if opts.hide_agent_overlay {
         let _ = call_cdp(
-            webview,
+            target,
             "Runtime.evaluate",
             json!({ "expression": SHOW_LIVE_AGENT_OVERLAY_AFTER_CAPTURE_JS }),
             1000,
@@ -230,7 +237,7 @@ pub async fn capture_screenshot_with_options(
 
     if opts.annotate && som_count > 0 {
         let _ = call_cdp(
-            webview,
+            target,
             "Runtime.evaluate",
             json!({ "expression": REMOVE_SOM_OVERLAY_JS }),
             2000,

@@ -129,22 +129,53 @@ async fn live_blood_browser_install_cdp_and_localhost_smoke() {
     assert!(raw_val.contains("Kite Blood Smoke"), "unexpected eval: {raw_val}");
     assert!(raw_val.contains("42"), "JS did not execute: {raw_val}");
 
-    // 5. Verify AX tree & interactive click via agent_dispatch
-    let ax = call_surface_cdp(sid, "Accessibility.getFullAXTree", json!({ "depth": 10 }), 5000).await;
-    eprintln!("[smoke] ax_ok={} keys={:?}", ax.is_ok(), ax.as_ref().ok().and_then(Value::as_object).map(|m| m.keys().collect::<Vec<_>>()));
+    // 5. Verify full unified `kite_browser` + `kite-ctx` parity on Blood via `execute_browser_action`:
+    //    snapshot (full -> unchanged stub), act (click + extract), batch + autoSaveIntent recipe,
+    //    replay recipe, screenshot + SHA-256 dedup, metrics, console telemetry, and close.
+    let open_req = json!({
+        "action": "open",
+        "url": &url,
+        "surfaceId": sid,
+        "sessionId": "blood-ctx-smoke-session",
+        "agent": "smoke-agent",
+        "provider": "local",
+        "model": "blood-smoke",
+        "includeSnapshot": true,
+    });
+    let open_res = crate::browser_cdp::execute_browser_action(None, &open_req).await;
+    assert_eq!(open_res.get("ok").and_then(Value::as_bool), Some(true), "open failed: {open_res}");
+    assert_eq!(open_res.get("engine").and_then(Value::as_str), Some("blood"));
+    assert!(open_res.get("snapshot").is_some(), "expected snapshot in open: {open_res}");
+    assert!(open_res.get("hostFacts").is_some(), "expected hostFacts in open: {open_res}");
 
-    let click_res = crate::blood_browser::agent_dispatch::execute_blood_surface_action(
+    // Second snapshot on unchanged page must hit kite-ctx unchanged stub or semantic delta
+    let snap2 = crate::browser_cdp::execute_browser_action(
         None,
-        &json!({ "op": "click", "selector": "#go" }),
-        "act",
-        sid,
-        "smoke-session",
-        "smoke-agent",
-        "local",
-        "blood",
+        &json!({
+            "action": "snapshot",
+            "surfaceId": sid,
+            "sessionId": "blood-ctx-smoke-session",
+            "mode": "auto",
+        }),
+    )
+    .await;
+    assert_eq!(snap2.get("ok").and_then(Value::as_bool), Some(true), "snap2 failed: {snap2}");
+    assert_eq!(snap2.get("engine").and_then(Value::as_str), Some("blood"));
+
+    // Interactive click via unified `act`
+    let click_res = crate::browser_cdp::execute_browser_action(
+        None,
+        &json!({
+            "action": "act",
+            "surfaceId": sid,
+            "sessionId": "blood-ctx-smoke-session",
+            "step": { "op": "click", "selector": "#go" },
+        }),
     )
     .await;
     assert_eq!(click_res.get("ok").and_then(Value::as_bool), Some(true), "click failed: {click_res}");
+    assert!(click_res.get("result").is_some(), "unified act must return `result`: {click_res}");
+    assert!(click_res.get("hostFacts").is_some(), "unified act must return `hostFacts`: {click_res}");
 
     let after_click = call_surface_cdp(
         sid,
@@ -157,6 +188,46 @@ async fn live_blood_browser_install_cdp_and_localhost_smoke() {
     let clicked_title = after_click.get("result").and_then(|r| r.get("value")).and_then(Value::as_str).unwrap_or("");
     eprintln!("[smoke] clicked_title={clicked_title}");
     assert_eq!(clicked_title, "Clicked OK");
+
+    // Batch with autoSaveIntent + extract + metrics + screenshot dedup
+    let batch_res = crate::browser_cdp::execute_browser_action(
+        None,
+        &json!({
+            "action": "batch",
+            "surfaceId": sid,
+            "sessionId": "blood-ctx-smoke-session",
+            "autoSaveIntent": "smoke_click_go",
+            "steps": [
+                { "op": "extract", "selector": "h1", "mode": "text" },
+                { "op": "click", "selector": "#go" }
+            ],
+            "includeSnapshot": true,
+        }),
+    )
+    .await;
+    assert_eq!(batch_res.get("ok").and_then(Value::as_bool), Some(true), "batch failed: {batch_res}");
+    assert_eq!(batch_res.get("completedSteps").and_then(Value::as_u64), Some(2));
+
+    let shot1 = crate::browser_cdp::execute_browser_action(
+        None,
+        &json!({ "action": "screenshot", "surfaceId": sid, "sessionId": "blood-ctx-smoke-session", "dedup": true }),
+    )
+    .await;
+    assert_eq!(shot1.get("ok").and_then(Value::as_bool), Some(true), "shot1 failed: {shot1}");
+    let shot2 = crate::browser_cdp::execute_browser_action(
+        None,
+        &json!({ "action": "screenshot", "surfaceId": sid, "sessionId": "blood-ctx-smoke-session", "dedup": true }),
+    )
+    .await;
+    assert_eq!(shot2.get("ok").and_then(Value::as_bool), Some(true), "shot2 failed: {shot2}");
+    assert_eq!(shot2.get("deduplicated").and_then(Value::as_bool), Some(true), "expected kite-ctx SHA-256 dedup: {shot2}");
+
+    let metrics_res = crate::browser_cdp::execute_browser_action(
+        None,
+        &json!({ "action": "metrics", "surfaceId": sid, "sessionId": "blood-ctx-smoke-session" }),
+    )
+    .await;
+    assert_eq!(metrics_res.get("ok").and_then(Value::as_bool), Some(true), "metrics failed: {metrics_res}");
 
     // 6. Verify real public HTTPS TLS verification (example.com + DuckDuckGo search) with mounted CA bundle
     let https_frame = navigate_blood_surface(None, sid, "https://example.com/")

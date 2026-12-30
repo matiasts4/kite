@@ -1,13 +1,18 @@
 //! Screencast streaming, HiDPI viewport metrics, non-blocking input dispatch,
 //! and CDP navigation event helpers for Kite's managed Blood Browser sessions.
 
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use serde_json::{json, Value};
+use tauri::Emitter;
 
 use super::session::{
-    call_surface_cdp, capture_blood_frame, current_viewport_metrics, set_blood_viewport_metrics,
-    spawn_delayed_blood_meta_sync, start_blood_screencast, sync_blood_page_meta_and_frame,
+    blood_watch_handles, call_surface_cdp, capture_blood_frame, current_viewport_metrics,
+    has_blood_surface, is_blood_surface_watched, navigate_blood_surface, open_blood_surface,
+    schedule_lossless_png_settle, set_blood_viewport_metrics, set_blood_watching_flag,
+    spawn_delayed_blood_meta_sync, start_blood_screencast, stop_blood_screencast,
+    sync_blood_page_meta_and_frame, sync_blood_page_meta_only,
 };
 
 pub const DEFAULT_BLOOD_DPR: f64 = 1.5;
@@ -178,12 +183,40 @@ pub async fn dispatch_blood_input(
             let height = input.get("height").and_then(Value::as_u64).unwrap_or(800) as u32;
             let dpr = input.get("deviceScaleFactor").and_then(Value::as_f64);
             set_blood_viewport_metrics(surface_id, width, height, dpr).await?;
-            let frame = capture_blood_frame(surface_id, "jpeg", 82).await?;
+            let frame = capture_blood_frame(surface_id, "png", 100).await?;
             return Ok(frame);
         }
+        "watch" => {
+            let width = input.get("width").and_then(Value::as_u64).map(|v| v as u32);
+            let height = input.get("height").and_then(Value::as_u64).map(|v| v as u32);
+            let dpr = input.get("deviceScaleFactor").and_then(Value::as_f64);
+            let _ = set_blood_watching_flag(surface_id, true);
+            if let (Some(w), Some(h)) = (width, height) {
+                set_blood_viewport_metrics(surface_id, w, h, dpr).await?;
+            } else {
+                let metrics = current_viewport_metrics(surface_id);
+                start_blood_screencast(surface_id, metrics).await;
+            }
+            let frame = capture_blood_frame(surface_id, "png", 100).await?;
+            return Ok(frame);
+        }
+        "unwatch" => {
+            let _ = set_blood_watching_flag(surface_id, false);
+            stop_blood_screencast(surface_id).await;
+            return Ok(json!({
+                "ok": true,
+                "surfaceId": surface_id,
+                "watching": false,
+                "engine": "blood",
+            }));
+        }
         "refresh" => {
-            let metrics = current_viewport_metrics(surface_id);
-            start_blood_screencast(surface_id, metrics).await;
+            if is_blood_surface_watched(surface_id) {
+                let metrics = current_viewport_metrics(surface_id);
+                start_blood_screencast(surface_id, metrics).await;
+            }
+            let frame = capture_blood_frame(surface_id, "png", 100).await?;
+            return Ok(frame);
         }
         other => {
             return Err(format!("Unsupported Blood input kind `{other}`"));
@@ -219,6 +252,126 @@ pub async fn dispatch_blood_input(
         spawn_delayed_blood_meta_sync(app, surface_id, 450);
     }
     Ok(frame)
+}
+
+/// Refreshes page metadata after an agent action and schedules a crisp lossless PNG settle frame
+/// strictly when the human is currently watching this Blood tab (0 overhead when unwatched).
+pub fn notify_blood_surface_mutated(app: Option<&tauri::AppHandle>, surface_id: &str) {
+    let sid = surface_id.to_string();
+    let handle = app
+        .cloned()
+        .or_else(crate::browser::cached_app_handle)
+        .or_else(|| crate::get_app_handle().cloned());
+    if let Some((watching, settle_gen)) = blood_watch_handles(&sid) {
+        if watching.load(Ordering::Acquire) {
+            let token = settle_gen.fetch_add(1, Ordering::AcqRel) + 1;
+            schedule_lossless_png_settle(sid.clone(), watching, settle_gen, token);
+        }
+    }
+    tauri::async_runtime::spawn(async move {
+        if has_blood_surface(&sid) {
+            sync_blood_page_meta_only(handle.as_ref(), &sid).await;
+        }
+    });
+}
+
+/// Opens a new agent-owned Blood Browser tab or reuses an eligible existing Blood tab for the
+/// current thread, keeping screencast off until watched so headless agent loops spend 0% CPU on
+/// video encoding while remaining instantly watchable in `BrowserTabBar`.
+#[allow(clippy::too_many_arguments)]
+pub async fn open_or_navigate_blood_agent_surface(
+    app: Option<&tauri::AppHandle>,
+    reuse_surface_id: Option<&str>,
+    requested_surface_id: Option<&str>,
+    url: &str,
+    workspace_id: Option<&str>,
+    dock_owner_thread_id: Option<&str>,
+    creator_thread_id: Option<&str>,
+    reveal: bool,
+    isolated: bool,
+    width: u32,
+    height: u32,
+) -> Result<(crate::browser::SurfacePlacement, bool, bool), String> {
+    let (placement, reused_existing, created_new) = if let Some(sid) = reuse_surface_id {
+        let nav_req = json!({
+            "surfaceId": sid,
+            "descriptorId": "browser-main",
+            "url": url,
+        });
+        match crate::browser::navigate_surface(&nav_req) {
+            Ok(p) => (p, true, false),
+            Err(_) => {
+                let open_req = json!({
+                    "surfaceId": sid,
+                    "descriptorId": "browser-main",
+                    "workspaceId": workspace_id,
+                    "ownerKind": "agent",
+                    "ownerThreadId": dock_owner_thread_id,
+                    "creatorThreadId": creator_thread_id,
+                    "engine": "blood",
+                    "url": url,
+                    "visible": false,
+                    "isolated": isolated,
+                    "bounds": { "x": 0, "y": 0, "width": width, "height": height },
+                });
+                (crate::browser::open_surface(&open_req)?, false, true)
+            }
+        }
+    } else {
+        let mut open_req = json!({
+            "descriptorId": "browser-main",
+            "workspaceId": workspace_id,
+            "ownerKind": "agent",
+            "ownerThreadId": dock_owner_thread_id,
+            "creatorThreadId": creator_thread_id,
+            "engine": "blood",
+            "url": url,
+            "visible": false,
+            "isolated": isolated,
+            "bounds": { "x": 0, "y": 0, "width": width, "height": height },
+        });
+        if let Some(req_sid) = requested_surface_id {
+            open_req["surfaceId"] = json!(req_sid);
+        }
+        (crate::browser::open_surface(&open_req)?, false, true)
+    };
+
+    let open_res = if reused_existing && has_blood_surface(&placement.surface_id) {
+        navigate_blood_surface(app, &placement.surface_id, url).await
+    } else {
+        open_blood_surface(app, &placement.surface_id, url, width, height).await
+    };
+
+    if let Err(err) = open_res {
+        if created_new {
+            if let Ok(mut map) = crate::browser::surfaces().lock() {
+                map.remove(&placement.surface_id);
+            }
+        }
+        return Err(err);
+    }
+
+    if let Some(handle) = app {
+        if let Ok(map) = crate::browser::surfaces().lock() {
+            if let Some(rec) = map.get(&placement.surface_id) {
+                let view = crate::browser::surface_view(rec);
+                let _ = handle.emit("browser:surface-updated", view.clone());
+                if reveal {
+                    let _ = handle.emit(
+                        "browser:reveal-surface",
+                        json!({
+                            "surfaceId": placement.surface_id,
+                            "workspaceId": placement.workspace_id,
+                            "ownerThreadId": placement.owner_thread_id,
+                            "view": view,
+                        }),
+                    );
+                }
+            }
+        }
+    }
+
+    Ok((placement, reveal, reused_existing))
 }
 
 #[cfg(test)]

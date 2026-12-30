@@ -18,9 +18,17 @@ use super::*;
 
 /// Attaches CDP console & network event listeners once per surface and enables required domains.
 #[cfg(windows)]
-pub async fn ensure_telemetry_attached(surface_id: &str, webview: &tauri::Webview) -> Result<(), String> {
+pub async fn ensure_telemetry_attached<'a>(
+    surface_id: &str,
+    target: impl Into<CdpTarget<'a>>,
+) -> Result<(), String> {
+    let target = target.into();
+    let webview = match target {
+        CdpTarget::Blood(_) => return enable_external_cdp_domains(surface_id, target).await,
+        CdpTarget::WebView2(wv) => wv,
+    };
     if explicit_external_cdp_url().is_some() || explicit_auto_launch_enabled() {
-        return enable_external_cdp_domains(surface_id, webview).await;
+        return enable_external_cdp_domains(surface_id, CdpTarget::WebView2(webview)).await;
     }
     use webview2_com::DevToolsProtocolEventReceivedEventHandler;
     use windows::core::{HSTRING, PCWSTR, PWSTR};
@@ -124,16 +132,16 @@ pub async fn ensure_telemetry_attached(surface_id: &str, webview: &tauri::Webvie
 }
 
 #[cfg(not(windows))]
-pub async fn ensure_telemetry_attached(
+pub async fn ensure_telemetry_attached<'a>(
     surface_id: &str,
-    webview: &tauri::Webview,
+    target: impl Into<CdpTarget<'a>>,
 ) -> Result<(), String> {
-    enable_external_cdp_domains(surface_id, webview).await
+    enable_external_cdp_domains(surface_id, target.into()).await
 }
 
 pub(super) async fn enable_external_cdp_domains(
     surface_id: &str,
-    webview: &tauri::Webview,
+    target: CdpTarget<'_>,
 ) -> Result<(), String> {
     {
         let mut map = telemetry_map().lock().unwrap();
@@ -145,7 +153,7 @@ pub(super) async fn enable_external_cdp_domains(
     }
 
     if call_cdp_sequence_on_sta(
-        webview,
+        target,
         vec![
             ("Runtime.enable", json!({})),
             ("Runtime.addBinding", json!({ "name": "__kiteAgentControl" })),
@@ -557,14 +565,14 @@ pub(super) fn record_tab_blocked_origin(surface_id: &str, origin_or_rule: &str) 
     }
 }
 
-pub(super) async fn auto_dismiss_dialog_if_present(webview: &tauri::Webview, surface_id: &str) {
+pub(super) async fn auto_dismiss_dialog_if_present(target: CdpTarget<'_>, surface_id: &str) {
     let active = telemetry_map()
         .lock()
         .ok()
         .and_then(|m| m.get(surface_id).and_then(|s| s.active_dialog.clone()));
     if let Some(dlg) = active {
         let _ = call_cdp(
-            webview,
+            target,
             "Page.handleJavaScriptDialog",
             json!({ "accept": false }),
             2000,

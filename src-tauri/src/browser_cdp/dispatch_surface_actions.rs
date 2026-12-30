@@ -49,25 +49,21 @@ pub(super) async fn execute_surface_browser_action(
         return save_recipe_for_surface(&sid, intent, route_pattern, steps);
     }
 
-    if crate::blood_browser::session::is_blood_surface(&sid) {
-        return crate::blood_browser::agent_dispatch::execute_blood_surface_action(
-            app,
-            request,
-            action,
-            &sid,
-            session_id,
-            agent,
-            provider,
-            model,
-        )
-        .await;
-    }
-
-    let Some(app_handle) = app else {
-        return json!({ "ok": false, "error": "gui_unavailable: Kite Code desktop app must be running" });
+    let is_blood = crate::blood_browser::session::is_blood_surface(&sid);
+    let webview_opt = if is_blood {
+        None
+    } else {
+        let Some(app_handle) = app else {
+            return json!({ "ok": false, "error": "gui_unavailable: Kite Code desktop app must be running" });
+        };
+        let Some(webview) = browser::webview_for_surface(app_handle, &sid) else {
+            return json!({ "ok": false, "error": format!("browser_not_found: no live webview for `{sid}`") });
+        };
+        Some(webview)
     };
-    let Some(webview) = browser::webview_for_surface(app_handle, &sid) else {
-        return json!({ "ok": false, "error": format!("browser_not_found: no live webview for `{sid}`") });
+    let target = match webview_opt.as_ref() {
+        Some(wv) => CdpTarget::WebView2(wv),
+        None => CdpTarget::Blood(&sid),
     };
 
     // Acquire global CDP concurrency slot and RAII surface wake/re-suspend lease
@@ -79,7 +75,12 @@ pub(super) async fn execute_surface_browser_action(
         None
     };
     let _surface_lease = if action != "eval" {
-        Some(browser::acquire_surface_cdp_lease(app_handle, &sid, &webview))
+        match (app, webview_opt.as_ref()) {
+            (Some(app_handle), Some(wv)) => {
+                Some(browser::acquire_surface_cdp_lease(app_handle, &sid, wv))
+            }
+            _ => None,
+        }
     } else {
         None
     };
@@ -90,7 +91,7 @@ pub(super) async fn execute_surface_browser_action(
         .and_then(Value::as_str)
         .map(|s| s.strip_prefix("thread:").unwrap_or(s));
 
-    match action {
+    let mut response = match action {
         "snapshot" => {
             let mode_raw = request
                 .get("mode")
@@ -99,7 +100,7 @@ pub(super) async fn execute_surface_browser_action(
             let fresh = request.get("fresh").and_then(Value::as_bool).unwrap_or(false);
             let filter_opts = SnapshotFilterOptions::from_request(request);
             match capture_ax_snapshot_with_options(
-                &webview,
+                target,
                 &sid,
                 session_id,
                 BrowserReadMode::from_str_lossy(mode_raw),
@@ -148,7 +149,7 @@ pub(super) async fn execute_surface_browser_action(
             );
             if quiet_overlay {
                 let _ = call_cdp(
-                    &webview,
+                    target,
                     "Runtime.evaluate",
                     json!({ "expression": REMOVE_LIVE_AGENT_OVERLAY_JS }),
                     1500,
@@ -156,7 +157,7 @@ pub(super) async fn execute_surface_browser_action(
                 .await;
             }
             let act_res = execute_single_step_with_overlay(
-                &webview,
+                target,
                 &sid,
                 step,
                 Some(&banner_label),
@@ -255,7 +256,7 @@ pub(super) async fn execute_surface_browser_action(
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             execute_batch(
-                &webview,
+                target,
                 &sid,
                 session_id,
                 &steps,
@@ -289,7 +290,7 @@ pub(super) async fn execute_surface_browser_action(
                 })
                 .unwrap_or_default();
             replay_recipe_on_surface(
-                &webview,
+                target,
                 &sid,
                 session_id,
                 intent,
@@ -330,7 +331,7 @@ pub(super) async fn execute_surface_browser_action(
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             match capture_screenshot_with_options(
-                &webview,
+                target,
                 &sid,
                 session_id,
                 ScreenshotOptions {
@@ -397,10 +398,14 @@ pub(super) async fn execute_surface_browser_action(
                 }
             }
             let _cdp_permit = browser_cdp_concurrency_semaphore().acquire().await.ok();
-            let _surface_lease =
-                browser::acquire_surface_cdp_lease(app_handle, &sid, &webview);
+            let _surface_lease = match (app, webview_opt.as_ref()) {
+                (Some(app_handle), Some(wv)) => {
+                    Some(browser::acquire_surface_cdp_lease(app_handle, &sid, wv))
+                }
+                _ => None,
+            };
             match call_cdp(
-                &webview,
+                target,
                 "Runtime.evaluate",
                 json!({ "expression": script, "returnByValue": true, "awaitPromise": true }),
                 DEFAULT_CDP_TIMEOUT_MS,
@@ -468,14 +473,14 @@ pub(super) async fn execute_surface_browser_action(
             let mut applied = Vec::new();
             if reset {
                 let _ = call_cdp(
-                    &webview,
+                    target,
                     "Emulation.setEmulatedMedia",
                     json!({ "media": "", "features": [] }),
                     2500,
                 )
                 .await;
                 let _ = call_cdp(
-                    &webview,
+                    target,
                     "Network.emulateNetworkConditions",
                     json!({
                         "offline": false,
@@ -491,7 +496,7 @@ pub(super) async fn execute_surface_browser_action(
                 let features = build_emulate_media_features(color_scheme, reduced_motion);
                 if !features.is_empty() {
                     if let Err(err) = call_cdp(
-                        &webview,
+                        target,
                         "Emulation.setEmulatedMedia",
                         json!({ "features": features }),
                         2500,
@@ -514,7 +519,7 @@ pub(super) async fn execute_surface_browser_action(
                         .map(|kbps| (kbps.max(0.0) * 1024.0) / 8.0)
                         .unwrap_or(-1.0);
                     if let Err(err) = call_cdp(
-                        &webview,
+                        target,
                         "Network.emulateNetworkConditions",
                         json!({
                             "offline": offline.unwrap_or(false),
@@ -560,7 +565,7 @@ pub(super) async fn execute_surface_browser_action(
                 let clear_cookies = matches!(kind.as_str(), "all" | "cookies");
                 let clear_web = matches!(kind.as_str(), "all" | "local" | "session");
                 if clear_cookies {
-                    let _ = call_cdp(&webview, "Network.clearBrowserCookies", json!({}), 3000).await;
+                    let _ = call_cdp(target, "Network.clearBrowserCookies", json!({}), 3000).await;
                 }
                 if clear_web {
                     let expr = match kind.as_str() {
@@ -569,7 +574,7 @@ pub(super) async fn execute_surface_browser_action(
                         _ => CLEAR_WEB_STORAGE_JS,
                     };
                     let _ = call_cdp(
-                        &webview,
+                        target,
                         "Runtime.evaluate",
                         json!({ "expression": expr, "returnByValue": true }),
                         2500,
@@ -587,7 +592,7 @@ pub(super) async fn execute_surface_browser_action(
                 })
             } else {
                 let cookies_list = if matches!(kind.as_str(), "all" | "cookies") {
-                    call_cdp(&webview, "Network.getCookies", json!({}), 3000)
+                    call_cdp(target, "Network.getCookies", json!({}), 3000)
                         .await
                         .ok()
                         .and_then(|v| v.get("cookies").and_then(Value::as_array).cloned())
@@ -611,7 +616,7 @@ pub(super) async fn execute_surface_browser_action(
                 };
                 let web_parsed = if matches!(kind.as_str(), "all" | "local" | "session") {
                     call_cdp(
-                        &webview,
+                        target,
                         "Runtime.evaluate",
                         json!({ "expression": READ_WEB_STORAGE_JS, "returnByValue": true }),
                         2500,
@@ -665,8 +670,8 @@ pub(super) async fn execute_surface_browser_action(
             }
         }
         "metrics" => {
-            let _ = call_cdp(&webview, "Performance.enable", json!({}), 2000).await;
-            let perf_raw = call_cdp(&webview, "Performance.getMetrics", json!({}), 2500)
+            let _ = call_cdp(target, "Performance.enable", json!({}), 2000).await;
+            let perf_raw = call_cdp(target, "Performance.getMetrics", json!({}), 2500)
                 .await
                 .unwrap_or_else(|_| json!({}));
             let mut metric_map = HashMap::<String, f64>::new();
@@ -681,7 +686,7 @@ pub(super) async fn execute_surface_browser_action(
                 }
             }
             let timing = call_cdp(
-                &webview,
+                target,
                 "Runtime.evaluate",
                 json!({ "expression": READ_PERFORMANCE_TIMING_JS, "returnByValue": true }),
                 2500,
@@ -726,5 +731,15 @@ pub(super) async fn execute_surface_browser_action(
             })
         }
         _ => json!({ "ok": false, "error": format!("Unsupported action `{action}`") }),
+    };
+
+    if is_blood {
+        if matches!(action, "act" | "batch" | "replay" | "emulate") {
+            crate::blood_browser::session::notify_blood_surface_mutated(app, &sid);
+        }
+        if let Some(obj) = response.as_object_mut() {
+            obj.entry("engine".to_string()).or_insert_with(|| json!("blood"));
+        }
     }
+    response
 }

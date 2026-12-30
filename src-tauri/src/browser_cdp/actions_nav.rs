@@ -21,25 +21,36 @@ use super::*;
 // Live WebView2 CDP Operations (Snapshot, Emulation, Screenshot, Act, Batch)
 // ============================================================================
 
-pub async fn set_viewport_emulation(
-    webview: &tauri::Webview,
+pub async fn set_viewport_emulation<'a>(
+    target: impl Into<CdpTarget<'a>>,
     width: u32,
     height: u32,
     mobile: bool,
 ) -> Result<(), String> {
-    call_cdp(
-        webview,
-        "Emulation.setDeviceMetricsOverride",
-        json!({
-            "width": width.clamp(320, 3840),
-            "height": height.clamp(320, 2160),
-            "deviceScaleFactor": 0,
-            "mobile": mobile,
-        }),
-        4000,
-    )
-    .await
-    .map(|_| ())
+    match target.into() {
+        CdpTarget::Blood(surface_id) => {
+            crate::blood_browser::session::set_blood_viewport_metrics(
+                surface_id,
+                width.clamp(320, 3840),
+                height.clamp(240, 2160),
+                None,
+            )
+            .await
+        }
+        CdpTarget::WebView2(webview) => call_cdp(
+            webview,
+            "Emulation.setDeviceMetricsOverride",
+            json!({
+                "width": width.clamp(320, 3840),
+                "height": height.clamp(320, 2160),
+                "deviceScaleFactor": 0,
+                "mobile": mobile,
+            }),
+            4000,
+        )
+        .await
+        .map(|_| ()),
+    }
 }
 
 pub(super) async fn await_policy_approval(
@@ -112,14 +123,14 @@ pub(super) async fn await_policy_approval(
     }
 }
 
-pub async fn wait_for_navigation_ready(
-    webview: &tauri::Webview,
+pub async fn wait_for_navigation_ready<'a>(
+    target: impl Into<CdpTarget<'a>>,
     surface_id: &str,
     target_url: &str,
     wait_until: &str,
     timeout_ms: u64,
 ) -> bool {
-    wait_for_navigation_ready_from(webview, surface_id, target_url, wait_until, timeout_ms, None).await
+    wait_for_navigation_ready_from(target.into(), surface_id, target_url, wait_until, timeout_ms, None).await
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -161,7 +172,7 @@ pub(crate) fn compute_adaptive_nav_deadline_ms(
 }
 
 pub(crate) async fn wait_for_navigation_ready_from(
-    webview: &tauri::Webview,
+    target: CdpTarget<'_>,
     surface_id: &str,
     target_url: &str,
     wait_until: &str,
@@ -169,7 +180,7 @@ pub(crate) async fn wait_for_navigation_ready_from(
     prior_state: Option<(u64, String)>,
 ) -> bool {
     wait_for_navigation_ready_detailed(
-        webview,
+        target,
         surface_id,
         target_url,
         wait_until,
@@ -180,14 +191,15 @@ pub(crate) async fn wait_for_navigation_ready_from(
     .ready
 }
 
-pub(crate) async fn wait_for_navigation_ready_detailed(
-    webview: &tauri::Webview,
+pub(crate) async fn wait_for_navigation_ready_detailed<'a>(
+    target: impl Into<CdpTarget<'a>>,
     surface_id: &str,
     target_url: &str,
     wait_until: &str,
     timeout_ms: u64,
     prior_state: Option<(u64, String)>,
 ) -> NavigationReadinessReport {
+    let target = target.into();
     let mode = wait_until.trim().to_ascii_lowercase();
     if mode == "none" {
         return NavigationReadinessReport {
@@ -230,7 +242,7 @@ pub(crate) async fn wait_for_navigation_ready_detailed(
         tokio::pin!(notified);
 
         let eval = call_cdp(
-            webview,
+            target,
             "Runtime.evaluate",
             json!({
                 "expression": "JSON.stringify({ ready: document.readyState || '', href: location.href || '' })",
@@ -382,9 +394,9 @@ pub(crate) async fn wait_for_navigation_ready_detailed(
     }
 }
 
-pub(super) async fn read_page_meta(webview: &tauri::Webview) -> (String, String) {
+pub(super) async fn read_page_meta<'a>(target: impl Into<CdpTarget<'a>>) -> (String, String) {
     let eval = call_cdp(
-        webview,
+        target.into(),
         "Runtime.evaluate",
         json!({
             "expression": "JSON.stringify({ url: location.href, title: document.title || '' })",
@@ -418,16 +430,16 @@ pub(super) async fn read_page_meta(webview: &tauri::Webview) -> (String, String)
 }
 
 pub(super) async fn resolve_target_box(
-    webview: &tauri::Webview,
+    target: CdpTarget<'_>,
     surface_id: &str,
     step: &Value,
     prefix: &str,
 ) -> Result<(f64, f64, Option<(f64, f64, f64, f64)>), String> {
-    resolve_target_box_with_options(webview, surface_id, step, prefix, true).await
+    resolve_target_box_with_options(target, surface_id, step, prefix, true).await
 }
 
 pub(super) async fn resolve_target_box_with_options(
-    webview: &tauri::Webview,
+    target: CdpTarget<'_>,
     surface_id: &str,
     step: &Value,
     prefix: &str,
@@ -476,7 +488,7 @@ pub(super) async fn resolve_target_box_with_options(
     if let Some(ref sel) = selector {
         let expr = build_fused_actionability_and_box_script(sel, require_enabled, true);
         match call_cdp(
-            webview,
+            target,
             "Runtime.evaluate",
             json!({ "expression": expr, "returnByValue": true }),
             5000,
@@ -538,7 +550,7 @@ pub(super) async fn resolve_target_box_with_options(
 
     if let Some(backend_id) = backend_node_id {
         if let Ok(seq) = call_cdp_sequence_on_sta(
-            webview,
+            target,
             vec![
                 ("DOM.scrollIntoViewIfNeeded", json!({ "backendNodeId": backend_id })),
                 ("DOM.getBoxModel", json!({ "backendNodeId": backend_id })),
@@ -588,23 +600,23 @@ pub(crate) fn should_fallback_after_eval_error(
 }
 
 pub(super) async fn resolve_center_point(
-    webview: &tauri::Webview,
+    target: CdpTarget<'_>,
     surface_id: &str,
     step: &Value,
 ) -> Result<(f64, f64), String> {
-    let (x, y, _) = resolve_target_box(webview, surface_id, step, "").await?;
+    let (x, y, _) = resolve_target_box(target, surface_id, step, "").await?;
     Ok((x, y))
 }
 
 pub(super) async fn dispatch_mouse_click_button(
-    webview: &tauri::Webview,
+    target: CdpTarget<'_>,
     x: f64,
     y: f64,
     button: &str,
     click_count: u32,
 ) -> Result<(), String> {
     let results = call_cdp_sequence_on_sta(
-        webview,
+        target,
         vec![
             (
                 "Input.dispatchMouseEvent",
@@ -628,14 +640,14 @@ pub(super) async fn dispatch_mouse_click_button(
     Ok(())
 }
 
-pub(super) async fn dispatch_mouse_click(webview: &tauri::Webview, x: f64, y: f64, click_count: u32) -> Result<(), String> {
-    dispatch_mouse_click_button(webview, x, y, "left", click_count).await
+pub(super) async fn dispatch_mouse_click(target: CdpTarget<'_>, x: f64, y: f64, click_count: u32) -> Result<(), String> {
+    dispatch_mouse_click_button(target, x, y, "left", click_count).await
 }
 
-pub(super) async fn dispatch_key_press(webview: &tauri::Webview, key: &str) -> Result<(), String> {
+pub(super) async fn dispatch_key_press(target: CdpTarget<'_>, key: &str) -> Result<(), String> {
     let combo = parse_key_combo(key);
     call_cdp(
-        webview,
+        target,
         "Input.dispatchKeyEvent",
         json!({
             "type": "keyDown",
@@ -648,7 +660,7 @@ pub(super) async fn dispatch_key_press(webview: &tauri::Webview, key: &str) -> R
     )
     .await?;
     call_cdp(
-        webview,
+        target,
         "Input.dispatchKeyEvent",
         json!({
             "type": "keyUp",

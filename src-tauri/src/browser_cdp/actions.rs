@@ -35,22 +35,23 @@ pub(super) fn is_resize_reset(step: &Value) -> bool {
 }
 
 /// Executes a single structured browser action or assertion step.
-pub async fn execute_single_step(
-    webview: &tauri::Webview,
+pub async fn execute_single_step<'a>(
+    target: impl Into<CdpTarget<'a>>,
     surface_id: &str,
     step: &Value,
 ) -> Result<Value, String> {
-    execute_single_step_with_overlay(webview, surface_id, step, None, false, None).await
+    execute_single_step_with_overlay(target.into(), surface_id, step, None, false, None).await
 }
 
-pub async fn execute_single_step_with_overlay(
-    webview: &tauri::Webview,
+pub async fn execute_single_step_with_overlay<'a>(
+    target: impl Into<CdpTarget<'a>>,
     surface_id: &str,
     step: &Value,
     label_override: Option<&str>,
     quiet_overlay: bool,
     app: Option<&tauri::AppHandle>,
 ) -> Result<Value, String> {
+    let webview: CdpTarget<'_> = target.into();
     if browser::is_agent_takeover_requested(surface_id) {
         return Err("agent_takeover_requested: user stopped agent control on this tab.".to_string());
     }

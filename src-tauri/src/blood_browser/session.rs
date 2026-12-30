@@ -6,7 +6,7 @@
 //! into Kite's existing `browser_cdp` telemetry store.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -37,6 +37,8 @@ struct BloodTabHandle {
     base_url: String,
     token: Option<String>,
     metrics: Arc<Mutex<ViewportMetrics>>,
+    watching: Arc<AtomicBool>,
+    settle_gen: Arc<AtomicU64>,
     tx: mpsc::UnboundedSender<RpcRequest>,
 }
 
@@ -157,6 +159,8 @@ fn spawn_ws_worker(
     surface_id: String,
     ws_url: String,
     metrics: Arc<Mutex<ViewportMetrics>>,
+    watching: Arc<AtomicBool>,
+    settle_gen: Arc<AtomicU64>,
 ) -> mpsc::UnboundedSender<RpcRequest> {
     let (tx, mut rx) = mpsc::unbounded_channel::<RpcRequest>();
     tauri::async_runtime::spawn(async move {
@@ -237,6 +241,15 @@ fn spawn_ws_worker(
                                                     .or_else(|| crate::get_app_handle().cloned())
                                                 {
                                                     let _ = handle.emit("browser:blood-frame", frame_evt);
+                                                }
+                                                if watching.load(Ordering::Acquire) {
+                                                    let token = settle_gen.fetch_add(1, Ordering::AcqRel) + 1;
+                                                    schedule_lossless_png_settle(
+                                                        surface_id.clone(),
+                                                        Arc::clone(&watching),
+                                                        Arc::clone(&settle_gen),
+                                                        token,
+                                                    );
                                                 }
                                             }
                                         } else {
@@ -328,6 +341,60 @@ pub fn has_blood_surface(surface_id: &str) -> bool {
         .lock()
         .map(|m| m.contains_key(surface_id))
         .unwrap_or(false)
+}
+
+pub fn is_blood_surface_watched(surface_id: &str) -> bool {
+    tab_registry()
+        .lock()
+        .ok()
+        .and_then(|m| m.get(surface_id).map(|h| h.watching.load(Ordering::Acquire)))
+        .unwrap_or(false)
+}
+
+pub(crate) fn set_blood_watching_flag(
+    surface_id: &str,
+    watched: bool,
+) -> Option<(Arc<AtomicBool>, Arc<AtomicU64>)> {
+    let reg = tab_registry().lock().ok()?;
+    let h = reg.get(surface_id)?;
+    h.watching.store(watched, Ordering::Release);
+    h.settle_gen.fetch_add(1, Ordering::AcqRel);
+    Some((Arc::clone(&h.watching), Arc::clone(&h.settle_gen)))
+}
+
+pub(crate) fn blood_watch_handles(surface_id: &str) -> Option<(Arc<AtomicBool>, Arc<AtomicU64>)> {
+    let reg = tab_registry().lock().ok()?;
+    let h = reg.get(surface_id)?;
+    Some((Arc::clone(&h.watching), Arc::clone(&h.settle_gen)))
+}
+
+pub(crate) fn schedule_lossless_png_settle(
+    surface_id: String,
+    watching: Arc<AtomicBool>,
+    settle_gen: Arc<AtomicU64>,
+    expected_gen: u64,
+) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(220)).await;
+        if !watching.load(Ordering::Acquire)
+            || settle_gen.load(Ordering::Acquire) != expected_gen
+            || !has_blood_surface(&surface_id)
+        {
+            return;
+        }
+        if let Ok(frame) = capture_blood_frame(&surface_id, "png", 100).await {
+            if !watching.load(Ordering::Acquire)
+                || settle_gen.load(Ordering::Acquire) != expected_gen
+            {
+                return;
+            }
+            if let Some(handle) = crate::browser::cached_app_handle()
+                .or_else(|| crate::get_app_handle().cloned())
+            {
+                let _ = handle.emit("browser:blood-frame", frame);
+            }
+        }
+    });
 }
 
 /// Counts currently tracked browser surfaces grouped by `(webview2, blood)`.
@@ -450,7 +517,15 @@ pub async fn open_blood_surface(
             height: h,
             dpr: DEFAULT_BLOOD_DPR,
         }));
-        let tx = spawn_ws_worker(surface_id.to_string(), ws_url.clone(), Arc::clone(&metrics));
+        let watching = Arc::new(AtomicBool::new(false));
+        let settle_gen = Arc::new(AtomicU64::new(0));
+        let tx = spawn_ws_worker(
+            surface_id.to_string(),
+            ws_url.clone(),
+            Arc::clone(&metrics),
+            Arc::clone(&watching),
+            Arc::clone(&settle_gen),
+        );
         if let Ok(mut reg) = tab_registry().lock() {
             reg.insert(
                 surface_id.to_string(),
@@ -460,6 +535,8 @@ pub async fn open_blood_surface(
                     base_url: conn.base_url.clone(),
                     token: conn.token.clone(),
                     metrics,
+                    watching,
+                    settle_gen,
                     tx,
                 },
             );
@@ -485,6 +562,10 @@ pub(crate) fn current_viewport_metrics(surface_id: &str) -> ViewportMetrics {
 pub async fn start_blood_screencast(surface_id: &str, metrics: ViewportMetrics) {
     let params = build_screencast_start_params(metrics);
     let _ = call_surface_cdp(surface_id, "Page.startScreencast", params, 3000).await;
+}
+
+pub async fn stop_blood_screencast(surface_id: &str) {
+    let _ = call_surface_cdp(surface_id, "Page.stopScreencast", json!({}), 2000).await;
 }
 
 pub async fn set_blood_viewport_size(
@@ -530,7 +611,9 @@ pub async fn set_blood_viewport_metrics(
         4000,
     )
     .await?;
-    start_blood_screencast(surface_id, updated).await;
+    if is_blood_surface_watched(surface_id) {
+        start_blood_screencast(surface_id, updated).await;
+    }
     Ok(())
 }
 
@@ -817,7 +900,9 @@ pub async fn sync_blood_page_meta_and_frame(
     Ok(frame)
 }
 
-pub use super::screencast::dispatch_blood_input;
+pub use super::screencast::{
+    dispatch_blood_input, notify_blood_surface_mutated, open_or_navigate_blood_agent_surface,
+};
 
 /// Closes a Blood Browser target remotely and drops its local WebSocket task.
 pub fn close_blood_surface(surface_id: &str) {

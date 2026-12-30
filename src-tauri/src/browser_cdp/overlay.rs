@@ -17,12 +17,13 @@ use crate::browser_policy::scrub_text_secrets;
 use super::*;
 
 /// Mounts the Shadow-DOM Element Picker overlay for interactive element capture into chat.
-pub async fn start_element_picker(surface_id: &str, webview: &tauri::Webview) {
-    let _ = ensure_telemetry_attached(surface_id, webview).await;
+pub async fn start_element_picker<'a>(surface_id: &str, target: impl Into<CdpTarget<'a>>) {
+    let target = target.into();
+    let _ = ensure_telemetry_attached(surface_id, target).await;
     let nonce = get_or_create_picker_nonce(surface_id);
     let expr = build_element_picker_script(&nonce);
     let _ = call_cdp(
-        webview,
+        target,
         "Runtime.evaluate",
         json!({ "expression": expr }),
         2500,
@@ -31,9 +32,9 @@ pub async fn start_element_picker(surface_id: &str, webview: &tauri::Webview) {
 }
 
 /// Removes the Shadow-DOM Element Picker overlay cleanly.
-pub async fn stop_element_picker(_surface_id: &str, webview: &tauri::Webview) {
+pub async fn stop_element_picker<'a>(_surface_id: &str, target: impl Into<CdpTarget<'a>>) {
     let _ = call_cdp(
-        webview,
+        target.into(),
         "Runtime.evaluate",
         json!({ "expression": REMOVE_ELEMENT_PICKER_JS }),
         2000,
@@ -42,13 +43,13 @@ pub async fn stop_element_picker(_surface_id: &str, webview: &tauri::Webview) {
 }
 
 /// Reads the currently highlighted text selection on the page and emits `browser:selection-quoted`.
-pub async fn quote_page_selection(
+pub async fn quote_page_selection<'a>(
     app: &tauri::AppHandle,
     surface_id: &str,
-    webview: &tauri::Webview,
+    target: impl Into<CdpTarget<'a>>,
 ) {
     let res = call_cdp(
-        webview,
+        target.into(),
         "Runtime.evaluate",
         json!({ "expression": READ_PAGE_SELECTION_JS, "returnByValue": true }),
         2500,
@@ -92,12 +93,16 @@ pub async fn quote_page_selection(
 }
 
 /// Clears cookies, HTTP cache, and web storage for an embedded browser surface.
-pub async fn clear_surface_storage(surface_id: &str, webview: &tauri::Webview) -> Result<(), String> {
-    let _ = ensure_telemetry_attached(surface_id, webview).await;
-    let _ = call_cdp(webview, "Network.clearBrowserCookies", json!({}), 3000).await;
-    let _ = call_cdp(webview, "Network.clearBrowserCache", json!({}), 3000).await;
+pub async fn clear_surface_storage<'a>(
+    surface_id: &str,
+    target: impl Into<CdpTarget<'a>>,
+) -> Result<(), String> {
+    let target = target.into();
+    let _ = ensure_telemetry_attached(surface_id, target).await;
+    let _ = call_cdp(target, "Network.clearBrowserCookies", json!({}), 3000).await;
+    let _ = call_cdp(target, "Network.clearBrowserCache", json!({}), 3000).await;
     let _ = call_cdp(
-        webview,
+        target,
         "Runtime.evaluate",
         json!({ "expression": CLEAR_WEB_STORAGE_JS, "returnByValue": true }),
         2500,
@@ -107,9 +112,9 @@ pub async fn clear_surface_storage(surface_id: &str, webview: &tauri::Webview) -
 }
 
 /// Clears temporary background viewport emulation once an agent surface attaches to real pane bounds.
-pub async fn clear_auto_background_viewport_emulation(
+pub async fn clear_auto_background_viewport_emulation<'a>(
     surface_id: &str,
-    webview: &tauri::Webview,
+    target: impl Into<CdpTarget<'a>>,
 ) {
     let tracked_in_set = auto_emulated_surfaces()
         .lock()
@@ -118,7 +123,7 @@ pub async fn clear_auto_background_viewport_emulation(
     let dirty_without_explicit = browser::surface_needs_auto_viewport_clear(surface_id);
     if tracked_in_set || dirty_without_explicit {
         let _ = call_cdp(
-            webview,
+            target.into(),
             "Emulation.clearDeviceMetricsOverride",
             json!({}),
             2500,
@@ -128,17 +133,17 @@ pub async fn clear_auto_background_viewport_emulation(
     }
 }
 
-/// Explicitly clears any CDP device metrics emulation on `webview` and updates surface metadata.
-pub async fn clear_viewport_emulation(
+/// Explicitly clears any CDP device metrics emulation on `target` and updates surface metadata.
+pub async fn clear_viewport_emulation<'a>(
     surface_id: &str,
-    webview: &tauri::Webview,
+    target: impl Into<CdpTarget<'a>>,
     app: Option<&tauri::AppHandle>,
 ) {
     if let Ok(mut set) = auto_emulated_surfaces().lock() {
         set.remove(surface_id);
     }
     let _ = call_cdp(
-        webview,
+        target.into(),
         "Emulation.clearDeviceMetricsOverride",
         json!({}),
         2500,
@@ -148,7 +153,10 @@ pub async fn clear_viewport_emulation(
     browser::set_surface_emulated_viewport(app, surface_id, None);
 }
 
-pub(super) async fn ensure_live_overlay_navigation_persistence(webview: &tauri::Webview, surface_id: &str) {
+pub(super) async fn ensure_live_overlay_navigation_persistence(
+    target: CdpTarget<'_>,
+    surface_id: &str,
+) {
     let already_registered = overlay_doc_script_map()
         .lock()
         .ok()
@@ -158,7 +166,7 @@ pub(super) async fn ensure_live_overlay_navigation_persistence(webview: &tauri::
     }
     let nonce = get_or_create_overlay_stop_nonce(surface_id);
     if let Ok(res) = call_cdp(
-        webview,
+        target,
         "Page.addScriptToEvaluateOnNewDocument",
         json!({ "source": build_live_agent_persistence_script(&nonce) }),
         2000,
@@ -174,17 +182,18 @@ pub(super) async fn ensure_live_overlay_navigation_persistence(webview: &tauri::
 }
 
 /// Mounts the soft perimeter glow aura + user input lock shield on an agent-controlled surface.
-pub async fn ensure_live_agent_lock_overlay_for_webview(
-    webview: &tauri::Webview,
+pub async fn ensure_live_agent_lock_overlay_for_webview<'a>(
+    target: impl Into<CdpTarget<'a>>,
     surface_id: &str,
     label: Option<&str>,
 ) {
-    let _ = ensure_telemetry_attached(surface_id, webview).await;
-    ensure_live_overlay_navigation_persistence(webview, surface_id).await;
+    let target = target.into();
+    let _ = ensure_telemetry_attached(surface_id, target).await;
+    ensure_live_overlay_navigation_persistence(target, surface_id).await;
     let nonce = get_or_create_overlay_stop_nonce(surface_id);
     let lock_js = build_live_agent_lock_script(label, &nonce);
     let _ = call_cdp(
-        webview,
+        target,
         "Runtime.evaluate",
         json!({ "expression": lock_js }),
         1500,
@@ -198,15 +207,21 @@ pub async fn ensure_live_agent_lock_overlay(
     surface_id: &str,
     label: Option<&str>,
 ) {
+    if crate::blood_browser::session::is_blood_surface(surface_id) {
+        ensure_live_agent_lock_overlay_for_webview(CdpTarget::Blood(surface_id), surface_id, label)
+            .await;
+        crate::blood_browser::session::notify_blood_surface_mutated(Some(app), surface_id);
+        return;
+    }
     if let Some(webview) = browser::webview_for_surface(app, surface_id) {
         ensure_live_agent_lock_overlay_for_webview(&webview, surface_id, label).await;
     }
 }
 
-pub(super) async fn set_agent_shield_passthrough(webview: &tauri::Webview, enabled: bool) {
+pub(super) async fn set_agent_shield_passthrough(target: CdpTarget<'_>, enabled: bool) {
     let expr = build_live_agent_shield_passthrough_script(enabled);
     let _ = call_cdp(
-        webview,
+        target,
         "Runtime.evaluate",
         json!({ "expression": expr }),
         1200,
@@ -214,13 +229,16 @@ pub(super) async fn set_agent_shield_passthrough(webview: &tauri::Webview, enabl
     .await;
 }
 
-pub(super) async fn with_agent_shield_passthrough<F, T>(webview: &tauri::Webview, fut: F) -> Result<T, String>
+pub(super) async fn with_agent_shield_passthrough<F, T>(
+    target: CdpTarget<'_>,
+    fut: F,
+) -> Result<T, String>
 where
     F: std::future::Future<Output = Result<T, String>>,
 {
-    set_agent_shield_passthrough(webview, true).await;
+    set_agent_shield_passthrough(target, true).await;
     let res = fut.await;
-    set_agent_shield_passthrough(webview, false).await;
+    set_agent_shield_passthrough(target, false).await;
     res
 }
 
@@ -232,6 +250,27 @@ pub async fn clear_live_agent_overlay(app: &tauri::AppHandle, surface_id: &str) 
         .and_then(|mut m| m.remove(surface_id));
     if let Ok(mut m) = overlay_stop_nonce_map().lock() {
         m.remove(surface_id);
+    }
+    if crate::blood_browser::session::is_blood_surface(surface_id) {
+        let target = CdpTarget::Blood(surface_id);
+        let _ = call_cdp(
+            target,
+            "Runtime.evaluate",
+            json!({ "expression": REMOVE_LIVE_AGENT_OVERLAY_JS }),
+            1500,
+        )
+        .await;
+        if let Some(id) = script_id {
+            let _ = call_cdp(
+                target,
+                "Page.removeScriptToEvaluateOnNewDocument",
+                json!({ "identifier": id }),
+                1500,
+            )
+            .await;
+        }
+        crate::blood_browser::session::notify_blood_surface_mutated(Some(app), surface_id);
+        return;
     }
     if let Some(webview) = browser::webview_for_surface(app, surface_id) {
         let _ = call_cdp(
@@ -309,7 +348,7 @@ pub(super) fn format_step_overlay_label(surface_id: &str, op: &str, step: &Value
 }
 
 pub(super) async fn animate_agent_cursor_for_step(
-    webview: &tauri::Webview,
+    target: CdpTarget<'_>,
     surface_id: &str,
     action_kind: &str,
     label: &str,
@@ -318,11 +357,13 @@ pub(super) async fn animate_agent_cursor_for_step(
     trigger_ripple: bool,
     quiet_overlay: bool,
 ) {
-    if quiet_overlay || !browser::is_surface_attached_visible(surface_id) {
+    let watched = browser::is_surface_attached_visible(surface_id)
+        || crate::blood_browser::session::is_blood_surface_watched(surface_id);
+    if quiet_overlay || !watched {
         return;
     }
-    let _ = ensure_telemetry_attached(surface_id, webview).await;
-    ensure_live_overlay_navigation_persistence(webview, surface_id).await;
+    let _ = ensure_telemetry_attached(surface_id, target).await;
+    ensure_live_overlay_navigation_persistence(target, surface_id).await;
     let nonce = get_or_create_overlay_stop_nonce(surface_id);
     let overlay_js = build_live_agent_cursor_script(
         action_kind,
@@ -333,13 +374,16 @@ pub(super) async fn animate_agent_cursor_for_step(
         &nonce,
     );
     let _ = call_cdp(
-        webview,
+        target,
         "Runtime.evaluate",
         json!({ "expression": overlay_js }),
         1500,
     )
     .await;
-    if target_point.is_some() && browser::is_surface_visible(surface_id) {
+    if target_point.is_some()
+        && (browser::is_surface_visible(surface_id)
+            || crate::blood_browser::session::is_blood_surface_watched(surface_id))
+    {
         tokio::time::sleep(Duration::from_millis(35)).await;
     }
 }

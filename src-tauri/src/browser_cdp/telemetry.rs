@@ -578,7 +578,12 @@ pub async fn get_browser_diagnostics(request: Option<Value>) -> Result<Value, St
         .unwrap_or(false);
     let app_opt = browser::cached_app_handle().or_else(|| crate::get_app_handle().cloned());
     if !is_attached {
-        if let Some(ref app) = app_opt {
+        if crate::blood_browser::session::is_blood_surface(surface_id) {
+            let sid = surface_id.to_string();
+            tauri::async_runtime::spawn(async move {
+                let _ = ensure_telemetry_attached(&sid, CdpTarget::Blood(&sid)).await;
+            });
+        } else if let Some(ref app) = app_opt {
             if let Some(webview) = browser::webview_for_surface(app, surface_id) {
                 let sid = surface_id.to_string();
                 tauri::async_runtime::spawn(async move {
@@ -619,27 +624,39 @@ pub async fn browser_capture_visual_sight(
         });
     };
 
-    let Some(webview) = browser::webview_for_surface(&app, &sid) else {
-        return json!({
-            "ok": false,
-            "surfaceId": sid,
-            "reason": "browser_webview_unavailable"
-        });
-    };
-
     let safe_quality = quality.unwrap_or(70).clamp(40, 85);
     let enable_dedup = dedup.unwrap_or(true);
-    match capture_screenshot(
-        &webview,
-        &sid,
-        "argos-visual-sight",
-        "jpeg",
-        safe_quality,
-        false,
-        enable_dedup,
-    )
-    .await
-    {
+    let shot_result = if crate::blood_browser::session::is_blood_surface(&sid) {
+        capture_screenshot(
+            CdpTarget::Blood(&sid),
+            &sid,
+            "argos-visual-sight",
+            "jpeg",
+            safe_quality,
+            false,
+            enable_dedup,
+        )
+        .await
+    } else {
+        let Some(webview) = browser::webview_for_surface(&app, &sid) else {
+            return json!({
+                "ok": false,
+                "surfaceId": sid,
+                "reason": "browser_webview_unavailable"
+            });
+        };
+        capture_screenshot(
+            &webview,
+            &sid,
+            "argos-visual-sight",
+            "jpeg",
+            safe_quality,
+            false,
+            enable_dedup,
+        )
+        .await
+    };
+    match shot_result {
         Ok(mut payload) => {
             if let Some(obj) = payload.as_object_mut() {
                 obj.insert(
@@ -685,16 +702,26 @@ pub async fn browser_find_in_page(
         .get("clear")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let webview = browser::webview_for_surface(&app, surface_id)
-        .ok_or_else(|| format!("browser_not_found: no live webview for `{surface_id}`"))?;
     let expr = build_find_in_page_script(&query, forward, clear);
-    let res = call_cdp(
-        &webview,
-        "Runtime.evaluate",
-        json!({ "expression": expr, "returnByValue": true }),
-        3000,
-    )
-    .await?;
+    let res = if crate::blood_browser::session::is_blood_surface(surface_id) {
+        call_cdp(
+            CdpTarget::Blood(surface_id),
+            "Runtime.evaluate",
+            json!({ "expression": expr, "returnByValue": true }),
+            3000,
+        )
+        .await?
+    } else {
+        let webview = browser::webview_for_surface(&app, surface_id)
+            .ok_or_else(|| format!("browser_not_found: no live webview for `{surface_id}`"))?;
+        call_cdp(
+            &webview,
+            "Runtime.evaluate",
+            json!({ "expression": expr, "returnByValue": true }),
+            3000,
+        )
+        .await?
+    };
     let val = res
         .get("result")
         .and_then(|r| r.get("value"))

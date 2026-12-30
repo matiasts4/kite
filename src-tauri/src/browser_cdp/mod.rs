@@ -61,7 +61,7 @@ pub use telemetry::{
 };
 pub use transport::{
     call_cdp, call_cdp_sequence_on_sta, normalize_cdp_endpoint, pick_cdp_page_target,
-    shutdown_managed_headless_chromium, CdpBackend, CdpEndpoint, CdpTransport,
+    shutdown_managed_headless_chromium, CdpBackend, CdpEndpoint, CdpTarget, CdpTransport,
     ExternalWsCdpTransport,
 };
 #[cfg(windows)]

@@ -243,6 +243,19 @@ pub enum CdpBackend<'a> {
     ExternalWs(ExternalWsCdpTransport, std::marker::PhantomData<&'a ()>),
 }
 
+/// Unified CDP execution target across native WebView2 child surfaces and managed Blood Browser tabs.
+#[derive(Clone, Copy)]
+pub enum CdpTarget<'a> {
+    WebView2(&'a tauri::Webview),
+    Blood(&'a str),
+}
+
+impl<'a> From<&'a tauri::Webview> for CdpTarget<'a> {
+    fn from(webview: &'a tauri::Webview) -> Self {
+        Self::WebView2(webview)
+    }
+}
+
 pub(super) struct ManagedHeadlessChromium {
     child: std::process::Child,
     base_url: String,
@@ -584,19 +597,25 @@ pub(super) async fn resolve_cdp_backend<'a>(
     }
 }
 
-pub async fn call_cdp(
-    webview: &tauri::Webview,
+pub async fn call_cdp<'a>(
+    target: impl Into<CdpTarget<'a>>,
     method: &str,
     params: Value,
     timeout_ms: u64,
 ) -> Result<Value, String> {
-    match resolve_cdp_backend(webview).await? {
-        #[cfg(windows)]
-        CdpBackend::WebView2InProcess(transport) => {
-            transport.call_method(method, params, timeout_ms).await
-        }
-        CdpBackend::ExternalWs(transport, _) => {
-            transport.call_method(method, params, timeout_ms).await
+    match target.into() {
+        CdpTarget::WebView2(webview) => match resolve_cdp_backend(webview).await? {
+            #[cfg(windows)]
+            CdpBackend::WebView2InProcess(transport) => {
+                transport.call_method(method, params, timeout_ms).await
+            }
+            CdpBackend::ExternalWs(transport, _) => {
+                transport.call_method(method, params, timeout_ms).await
+            }
+        },
+        CdpTarget::Blood(surface_id) => {
+            crate::blood_browser::session::call_surface_cdp(surface_id, method, params, timeout_ms)
+                .await
         }
     }
 }
@@ -686,21 +705,28 @@ pub(super) async fn call_webview2_in_process_cdp(
 }
 
 /// Executes a sequence of CDP calls inside ONE `webview.with_webview` Win32 STA dispatch on Windows,
-/// or pipelined over a single WebSocket batch when using `ExternalWsCdpTransport`.
-pub async fn call_cdp_sequence_on_sta(
-    webview: &tauri::Webview,
+/// pipelined over a single WebSocket batch for `ExternalWsCdpTransport`, or sequentially over a
+/// persistent Blood Browser WebSocket session.
+pub async fn call_cdp_sequence_on_sta<'a>(
+    target: impl Into<CdpTarget<'a>>,
     calls: Vec<(&str, Value)>,
     timeout_ms: u64,
 ) -> Result<Vec<Result<Value, String>>, String> {
     if calls.is_empty() {
         return Ok(Vec::new());
     }
-    match resolve_cdp_backend(webview).await? {
-        #[cfg(windows)]
-        CdpBackend::WebView2InProcess(_) => {
-            call_webview2_sequence_on_sta(webview, calls, timeout_ms).await
+    match target.into() {
+        CdpTarget::WebView2(webview) => match resolve_cdp_backend(webview).await? {
+            #[cfg(windows)]
+            CdpBackend::WebView2InProcess(_) => {
+                call_webview2_sequence_on_sta(webview, calls, timeout_ms).await
+            }
+            CdpBackend::ExternalWs(transport, _) => transport.call_sequence(calls, timeout_ms).await,
+        },
+        CdpTarget::Blood(surface_id) => {
+            crate::blood_browser::session::call_surface_cdp_sequence(surface_id, calls, timeout_ms)
+                .await
         }
-        CdpBackend::ExternalWs(transport, _) => transport.call_sequence(calls, timeout_ms).await,
     }
 }
 

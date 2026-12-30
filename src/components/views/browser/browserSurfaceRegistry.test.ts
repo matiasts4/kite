@@ -863,3 +863,97 @@ describe('Host-scoped browser surface hiding (Workbench vs RightDock)', () => {
     ).toBe(false);
   });
 });
+
+describe('closeBrowserScopeSurfaces multi-tab & thread:none teardown', () => {
+  beforeEach(() => {
+    resetBrowserSurfaceRegistryForTest();
+  });
+
+  it('closes all unthreaded background surfaces in thread:none without touching other threads', async () => {
+    const ipc = await import('../../../lib/ipc');
+    const isTauriSpy = vi.spyOn(ipc, 'isTauriEnvironment').mockReturnValue(true);
+    const listSpy = vi.spyOn(ipc, 'listBrowserSurfaces').mockResolvedValue({
+      surfaces: [
+        makeSurface({
+          surfaceId: 'surf-yt-bg',
+          descriptorId: 'desc-yt-bg',
+          workspaceId: 'ws-1',
+          ownerThreadId: null,
+          ownerKind: 'user',
+          displayUrl: 'https://www.youtube.com/watch?v=1',
+        }),
+        makeSurface({
+          surfaceId: 'surf-other-thread',
+          descriptorId: 'desc-other-thread',
+          workspaceId: 'ws-1',
+          ownerThreadId: 't-other',
+          ownerKind: 'user',
+        }),
+      ],
+    });
+    const closeSpy = vi.spyOn(ipc, 'closeBrowserSurface').mockResolvedValue({ closed: true });
+
+    try {
+      const { closeBrowserScopeSurfaces } = await import('./browserSurfaceRegistry');
+      await closeBrowserScopeSurfaces('ws-1', 'thread:none', { preserveActiveAgents: true });
+
+      expect(closeSpy).toHaveBeenCalledWith('surf-yt-bg', 'desc-yt-bg');
+      expect(closeSpy).not.toHaveBeenCalledWith('surf-other-thread', 'desc-other-thread');
+    } finally {
+      isTauriSpy.mockRestore();
+      listSpy.mockRestore();
+      closeSpy.mockRestore();
+    }
+  });
+
+  it('closes WebView2 and idle Blood surfaces while optionally preserving active headless Blood agents', async () => {
+    const ipc = await import('../../../lib/ipc');
+    const isTauriSpy = vi.spyOn(ipc, 'isTauriEnvironment').mockReturnValue(true);
+    const threadSurfaces = [
+      makeSurface({
+        surfaceId: 'surf-human-video',
+        descriptorId: 'desc-human-video',
+        ownerThreadId: 't-1',
+        ownerKind: 'user',
+        engine: 'webview2',
+      }),
+      makeSurface({
+        surfaceId: 'surf-blood-idle',
+        descriptorId: 'desc-blood-idle',
+        ownerThreadId: 't-1',
+        ownerKind: 'agent',
+        agentActive: false,
+        engine: 'blood',
+      }),
+      makeSurface({
+        surfaceId: 'surf-blood-running',
+        descriptorId: 'desc-blood-running',
+        ownerThreadId: 't-1',
+        ownerKind: 'agent',
+        agentActive: true,
+        engine: 'blood',
+      }),
+    ];
+    const listSpy = vi.spyOn(ipc, 'listBrowserSurfaces').mockResolvedValue({
+      surfaces: threadSurfaces,
+    });
+    const closeSpy = vi.spyOn(ipc, 'closeBrowserSurface').mockResolvedValue({ closed: true });
+
+    try {
+      const { closeBrowserScopeSurfaces } = await import('./browserSurfaceRegistry');
+      await closeBrowserScopeSurfaces('ws-1', 'thread:t-1', { preserveActiveAgents: true });
+
+      expect(closeSpy).toHaveBeenCalledWith('surf-human-video', 'desc-human-video');
+      expect(closeSpy).toHaveBeenCalledWith('surf-blood-idle', 'desc-blood-idle');
+      expect(closeSpy).not.toHaveBeenCalledWith('surf-blood-running', 'desc-blood-running');
+
+      closeSpy.mockClear();
+      await closeBrowserScopeSurfaces('ws-1', 'thread:t-1');
+      expect(closeSpy).toHaveBeenCalledWith('surf-blood-running', 'desc-blood-running');
+    } finally {
+      isTauriSpy.mockRestore();
+      listSpy.mockRestore();
+      closeSpy.mockRestore();
+    }
+  });
+});

@@ -25,6 +25,18 @@ import {
   WORKBENCH_OPEN_TERMINAL_EVENT,
 } from './AppWorkbenchAdapter';
 
+const { closeBrowserScopeSurfacesMock } = vi.hoisted(() => ({
+  closeBrowserScopeSurfacesMock: vi.fn(async (..._args: unknown[]) => undefined),
+}));
+
+vi.mock('../views/browser/browserSurfaceRegistry', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../views/browser/browserSurfaceRegistry')>();
+  return {
+    ...actual,
+    closeBrowserScopeSurfaces: (...args: unknown[]) => closeBrowserScopeSurfacesMock(...args),
+  };
+});
+
 vi.mock('../../lib/ipc', () => ({
   isTauriEnvironment: () => true,
   revealFile: vi.fn(async () => undefined),
@@ -1285,5 +1297,64 @@ describe('AppWorkbenchAdapter', () => {
       workspaceId: 'ws-1',
       path: extPath,
     });
+  });
+
+  it('closes native browser surfaces immediately when closing the Center Workbench browser tab', async () => {
+    closeBrowserScopeSurfacesMock.mockClear();
+    render(
+      <AppWorkbenchAdapter
+        {...baseProps}
+        alwaysActive
+        storage={createMemoryStorage()}
+        threads={sampleThreads}
+        selectedThreadId="t-1"
+      />,
+    );
+
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent(WORKBENCH_OPEN_BROWSER_EVENT, {
+          detail: { url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', title: 'YouTube', workspaceId: 'ws-1' },
+          cancelable: true,
+        }),
+      );
+    });
+    expect(await screen.findByTestId('mock-browser-view')).toBeInTheDocument();
+
+    const closeBtn = screen.getByRole('button', { name: /Close YouTube/i });
+    fireEvent.click(closeBtn);
+
+    expect(screen.queryByTestId('mock-browser-view')).toBeNull();
+    expect(closeBrowserScopeSurfacesMock).toHaveBeenCalledWith('ws-1', 'thread:t-1', {
+      preserveActiveAgents: true,
+    });
+  });
+
+  it('keeps browser surfaces alive when closing Center Workbench browser tab if RightDock still hosts browser in the same scope', async () => {
+    closeBrowserScopeSurfacesMock.mockClear();
+    ensureDockScopeTab('thread:t-1', { id: 'browser', kind: 'browser', ephemeral: true }, { activate: true });
+    render(
+      <AppWorkbenchAdapter
+        {...baseProps}
+        alwaysActive
+        storage={createMemoryStorage()}
+        threads={sampleThreads}
+        selectedThreadId="t-1"
+      />,
+    );
+
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent(WORKBENCH_OPEN_BROWSER_EVENT, {
+          detail: { url: 'https://www.youtube.com/', title: 'YouTube', workspaceId: 'ws-1' },
+          cancelable: true,
+        }),
+      );
+    });
+    expect(await screen.findByTestId('mock-browser-view')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Close YouTube/i }));
+    expect(screen.queryByTestId('mock-browser-view')).toBeNull();
+    expect(closeBrowserScopeSurfacesMock).not.toHaveBeenCalled();
   });
 });

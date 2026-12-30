@@ -31,6 +31,31 @@ export function isWorkbenchCloseAction(action: WorkbenchAction): boolean {
   return CLOSE_WORKBENCH_ACTION_TYPES.has(action.type);
 }
 
+export interface ClosedWorkbenchBrowserResult {
+  closedLastBrowserTab: boolean;
+  workspaceId: string | null;
+}
+
+/**
+ * Detects whether a workbench close action removed the last remaining `browser` tab
+ * in the current layout so native WebView2/Blood surfaces can be torn down immediately.
+ */
+export function detectClosedWorkbenchBrowserTab(
+  prevState: WorkbenchState,
+  action: WorkbenchAction,
+): ClosedWorkbenchBrowserResult {
+  const prevBrowsers = listAllTabs(prevState.layout).filter((t) => t.kind === 'browser');
+  if (prevBrowsers.length === 0) {
+    return { closedLastBrowserTab: false, workspaceId: null };
+  }
+  const nextState = workbenchReducer(prevState, action);
+  const nextBrowsers = listAllTabs(nextState.layout).filter((t) => t.kind === 'browser');
+  return {
+    closedLastBrowserTab: nextBrowsers.length === 0,
+    workspaceId: prevBrowsers[0]?.workspaceId ?? null,
+  };
+}
+
 export interface AppliedWorkbenchCloseTransition {
   removedThreadIds: string[];
   clearPendingNewThreadAnchor: boolean;

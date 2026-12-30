@@ -24,10 +24,12 @@ import {
 } from '../../lib/workbench';
 import {
   applyWorkbenchCloseTransition,
+  detectClosedWorkbenchBrowserTab,
   isWorkbenchCloseAction,
   resolveWorkbenchTabThreadId,
 } from './workbenchThreadClose';
-import { rebindDockScopeState, type DockScopeKey } from '../dock/dockScopeStore';
+import { getDockScopeState, rebindDockScopeState, type DockScopeKey } from '../dock/dockScopeStore';
+import { closeBrowserScopeSurfaces } from '../views/browser/browserSurfaceRegistry';
 import { useWindowDragHandlers } from '../chrome/useWindowDragHandlers';
 import { WorkbenchHost, type WorkbenchRecentThreadOption, type WorkbenchSurfaceRenderer } from '../workbench/WorkbenchHost';
 import { SnapDragOverlay } from '../workbench/SnapDragOverlay';
@@ -387,6 +389,10 @@ const AppWorkbenchAdapterInner: React.FC<AppWorkbenchAdapterProps> = ({
   stateRef.current = state;
   const selectedThreadIdRef = useRef(selectedThreadId);
   selectedThreadIdRef.current = selectedThreadId;
+  const selectedWorkspaceIdRef = useRef(selectedWorkspaceId);
+  selectedWorkspaceIdRef.current = selectedWorkspaceId;
+  const workbenchViewScopeIdRef = useRef(workbenchViewScopeId);
+  workbenchViewScopeIdRef.current = workbenchViewScopeId;
 
   const isRendered = alwaysActive || active;
   const isVisible = isRendered && !(isObscured || isVisibleProp === false);
@@ -593,16 +599,38 @@ const AppWorkbenchAdapterInner: React.FC<AppWorkbenchAdapterProps> = ({
     };
   }, [alwaysActive, effectiveViewAnchor, onNewThread, selectedThreadId, selectedWorkspaceId]);
 
-  // Intercept tab/group close actions to symmetrically disassociate closed threads from fused views
-  // and rebind surviving view + RightDock state in-place without flicker.
+  // Intercept tab/group close actions to tear down closed browser surfaces immediately
+  // and symmetrically disassociate closed threads from fused views without flicker.
   const handleWorkbenchDispatch = useCallback((action: WorkbenchAction) => {
-    if (!alwaysActive || !isWorkbenchCloseAction(action)) {
+    if (!isWorkbenchCloseAction(action)) {
       dispatch(action);
       return;
     }
 
     const prevState = stateRef.current;
+    const browserClosure = detectClosedWorkbenchBrowserTab(prevState, action);
     dispatch(action);
+
+    if (browserClosure.closedLastBrowserTab) {
+      const browserScopeKey: DockScopeKey = alwaysActive
+        ? (workbenchViewScopeIdRef.current as DockScopeKey)
+        : 'code';
+      const dockState = getDockScopeState(browserScopeKey);
+      const keptOpenInDock =
+        dockState.tabs.some((t) => t.kind === 'browser') ||
+        dockState.bottomDrawerTabs.some((t) => t.kind === 'browser');
+      if (!keptOpenInDock) {
+        void closeBrowserScopeSurfaces(
+          browserClosure.workspaceId ?? selectedWorkspaceIdRef.current,
+          browserScopeKey,
+          { preserveActiveAgents: true },
+        );
+      }
+    }
+
+    if (!alwaysActive) {
+      return;
+    }
 
     let preselectedId: string | null = null;
     const transition = applyWorkbenchCloseTransition({

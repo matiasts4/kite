@@ -287,28 +287,107 @@ export function hideAllBrowserSurfaces(hostFilter?: BrowserSurfaceHostKind): voi
   }
 }
 
+export interface CloseBrowserScopeOptions {
+  /** Keep actively executing headless Blood agent tabs alive when only closing a UI viewer pane. */
+  preserveActiveAgents?: boolean;
+}
+
+function isPreservedActiveAgentSurface(
+  surface: BrowserSurfaceView | null | undefined,
+  options?: CloseBrowserScopeOptions
+): boolean {
+  return Boolean(
+    options?.preserveActiveAgents &&
+      surface &&
+      surface.ownerKind === 'agent' &&
+      surface.agentActive &&
+      surface.engine === 'blood'
+  );
+}
+
 /**
  * Tears down the session and all native surfaces belonging strictly to a single scope
- * (used when explicitly closing the Browser dock tab or deleting a thread).
+ * (used when explicitly closing the Browser tab/pane or deleting a thread).
  */
 export async function closeBrowserScopeSurfaces(
   workspaceId: string | null,
-  scopeKey: DockScopeKey
+  scopeKey: DockScopeKey,
+  options?: CloseBrowserScopeOptions
 ): Promise<void> {
-  await closeBrowserSurfaceSession(workspaceId, scopeKey);
+  const key = resolveBrowserSessionKey(workspaceId, scopeKey);
+  const cachedSurfaces = scopeSurfacesCache.get(key) ?? [];
+  const session = sessions.get(key);
+  const activeView = session?.getSnapshot().view ?? null;
+  const alreadyClosedIds = new Set<string>();
+
+  if (session && isPreservedActiveAgentSurface(activeView, options)) {
+    session.setAnchor(null, false);
+    await session.detachToBlank();
+    const preserved = cachedSurfaces.filter((s) => isPreservedActiveAgentSurface(s, options));
+    for (const item of cachedSurfaces) {
+      if (!isPreservedActiveAgentSurface(item, options)) {
+        freezeFrameCache.delete(item.surfaceId);
+      }
+    }
+    if (preserved.length > 0) {
+      scopeSurfacesCache.set(key, preserved);
+    } else {
+      scopeSurfacesCache.delete(key);
+    }
+  } else {
+    if (activeView) {
+      alreadyClosedIds.add(activeView.surfaceId);
+    }
+    await closeBrowserSurfaceSession(workspaceId, scopeKey);
+  }
+
   if (!isTauriEnvironment()) return;
+
   const ownerThreadId = threadIdFromDockScopeKey(scopeKey);
   const scope = scopeKey === 'code' ? 'code' : 'thread';
-  if (scope === 'thread' && !ownerThreadId) return;
-  try {
-    const res = await listBrowserSurfaces(workspaceId, { ownerThreadId, scope });
-    const list = Array.isArray(res?.surfaces) ? res.surfaces : [];
-    await Promise.allSettled(
-      list.map((surface) => closeBrowserSurface(surface.surfaceId, surface.descriptorId))
-    );
-  } catch (err) {
-    console.warn('[browserSurfaceRegistry] Failed to close scoped browser surfaces:', scopeKey, err);
+  const candidates = new Map<string, BrowserSurfaceView>();
+
+  for (const item of cachedSurfaces) {
+    const belongsToScope = ownerThreadId
+      ? item.ownerThreadId === ownerThreadId
+      : !item.ownerThreadId && surfaceMatchesBrowserScope(item, workspaceId, scopeKey);
+    if (belongsToScope) {
+      candidates.set(item.surfaceId, item);
+    }
   }
+
+  try {
+    const res =
+      scope === 'code'
+        ? await listBrowserSurfaces(workspaceId, { ownerThreadId: null, scope: 'code' })
+        : ownerThreadId
+          ? await listBrowserSurfaces(workspaceId, { ownerThreadId, scope: 'thread' })
+          : await listBrowserSurfaces(workspaceId);
+    const list = Array.isArray(res?.surfaces) ? res.surfaces : [];
+    for (const surface of list) {
+      const belongsToScope = ownerThreadId
+        ? surface.ownerThreadId === ownerThreadId
+        : !surface.ownerThreadId && surfaceMatchesBrowserScope(surface, workspaceId, scopeKey);
+      if (belongsToScope) {
+        candidates.set(surface.surfaceId, surface);
+      }
+    }
+  } catch (err) {
+    console.warn('[browserSurfaceRegistry] Failed to list scoped browser surfaces for close:', scopeKey, err);
+  }
+
+  const toClose = Array.from(candidates.values()).filter(
+    (surface) =>
+      !alreadyClosedIds.has(surface.surfaceId) && !isPreservedActiveAgentSurface(surface, options)
+  );
+  if (toClose.length === 0) return;
+
+  for (const surface of toClose) {
+    freezeFrameCache.delete(surface.surfaceId);
+  }
+  await Promise.allSettled(
+    toClose.map((surface) => closeBrowserSurface(surface.surfaceId, surface.descriptorId))
+  );
 }
 
 /**

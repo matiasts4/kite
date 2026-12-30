@@ -15,8 +15,15 @@ import {
 import { resetAppLocaleForTests, setAppLocale } from '../../lib/i18n';
 
 const releaseTerminalMock = vi.fn();
+const closeBrowserScopeSurfacesMock = vi.fn(async (..._args: unknown[]) => undefined);
 vi.mock('../views/terminal/terminalSessionRegistry', () => ({
   releaseTerminal: (...args: unknown[]) => releaseTerminalMock(...args),
+}));
+vi.mock('../views/browser/browserSurfaceRegistry', () => ({
+  closeBrowserScopeSurfaces: (...args: unknown[]) => closeBrowserScopeSurfacesMock(...args),
+}));
+vi.mock('../views/BrowserView', () => ({
+  BrowserView: () => <div data-testid="mock-bottom-browser">Bottom Browser</div>,
 }));
 
 vi.mock('../views/diffs/DiffsView', () => ({
@@ -50,6 +57,7 @@ describe('BottomDrawerHost', () => {
     resetDockScopeStoreForTest();
     resetLayoutPreferencesForTests();
     releaseTerminalMock.mockClear();
+    closeBrowserScopeSurfacesMock.mockClear();
     Object.defineProperty(window, 'innerHeight', {
       value: 840,
       configurable: true,
@@ -240,5 +248,23 @@ describe('BottomDrawerHost', () => {
     } finally {
       resetAppLocaleForTests();
     }
+  });
+
+  it('closes native browser surfaces immediately when closing a bottom drawer browser tab', async () => {
+    openBottomDrawerTab('code', 'browser', { activate: true, openDrawer: true });
+
+    render(
+      <BottomDrawerHost
+        scopeKey="code"
+        workspaceId="ws-1"
+        activeLayoutId="focus-studio"
+      />
+    );
+
+    expect(await screen.findByTestId('mock-bottom-browser')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Close bottom Browser' }));
+    expect(closeBrowserScopeSurfacesMock).toHaveBeenCalledWith('ws-1', 'code', {
+      preserveActiveAgents: true,
+    });
   });
 });

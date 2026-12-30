@@ -7,7 +7,8 @@ import {
   dispatchPanelCommand, openPanelInRegion, subscribePanelCommands, type ResolvedPanelCommand,
 } from '../../lib/panels/panelCommands';
 import { openFileInCenterWorkbench } from '../../lib/filePreviewNav';
-import { openBrowserInRightDock } from '../../lib/terminalLinkNav';
+import { hasOpenWorkbenchBrowserTab, openBrowserInRightDock } from '../../lib/terminalLinkNav';
+import { closeBrowserScopeSurfaces } from '../views/browser/browserSurfaceRegistry';
 import {
   getActiveTemplateState, resetLayoutResizeOverrides, setLayoutResizeOverride,
 } from '../../lib/templates/templateRuntime';
@@ -83,12 +84,26 @@ function resolveCurrentLayoutId(propLayoutId?: string): string {
   return state.previewTemplateManifest?.id ?? state.activeTemplate.id;
 }
 
-function closeBottomTabWithCleanup(targetScope: DockScopeKey, tabId: string): void {
+function closeBottomTabWithCleanup(
+  targetScope: DockScopeKey,
+  tabId: string,
+  workspaceId: string | null = null
+): void {
   const closing = getDockScopeState(targetScope).bottomDrawerTabs.find((t) => t.id === tabId);
   if (closing?.kind === 'terminal' && closing.terminalSessionId) {
     releaseTerminal(closing.terminalSessionId);
   }
   closeBottomDrawerTab(targetScope, tabId);
+  if (closing?.kind === 'browser') {
+    const nextDockState = getDockScopeState(targetScope);
+    const keptOpenElsewhere =
+      nextDockState.tabs.some((t) => t.kind === 'browser') ||
+      nextDockState.bottomDrawerTabs.some((t) => t.kind === 'browser') ||
+      hasOpenWorkbenchBrowserTab();
+    if (!keptOpenElsewhere) {
+      void closeBrowserScopeSurfaces(workspaceId, targetScope, { preserveActiveAgents: true });
+    }
+  }
 }
 
 export function applyBottomDrawerPanelCommand(
@@ -114,13 +129,13 @@ export function applyBottomDrawerPanelCommand(
 
   const currentState = getDockScopeState(targetScope);
   const targetTabId = cmd.tabId ?? cmd.definition.id;
-  if (cmd.type === 'panel.close') { closeBottomTabWithCleanup(targetScope, targetTabId); return; }
+  if (cmd.type === 'panel.close') { closeBottomTabWithCleanup(targetScope, targetTabId, effectiveWorkspaceId); return; }
   if (
     cmd.type === 'panel.toggle' &&
     currentState.bottomDrawerVisibility === 'open' &&
     currentState.bottomDrawerActiveTabId === targetTabId
   ) {
-    closeBottomTabWithCleanup(targetScope, targetTabId);
+    closeBottomTabWithCleanup(targetScope, targetTabId, effectiveWorkspaceId);
     return;
   }
 
@@ -483,7 +498,7 @@ const BottomDrawerHostInner: React.FC<BottomDrawerHostProps> = ({
                   </button>
                   {isOpen && (
                     <button type="button" className="bottom-drawer__tab-close" aria-label={t('closeBottomTab', { label: def.label })} title={t('closeNamedTab', { label: def.label })}
-                      onClick={(e) => { e.stopPropagation(); closeBottomTabWithCleanup(scopeKeyRef.current, tab.id); }}>
+                      onClick={(e) => { e.stopPropagation(); closeBottomTabWithCleanup(scopeKeyRef.current, tab.id, workspaceId); }}>
                       <CloseGlyph />
                     </button>
                   )}

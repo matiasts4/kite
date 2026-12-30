@@ -3418,13 +3418,17 @@ pub async fn control_browser_surface(app: tauri::AppHandle, request: Option<Valu
 #[tauri::command]
 pub async fn close_browser_surface(app: tauri::AppHandle, request: Option<Value>) -> Result<Value, String> {
     let req = body(&request).ok_or_else(|| ERR_INVALID.to_string())?;
-    if let Ok((sid, _)) = target_ids(req) {
-        crate::browser_cdp::clear_surface_cdp_state(&sid);
-        crate::blood_browser::session::close_blood_surface(&sid);
+    let target_sid = target_ids(req).ok().map(|(sid, _)| sid);
+    if let Some(sid) = target_sid.as_deref() {
+        crate::browser_cdp::clear_surface_cdp_state(sid);
+        crate::blood_browser::session::close_blood_surface(sid);
     }
     if let Some(label) = close_surface(req)? {
         if let Some(webview) = app.get_webview(&label) {
             let _ = webview.close();
+        }
+        if let Some(sid) = target_sid {
+            let _ = app.emit("browser:surface-closed", json!({ "surfaceId": sid }));
         }
     }
     // Closing is idempotent: an id that is already gone counts as closed.

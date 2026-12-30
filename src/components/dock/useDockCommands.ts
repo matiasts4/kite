@@ -11,6 +11,7 @@ import {
 import {
   OPEN_RIGHT_DOCK_BROWSER_EVENT,
   consumePendingBrowserRequest,
+  hasOpenWorkbenchBrowserTab,
   type OpenBrowserInDockRequest,
 } from '../../lib/terminalLinkNav';
 import {
@@ -54,6 +55,7 @@ import type { DockTabItem, StandardMenuTabKind } from './dockConfig';
 import {
   type DockScopeKey,
   ensureDockScopeTab,
+  getDockScopeState,
   openOrCreateDockTerminalTab,
   resolveDockScopeKey,
   updateDockScopeTabs,
@@ -457,11 +459,20 @@ export function useDockCommands({
       if (closingTab?.kind === 'terminal' && closingTab.terminalSessionId) {
         releaseTerminal(closingTab.terminalSessionId);
       }
-      if (tabId === 'browser') {
+      if (tabId === 'browser' || closingTab?.kind === 'browser') {
         const closingScope = effectiveScopeKeyRef.current;
-        void closeBrowserScopeSurfaces(effectiveWorkspaceId, closingScope);
-        if (closingScope === 'code') {
-          void closeInactiveBrowserSurfaces(effectiveWorkspaceId);
+        const nextDockState = getDockScopeState(closingScope);
+        const keptOpenElsewhere =
+          nextDockState.tabs.some((t) => t.kind === 'browser') ||
+          nextDockState.bottomDrawerTabs.some((t) => t.kind === 'browser') ||
+          hasOpenWorkbenchBrowserTab();
+        if (!keptOpenElsewhere) {
+          void closeBrowserScopeSurfaces(effectiveWorkspaceId, closingScope, {
+            preserveActiveAgents: true,
+          });
+          if (closingScope === 'code') {
+            void closeInactiveBrowserSurfaces(effectiveWorkspaceId);
+          }
         }
       }
       if (shouldStopSidecar && targetSidecarId) {

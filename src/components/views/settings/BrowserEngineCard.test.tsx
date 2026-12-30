@@ -102,6 +102,7 @@ describe('BrowserEngineCard', () => {
     render(<BrowserEngineCard />);
     await waitFor(() => {
       expect(screen.getByTestId('browser-engine-webview2-count')).toHaveTextContent('WebView2: 2 active');
+      expect(screen.getByTestId('browser-engine-live-status')).toHaveTextContent('WebView2 · Active');
     });
 
     fireEvent.click(screen.getByTestId('browser-engine-mode-disabled'));
@@ -109,29 +110,84 @@ describe('BrowserEngineCard', () => {
     await waitFor(() => {
       expect(ipcMocks.setBrowserEngineMode).toHaveBeenCalledWith({ engineMode: 'disabled' });
       expect(screen.getByTestId('browser-engine-webview2-count')).toHaveTextContent('WebView2: 0 active');
+      expect(screen.getByTestId('browser-engine-live-status')).toHaveTextContent('Browser Off · 0 RAM');
+      expect(screen.getByTestId('browser-engine-live-status')).toHaveTextContent('No browser processes running.');
       expect(screen.getByTestId('browser-engine-feedback')).toHaveTextContent('Closed 2 WebView2 surface(s)');
     });
   });
 
-  it('switches to Blood Browser, installs runtime, and starts daemon', async () => {
+  it('switches to Blood Browser when not installed, installs and auto-starts runtime to Running', async () => {
     render(<BrowserEngineCard />);
     await waitFor(() => expect(ipcMocks.getBrowserEngineStatus).toHaveBeenCalled());
 
     fireEvent.click(screen.getByTestId('browser-engine-mode-blood'));
     await waitFor(() => {
-      expect(screen.getByTestId('browser-blood-install-btn')).toBeInTheDocument();
+      expect(screen.getByTestId('browser-engine-live-status')).toHaveTextContent('Blood Browser · Setup required');
+      expect(screen.getByTestId('browser-blood-install-btn')).toHaveTextContent('Install & Start Blood Browser');
     });
 
     fireEvent.click(screen.getByTestId('browser-blood-install-btn'));
     await waitFor(() => {
       expect(ipcMocks.installBloodBrowserRuntime).toHaveBeenCalled();
+      expect(ipcMocks.startBloodBrowserRuntime).toHaveBeenCalled();
       expect(screen.getByTestId('browser-engine-feedback')).toHaveTextContent('SHA-256 verified');
+      expect(screen.getByTestId('browser-engine-live-status')).toHaveTextContent('Blood Browser · Running');
+      expect(screen.getByTestId('browser-engine-blood-state')).toHaveTextContent('Running');
+    });
+  });
+
+  it('auto-starts Blood Browser when switching to Blood while already installed', async () => {
+    ipcMocks.setBrowserEngineMode.mockResolvedValueOnce({
+      ok: true,
+      closedWebview2Surfaces: 2,
+      status: {
+        ...BASE_STATUS,
+        engineMode: 'blood',
+        bloodInstalled: true,
+        bloodVersion: 'v0.1.14',
+        bloodRunning: false,
+        activeWebview2Surfaces: 0,
+      },
     });
 
-    fireEvent.click(screen.getByTestId('browser-blood-toggle-btn'));
+    render(<BrowserEngineCard />);
+    await waitFor(() => expect(ipcMocks.getBrowserEngineStatus).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByTestId('browser-engine-mode-blood'));
+
     await waitFor(() => {
-      expect(ipcMocks.startBloodBrowserRuntime).toHaveBeenCalled();
-      expect(screen.getByTestId('browser-engine-blood-state')).toHaveTextContent('Running');
+      expect(ipcMocks.setBrowserEngineMode).toHaveBeenCalledWith({ engineMode: 'blood' });
+      expect(ipcMocks.startBloodBrowserRuntime).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('browser-engine-live-status')).toHaveTextContent('Blood Browser · Running');
+      expect(screen.getByTestId('browser-engine-live-status')).toHaveTextContent('Docker');
+      expect(screen.getByTestId('browser-engine-live-status')).toHaveTextContent('http://127.0.0.1:19222');
+    });
+  });
+
+  it('surfaces plain-string Tauri startup errors clearly while keeping Blood mode selected', async () => {
+    ipcMocks.setBrowserEngineMode.mockResolvedValueOnce({
+      ok: true,
+      closedWebview2Surfaces: 2,
+      status: {
+        ...BASE_STATUS,
+        engineMode: 'blood',
+        bloodInstalled: true,
+        bloodVersion: 'v0.1.14',
+        bloodRunning: false,
+        activeWebview2Surfaces: 0,
+      },
+    });
+    ipcMocks.startBloodBrowserRuntime.mockRejectedValueOnce('Docker daemon is not running');
+
+    render(<BrowserEngineCard />);
+    await waitFor(() => expect(ipcMocks.getBrowserEngineStatus).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByTestId('browser-engine-mode-blood'));
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent('Docker daemon is not running');
+      expect(screen.getByTestId('browser-engine-mode-blood')).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.getByTestId('browser-engine-live-status')).toHaveTextContent('Blood Browser · Ready (Standby)');
     });
   });
 });

@@ -25,6 +25,99 @@ const TRANSPORT_OPTIONS: ReadonlyArray<{ id: BloodTransportMode; label: string }
   { id: 'external', label: 'External CDP' },
 ];
 
+const TRANSPORT_LABELS: Record<BloodTransportMode, string> = {
+  auto: 'Auto',
+  docker: 'Docker',
+  wsl: 'WSL2',
+  native: 'Native',
+  external: 'External CDP',
+};
+
+function formatErrorMessage(err: unknown): string {
+  if (typeof err === 'string') return err;
+  if (err instanceof Error) return err.message;
+  return String(err);
+}
+
+type LiveStatusTone = 'running' | 'busy' | 'standby' | 'error' | 'off';
+
+interface LiveStatusInfo {
+  tone: LiveStatusTone;
+  title: string;
+  detail: string;
+}
+
+function getLiveStatus(
+  status: BrowserEngineStatus,
+  busyAction: string | null,
+  error: string | null
+): LiveStatusInfo {
+  const hasError = Boolean(error || status.lastError);
+
+  if (status.engineMode === 'disabled') {
+    return {
+      tone: 'off',
+      title: 'Browser Off · 0 RAM',
+      detail: 'No browser processes running.',
+    };
+  }
+
+  if (status.engineMode === 'webview2') {
+    const count = status.activeWebview2Surfaces;
+    return {
+      tone: hasError ? 'error' : 'running',
+      title: 'WebView2 · Active',
+      detail:
+        count === 1
+          ? '1 active WebView2 surface.'
+          : `${count} active WebView2 surfaces.`,
+    };
+  }
+
+  if (busyAction === 'install') {
+    return {
+      tone: 'busy',
+      title: 'Blood Browser · Downloading & verifying SHA-256...',
+      detail: 'Preparing the official MIT runtime.',
+    };
+  }
+
+  if (busyAction === 'start') {
+    return {
+      tone: 'busy',
+      title: 'Blood Browser · Starting runtime...',
+      detail: 'Launching CDP endpoint.',
+    };
+  }
+
+  if (status.bloodRunning) {
+    const transportKey = status.effectiveTransport ?? status.bloodRuntime.transport;
+    const transportLabel = TRANSPORT_LABELS[transportKey] ?? transportKey;
+    const endpoint = status.bloodCdpUrl ?? 'loopback CDP';
+    const tabs = status.activeBloodSurfaces;
+    const tabLabel = tabs === 1 ? '1 active tab' : `${tabs} active tabs`;
+    return {
+      tone: 'running',
+      title: 'Blood Browser · Running',
+      detail: `${transportLabel} · ${endpoint} · ${tabLabel}`,
+    };
+  }
+
+  if (!status.bloodInstalled && status.bloodRuntime.transport !== 'external') {
+    return {
+      tone: 'error',
+      title: 'Blood Browser · Setup required',
+      detail: 'Install the official MIT runtime once to launch Blood Browser.',
+    };
+  }
+
+  return {
+    tone: hasError ? 'error' : 'standby',
+    title: 'Blood Browser · Ready (Standby)',
+    detail: 'Starts automatically when you open a browser tab, or click Start Runtime.',
+  };
+}
+
 const DEFAULT_STATUS: BrowserEngineStatus = {
   engineMode: 'webview2',
   bloodRuntime: { transport: 'auto', binaryPath: null, externalCdpUrl: null, wslDistro: null },
@@ -58,7 +151,7 @@ export const BrowserEngineCard: React.FC = () => {
         setExternalUrl(res.status.bloodRuntime?.externalCdpUrl ?? '');
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatErrorMessage(err));
     }
   }, []);
 
@@ -95,7 +188,8 @@ export const BrowserEngineCard: React.FC = () => {
     setFeedback(null);
     try {
       const res = await setBrowserEngineMode({ engineMode: mode });
-      if (res?.status) setStatus(res.status);
+      const nextStatus = res?.status;
+      if (nextStatus) setStatus(nextStatus);
       const closed = res?.closedWebview2Surfaces ?? 0;
       if (mode === 'disabled') {
         setFeedback(
@@ -104,16 +198,37 @@ export const BrowserEngineCard: React.FC = () => {
             : 'Embedded browser disabled. Zero browser processes active.'
         );
       } else if (mode === 'blood') {
-        setFeedback(
-          closed > 0
-            ? `Switched to Blood Browser. Closed ${closed} WebView2 surface(s) (WebView2 code preserved).`
-            : 'Switched to Blood Browser (WebView2 dormant).'
-        );
+        const canAutoStart =
+          Boolean(nextStatus) &&
+          (nextStatus!.bloodInstalled || nextStatus!.bloodRuntime.transport === 'external') &&
+          !nextStatus!.bloodRunning;
+
+        if (canAutoStart) {
+          setBusyAction('start');
+          try {
+            const startRes = await startBloodBrowserRuntime();
+            if (startRes?.status) setStatus(startRes.status);
+            const endpoint = startRes?.status?.bloodCdpUrl ?? 'loopback';
+            setFeedback(
+              closed > 0
+                ? `Switched to Blood Browser (closed ${closed} WebView2 surface(s)). CDP ready at ${endpoint}.`
+                : `Switched to Blood Browser. CDP ready at ${endpoint}.`
+            );
+          } catch (startErr) {
+            setError(formatErrorMessage(startErr));
+          }
+        } else {
+          setFeedback(
+            closed > 0
+              ? `Switched to Blood Browser. Closed ${closed} WebView2 surface(s) (WebView2 code preserved).`
+              : 'Switched to Blood Browser (WebView2 dormant).'
+          );
+        }
       } else {
         setFeedback('Switched back to native WebView2 engine.');
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatErrorMessage(err));
     } finally {
       setBusyAction(null);
     }
@@ -128,7 +243,7 @@ export const BrowserEngineCard: React.FC = () => {
       const res = await setBrowserEngineMode({ bloodTransport: transport });
       if (res?.status) setStatus(res.status);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatErrorMessage(err));
     } finally {
       setBusyAction(null);
     }
@@ -147,7 +262,7 @@ export const BrowserEngineCard: React.FC = () => {
       if (res?.status) setStatus(res.status);
       setFeedback('Saved external Blood CDP endpoint.');
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatErrorMessage(err));
     } finally {
       setBusyAction(null);
     }
@@ -158,14 +273,28 @@ export const BrowserEngineCard: React.FC = () => {
     setBusyAction('install');
     setError(null);
     setFeedback(null);
+    const shouldAutoStartAfterInstall = !status.bloodInstalled;
     try {
       const res = await installBloodBrowserRuntime({ transport: status.bloodRuntime.transport });
       if (res?.status) setStatus(res.status);
-      setFeedback(
-        `Installed Blood Browser ${res?.version ?? ''} (SHA-256 verified).`.trim()
-      );
+      const installedMessage = `Installed Blood Browser ${res?.version ?? ''} (SHA-256 verified).`.trim();
+
+      if (shouldAutoStartAfterInstall && res?.ok !== false && !res?.status?.bloodRunning) {
+        setBusyAction('start');
+        try {
+          const startRes = await startBloodBrowserRuntime();
+          if (startRes?.status) setStatus(startRes.status);
+          const endpoint = startRes?.status?.bloodCdpUrl ?? 'loopback';
+          setFeedback(`${installedMessage} CDP ready at ${endpoint}.`);
+        } catch (startErr) {
+          setFeedback(installedMessage);
+          setError(formatErrorMessage(startErr));
+        }
+      } else {
+        setFeedback(installedMessage);
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatErrorMessage(err));
     } finally {
       setBusyAction(null);
     }
@@ -187,7 +316,7 @@ export const BrowserEngineCard: React.FC = () => {
           : 'Stopped Blood Browser runtime.'
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatErrorMessage(err));
     } finally {
       setBusyAction(null);
     }
@@ -198,6 +327,12 @@ export const BrowserEngineCard: React.FC = () => {
     status.wslDistros.length > 0 ? `WSL2 (${status.wslDistros[0]})` : null,
     status.dockerAvailable ? 'Docker Desktop' : null,
   ].filter(Boolean);
+
+  const liveStatus = getLiveStatus(status, busyAction, error);
+  const needsInstall =
+    status.engineMode === 'blood' &&
+    !status.bloodInstalled &&
+    status.bloodRuntime.transport !== 'external';
 
   return (
     <section className="settings-group" aria-labelledby="settings-browser-engine-title">
@@ -232,6 +367,24 @@ export const BrowserEngineCard: React.FC = () => {
                 </button>
               ))}
             </fieldset>
+          </div>
+        </div>
+
+        <div className="ui-card__row browser-settings__live-row">
+          <div
+            className={`browser-settings__live-status browser-settings__live-status--${liveStatus.tone}`}
+            data-testid="browser-engine-live-status"
+            role="status"
+            aria-live="polite"
+          >
+            <span
+              className={`browser-settings__status-dot browser-settings__status-dot--${liveStatus.tone}`}
+              aria-hidden="true"
+            />
+            <div className="browser-settings__live-copy">
+              <span className="browser-settings__live-title">{liveStatus.title}</span>
+              <span className="browser-settings__live-detail">{liveStatus.detail}</span>
+            </div>
           </div>
         </div>
 
@@ -330,22 +483,28 @@ export const BrowserEngineCard: React.FC = () => {
                 {status.bloodRuntime.transport !== 'external' && (
                   <button
                     type="button"
-                    className="secondary-button browser-settings__action-btn"
+                    className={
+                      needsInstall
+                        ? 'primary-button browser-settings__action-btn'
+                        : 'secondary-button browser-settings__action-btn'
+                    }
                     data-testid="browser-blood-install-btn"
                     disabled={busyAction !== null}
                     onClick={() => void handleInstallBlood()}
                   >
                     {busyAction === 'install'
                       ? 'Installing...'
-                      : status.bloodInstalled
-                        ? 'Reinstall / Update'
-                        : 'Install Blood Browser'}
+                      : busyAction === 'start' && needsInstall
+                        ? 'Starting...'
+                        : status.bloodInstalled
+                          ? 'Reinstall / Update'
+                          : 'Install & Start Blood Browser'}
                   </button>
                 )}
                 <button
                   type="button"
                   className={
-                    status.bloodRunning
+                    status.bloodRunning || needsInstall
                       ? 'secondary-button browser-settings__action-btn'
                       : 'primary-button browser-settings__action-btn'
                   }

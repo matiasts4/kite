@@ -650,10 +650,13 @@ export async function stopBloodBrowserRuntime(): Promise<{
 export interface BloodBrowserFrameDto {
   ok: boolean;
   surfaceId: string;
-  dataBase64: string;
-  mimeType: string;
-  width: number;
-  height: number;
+  dataBase64?: string;
+  mimeType?: string;
+  width?: number;
+  height?: number;
+  deviceScaleFactor?: number;
+  streamed?: boolean;
+  skipped?: boolean;
   engine?: string;
 }
 
@@ -680,7 +683,7 @@ export type BloodBrowserInputPayload =
       skipCapture?: boolean;
     }
   | { kind: 'text'; text: string; skipCapture?: boolean }
-  | { kind: 'resize'; width: number; height: number }
+  | { kind: 'resize'; width: number; height: number; deviceScaleFactor?: number }
   | { kind: 'refresh' };
 
 export async function dispatchBloodBrowserInput(

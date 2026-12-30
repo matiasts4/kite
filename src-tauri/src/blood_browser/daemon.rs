@@ -14,8 +14,8 @@ use crate::hidden_exec::hidden_command;
 
 use super::config::{
     append_query_token, blood_engines_dir, detect_docker_available, detect_wsl_linux_distros,
-    host_fonts_dir, managed_binary_path_for_transport, native_cdp_supported,
-    resolve_effective_transport, windows_path_to_wsl,
+    managed_binary_path_for_transport, native_cdp_supported, resolve_effective_transport,
+    windows_path_to_wsl,
 };
 
 const DOCKER_BASE_IMAGE: &str = "debian:bookworm-slim";
@@ -337,7 +337,11 @@ pub async fn ensure_blood_daemon_running(
                     err
                 })?;
             let ca_bundle_str = ca_bundle.display().to_string();
-            let fonts_dir_str = host_fonts_dir().map(|p| p.display().to_string());
+            let fonts_dir_str = tokio::task::spawn_blocking(super::installer::ensure_curated_fonts_dir)
+                .await
+                .ok()
+                .flatten()
+                .map(|p| p.display().to_string());
             let token = Uuid::new_v4().simple().to_string();
             let container = format!("kite-blood-{}", &Uuid::new_v4().simple().to_string()[..10]);
             let engines_dir = blood_engines_dir().display().to_string();

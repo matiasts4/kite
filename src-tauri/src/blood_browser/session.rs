@@ -18,6 +18,10 @@ use tokio_tungstenite::tungstenite::Message;
 
 use super::config::append_query_token;
 use super::daemon::{ensure_blood_daemon_running, BloodDaemonConnection};
+use super::screencast::{
+    build_screencast_frame_event, build_screencast_start_params, clamp_device_scale_factor,
+    extract_top_frame_navigated_url, ViewportMetrics, DEFAULT_BLOOD_DPR,
+};
 
 static NEXT_BLOOD_RPC_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -32,8 +36,7 @@ struct BloodTabHandle {
     ws_url: String,
     base_url: String,
     token: Option<String>,
-    width: u32,
-    height: u32,
+    metrics: Arc<Mutex<ViewportMetrics>>,
     tx: mpsc::UnboundedSender<RpcRequest>,
 }
 
@@ -150,7 +153,11 @@ fn url_encode_query(input: &str) -> String {
     out
 }
 
-fn spawn_ws_worker(surface_id: String, ws_url: String) -> mpsc::UnboundedSender<RpcRequest> {
+fn spawn_ws_worker(
+    surface_id: String,
+    ws_url: String,
+    metrics: Arc<Mutex<ViewportMetrics>>,
+) -> mpsc::UnboundedSender<RpcRequest> {
     let (tx, mut rx) = mpsc::unbounded_channel::<RpcRequest>();
     tauri::async_runtime::spawn(async move {
         let mut pending: HashMap<u64, (String, oneshot::Sender<Result<Value, String>>)> =
@@ -211,7 +218,45 @@ fn spawn_ws_worker(surface_id: String, ws_url: String) -> mpsc::UnboundedSender<
                                         }
                                     } else if let Some(method) = val.get("method").and_then(Value::as_str) {
                                         let params = val.get("params").cloned().unwrap_or_else(|| json!({}));
-                                        crate::browser_cdp::ingest_cdp_event(&surface_id, method, &params);
+                                        if method == "Page.screencastFrame" {
+                                            if let Some(sid_num) = params.get("sessionId").and_then(Value::as_i64) {
+                                                let ack_id = NEXT_BLOOD_RPC_ID.fetch_add(1, Ordering::Relaxed);
+                                                let ack = json!({
+                                                    "id": ack_id,
+                                                    "method": "Page.screencastFrameAck",
+                                                    "params": { "sessionId": sid_num },
+                                                });
+                                                if let Ok(ack_text) = serde_json::to_string(&ack) {
+                                                    let _ = ws.send(Message::Text(ack_text)).await;
+                                                }
+                                            }
+                                            if let Some(data) = params.get("data").and_then(Value::as_str).filter(|d| !d.is_empty()) {
+                                                let snap = metrics.lock().map(|g| *g).unwrap_or_default();
+                                                let frame_evt = build_screencast_frame_event(&surface_id, data, snap);
+                                                if let Some(handle) = crate::browser::cached_app_handle()
+                                                    .or_else(|| crate::get_app_handle().cloned())
+                                                {
+                                                    let _ = handle.emit("browser:blood-frame", frame_evt);
+                                                }
+                                            }
+                                        } else {
+                                            if let Some(nav_url) = extract_top_frame_navigated_url(method, &params) {
+                                                update_blood_surface_record(
+                                                    None,
+                                                    &surface_id,
+                                                    None,
+                                                    Some(&nav_url),
+                                                    None,
+                                                    Some(None),
+                                                );
+                                            } else if method == "Page.loadEventFired" {
+                                                let sid_clone = surface_id.clone();
+                                                tauri::async_runtime::spawn(async move {
+                                                    sync_blood_page_meta_only(None, &sid_clone).await;
+                                                });
+                                            }
+                                            crate::browser_cdp::ingest_cdp_event(&surface_id, method, &params);
+                                        }
                                     }
                                 }
                             }
@@ -400,7 +445,12 @@ pub async fn open_blood_surface(
 
     if !has_blood_surface(surface_id) {
         let (target_id, ws_url) = create_remote_target(&conn, "about:blank").await?;
-        let tx = spawn_ws_worker(surface_id.to_string(), ws_url.clone());
+        let metrics = Arc::new(Mutex::new(ViewportMetrics {
+            width: w,
+            height: h,
+            dpr: DEFAULT_BLOOD_DPR,
+        }));
+        let tx = spawn_ws_worker(surface_id.to_string(), ws_url.clone(), Arc::clone(&metrics));
         if let Ok(mut reg) = tab_registry().lock() {
             reg.insert(
                 surface_id.to_string(),
@@ -409,8 +459,7 @@ pub async fn open_blood_surface(
                     ws_url,
                     base_url: conn.base_url.clone(),
                     token: conn.token.clone(),
-                    width: w,
-                    height: h,
+                    metrics,
                     tx,
                 },
             );
@@ -421,8 +470,21 @@ pub async fn open_blood_surface(
         let _ = call_surface_cdp(surface_id, "DOM.enable", json!({}), 3000).await;
     }
 
-    let _ = set_blood_viewport_size(surface_id, w, h).await;
+    let _ = set_blood_viewport_metrics(surface_id, w, h, None).await;
     navigate_blood_surface(app, surface_id, url).await
+}
+
+pub(crate) fn current_viewport_metrics(surface_id: &str) -> ViewportMetrics {
+    tab_registry()
+        .lock()
+        .ok()
+        .and_then(|reg| reg.get(surface_id).and_then(|h| h.metrics.lock().ok().map(|m| *m)))
+        .unwrap_or_default()
+}
+
+pub async fn start_blood_screencast(surface_id: &str, metrics: ViewportMetrics) {
+    let params = build_screencast_start_params(metrics);
+    let _ = call_surface_cdp(surface_id, "Page.startScreencast", params, 3000).await;
 }
 
 pub async fn set_blood_viewport_size(
@@ -430,26 +492,45 @@ pub async fn set_blood_viewport_size(
     width: u32,
     height: u32,
 ) -> Result<(), String> {
+    set_blood_viewport_metrics(surface_id, width, height, None).await
+}
+
+pub async fn set_blood_viewport_metrics(
+    surface_id: &str,
+    width: u32,
+    height: u32,
+    device_scale_factor: Option<f64>,
+) -> Result<(), String> {
     let w = width.clamp(320, 3840);
     let h = height.clamp(240, 2160);
-    if let Ok(mut reg) = tab_registry().lock() {
-        if let Some(handle) = reg.get_mut(surface_id) {
-            handle.width = w;
-            handle.height = h;
+    let updated = {
+        let prev = current_viewport_metrics(surface_id);
+        let dpr = device_scale_factor
+            .map(clamp_device_scale_factor)
+            .unwrap_or(prev.dpr);
+        let next = ViewportMetrics { width: w, height: h, dpr };
+        if let Ok(reg) = tab_registry().lock() {
+            if let Some(handle) = reg.get(surface_id) {
+                if let Ok(mut guard) = handle.metrics.lock() {
+                    *guard = next;
+                }
+            }
         }
-    }
+        next
+    };
     let _ = call_surface_cdp(
         surface_id,
         "Emulation.setDeviceMetricsOverride",
         json!({
-            "width": w,
-            "height": h,
-            "deviceScaleFactor": 1,
-            "mobile": w <= 500
+            "width": updated.width,
+            "height": updated.height,
+            "deviceScaleFactor": updated.dpr,
+            "mobile": updated.width <= 500
         }),
         4000,
     )
     .await?;
+    start_blood_screencast(surface_id, updated).await;
     Ok(())
 }
 
@@ -528,12 +609,12 @@ fn update_blood_surface_record(
 }
 
 async fn wait_for_blood_document_settle(surface_id: &str) {
-    for _ in 0..18 {
+    for _ in 0..12 {
         let state = call_surface_cdp(
             surface_id,
             "Runtime.evaluate",
             json!({ "expression": "document.readyState", "returnByValue": true }),
-            1500,
+            1200,
         )
         .await
         .ok()
@@ -546,24 +627,21 @@ async fn wait_for_blood_document_settle(surface_id: &str) {
         if matches!(state.as_deref(), Some("interactive" | "complete")) {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(Duration::from_millis(75)).await;
     }
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
 }
 
-fn spawn_delayed_blood_refresh(app: Option<&tauri::AppHandle>, surface_id: &str, delay_ms: u64) {
-    let Some(handle) = app
+pub(crate) fn spawn_delayed_blood_meta_sync(app: Option<&tauri::AppHandle>, surface_id: &str, delay_ms: u64) {
+    let handle = app
         .cloned()
         .or_else(crate::browser::cached_app_handle)
-        .or_else(|| crate::get_app_handle().cloned())
-    else {
-        return;
-    };
+        .or_else(|| crate::get_app_handle().cloned());
     let sid = surface_id.to_string();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_millis(delay_ms)).await;
         if has_blood_surface(&sid) {
-            let _ = sync_blood_page_meta_and_frame(Some(&handle), &sid).await;
+            sync_blood_page_meta_only(handle.as_ref(), &sid).await;
         }
     });
 }
@@ -616,7 +694,7 @@ pub async fn navigate_blood_surface(
         wait_for_blood_document_settle(surface_id).await;
     }
     let frame = sync_blood_page_meta_and_frame(app, surface_id).await?;
-    spawn_delayed_blood_refresh(app, surface_id, 750);
+    spawn_delayed_blood_meta_sync(app, surface_id, 900);
     Ok(frame)
 }
 
@@ -675,28 +753,21 @@ pub async fn capture_blood_frame(
         .get("data")
         .and_then(Value::as_str)
         .ok_or_else(|| "Blood Page.captureScreenshot returned no base64 data".to_string())?;
-    let (width, height) = tab_registry()
-        .lock()
-        .ok()
-        .and_then(|reg| reg.get(surface_id).map(|h| (h.width, h.height)))
-        .unwrap_or((1280, 800));
+    let metrics = current_viewport_metrics(surface_id);
     Ok(json!({
         "ok": true,
         "surfaceId": surface_id,
         "dataBase64": data,
         "mimeType": if fmt == "jpeg" { "image/jpeg" } else { "image/png" },
-        "width": width,
-        "height": height,
+        "width": metrics.width,
+        "height": metrics.height,
+        "deviceScaleFactor": metrics.dpr,
         "engine": "blood",
     }))
 }
 
-/// Reads current page title/URL, updates `SurfaceRecord`, captures a fresh frame,
-/// and broadcasts `browser:blood-frame` + `browser:surface-updated`.
-pub async fn sync_blood_page_meta_and_frame(
-    app: Option<&tauri::AppHandle>,
-    surface_id: &str,
-) -> Result<Value, String> {
+/// Syncs current page title/URL and clears `loading` without forcing a blocking screenshot.
+pub async fn sync_blood_page_meta_only(app: Option<&tauri::AppHandle>, surface_id: &str) {
     let eval = call_surface_cdp(
         surface_id,
         "Runtime.evaluate",
@@ -704,7 +775,7 @@ pub async fn sync_blood_page_meta_and_frame(
             "expression": "JSON.stringify({ url: location.href, title: document.title || '' })",
             "returnByValue": true
         }),
-        3000,
+        2500,
     )
     .await;
     let (live_url, live_title) = eval
@@ -730,119 +801,23 @@ pub async fn sync_blood_page_meta_and_frame(
         live_title.as_deref(),
         Some(None),
     );
+}
 
-    let frame = capture_blood_frame(surface_id, "png", 85).await?;
+/// Reads current page title/URL, updates `SurfaceRecord`, captures a crisp JPEG frame,
+/// and broadcasts `browser:blood-frame` + `browser:surface-updated`.
+pub async fn sync_blood_page_meta_and_frame(
+    app: Option<&tauri::AppHandle>,
+    surface_id: &str,
+) -> Result<Value, String> {
+    sync_blood_page_meta_only(app, surface_id).await;
+    let frame = capture_blood_frame(surface_id, "jpeg", 82).await?;
     if let Some(handle) = app {
         let _ = handle.emit("browser:blood-frame", frame.clone());
     }
     Ok(frame)
 }
 
-/// Forwards mouse, wheel, keyboard, or text input from Kite's `<canvas>` viewport to Blood CDP
-/// and returns a refreshed rendered frame.
-pub async fn dispatch_blood_input(
-    app: Option<&tauri::AppHandle>,
-    surface_id: &str,
-    input: &Value,
-) -> Result<Value, String> {
-    let kind = input
-        .get("kind")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-
-    match kind.as_str() {
-        "mouse" => {
-            let event_type = input
-                .get("eventType")
-                .and_then(Value::as_str)
-                .unwrap_or("mousePressed");
-            let x = input.get("x").and_then(Value::as_f64).unwrap_or(0.0);
-            let y = input.get("y").and_then(Value::as_f64).unwrap_or(0.0);
-            let button = input.get("button").and_then(Value::as_str).unwrap_or("left");
-            let click_count = input.get("clickCount").and_then(Value::as_i64).unwrap_or(1);
-            let modifiers = input.get("modifiers").and_then(Value::as_i64).unwrap_or(0);
-            let mut params = json!({
-                "type": event_type,
-                "x": x,
-                "y": y,
-                "button": button,
-                "clickCount": click_count,
-                "modifiers": modifiers,
-            });
-            if event_type == "mouseWheel" {
-                params["deltaX"] = json!(input.get("deltaX").and_then(Value::as_f64).unwrap_or(0.0));
-                params["deltaY"] = json!(input.get("deltaY").and_then(Value::as_f64).unwrap_or(0.0));
-            }
-            let _ = call_surface_cdp(surface_id, "Input.dispatchMouseEvent", params, 4000).await?;
-        }
-        "key" => {
-            let event_type = input
-                .get("eventType")
-                .and_then(Value::as_str)
-                .unwrap_or("keyDown");
-            let key = input.get("key").and_then(Value::as_str).unwrap_or("");
-            let code = input.get("code").and_then(Value::as_str).unwrap_or("");
-            let text = input.get("text").and_then(Value::as_str).unwrap_or("");
-            let modifiers = input.get("modifiers").and_then(Value::as_i64).unwrap_or(0);
-            let params = json!({
-                "type": event_type,
-                "key": key,
-                "code": code,
-                "text": text,
-                "modifiers": modifiers,
-            });
-            let _ = call_surface_cdp(surface_id, "Input.dispatchKeyEvent", params, 4000).await?;
-        }
-        "text" => {
-            let text = input.get("text").and_then(Value::as_str).unwrap_or("");
-            if !text.is_empty() {
-                let _ = call_surface_cdp(
-                    surface_id,
-                    "Input.insertText",
-                    json!({ "text": text }),
-                    4000,
-                )
-                .await?;
-            }
-        }
-        "resize" => {
-            let width = input.get("width").and_then(Value::as_u64).unwrap_or(1280) as u32;
-            let height = input.get("height").and_then(Value::as_u64).unwrap_or(800) as u32;
-            set_blood_viewport_size(surface_id, width, height).await?;
-        }
-        "refresh" => {}
-        other => {
-            return Err(format!("Unsupported Blood input kind `{other}`"));
-        }
-    }
-
-    let skip_capture = input
-        .get("skipCapture")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    if skip_capture {
-        return Ok(json!({
-            "ok": true,
-            "surfaceId": surface_id,
-            "skipped": true,
-            "engine": "blood",
-        }));
-    }
-
-    if matches!(kind.as_str(), "mouse" | "key" | "text") {
-        tokio::time::sleep(Duration::from_millis(45)).await;
-    }
-    let frame = sync_blood_page_meta_and_frame(app, surface_id).await?;
-    let may_navigate = (kind == "mouse"
-        && input.get("eventType").and_then(Value::as_str) == Some("mouseReleased"))
-        || (kind == "key" && input.get("key").and_then(Value::as_str) == Some("Enter"));
-    if may_navigate {
-        spawn_delayed_blood_refresh(app, surface_id, 550);
-    }
-    Ok(frame)
-}
+pub use super::screencast::dispatch_blood_input;
 
 /// Closes a Blood Browser target remotely and drops its local WebSocket task.
 pub fn close_blood_surface(surface_id: &str) {

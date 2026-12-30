@@ -13,8 +13,8 @@ use kite_browser_core::engine::BloodTransportMode;
 use sha2::{Digest, Sha256};
 
 use super::config::{
-    blood_engines_dir, ca_bundle_path, managed_binary_filename, manifest_path,
-    release_asset_for_transport, BloodInstallManifest,
+    blood_engines_dir, ca_bundle_path, host_fonts_dir, managed_binary_filename, manifest_path,
+    release_asset_for_transport, staged_fonts_dir, BloodInstallManifest, CURATED_WINDOWS_FONTS,
 };
 
 const UPSTREAM_REPO: &str = "context-dot-dev/blood-browser";
@@ -83,6 +83,64 @@ pub async fn ensure_ca_bundle() -> Result<PathBuf, String> {
     })
     .await
     .map_err(|err| format!("CA bundle write task panicked: {err}"))?
+}
+
+/// Copies a small curated subset of system fonts from `src_dir` into `dst_dir` (idempotently)
+/// so Docker containers avoid scanning 380+ Windows font files across virtiofs on every launch.
+pub fn stage_curated_fonts_from_dir(
+    src_dir: &std::path::Path,
+    dst_dir: &std::path::Path,
+    curated_names: &[&str],
+) -> Result<usize, String> {
+    if !src_dir.is_dir() {
+        return Ok(0);
+    }
+    std::fs::create_dir_all(dst_dir)
+        .map_err(|err| format!("Failed to create Blood fonts dir {}: {err}", dst_dir.display()))?;
+
+    let mut staged = 0usize;
+    for name in curated_names {
+        let src = src_dir.join(name);
+        let Ok(src_meta) = std::fs::metadata(&src) else {
+            continue;
+        };
+        if !src_meta.is_file() || src_meta.len() == 0 {
+            continue;
+        }
+        let dst = dst_dir.join(name);
+        let already_fresh = std::fs::metadata(&dst)
+            .map(|m| m.is_file() && m.len() == src_meta.len())
+            .unwrap_or(false);
+        if already_fresh {
+            staged += 1;
+            continue;
+        }
+        if std::fs::copy(&src, &dst).is_ok() {
+            staged += 1;
+        }
+    }
+    Ok(staged)
+}
+
+/// Returns the fast curated fonts directory to mount read-only into Docker Blood containers.
+/// On Windows, stages ~10-15 core fonts into `engines/blood-browser/fonts/` instead of mounting
+/// all 380+ files from `C:\Windows\Fonts`. Falls back to `host_fonts_dir()` if none were staged.
+pub fn ensure_curated_fonts_dir() -> Option<PathBuf> {
+    let host_dir = host_fonts_dir()?;
+    #[cfg(windows)]
+    {
+        let target = staged_fonts_dir();
+        if let Ok(count) = stage_curated_fonts_from_dir(&host_dir, &target, CURATED_WINDOWS_FONTS) {
+            if count > 0 {
+                return Some(target);
+            }
+        }
+        Some(host_dir)
+    }
+    #[cfg(not(windows))]
+    {
+        Some(host_dir)
+    }
 }
 
 /// Result returned after downloading, verifying, and extracting Blood Browser.
@@ -328,5 +386,27 @@ fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *./blood-browse
             parse_release_tag_from_url("https://github.com/context-dot-dev/blood-browser/releases/latest"),
             None
         );
+    }
+
+    #[test]
+    fn stage_curated_fonts_copies_only_curated_subset_idempotently() {
+        let root = std::env::temp_dir().join(format!("kite-blood-fonts-test-{}", std::process::id()));
+        let src = root.join("src");
+        let dst = root.join("dst");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("segoeui.ttf"), b"fake-segoe-font").unwrap();
+        std::fs::write(src.join("arial.ttf"), b"fake-arial-font").unwrap();
+        std::fs::write(src.join("unneeded-379th.ttf"), b"should-not-copy").unwrap();
+
+        let first = stage_curated_fonts_from_dir(&src, &dst, &["segoeui.ttf", "arial.ttf", "missing.ttf"]).unwrap();
+        assert_eq!(first, 2);
+        assert!(dst.join("segoeui.ttf").exists());
+        assert!(dst.join("arial.ttf").exists());
+        assert!(!dst.join("unneeded-379th.ttf").exists());
+
+        let second = stage_curated_fonts_from_dir(&src, &dst, &["segoeui.ttf", "arial.ttf"]).unwrap();
+        assert_eq!(second, 2);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

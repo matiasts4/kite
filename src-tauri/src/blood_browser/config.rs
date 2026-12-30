@@ -98,6 +98,31 @@ pub fn ca_bundle_path() -> PathBuf {
     blood_engines_dir().join("ca-certificates.crt")
 }
 
+/// Curated subset of essential Windows UI, sans, serif, monospace, and symbol fonts staged
+/// into `staged_fonts_dir()` so Docker Desktop does not scan 380+ files across virtiofs on boot.
+pub const CURATED_WINDOWS_FONTS: &[&str] = &[
+    "segoeui.ttf",
+    "segoeuib.ttf",
+    "segoeuii.ttf",
+    "segoeuiz.ttf",
+    "segoeuil.ttf",
+    "seguisb.ttf",
+    "arial.ttf",
+    "arialbd.ttf",
+    "ariali.ttf",
+    "consola.ttf",
+    "consolab.ttf",
+    "times.ttf",
+    "timesbd.ttf",
+    "seguisym.ttf",
+    "seguiemj.ttf",
+];
+
+/// Managed minimal font cache directory mounted read-only into Docker Blood containers.
+pub fn staged_fonts_dir() -> PathBuf {
+    blood_engines_dir().join("fonts")
+}
+
 /// Host system font directory mounted read-only into Docker Blood containers for crisp text layout.
 pub fn host_fonts_dir() -> Option<PathBuf> {
     #[cfg(windows)]

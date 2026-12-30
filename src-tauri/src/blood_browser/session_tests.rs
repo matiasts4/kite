@@ -91,7 +91,25 @@ async fn live_blood_browser_install_cdp_and_localhost_smoke() {
         .expect("open_blood_surface");
     let open_ms = t0.elapsed().as_millis();
     let b64 = frame.get("dataBase64").and_then(Value::as_str).unwrap_or("");
-    assert!(b64.len() > 200, "expected real PNG base64 frame, got {} bytes", b64.len());
+    assert!(b64.len() > 200, "expected real JPEG/PNG base64 frame, got {} bytes", b64.len());
+
+    // 3b. Verify HiDPI deviceScaleFactor=2 propagates to Blood JS + screencast
+    set_blood_viewport_metrics(sid, 1024, 640, Some(2.0))
+        .await
+        .expect("set HiDPI viewport metrics");
+    let dpr_eval = call_surface_cdp(
+        sid,
+        "Runtime.evaluate",
+        json!({ "expression": "window.devicePixelRatio", "returnByValue": true }),
+        3000,
+    )
+    .await
+    .expect("devicePixelRatio eval");
+    assert_eq!(
+        dpr_eval.get("result").and_then(|r| r.get("value")).and_then(Value::as_f64),
+        Some(2.0),
+        "expected HiDPI devicePixelRatio == 2.0, got {dpr_eval}"
+    );
 
     // 4. Verify JS execution & DOM reachability
     let eval = call_surface_cdp(

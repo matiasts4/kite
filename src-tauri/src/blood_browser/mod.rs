@@ -9,6 +9,7 @@ pub mod config;
 pub mod daemon;
 pub mod installer;
 pub mod ipc;
+pub mod screencast;
 pub mod session;
 
 use kite_browser_core::engine::{BloodRuntimeConfig, BrowserEngineMode};

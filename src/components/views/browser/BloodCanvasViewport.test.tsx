@@ -27,66 +27,101 @@ describe('BloodCanvasViewport', () => {
       ok: true,
       surfaceId: 'surf-blood-1',
       dataBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB',
-      mimeType: 'image/png',
+      mimeType: 'image/jpeg',
       width: 1000,
       height: 600,
+      deviceScaleFactor: 1.5,
       engine: 'blood',
     });
     ipcMocks.dispatchBloodBrowserInput.mockResolvedValue({
       ok: true,
       surfaceId: 'surf-blood-1',
-      dataBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAAC',
-      mimeType: 'image/png',
-      width: 1000,
-      height: 600,
+      skipped: true,
+      streamed: true,
       engine: 'blood',
     });
   });
 
-  it('captures initial frame and forwards mouse and keyboard input via CDP IPC', async () => {
-    render(<BloodCanvasViewport surfaceId="surf-blood-1" url="http://localhost:5173" />);
+  it('captures initial JPEG frame and forwards non-blocking mouse, keyboard, and coalesced wheel input', async () => {
+    const origRaf = globalThis.requestAnimationFrame;
+    const rafQueue: FrameRequestCallback[] = [];
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    }) as typeof requestAnimationFrame;
 
-    await waitFor(() => {
-      expect(screen.getByTestId('blood-viewport-frame')).toBeInTheDocument();
-    });
+    try {
+      render(<BloodCanvasViewport surfaceId="surf-blood-1" url="http://localhost:5173" />);
 
-    const viewport = screen.getByTestId('blood-canvas-viewport');
-    fireEvent.mouseDown(viewport, { clientX: 50, clientY: 30, button: 0, detail: 1 });
-    fireEvent.mouseUp(viewport, { clientX: 50, clientY: 30, button: 0, detail: 1 });
-    await waitFor(() => {
-      expect(ipcMocks.dispatchBloodBrowserInput).toHaveBeenCalledWith(
-        'surf-blood-1',
-        expect.objectContaining({
-          kind: 'mouse',
-          eventType: 'mousePressed',
-          button: 'left',
-          skipCapture: true,
-        })
-      );
-      expect(ipcMocks.dispatchBloodBrowserInput).toHaveBeenCalledWith(
-        'surf-blood-1',
-        expect.objectContaining({
-          kind: 'mouse',
-          eventType: 'mouseReleased',
-          button: 'left',
-        })
-      );
-    });
-
-    fireEvent.keyDown(viewport, { key: 'a', code: 'KeyA' });
-    await waitFor(() => {
-      expect(ipcMocks.dispatchBloodBrowserInput).toHaveBeenCalledWith('surf-blood-1', {
-        kind: 'text',
-        text: 'a',
+      await waitFor(() => {
+        expect(screen.getByTestId('blood-viewport-frame')).toBeInTheDocument();
       });
-    });
+      expect(ipcMocks.captureBloodBrowserFrame).toHaveBeenCalledWith('surf-blood-1', 'jpeg', 82);
 
-    fireEvent.keyDown(viewport, { key: 'Enter', code: 'Enter' });
-    await waitFor(() => {
-      expect(ipcMocks.dispatchBloodBrowserInput).toHaveBeenCalledWith(
-        'surf-blood-1',
-        expect.objectContaining({ kind: 'key', eventType: 'keyDown', key: 'Enter' })
-      );
-    });
+      const viewport = screen.getByTestId('blood-canvas-viewport');
+      fireEvent.mouseDown(viewport, { clientX: 50, clientY: 30, button: 0, detail: 1 });
+      fireEvent.mouseUp(viewport, { clientX: 50, clientY: 30, button: 0, detail: 1 });
+      await waitFor(() => {
+        expect(ipcMocks.dispatchBloodBrowserInput).toHaveBeenCalledWith(
+          'surf-blood-1',
+          expect.objectContaining({
+            kind: 'mouse',
+            eventType: 'mousePressed',
+            button: 'left',
+            skipCapture: true,
+          })
+        );
+        expect(ipcMocks.dispatchBloodBrowserInput).toHaveBeenCalledWith(
+          'surf-blood-1',
+          expect.objectContaining({
+            kind: 'mouse',
+            eventType: 'mouseReleased',
+            button: 'left',
+            skipCapture: true,
+          })
+        );
+      });
+
+      // Coalesce multiple rapid wheel ticks into a single non-blocking CDP mouseWheel dispatch
+      fireEvent.wheel(viewport, { clientX: 40, clientY: 40, deltaX: 0, deltaY: 100 });
+      fireEvent.wheel(viewport, { clientX: 40, clientY: 40, deltaX: 0, deltaY: 120 });
+      expect(rafQueue.length).toBe(1);
+      rafQueue.shift()?.(16);
+      await waitFor(() => {
+        expect(ipcMocks.dispatchBloodBrowserInput).toHaveBeenCalledWith(
+          'surf-blood-1',
+          expect.objectContaining({
+            kind: 'mouse',
+            eventType: 'mouseWheel',
+            deltaY: 220,
+            skipCapture: true,
+          })
+        );
+      });
+
+      fireEvent.keyDown(viewport, { key: 'a', code: 'KeyA' });
+      await waitFor(() => {
+        expect(ipcMocks.dispatchBloodBrowserInput).toHaveBeenCalledWith('surf-blood-1', {
+          kind: 'text',
+          text: 'a',
+          skipCapture: true,
+        });
+      });
+
+      fireEvent.keyDown(viewport, { key: 'Enter', code: 'Enter' });
+      await waitFor(() => {
+        expect(ipcMocks.dispatchBloodBrowserInput).toHaveBeenCalledWith(
+          'surf-blood-1',
+          expect.objectContaining({
+            kind: 'key',
+            eventType: 'keyDown',
+            key: 'Enter',
+            skipCapture: true,
+          })
+        );
+      });
+    } finally {
+      globalThis.requestAnimationFrame = origRaf;
+    }
   });
 });

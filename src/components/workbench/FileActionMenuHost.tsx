@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Code2, ExternalLink, Eye, FileText, FolderOpen, FolderSearch, Globe } from 'lucide-react';
+import { Check, Code2, Copy, ExternalLink, Eye, FileText, FolderOpen, FolderSearch, Globe } from 'lucide-react';
 import {
   FILE_ACTION_MENU_EVENT,
   openFileInCenterWorkbench,
@@ -19,6 +19,7 @@ import {
 import { getAppLocale } from '../../lib/i18n/core';
 import { openBrowserInRightDock } from '../../lib/terminalLinkNav';
 import type { ResolvedFileLink } from '../views/files/filesResolution';
+import { writePathToClipboard } from '../views/files/FilePathCopyTrigger';
 import './file-action-menu.css';
 
 interface ActiveMenuState {
@@ -31,7 +32,7 @@ interface ActiveMenuState {
 }
 
 const MENU_WIDTH = 228;
-const MENU_HEIGHT = 148;
+const MENU_HEIGHT = 180;
 const VIEWPORT_MARGIN = 8;
 
 function clampPosition(x: number, y: number): { x: number; y: number } {
@@ -89,14 +90,27 @@ export const FileActionMenuHost: React.FC<FileActionMenuHostProps> = ({
 }) => {
   const [menu, setMenu] = useState<ActiveMenuState | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [copiedPath, setCopiedPath] = useState(false);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastPointerRef = useRef<{ x: number; y: number }>({ x: 320, y: 240 });
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
+  const clearCopiedTimer = useCallback(() => {
+    if (copiedTimerRef.current) {
+      clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = null;
+    }
+  }, []);
+
   const close = useCallback(() => {
+    clearCopiedTimer();
+    setCopiedPath(false);
     setActionError(null);
     setMenu(null);
-  }, []);
+  }, [clearCopiedTimer]);
+
+  useEffect(() => clearCopiedTimer, [clearCopiedTimer]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
@@ -115,6 +129,8 @@ export const FileActionMenuHost: React.FC<FileActionMenuHostProps> = ({
       const rawPoint = detail.anchorPoint ?? lastPointerRef.current;
       const pos = clampPosition(rawPoint.x + 4, rawPoint.y + 8);
       const isDirHint = Boolean(detail.isDirectory) || /[\\/]$/.test(parsed.path);
+      clearCopiedTimer();
+      setCopiedPath(false);
       setActionError(null);
       setMenu({
         req: {
@@ -139,7 +155,7 @@ export const FileActionMenuHost: React.FC<FileActionMenuHostProps> = ({
       window.removeEventListener('click', recordPointer, true);
       window.removeEventListener(FILE_ACTION_MENU_EVENT, onMenuEvent);
     };
-  }, [defaultWorkspaceId]);
+  }, [clearCopiedTimer, defaultWorkspaceId]);
 
   // Always probe the real filesystem when running in Tauri so heuristic guesses
   // (both file and directory) are corrected to ground truth and canonical paths are resolved.
@@ -316,6 +332,23 @@ export const FileActionMenuHost: React.FC<FileActionMenuHostProps> = ({
       });
   };
 
+  const handleCopyPathHeader = () => {
+    writePathToClipboard(candidate);
+    setCopiedPath(true);
+    clearCopiedTimer();
+    copiedTimerRef.current = setTimeout(() => {
+      setCopiedPath(false);
+      copiedTimerRef.current = null;
+    }, 1500);
+  };
+
+  const handleCopyPathMenu = () => {
+    writePathToClipboard(candidate);
+    close();
+  };
+
+  const copyPathItemIdx = isHtmlFile ? 5 : isFolder ? 2 : 3;
+
   return createPortal(
     <>
       <div
@@ -344,9 +377,39 @@ export const FileActionMenuHost: React.FC<FileActionMenuHostProps> = ({
           <span className="file-action-menu__name" title={name}>
             {name}
           </span>
-          <span className="file-action-menu__path" title={candidate}>
-            {candidate}
-          </span>
+          <button
+            type="button"
+            data-testid="file-action-header-path"
+            data-copied={copiedPath ? 'true' : undefined}
+            className={`file-action-menu__path${copiedPath ? ' file-action-menu__path--copied' : ''}`}
+            title={
+              copiedPath
+                ? isEs
+                  ? `Copiado: ${candidate}`
+                  : `Copied ${candidate}`
+                : isEs
+                  ? `Copiar ruta: ${candidate}`
+                  : `Copy path: ${candidate}`
+            }
+            aria-label={
+              copiedPath
+                ? isEs
+                  ? `Copiado ${candidate}`
+                  : `Copied ${candidate}`
+                : isEs
+                  ? `Copiar ruta ${candidate}`
+                  : `Copy path ${candidate}`
+            }
+            onClick={handleCopyPathHeader}
+          >
+            <span className="file-action-menu__path-text">{candidate}</span>
+            {copiedPath ? (
+              <span className="file-action-menu__copied" aria-hidden="true">
+                <Check size={10} />
+                <span>{isEs ? 'Copiado' : 'Copied'}</span>
+              </span>
+            ) : null}
+          </button>
         </div>
 
         {isHtmlFile ? (
@@ -453,6 +516,20 @@ export const FileActionMenuHost: React.FC<FileActionMenuHostProps> = ({
             <span>{isEs ? 'Abrir con app predeterminada' : 'Open with default app'}</span>
           </button>
         ) : null}
+
+        <button
+          ref={(el) => {
+            itemRefs.current[copyPathItemIdx] = el;
+          }}
+          type="button"
+          role="menuitem"
+          data-testid="file-action-copy-path"
+          className="file-action-menu__item"
+          onClick={handleCopyPathMenu}
+        >
+          <Copy size={13} aria-hidden="true" />
+          <span>{isEs ? 'Copiar ruta' : 'Copy path'}</span>
+        </button>
 
         {actionError ? (
           <p

@@ -372,4 +372,31 @@ describe('FileActionMenuHost', () => {
       window.removeEventListener(WORKBENCH_OPEN_FILE_EVENT, onWorkbenchOpen);
     }
   });
+
+  it('copies the path from both the clickable header (with inline feedback) and the Copy path menu item', () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    render(<FileActionMenuHost defaultWorkspaceId="ws-1" />);
+    const extPath = 'C:/Users/PC/Desktop/Proyectos/kite-mobile/dist/KiteRemote-v0.7.7-b36.apk';
+
+    act(() => {
+      openFileInRightDock({ candidate: extPath, workspaceId: 'ws-1' });
+    });
+
+    const headerPathBtn = screen.getByTestId('file-action-header-path');
+    fireEvent.click(headerPathBtn);
+    expect(writeText).toHaveBeenCalledWith(extPath);
+    expect(headerPathBtn).toHaveAttribute('data-copied', 'true');
+    expect(headerPathBtn).toHaveTextContent('Copied');
+    expect(screen.getByTestId('file-action-menu')).toBeInTheDocument();
+
+    writeText.mockClear();
+    fireEvent.click(screen.getByTestId('file-action-copy-path'));
+    expect(writeText).toHaveBeenCalledWith(extPath);
+    expect(screen.queryByTestId('file-action-menu')).toBeNull();
+  });
 });

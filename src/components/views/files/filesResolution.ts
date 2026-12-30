@@ -182,6 +182,7 @@ export async function loadResolvedFileTab(
         initialText: textRes.text,
         encoding: textRes.encoding,
         lineEnding: textRes.lineEnding,
+        editable: textRes.editable,
         byteSize: link.byteSize,
         previewData: null,
         mediaInfo: null,

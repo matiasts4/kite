@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Code2, Eye } from 'lucide-react';
 import { getAppLocale } from '../../lib/i18n/core';
 import { HtmlPreviewPane } from '../views/files/HtmlPreviewPane';
+import { FilePathCopyTrigger } from '../views/files/FilePathCopyTrigger';
 import { VirtualizedCodeViewer } from '../views/files/VirtualizedCodeViewer';
 import '../views/files/html-preview-pane.css';
 
@@ -12,6 +13,7 @@ export interface WorkbenchHtmlSurfaceProps {
   workspaceId: string | null;
   targetLine: number | null;
   defaultMode?: 'preview' | 'code';
+  onRevealInExplorer?: (path: string) => void;
 }
 
 export const WorkbenchHtmlSurface: React.FC<WorkbenchHtmlSurfaceProps> = ({
@@ -21,6 +23,7 @@ export const WorkbenchHtmlSurface: React.FC<WorkbenchHtmlSurfaceProps> = ({
   workspaceId,
   targetLine,
   defaultMode = 'preview',
+  onRevealInExplorer,
 }) => {
   const isEs = getAppLocale() === 'es';
   const [viewMode, setViewMode] = useState<'preview' | 'code'>(
@@ -39,8 +42,8 @@ export const WorkbenchHtmlSurface: React.FC<WorkbenchHtmlSurfaceProps> = ({
     >
       <div className="workbench-html-surface__header">
         <span className="workbench-html-surface__path">
-          {filePath}
-          {viewMode === 'code' && targetLine != null ? `:${targetLine}` : ''}
+          <FilePathCopyTrigger path={filePath} onRevealInExplorer={onRevealInExplorer} />
+          {viewMode === 'code' && targetLine != null ? <span>:{targetLine}</span> : null}
         </span>
         <div
           className="html-preview-pane__segmented"

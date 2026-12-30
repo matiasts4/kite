@@ -285,6 +285,60 @@ describe('WorkbenchTabStrip', () => {
     fireEvent.keyDown(previewTrigger, { key: 'Delete' });
     expect(onCloseTab).toHaveBeenCalledTimes(2);
   });
+
+  it('portals right-click tab context menu to document.body with clamped viewport coords while keeping pane menu inline', () => {
+    const origWidth = window.innerWidth;
+    const origHeight = window.innerHeight;
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1366 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 840 });
+
+    try {
+      const { container } = render(
+        <WorkbenchTabStrip
+          tabs={SAMPLE_TABS}
+          activeTabId="t-unpinned"
+          onSelectTab={vi.fn()}
+          onCloseTab={vi.fn()}
+          onTogglePin={vi.fn()}
+          onSplitRight={vi.fn()}
+        />,
+      );
+
+      // Right-click a tab positioned in a right-hand split pane (x=950, y=24).
+      fireEvent.contextMenu(screen.getByTestId('workbench-tab-t-unpinned'), {
+        clientX: 950,
+        clientY: 24,
+      });
+
+      const ctxMenu = screen.getByTestId('workbench-tab-context-menu');
+      expect(ctxMenu.parentElement).toBe(document.body);
+      expect(container.contains(ctxMenu)).toBe(false);
+      expect(ctxMenu.style.position).toBe('fixed');
+      expect(ctxMenu.style.left).toBe('950px');
+      expect(ctxMenu.style.top).toBe('24px');
+
+      // Right-clicking near viewport edges clamps inside 8px margins.
+      fireEvent.contextMenu(screen.getByTestId('workbench-tab-t-unpinned'), {
+        clientX: 1360,
+        clientY: 830,
+      });
+      const clampedMenu = screen.getByTestId('workbench-tab-context-menu');
+      expect(parseInt(clampedMenu.style.left, 10)).toBeLessThanOrEqual(1366 - 212 - 8);
+      expect(parseInt(clampedMenu.style.top, 10)).toBeLessThanOrEqual(840 - 240 - 8);
+
+      // Window resize closes floating context menu so it never drifts stranded.
+      fireEvent(window, new Event('resize'));
+      expect(screen.queryByTestId('workbench-tab-context-menu')).not.toBeInTheDocument();
+
+      // Trigger-anchored pane "..." menu remains inline inside the strip wrapper.
+      fireEvent.click(screen.getByTestId('workbench-pane-menu-trigger'));
+      const paneMenu = screen.getByTestId('workbench-pane-menu');
+      expect(container.contains(paneMenu)).toBe(true);
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: origWidth });
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origHeight });
+    }
+  });
 });
 
 describe('WorkbenchDropOverlay', () => {

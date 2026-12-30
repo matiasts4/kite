@@ -217,6 +217,10 @@
 }
 
 .workbench-html-surface__path {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  flex: 1 1 auto;
   font-family: var(--font-mono);
   font-size: var(--text-meta);
   color: var(--text-secondary);

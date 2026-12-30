@@ -24,6 +24,12 @@ export interface RelativeFileReadResult {
   relativePath: string;
   text: string;
   truncated?: boolean;
+  resourceId?: string;
+  entryId?: string;
+  revision?: string;
+  encoding?: string;
+  lineEnding?: string;
+  editable?: boolean;
 }
 
 /**
@@ -74,6 +80,12 @@ export async function readWorkspaceRelativeFile(
       relativePath: cleaned,
       text: textRes.text ?? '',
       truncated: Boolean((textRes as { truncated?: boolean }).truncated),
+      resourceId: root.resourceId,
+      entryId: targetEntryId,
+      revision: textRes.revision,
+      encoding: textRes.encoding,
+      lineEnding: textRes.lineEnding,
+      editable: textRes.editable,
     };
   } catch {
     workspaceRootCache.delete(workspaceId);

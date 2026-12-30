@@ -27,6 +27,8 @@ import {
 
 vi.mock('../../lib/ipc', () => ({
   isTauriEnvironment: () => true,
+  revealFile: vi.fn(async () => undefined),
+  openFileDefault: vi.fn(async () => undefined),
   invokeCommand: vi.fn(async (cmd: string, args?: { origin?: { kind?: string; workspaceId?: string }; candidate?: string; entryId?: string }) => {
     if (cmd === 'resolve_file_link') {
       const cand = args?.candidate ?? 'shot.png';
@@ -1241,5 +1243,47 @@ describe('AppWorkbenchAdapter', () => {
     } finally {
       window.removeEventListener('kite:open-right-dock-subagent', onRightDock);
     }
+  });
+
+  it('makes the workbench editor header path click-to-copy and right-click revealable', async () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    const ipc = await import('../../lib/ipc');
+    vi.mocked(ipc.revealFile).mockClear();
+
+    render(
+      <AppWorkbenchAdapter
+        {...baseProps}
+        alwaysActive
+        storage={createMemoryStorage()}
+        threads={sampleThreads}
+        selectedThreadId="t-1"
+      />,
+    );
+
+    const extPath = 'C:/Users/PC/Desktop/Proyectos/kite-mobile/dist/KiteRemote-v0.7.7-b36.apk';
+    act(() => {
+      openFileInCenterWorkbench({ path: extPath, workspaceId: 'ws-1' });
+    });
+
+    const pathBtn = await screen.findByRole('button', { name: `Copy path ${extPath}` });
+    fireEvent.click(pathBtn);
+    expect(writeText).toHaveBeenCalledWith(extPath);
+    const copiedBtn = screen.getByRole('button', { name: `Copied ${extPath}` });
+    expect(copiedBtn).toHaveAttribute('data-copied', 'true');
+    expect(copiedBtn).toHaveTextContent('Copied');
+
+    fireEvent.contextMenu(copiedBtn);
+    expect(screen.getByRole('menuitem', { name: 'Copy path' })).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole('menuitem', { name: /Reveal in File Explorer|Reveal in Finder|Open in File Manager/i }),
+    );
+    expect(ipc.revealFile).toHaveBeenCalledWith({
+      workspaceId: 'ws-1',
+      path: extPath,
+    });
   });
 });

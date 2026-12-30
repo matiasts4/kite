@@ -2,7 +2,6 @@ import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useStat
 import { PanelBottom, PanelRight } from 'lucide-react';
 import { ErrorBoundary } from '../ui/ErrorBoundary';
 import { Icon } from '../ui/Icon';
-import { isTauriEnvironment } from '../../lib/ipc';
 import {
   WORKBENCH_OPEN_DIFF_EVENT, WORKBENCH_OPEN_FILE_EVENT,
   getActiveWorkbenchFile, normalizeWorkbenchFilePath, publishActiveWorkbenchFile,
@@ -14,7 +13,6 @@ import {
 } from '../../lib/subagentNav';
 import { WORKBENCH_QUERY_BROWSER_EVENT } from '../../lib/terminalLinkNav';
 import { parseFileTarget } from '../../lib/fileTarget';
-import { getHtmlOpenTarget, isHtmlFilePath } from '../../lib/htmlPreviewPreference';
 import { requestNewThread } from '../../lib/newThreadRequest';
 import { isEphemeralDraftId } from '../../lib/ephemeralDraft';
 import {
@@ -38,9 +36,7 @@ import { buildThreadDropAction, useCrossSurfaceSnapBridge } from './workbenchTab
 import { useWorkbenchSubagentBridge } from './useWorkbenchSubagentBridge';
 import type { CreateTabForKindOptions } from '../workbench/WorkbenchStage';
 import { deriveBrowserTabTitle, useWorkbenchController, type UseWorkbenchControllerResult } from '../workbench/useWorkbenchController';
-import { STREAMABLE_MEDIA_RE } from '../views/files/fileMediaPatterns';
-import { resolveWorkspaceFile, type ResolvedWorkbenchFile } from './resolveWorkbenchFile';
-import type { MediaSourceInfo } from '../views/files/MediaPreviewPane';
+import { WorkbenchEditorSurface } from './WorkbenchEditorSurface';
 import type { ChatThreadSummary } from '../sidebar/types';
 import type { AgentProfile, Workspace } from '../../types';
 
@@ -67,28 +63,13 @@ export interface WorkbenchOpenFileColonRequest extends WorkbenchOpenFileRequest 
 export interface WorkbenchOpenDiffColonRequest extends WorkbenchOpenDiffRequest { split?: WorkbenchSplitDirection; }
 
 const TerminalView = lazy(() => import('../views/TerminalView').then((m) => ({ default: m.TerminalView })));
-const VirtualizedCodeViewer = lazy(() => import('../views/files/VirtualizedCodeViewer').then((m) => ({ default: m.VirtualizedCodeViewer })));
-const ProMarkdownSurface = lazy(() => import('../editor-pro/ProMarkdownSurface').then((m) => ({ default: m.ProMarkdownSurface })));
-const WorkbenchHtmlSurface = lazy(() => import('./WorkbenchHtmlSurface').then((m) => ({ default: m.WorkbenchHtmlSurface })));
-const CsvTableViewer = lazy(() => import('../editor-pro/CsvTableViewer').then((m) => ({ default: m.CsvTableViewer })));
-const MediaPreviewPane = lazy(() => import('../views/files/MediaPreviewPane').then((m) => ({ default: m.MediaPreviewPane })));
 const DiffsView = lazy(() => import('../views/diffs/DiffsView').then((m) => ({ default: m.DiffsView })));
-const FilesView = lazy(() => import('../views/FilesView').then((m) => ({ default: m.FilesView })));
 const ChatView = lazy(() => import('../views/ChatView').then((m) => ({ default: m.ChatView })));
 const MobileEmulatorView = lazy(() =>
   import('../views/mobile/MobileEmulatorView').then((m) => ({ default: m.MobileEmulatorView })),
 );
 
-const MARKDOWN_EXT_RE = /\.(?:md|mdx)$/i;
-const DELIMITED_EXT_RE = /\.(?:csv|tsv)$/i;
-
 const FULL_FLEX: React.CSSProperties = { display: 'flex', width: '100%', height: '100%', minWidth: 0, minHeight: 0 };
-const FULL_COL: React.CSSProperties = { ...FULL_FLEX, flexDirection: 'column', overflow: 'hidden' };
-const EDITOR_HDR_STYLE: React.CSSProperties = {
-  display: 'flex', alignItems: 'center', gap: 'var(--space-2, 8px)', height: 'var(--vl-control-sm, 26px)',
-  padding: '0 var(--space-3, 12px)', borderBottom: '1px solid var(--shell-seam)', fontFamily: 'var(--font-mono)',
-  fontSize: 'var(--text-meta)', color: 'var(--text-secondary)', flexShrink: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-};
 
 const normWs = (value?: string | null): string | undefined => value?.trim() || undefined;
 const resolveStorageScopeId = (
@@ -115,157 +96,12 @@ const resolveFilePath = (tab: WorkbenchTab): string => {
   return typeof raw === 'string' ? raw.trim() : '';
 };
 const resolveThreadId = resolveWorkbenchTabThreadId;
-const readAppearance = (): 'light' | 'dark' =>
-  typeof document !== 'undefined' && (document.documentElement.dataset?.theme ?? document.documentElement.getAttribute('data-theme')) === 'light'
-    ? 'light'
-    : 'dark';
 
 const WorkbenchSurfaceFallback: React.FC = () => (
   <div style={{ ...FULL_FLEX, alignItems: 'center', justifyContent: 'center', background: 'var(--glass-island-bg, var(--pane))' }}>
     <div className="loading-spinner" style={{ width: 'var(--vl-control-sm, 26px)', height: 'var(--vl-control-sm, 26px)', borderWidth: '2px' }} />
   </div>
 );
-
-const WorkbenchEditorSurface: React.FC<{ workspaceId: string | null; filePath: string; targetLine: number | null; viewMode?: 'preview' | 'code' }> = ({
-  workspaceId, filePath, targetLine, viewMode,
-}) => {
-  const target = useMemo(() => parseFileTarget(filePath), [filePath]);
-  const cleanPath = target.path;
-  const effectiveLine = targetLine ?? target.line;
-  const isMedia = STREAMABLE_MEDIA_RE.test(cleanPath);
-  const previewKind = isMedia ? 'media' : MARKDOWN_EXT_RE.test(cleanPath) ? 'markdown' : isHtmlFilePath(cleanPath) ? 'html' : DELIMITED_EXT_RE.test(cleanPath) ? 'table' : 'code';
-  const [content, setContent] = useState('');
-  const [media, setMedia] = useState<MediaSourceInfo | null>(null);
-  const [resolvedMeta, setResolvedMeta] = useState<{ kind: ResolvedWorkbenchFile['kind']; name: string; path: string; workspaceId?: string } | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!cleanPath || !isTauriEnvironment()) {
-      setContent(''); setMedia(null); setResolvedMeta(null); setError(null); setLoading(false);
-      return;
-    }
-    let cancelled = false;
-    setLoading(true); setError(null);
-    const fail = () => {
-      if (!cancelled) {
-        setError(`Unable to load ${cleanPath}`);
-        setContent('');
-        setMedia(null);
-        setResolvedMeta(null);
-      }
-    };
-    resolveWorkspaceFile(workspaceId, target, isMedia)
-      .then((res) => {
-        if (cancelled) return;
-        if (!res) {
-          fail();
-          return;
-        }
-        setResolvedMeta({
-          kind: res.kind,
-          name: res.name,
-          path: res.path,
-          ...(res.kind === 'directory' ? { workspaceId: res.workspaceId } : {}),
-        });
-        if (res.kind === 'media') {
-          setMedia(res.media);
-          setContent('');
-        } else if (res.kind === 'text') {
-          setContent(res.text);
-          setMedia(null);
-        } else {
-          setContent('');
-          setMedia(null);
-        }
-      })
-      .catch(fail)
-      .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
-  }, [workspaceId, target, cleanPath, isMedia]);
-
-  if (!cleanPath) {
-    return (
-      <div data-testid="workbench-editor-surface" data-file-path="" data-preview-kind="files" style={{ ...FULL_COL, background: 'var(--glass-island-bg, var(--pane))' }}>
-        <Suspense fallback={<WorkbenchSurfaceFallback />}>
-          <FilesView workspaceId={workspaceId} />
-        </Suspense>
-      </div>
-    );
-  }
-
-  if (resolvedMeta?.kind === 'directory') {
-    const targetWsId = resolvedMeta.workspaceId ?? workspaceId;
-    return (
-      <div data-testid="workbench-editor-surface" data-file-path={resolvedMeta.path} data-preview-kind="files" style={{ ...FULL_COL, background: 'var(--glass-island-bg, var(--pane))' }}>
-        <Suspense fallback={<WorkbenchSurfaceFallback />}>
-          <FilesView
-            workspaceId={targetWsId}
-            initialRevealRequest={{
-              candidate: resolvedMeta.path,
-              workspaceId: targetWsId,
-              isDirectory: true,
-              collapseTree: false,
-            }}
-          />
-        </Suspense>
-      </div>
-    );
-  }
-
-  const renderKind = resolvedMeta?.kind === 'media'
-    ? 'media'
-    : resolvedMeta?.kind === 'binary'
-      ? 'binary'
-      : previewKind;
-
-  if (renderKind === 'html' && !loading && !error) {
-    const htmlMode = viewMode ?? (getHtmlOpenTarget() === 'code' ? 'code' : 'preview');
-    return (
-      <div data-testid="workbench-editor-surface" data-file-path={cleanPath} data-preview-kind="html" style={{ ...FULL_COL, background: 'var(--glass-island-bg, var(--pane))' }}>
-        <Suspense fallback={<WorkbenchSurfaceFallback />}>
-          <WorkbenchHtmlSurface title={resolvedMeta?.name || target.basename} filePath={resolvedMeta?.path || cleanPath} content={content} workspaceId={workspaceId} targetLine={effectiveLine} defaultMode={htmlMode} />
-        </Suspense>
-      </div>
-    );
-  }
-  if (renderKind === 'markdown' && !loading && !error) {
-    return (
-      <div data-testid="workbench-editor-surface" data-file-path={cleanPath} data-preview-kind="markdown" style={{ ...FULL_COL, background: 'var(--glass-island-bg, var(--pane))' }}>
-        <Suspense fallback={<WorkbenchSurfaceFallback />}>
-          <ProMarkdownSurface value={content} sourcePath={cleanPath} defaultMode="preview" readOnly appearance={readAppearance()} />
-        </Suspense>
-      </div>
-    );
-  }
-  return (
-    <div data-testid="workbench-editor-surface" data-file-path={cleanPath} data-preview-kind={renderKind} style={{ ...FULL_COL, background: 'var(--glass-island-bg, var(--pane))' }}>
-      <div style={EDITOR_HDR_STYLE}>
-        <span>{cleanPath || 'Untitled'}</span>
-        {renderKind === 'code' && effectiveLine != null ? <span>:{effectiveLine}</span> : null}
-      </div>
-      <div style={{ flex: 1, minHeight: 0, minWidth: 0, overflow: 'auto', display: 'flex', flexDirection: 'column' }}>
-        {loading ? <WorkbenchSurfaceFallback /> : error ? (
-          <div style={{ padding: 'var(--space-4, 16px)', color: 'var(--text-secondary)', fontSize: 'var(--text-caption)' }}>{error}</div>
-        ) : (
-          <Suspense fallback={<WorkbenchSurfaceFallback />}>
-            {renderKind === 'media' ? (
-              media ? <MediaPreviewPane name={resolvedMeta?.name || target.basename} relativePath={resolvedMeta?.path || cleanPath} media={media} revealTitle="Reveal in Explorer" /> : null
-            ) : renderKind === 'binary' ? (
-              <div style={{ padding: 'var(--space-4, 16px)', color: 'var(--text-secondary)', fontSize: 'var(--text-caption)' }}>
-                Preview is not available for binary file: {resolvedMeta?.name || target.basename}
-              </div>
-            ) : renderKind === 'table' ? (
-              <CsvTableViewer content={content} filePath={cleanPath} />
-            ) : (
-              <VirtualizedCodeViewer text={content} filePath={cleanPath} targetLine={effectiveLine} />
-            )}
-          </Suspense>
-        )}
-      </div>
-    </div>
-  );
-};
 
 export interface UseAppWorkbenchActivationOptions {
   controller: UseWorkbenchControllerResult;
@@ -841,11 +677,23 @@ const AppWorkbenchAdapterInner: React.FC<AppWorkbenchAdapterProps> = ({
     );
   }, [isVisible, selectedWorkspaceId]);
 
-  const renderEditor = useCallback<WorkbenchSurfaceRenderer>((tab) => (
-    <ErrorBoundary name="WorkbenchEditor">
-      <WorkbenchEditorSurface workspaceId={tab.workspaceId ?? selectedWorkspaceId} filePath={resolveFilePath(tab)} targetLine={typeof tab.metadata?.line === 'number' ? tab.metadata.line : null} viewMode={tab.metadata?.viewMode === 'code' || tab.metadata?.viewMode === 'preview' ? tab.metadata.viewMode : undefined} />
-    </ErrorBoundary>
-  ), [selectedWorkspaceId]);
+  const renderEditor = useCallback<WorkbenchSurfaceRenderer>((tab) => {
+    const tabWs = tab.workspaceId && !tab.workspaceId.startsWith('thread:') ? tab.workspaceId : null;
+    return (
+      <ErrorBoundary name="WorkbenchEditor">
+        <WorkbenchEditorSurface
+          workspaceId={tabWs ?? selectedWorkspaceId}
+          filePath={resolveFilePath(tab)}
+          targetLine={typeof tab.metadata?.line === 'number' ? tab.metadata.line : null}
+          viewMode={tab.metadata?.viewMode === 'code' || tab.metadata?.viewMode === 'preview' ? tab.metadata.viewMode : undefined}
+          onDirtyChange={(dirty) => {
+            if (Boolean(tab.isDirty) === dirty) return;
+            dispatch({ type: 'UPDATE_TAB', tabId: tab.id, patch: { isDirty: dirty } });
+          }}
+        />
+      </ErrorBoundary>
+    );
+  }, [dispatch, selectedWorkspaceId]);
 
   const renderDiff = useCallback<WorkbenchSurfaceRenderer>((tab) => {
     const diffPath = resolveFilePath(tab);

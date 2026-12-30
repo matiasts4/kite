@@ -28,6 +28,7 @@ import {
   type HighlightToken,
   type SupportedHighlightThemeName,
 } from './ShikiCodeHighlighter';
+import { FilePathCopyTrigger } from '../views/files/FilePathCopyTrigger';
 import './pro-editor.css';
 
 export type MarkdownViewMode = 'edit' | 'split' | 'preview';
@@ -51,6 +52,7 @@ export interface ProMarkdownSurfaceProps {
   themeName?: SupportedHighlightThemeName;
   resolveImageSrc?: (rawSrc: string, sourcePath?: string) => string | undefined | null;
   onAddToChat?: (payload: MarkdownAddToChatPayload) => void;
+  onRevealInExplorer?: (path: string) => void;
   readOnly?: boolean;
   className?: string;
   placeholder?: string;
@@ -205,6 +207,7 @@ export const ProMarkdownSurface = React.forwardRef<HTMLDivElement, ProMarkdownSu
       themeName,
       resolveImageSrc,
       onAddToChat,
+      onRevealInExplorer,
       readOnly = false,
       className,
       placeholder = 'Write Markdown...',
@@ -362,7 +365,13 @@ export const ProMarkdownSurface = React.forwardRef<HTMLDivElement, ProMarkdownSu
       >
         <div className="pro-md-toolbar">
           <div className="pro-md-toolbar__meta">
-            {sourcePath ? <span className="pro-md-source">{sourcePath}</span> : null}
+            {sourcePath ? (
+              <FilePathCopyTrigger
+                path={sourcePath}
+                className="pro-md-source"
+                onRevealInExplorer={onRevealInExplorer}
+              />
+            ) : null}
           </div>
           <div className="pro-editor-segmented" role="group" aria-label="Markdown view mode">
             {modes.map(({ id, label, Icon }) => {

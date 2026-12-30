@@ -1,4 +1,5 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeftToLine,
   ArrowRightToLine,
@@ -40,6 +41,32 @@ export const WorkbenchMenuPopup: React.FC<WorkbenchMenuPopupProps> = ({
   testId = 'workbench-context-menu',
 }) => {
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const [floatingCoords, setFloatingCoords] = useState<{ left: number; top: number } | null>(() => {
+    if (!position) return null;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+    return {
+      left: Math.max(8, Math.min(position.x, vw - 220)),
+      top: Math.max(8, Math.min(position.y, vh - 260)),
+    };
+  });
+
+  useLayoutEffect(() => {
+    if (!position) {
+      setFloatingCoords(null);
+      return;
+    }
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+    const rect = menuRef.current?.getBoundingClientRect();
+    const menuWidth = rect && rect.width > 0 ? rect.width : 212;
+    const menuHeight = rect && rect.height > 0 ? rect.height : 240;
+    const nextLeft = Math.max(8, Math.min(position.x, vw - menuWidth - 8));
+    const nextTop = Math.max(8, Math.min(position.y, vh - menuHeight - 8));
+    setFloatingCoords((prev) =>
+      prev && prev.left === nextLeft && prev.top === nextTop ? prev : { left: nextLeft, top: nextTop }
+    );
+  }, [position]);
 
   useEffect(() => {
     const firstEnabled = menuRef.current?.querySelector<HTMLButtonElement>(
@@ -78,22 +105,25 @@ export const WorkbenchMenuPopup: React.FC<WorkbenchMenuPopupProps> = ({
     };
     window.addEventListener('pointerdown', handlePointerDown);
     window.addEventListener('keydown', handleKeyDown, true);
+    window.addEventListener('resize', onClose);
     return () => {
       window.removeEventListener('pointerdown', handlePointerDown);
       window.removeEventListener('keydown', handleKeyDown, true);
+      window.removeEventListener('resize', onClose);
     };
   }, [onClose]);
 
-  const clampedStyle: React.CSSProperties | undefined = position
-    ? {
-        position: 'fixed',
-        left: `${Math.max(8, Math.min(position.x, (typeof window !== 'undefined' ? window.innerWidth : 1280) - 210))}px`,
-        top: `${Math.max(8, Math.min(position.y, (typeof window !== 'undefined' ? window.innerHeight : 800) - 260))}px`,
-        zIndex: 80,
-      }
-    : undefined;
+  const clampedStyle: React.CSSProperties | undefined =
+    position && floatingCoords
+      ? {
+          position: 'fixed',
+          left: `${floatingCoords.left}px`,
+          top: `${floatingCoords.top}px`,
+          zIndex: 9999,
+        }
+      : undefined;
 
-  return (
+  const menuElement = (
     <div
       ref={menuRef}
       role="menu"
@@ -132,6 +162,12 @@ export const WorkbenchMenuPopup: React.FC<WorkbenchMenuPopupProps> = ({
       ))}
     </div>
   );
+
+  // Portal floating menus out of container-type/overflow ancestors so position:fixed tracks viewport coordinates.
+  if (position && typeof document !== 'undefined') {
+    return createPortal(menuElement, document.body);
+  }
+  return menuElement;
 };
 
 export interface BuildTabMenuItemsParams {

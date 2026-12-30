@@ -304,7 +304,7 @@ export function useWorkbenchController(options: UseWorkbenchControllerOptions = 
     if (input.preview !== undefined) metadata.viewMode = input.preview ? 'preview' : 'code';
     const candidate: WorkbenchTab = {
       id: `tab-editor-${path}`, kind: 'editor', title: parsed.basename || fileBasename(path), resourceKey: `editor:${path}`,
-      workspaceId, iconKey: 'editor', isPreview: input.preview ?? true, metadata,
+      workspaceId: navWorkspaceId ?? workspaceId, iconKey: 'editor', isPreview: input.preview ?? true, metadata,
     };
     const target = resolveCompanionTarget(
       stateRef.current,
@@ -321,7 +321,7 @@ export function useWorkbenchController(options: UseWorkbenchControllerOptions = 
       dispatchTracked({ type: 'UPDATE_TAB', tabId: candidate.id, patch: { metadata } });
     }
     return candidate;
-  }, [dispatchTracked, workspaceId]);
+  }, [dispatchTracked, navWorkspaceId, workspaceId]);
 
   const openDiffTab = useCallback((input: OpenDiffTabInput) => {
     const parsed = parseFileTarget(input.path);

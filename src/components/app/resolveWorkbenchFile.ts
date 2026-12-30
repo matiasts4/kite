@@ -6,7 +6,19 @@ import type { MediaSourceInfo } from '../views/files/MediaPreviewPane';
 export type ResolvedWorkbenchFile =
   | { kind: 'directory'; name: string; path: string; workspaceId: string }
   | { kind: 'media'; media: MediaSourceInfo; name: string; path: string }
-  | { kind: 'text'; text: string; name: string; path: string }
+  | {
+      kind: 'text';
+      text: string;
+      name: string;
+      path: string;
+      workspaceId?: string;
+      resourceId?: string;
+      entryId?: string;
+      revision?: string;
+      encoding?: string;
+      lineEnding?: string;
+      editable?: boolean;
+    }
   | { kind: 'binary'; name: string; path: string };
 
 function previewDataToMediaInfo(
@@ -72,12 +84,36 @@ export async function resolveWorkspaceFile(
       if (converted) return { kind: 'media', media: converted, name, path };
     }
     if (tab.isUnsupportedBinary) return { kind: 'binary', name, path };
-    return { kind: 'text', text: tab.initialText, name, path };
+    return {
+      kind: 'text',
+      text: tab.initialText,
+      name,
+      path,
+      workspaceId: link.workspaceId,
+      resourceId: link.resourceId,
+      entryId: link.entryId,
+      revision: tab.revision,
+      encoding: tab.encoding,
+      lineEnding: tab.lineEnding,
+      editable: tab.editable,
+    };
   }
   if (workspaceId && !isMedia && !target.isAbsolute) {
     const fallback = await readWorkspaceRelativeFile(workspaceId, cleaned);
     if (fallback) {
-      return { kind: 'text', text: fallback.text, name: target.basename, path: fallback.relativePath || cleaned };
+      return {
+        kind: 'text',
+        text: fallback.text,
+        name: target.basename,
+        path: fallback.relativePath || cleaned,
+        workspaceId,
+        resourceId: fallback.resourceId,
+        entryId: fallback.entryId,
+        revision: fallback.revision,
+        encoding: fallback.encoding,
+        lineEnding: fallback.lineEnding,
+        editable: fallback.editable,
+      };
     }
   }
   return null;

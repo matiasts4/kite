@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { CopyIcon, FolderSearchIcon } from './FileIcons';
+import { CheckIcon, CopyIcon, FolderSearchIcon } from './FileIcons';
 import { SidebarContextMenu } from '../../sidebar/SidebarFooter';
 import type { ContextMenuState, MenuItem } from '../../sidebar/types';
 import { translate, useMessages, type AppLocale } from '../../../lib/i18n';
 import { filesDiffsMessages } from '../../../lib/i18n/messages/filesDiffs';
+import '../files.css';
 
 export function getRevealTitle(locale?: AppLocale): string {
   if (typeof navigator !== 'undefined') {
@@ -175,7 +176,13 @@ export const FilePathCopyTrigger: React.FC<FilePathCopyTriggerProps> = ({
         title={copied ? t('copiedPathTooltip', { path }) : t('copyPathTitle', { path })}
         aria-label={copied ? t('copiedPathAria', { path }) : t('copyPathAria', { path })}
       >
-        {path}
+        <span className="files-path-trigger__text">{path}</span>
+        {copied ? (
+          <span className="files-path-trigger__badge" aria-hidden="true">
+            <CheckIcon size={10} />
+            <span>{t('copiedBadge')}</span>
+          </span>
+        ) : null}
       </button>
       {contextMenuNode}
     </>

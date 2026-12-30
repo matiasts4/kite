@@ -403,3 +403,97 @@ fn file_ops_confinement_blocks_unc_prefix_traversal_and_executables() {
     crate::persist::paths().lock().unwrap().remove(&ws_id);
     let _ = std::fs::remove_dir_all(&ws_dir);
 }
+
+#[test]
+fn reveal_target_allows_external_local_paths_while_keeping_confinement() {
+    let unique = Uuid::new_v4().simple().to_string();
+    let ws_dir = std::env::temp_dir().join(format!("kite-reveal-ext-{unique}"));
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let readme = ws_dir.join("README.md");
+    std::fs::write(&readme, "# ok\n").unwrap();
+
+    let ws_id = format!("ws-reveal-ext-{unique}");
+    crate::persist::paths()
+        .lock()
+        .unwrap()
+        .insert(ws_id.clone(), ws_dir.to_string_lossy().into_owned());
+
+    // Pick a real existing local file guaranteed to live outside temp_dir(),
+    // roaming_app_dir(), and registered workspaces.
+    #[cfg(windows)]
+    let external_file = {
+        let root = std::env::var_os("SystemRoot").expect("SystemRoot env var");
+        std::path::PathBuf::from(root)
+            .join("System32")
+            .join("drivers")
+            .join("etc")
+            .join("hosts")
+    };
+    #[cfg(not(windows))]
+    let external_file = std::path::PathBuf::from("/etc/hosts");
+    assert!(external_file.is_file(), "expected external test file to exist: {external_file:?}");
+    let external_str = external_file.to_string_lossy().into_owned();
+    let external_dir_str = external_file
+        .parent()
+        .expect("external parent dir")
+        .to_string_lossy()
+        .into_owned();
+
+    // Confined operations (open_file_default, start_local_html_preview) MUST stay blocked.
+    assert_eq!(
+        file_ops::resolve_confined_workspace_target(&external_str, &ws_id, "", false).unwrap_err(),
+        "Access denied: path is outside allowed workspace roots."
+    );
+    assert_eq!(
+        file_ops::resolve_confined_workspace_target(&external_str, &ws_id, "", true).unwrap_err(),
+        "Access denied: path is outside allowed workspace roots."
+    );
+
+    // Reveal MUST allow existing non-UNC local files and directories outside workspaces.
+    assert!(
+        file_ops::resolve_reveal_target(&external_str, &ws_id, "").is_ok(),
+        "expected external local file to be revealable"
+    );
+    assert!(
+        file_ops::resolve_reveal_target(&external_dir_str, &ws_id, "").is_ok(),
+        "expected external local folder to be revealable"
+    );
+
+    // UNC / device paths, control chars, traversal, and drive-letter relative paths stay blocked.
+    assert!(
+        file_ops::resolve_reveal_target("\\\\attacker\\share\\x.txt", &ws_id, "").is_err()
+    );
+    assert!(
+        file_ops::resolve_reveal_target("//attacker/share/x.txt", &ws_id, "").is_err()
+    );
+    assert!(
+        file_ops::resolve_reveal_target("\\\\.\\pipe\\test", &ws_id, "").is_err()
+    );
+    assert!(
+        file_ops::resolve_reveal_target("C:\\bad\npath.txt", &ws_id, "").is_err()
+    );
+    assert!(
+        file_ops::resolve_reveal_target("", &ws_id, "../outside.txt").is_err()
+    );
+    assert!(
+        file_ops::resolve_reveal_target("", &ws_id, "D:\\evil.bat").is_err()
+    );
+
+    // Nonexistent external path reports missing file cleanly.
+    let missing = external_file
+        .parent()
+        .unwrap()
+        .join(format!("kite-missing-{unique}.apk"))
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(
+        file_ops::resolve_reveal_target(&missing, &ws_id, "").unwrap_err(),
+        "The file or folder does not exist on disk."
+    );
+
+    // Workspace-relative path continues to resolve.
+    assert!(file_ops::resolve_reveal_target("", &ws_id, "README.md").is_ok());
+
+    crate::persist::paths().lock().unwrap().remove(&ws_id);
+    let _ = std::fs::remove_dir_all(&ws_dir);
+}

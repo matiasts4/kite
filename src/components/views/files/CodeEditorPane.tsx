@@ -49,6 +49,7 @@ export interface OpenFileTab {
   initialText: string;
   encoding?: string;
   lineEnding?: string;
+  editable?: boolean;
   byteSize?: number;
   previewData?: { mime: string; base64: string; byteSize?: number } | null;
   mediaInfo?: MediaSourceInfo | null;

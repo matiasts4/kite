@@ -127,4 +127,33 @@ describe('ProMarkdownSurface', () => {
 
     getSelectionSpy.mockRestore();
   });
+
+  it('copies sourcePath on click with Copied badge and reveals on context menu', () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    const onReveal = vi.fn();
+
+    render(
+      <ProMarkdownSurface
+        value="# Notes"
+        sourcePath="docs/notes.md"
+        onRevealInExplorer={onReveal}
+      />,
+    );
+
+    const pathBtn = screen.getByRole('button', { name: 'Copy path docs/notes.md' });
+    fireEvent.click(pathBtn);
+    expect(writeText).toHaveBeenCalledWith('docs/notes.md');
+    const copiedBtn = screen.getByRole('button', { name: 'Copied docs/notes.md' });
+    expect(copiedBtn).toHaveTextContent('Copied');
+
+    fireEvent.contextMenu(copiedBtn);
+    fireEvent.click(
+      screen.getByRole('menuitem', { name: /Reveal in File Explorer|Reveal in Finder|Open in File Manager/i }),
+    );
+    expect(onReveal).toHaveBeenCalledWith('docs/notes.md');
+  });
 });

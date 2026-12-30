@@ -235,6 +235,62 @@ fn resolve_in_workspace_root(
     None
 }
 
+fn has_control_chars(raw: &str) -> bool {
+    raw.chars().any(|c| matches!(c, '\0' | '\r' | '\n'))
+}
+
+fn canonicalize_local_non_unc(path_str: &str) -> Result<PathBuf, String> {
+    if is_unc_path(path_str) {
+        return Err("Access denied: UNC paths are not allowed.".to_string());
+    }
+    if has_control_chars(path_str) {
+        return Err("Access denied: invalid characters in path.".to_string());
+    }
+    let trimmed_slash = path_str.trim_end_matches(|c| c == '/' || c == '\\');
+    let canon_target = Path::new(path_str)
+        .canonicalize()
+        .or_else(|_| {
+            if !trimmed_slash.is_empty() && !trimmed_slash.ends_with(':') {
+                Path::new(trimmed_slash).canonicalize()
+            } else {
+                Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+            }
+        })
+        .map_err(|_| "The file or folder does not exist on disk.".to_string())?;
+    let clean = strip_windows_verbatim_prefix(&canon_target);
+    let clean_str = clean.to_string_lossy();
+    if is_unc_path(&clean_str) {
+        return Err("Access denied: UNC paths are not allowed.".to_string());
+    }
+    if has_control_chars(&clean_str) {
+        return Err("Access denied: invalid characters in path.".to_string());
+    }
+    Ok(canon_target)
+}
+
+/// Resolves a target for revealing in the OS file manager (`explorer`, `open -R`, `xdg-open`).
+///
+/// Absolute local paths outside registered workspace roots are intentionally allowed here so
+/// users can locate files from sibling projects or external artifacts linked in chat.
+/// UNC/device paths, post-canonicalization UNC redirects, control characters, and escaping
+/// relative paths remain blocked. Operations that open/execute files or serve them over HTTP
+/// (`open_file_default`, `start_local_html_preview`) must keep using
+/// [`resolve_confined_workspace_target`].
+pub(crate) fn resolve_reveal_target(
+    path_str: &str,
+    workspace_id: &str,
+    relative_path: &str,
+) -> Result<PathBuf, String> {
+    if !path_str.is_empty() {
+        let canon_target = canonicalize_local_non_unc(path_str)?;
+        if !canon_target.is_file() && !canon_target.is_dir() {
+            return Err("The file or folder does not exist on disk.".to_string());
+        }
+        return Ok(canon_target);
+    }
+    resolve_confined_workspace_target("", workspace_id, relative_path, false)
+}
+
 pub(crate) fn resolve_confined_workspace_target(
     path_str: &str,
     workspace_id: &str,
@@ -242,20 +298,7 @@ pub(crate) fn resolve_confined_workspace_target(
     block_executables: bool,
 ) -> Result<PathBuf, String> {
     if !path_str.is_empty() {
-        if is_unc_path(path_str) {
-            return Err("Access denied: UNC paths are not allowed.".to_string());
-        }
-        let trimmed_slash = path_str.trim_end_matches(|c| c == '/' || c == '\\');
-        let canon_target = Path::new(path_str)
-            .canonicalize()
-            .or_else(|_| {
-                if !trimmed_slash.is_empty() && !trimmed_slash.ends_with(':') {
-                    Path::new(trimmed_slash).canonicalize()
-                } else {
-                    Err(std::io::Error::from(std::io::ErrorKind::NotFound))
-                }
-            })
-            .map_err(|_| "The file or folder does not exist on disk.".to_string())?;
+        let canon_target = canonicalize_local_non_unc(path_str)?;
         let roots = allowed_file_ops_roots(workspace_id);
         if !roots.iter().any(|root| canon_target.starts_with(root)) {
             return Err("Access denied: path is outside allowed workspace roots.".to_string());
@@ -345,7 +388,7 @@ pub async fn reveal_file(app: tauri::AppHandle, request: Option<Value>) -> Resul
             .unwrap_or("")
             .trim();
 
-        let target_path = resolve_confined_workspace_target(path_str, workspace_id, relative_path, false)?;
+        let target_path = resolve_reveal_target(path_str, workspace_id, relative_path)?;
 
         #[cfg(windows)]
         {

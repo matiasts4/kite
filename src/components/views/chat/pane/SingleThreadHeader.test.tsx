@@ -120,5 +120,8 @@ describe('SingleThreadHeader — Center Workbench sub-bar deduplication', () => 
     expect(screen.getByText('Long conversation title duplicated in tab strip')).toBeInTheDocument();
     expect(screen.getByTestId('thread-split-right-btn')).toBeInTheDocument();
     expect(screen.queryByTestId('thread-subbar-rename-btn')).toBeNull();
+    // Redundant top model pill is removed from SingleThreadHeader
+    expect(screen.queryByText('Gemini 3.1 Pro')).toBeNull();
+    expect(document.querySelector('.chat-thread-header__model')).toBeNull();
   });
 });

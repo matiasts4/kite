@@ -74,10 +74,12 @@ export const ComposerContextStrip: React.FC<ComposerContextStripProps> = ({
   const { t } = useMessages(chatComposerToolsMessages);
   const isPresent = useIsPresent();
   const [isEnvOpen, setIsEnvOpen] = useState(false);
+  const [isBranchOpen, setIsBranchOpen] = useState(false);
 
   useEffect(() => {
     if (!isPresent) {
       setIsEnvOpen(false);
+      setIsBranchOpen(false);
     }
   }, [isPresent]);
 
@@ -297,6 +299,9 @@ export const ComposerContextStrip: React.FC<ComposerContextStripProps> = ({
         branches={effectiveBranches}
         placement="top"
         triggerVariant="composer"
+        dialogAriaLabel={t('selectGitBranchAria')}
+        open={isBranchOpen}
+        onOpenChange={setIsBranchOpen}
         onWillOpen={() => setIsEnvOpen(false)}
         onSelectBranch={(branch) => onSelectBranch?.(branch)}
         onCreateBranch={onCreateBranch ? (branch) => onCreateBranch(branch) : undefined}

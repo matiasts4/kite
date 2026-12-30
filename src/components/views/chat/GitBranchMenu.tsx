@@ -36,6 +36,8 @@ export interface GitBranchMenuProps {
   onClearError?: () => void;
   /** Render the popover via document.body portal (default true). Set false for embedded previews. */
   portal?: boolean;
+  /** Optional ARIA label override for the branch dialog. */
+  dialogAriaLabel?: string;
   /** Optional external wrapper ref (e.g. useThreadBranches.branchDropdownRef). */
   containerRef?: React.RefObject<HTMLDivElement>;
   className?: string;
@@ -58,6 +60,7 @@ export const GitBranchMenu: React.FC<GitBranchMenuProps> = ({
   onCreateBranch,
   onClearError,
   portal = true,
+  dialogAriaLabel,
   containerRef,
   className = '',
 }) => {
@@ -237,7 +240,7 @@ export const GitBranchMenu: React.FC<GitBranchMenuProps> = ({
     <div
       ref={menuRef}
       role="dialog"
-      aria-label={t('gitBranchesHeader')}
+      aria-label={dialogAriaLabel ?? t('gitBranchesHeader')}
       data-testid="git-branch-menu-popover"
       data-placement={placement}
       data-no-drag

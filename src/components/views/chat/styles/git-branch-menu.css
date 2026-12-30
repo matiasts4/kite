@@ -11,6 +11,47 @@
   min-width: 0;
 }
 
+.kite-branch-menu__trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 8px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--separator, var(--vl-stroke));
+  background: color-mix(in srgb, var(--surface-panel, var(--chip-fill)) 72%, transparent);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: var(--text-caption, 12px);
+  font-weight: var(--weight-medium, 500);
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  max-width: 100%;
+  box-sizing: border-box;
+  transition:
+    background-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    border-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    color var(--duration-ink, 120ms) var(--ease-ink, ease);
+}
+
+.kite-branch-menu__trigger:hover,
+.kite-branch-menu__trigger--open {
+  background: var(--hover-fill);
+  border-color: var(--control-stroke, var(--vl-stroke-strong));
+  color: var(--text-primary);
+}
+
+.kite-branch-menu__trigger:focus-visible {
+  outline: 2px solid var(--vl-focus, var(--accent));
+  outline-offset: -2px;
+}
+
+.kite-branch-menu__trigger--composer {
+  height: var(--control-row, 28px);
+  padding: 0 9px;
+}
+
 .kite-branch-menu__trigger-icon {
   flex: 0 0 auto;
   color: var(--text-tertiary, var(--text-secondary));

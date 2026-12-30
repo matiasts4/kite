@@ -18,7 +18,8 @@ import { publishVisibleLeftSidebarWidth } from './sidebarWidthCache';
 export const SIDEBAR_WIDTH_STORAGE_KEY = 'kite:sidebar-width';
 export const SIDEBAR_DEFAULT_WIDTH = 252;
 export const SIDEBAR_MIN_WIDTH = 200;
-export const SIDEBAR_MAX_WIDTH = 720;
+export const SIDEBAR_MAX_WIDTH = 420;
+export const SIDEBAR_MAX_VIEWPORT_RATIO = 0.28;
 export const SIDEBAR_CENTER_MIN_WIDTH = 348;
 export const SIDEBAR_ICON_RAIL_WIDTH = 52;
 const SIDEBAR_STEP_PX = 12;
@@ -71,7 +72,7 @@ export function computeMaxSidebarWidth(
     typeof rightDockWidthPx === 'number' && Number.isFinite(rightDockWidthPx)
       ? Math.max(0, Math.round(rightDockWidthPx))
       : 0;
-  const maxByRatio = Math.round(viewportWidth * 0.65);
+  const maxByRatio = Math.round(viewportWidth * SIDEBAR_MAX_VIEWPORT_RATIO);
   const maxLeavingCenter = viewportWidth - safeRightDockWidth - SIDEBAR_CENTER_MIN_WIDTH;
   return Math.min(
     SIDEBAR_MAX_WIDTH,

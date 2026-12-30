@@ -184,7 +184,7 @@ describe('RemoteTab — BYO Remote Nodes', () => {
 
     expect(await screen.findByText('Stopped')).toBeInTheDocument();
     const section = await screen.findByRole('region', {
-      name: 'Remote Nodes (BYO VPS / Tailscale)',
+      name: 'Remote Nodes (Kite Hub / BYO VPS)',
     });
     const scoped = within(section);
 
@@ -195,7 +195,7 @@ describe('RemoteTab — BYO Remote Nodes', () => {
       setAppLocale('es');
     });
 
-    expect(screen.getByRole('region', { name: 'Nodos Remotos (BYO VPS / Tailscale)' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Nodos Remotos (Kite Hub / VPS)' })).toBeInTheDocument();
     expect(screen.getByText('No hay nodos remotos configurados')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Agregar nodo remoto' })).toBeInTheDocument();
   });
@@ -208,7 +208,7 @@ describe('RemoteTab — BYO Remote Nodes', () => {
     render(<RemoteTab />);
     expect(await screen.findByText('Stopped')).toBeInTheDocument();
     const section = await screen.findByRole('region', {
-      name: 'Remote Nodes (BYO VPS / Tailscale)',
+      name: 'Remote Nodes (Kite Hub / BYO VPS)',
     });
     const scoped = within(section);
 
@@ -245,7 +245,7 @@ describe('RemoteTab — BYO Remote Nodes', () => {
     render(<RemoteTab />);
     expect(await screen.findByText('Stopped')).toBeInTheDocument();
     const section = await screen.findByRole('region', {
-      name: 'Remote Nodes (BYO VPS / Tailscale)',
+      name: 'Remote Nodes (Kite Hub / BYO VPS)',
     });
     const scoped = within(section);
 
@@ -304,7 +304,7 @@ describe('RemoteTab — BYO Remote Nodes', () => {
     render(<RemoteTab />);
     expect(await screen.findByText('Stopped')).toBeInTheDocument();
     const section = await screen.findByRole('region', {
-      name: 'Remote Nodes (BYO VPS / Tailscale)',
+      name: 'Remote Nodes (Kite Hub / BYO VPS)',
     });
     const scoped = within(section);
 
@@ -356,7 +356,7 @@ describe('RemoteTab — BYO Remote Nodes', () => {
     expect(await screen.findByText('Stopped')).toBeInTheDocument();
 
     const section = screen.getByRole('region', {
-      name: 'Remote Nodes (BYO VPS / Tailscale)',
+      name: 'Remote Nodes (Kite Hub / BYO VPS)',
     });
     const scoped = within(section);
 
@@ -459,7 +459,7 @@ describe('RemoteTab — BYO Remote Nodes', () => {
     render(<RemoteTab />);
     expect(await screen.findByText('Stopped')).toBeInTheDocument();
     const section = await screen.findByRole('region', {
-      name: 'Remote Nodes (BYO VPS / Tailscale)',
+      name: 'Remote Nodes (Kite Hub / BYO VPS)',
     });
     const scoped = within(section);
 
@@ -539,7 +539,7 @@ describe('RemoteTab — BYO Remote Nodes', () => {
       render(<RemoteTab />);
       expect(await screen.findByText('Stopped')).toBeInTheDocument();
       const section = await screen.findByRole('region', {
-        name: 'Remote Nodes (BYO VPS / Tailscale)',
+        name: 'Remote Nodes (Kite Hub / BYO VPS)',
       });
       const scoped = within(section);
 
@@ -607,7 +607,7 @@ describe('RemoteTab — BYO Remote Nodes', () => {
       render(<RemoteTab />);
       expect(await screen.findByText('Stopped')).toBeInTheDocument();
       const section = await screen.findByRole('region', {
-        name: 'Remote Nodes (BYO VPS / Tailscale)',
+        name: 'Remote Nodes (Kite Hub / BYO VPS)',
       });
       const scoped = within(section);
 
@@ -699,7 +699,7 @@ describe('RemoteTab — BYO Remote Nodes', () => {
     try {
       render(<RemoteTab />);
       const section = await screen.findByRole('region', {
-        name: 'Remote Nodes (BYO VPS / Tailscale)',
+        name: 'Remote Nodes (Kite Hub / BYO VPS)',
       });
       const scoped = within(section);
 
@@ -836,7 +836,7 @@ describe('RemoteTab — BYO Remote Nodes', () => {
 
     render(<RemoteTab />);
     const section = await screen.findByRole('region', {
-      name: 'Remote Nodes (BYO VPS / Tailscale)',
+      name: 'Remote Nodes (Kite Hub / BYO VPS)',
     });
     const scoped = within(section);
 

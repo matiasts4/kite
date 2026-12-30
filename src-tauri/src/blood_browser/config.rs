@@ -297,6 +297,7 @@ pub fn append_query_token(url: &str, token: &str) -> String {
 /// Builds a live host/engine status snapshot without mutating runtime state.
 pub fn collect_engine_status() -> BrowserEngineStatus {
     let engine_mode = super::active_engine_mode();
+    let agent_engine = super::active_agent_engine();
     let blood_runtime = super::active_blood_runtime_config();
     let docker_available = detect_docker_available();
     let wsl_distros = detect_wsl_linux_distros();
@@ -325,6 +326,7 @@ pub fn collect_engine_status() -> BrowserEngineStatus {
 
     BrowserEngineStatus {
         engine_mode,
+        agent_engine,
         blood_runtime,
         effective_transport,
         blood_installed,

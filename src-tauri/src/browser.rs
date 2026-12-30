@@ -831,11 +831,12 @@ pub fn open_surface(request: &Value) -> Result<SurfacePlacement, String> {
         bounds_seq: 0,
         favicon_url: None,
         dark_background,
-        engine: if crate::blood_browser::is_blood_engine_active() {
-            "blood".to_string()
-        } else {
-            "webview2".to_string()
-        },
+        engine: request
+            .get("engine")
+            .and_then(Value::as_str)
+            .filter(|s| matches!(*s, "webview2" | "blood"))
+            .unwrap_or("webview2")
+            .to_string(),
     };
     let placement = placement_of(&record);
     surfaces().lock().unwrap().insert(surface_id, record);
@@ -3190,6 +3191,9 @@ pub async fn update_browser_surface_presentation(
     let req = body(&request).ok_or_else(|| ERR_INVALID.to_string())?;
     let placement = present_surface(req)?;
     if crate::blood_browser::session::is_blood_surface(&placement.surface_id) {
+        if placement.visible {
+            hide_other_visible_surfaces_except(&app, Some(&placement.surface_id));
+        }
         return Ok(placement.view);
     }
     if placement.visible {
@@ -3690,6 +3694,7 @@ pub fn resume_agent_control(
 
 pub fn close_surface_by_id(app: &tauri::AppHandle, surface_id: &str) -> Result<bool, String> {
     crate::browser_cdp::clear_surface_cdp_state(surface_id);
+    crate::blood_browser::session::close_blood_surface(surface_id);
     let removed = surfaces().lock().unwrap().remove(surface_id);
     if let Some(record) = removed {
         if let Some(webview) = app.get_webview(&record.label) {

@@ -1,10 +1,10 @@
-//! Kite-owned pluggable browser engine controller and upstream MIT Blood Browser
+//! Kite-owned Hybrid Browser engine controller and upstream MIT Blood Browser
 //! runtime integration (`context-dot-dev/blood-browser`).
 //!
-//! Keeps all WebView2/Chromium code intact while allowing instant switching between
-//! `webview2`, `blood`, and `disabled` (zero WebView2 child surfaces / zero browser RAM).
+//! Human tabs always run in native WebView2 (60 FPS GPU) unless disabled (0 RAM),
+//! while AI agent tabs (`kite_browser`) default to Blood Browser (~31 MiB/tab) with
+//! automatic fallback to WebView2 when Blood runtime is unavailable.
 
-pub mod agent_dispatch;
 pub mod config;
 pub mod daemon;
 pub mod installer;
@@ -12,9 +12,9 @@ pub mod ipc;
 pub mod screencast;
 pub mod session;
 
-use kite_browser_core::engine::{BloodRuntimeConfig, BrowserEngineMode};
+use kite_browser_core::engine::{AgentBrowserEngine, BloodRuntimeConfig, BrowserEngineMode};
 
-/// Returns the persisted browser engine mode (honoring optional `KITE_BROWSER_ENGINE` override).
+/// Returns the persisted human browser mode (honoring optional `KITE_BROWSER_ENGINE` override).
 pub fn active_engine_mode() -> BrowserEngineMode {
     if let Ok(raw) = std::env::var("KITE_BROWSER_ENGINE") {
         if let Some(mode) = BrowserEngineMode::parse_lossy(&raw) {
@@ -23,6 +23,18 @@ pub fn active_engine_mode() -> BrowserEngineMode {
     }
     crate::browser_policy::load_policy_from_disk()
         .map(|p| p.engine_mode)
+        .unwrap_or_default()
+}
+
+/// Returns the persisted AI agent browser engine (`blood` default, or `webview2`).
+pub fn active_agent_engine() -> AgentBrowserEngine {
+    if let Ok(raw) = std::env::var("KITE_AGENT_BROWSER_ENGINE") {
+        if let Some(engine) = AgentBrowserEngine::parse_lossy(&raw) {
+            return engine;
+        }
+    }
+    crate::browser_policy::load_policy_from_disk()
+        .map(|p| p.agent_engine)
         .unwrap_or_default()
 }
 
@@ -44,8 +56,9 @@ pub fn is_browser_disabled() -> bool {
     active_engine_mode().is_disabled()
 }
 
-pub fn is_blood_engine_active() -> bool {
-    active_engine_mode().is_blood_enabled()
+/// True when AI agents (`kite_browser`) should prefer Blood Browser (with WebView2 fallback).
+pub fn should_agents_use_blood() -> bool {
+    !is_browser_disabled() && active_agent_engine().is_blood()
 }
 
 /// Cleanly stops any managed Blood Browser process or Docker container (safe on exit).

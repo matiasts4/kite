@@ -1,6 +1,6 @@
 //! Tauri IPC commands for Kite Code's pluggable browser engine controller.
 
-use kite_browser_core::engine::{BloodTransportMode, BrowserEngineMode};
+use kite_browser_core::engine::{AgentBrowserEngine, BloodTransportMode, BrowserEngineMode};
 use serde_json::{json, Value};
 use tauri::Emitter;
 
@@ -39,6 +39,10 @@ pub async fn set_browser_engine_mode(
         if let Some(raw_mode) = req.get("engineMode").and_then(Value::as_str) {
             policy.engine_mode = BrowserEngineMode::parse_lossy(raw_mode)
                 .ok_or_else(|| format!("Invalid browser engineMode `{raw_mode}`"))?;
+        }
+        if let Some(raw_agent) = req.get("agentEngine").and_then(Value::as_str) {
+            policy.agent_engine = AgentBrowserEngine::parse_lossy(raw_agent)
+                .ok_or_else(|| format!("Invalid browser agentEngine `{raw_agent}`"))?;
         }
         if let Some(raw_transport) = req
             .get("bloodTransport")
@@ -81,17 +85,17 @@ pub async fn set_browser_engine_mode(
 
         crate::browser_policy::save_policy_to_disk(&policy)?;
 
-        // Zero-RAM guarantee: leaving WebView2 immediately tears down all WebView2 child HWNDs
-        // and any managed headless Chromium process without deleting any WebView2 code.
-        let closed_webview2 = if !policy.engine_mode.is_webview2_enabled() {
+        // Zero-RAM guarantee: disabling the browser immediately tears down all WebView2 child
+        // HWNDs and any managed headless Chromium process without deleting WebView2 code.
+        let closed_webview2 = if policy.engine_mode.is_disabled() {
             crate::browser_cdp::shutdown_managed_headless_chromium();
             super::session::teardown_all_webview2_surfaces(&app_clone)
         } else {
             0
         };
 
-        // Leaving Blood Browser immediately stops any managed Blood daemon/container.
-        if !policy.engine_mode.is_blood_enabled() {
+        // Turning off the browser or switching AI agents to WebView2 stops any Blood daemon.
+        if policy.engine_mode.is_disabled() || !policy.agent_engine.is_blood() {
             close_all_blood_surfaces_with_app(Some(&app_clone));
             stop_blood_daemon();
         }

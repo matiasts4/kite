@@ -3,17 +3,17 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Active embedded browser engine mode selected by the user.
+/// Active embedded browser mode for Kite Code's human-facing browser pane.
 ///
-/// - `Webview2`: Native embedded WebView2 (Windows) / external Chromium CDP (Linux/macOS).
-/// - `Blood`: Upstream MIT `blood-browser` headless engine rendered through Kite's canvas viewport
-///   and CDP transport, keeping WebView2 completely shut down (zero WebView2 child RAM).
+/// - `Webview2`: Native embedded WebView2 (Windows) / Chromium CDP (Linux/macOS) at 60 FPS GPU.
+///   Legacy persisted `"blood"` configs deserialize cleanly as `Webview2` (Hybrid Mode, where
+///   AI agents continue to use Blood Browser via [`AgentBrowserEngine::Blood`]).
 /// - `Disabled`: Embedded browser completely disabled (zero WebView2 and zero Blood processes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BrowserEngineMode {
+    #[serde(alias = "blood", alias = "hybrid")]
     Webview2,
-    Blood,
     Disabled,
 }
 
@@ -27,15 +27,14 @@ impl BrowserEngineMode {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Webview2 => "webview2",
-            Self::Blood => "blood",
             Self::Disabled => "disabled",
         }
     }
 
     pub fn parse_lossy(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "webview2" | "webview" | "chrome" | "chromium" | "default" => Some(Self::Webview2),
-            "blood" | "blood_browser" | "blood-browser" => Some(Self::Blood),
+            "webview2" | "webview" | "chrome" | "chromium" | "default" | "hybrid" | "blood"
+            | "blood_browser" | "blood-browser" => Some(Self::Webview2),
             "disabled" | "off" | "none" => Some(Self::Disabled),
             _ => None,
         }
@@ -45,12 +44,47 @@ impl BrowserEngineMode {
         matches!(self, Self::Webview2)
     }
 
-    pub fn is_blood_enabled(self) -> bool {
-        matches!(self, Self::Blood)
-    }
-
     pub fn is_disabled(self) -> bool {
         matches!(self, Self::Disabled)
+    }
+}
+
+/// Engine used by AI agents (`kite_browser`) when the embedded browser is active.
+///
+/// - `Blood`: Upstream MIT `blood-browser` headless runtime (~31 MiB/tab, ~6x faster DOM/AXTree)
+///   with live-watch streaming in the tab bar and automatic fallback to WebView2 when unavailable.
+/// - `Webview2`: Native embedded WebView2 (shares human browser cookies and GPU rendering).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentBrowserEngine {
+    Blood,
+    Webview2,
+}
+
+impl Default for AgentBrowserEngine {
+    fn default() -> Self {
+        Self::Blood
+    }
+}
+
+impl AgentBrowserEngine {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Blood => "blood",
+            Self::Webview2 => "webview2",
+        }
+    }
+
+    pub fn parse_lossy(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "blood" | "blood_browser" | "blood-browser" | "auto" | "hybrid" => Some(Self::Blood),
+            "webview2" | "webview" | "chrome" | "chromium" => Some(Self::Webview2),
+            _ => None,
+        }
+    }
+
+    pub fn is_blood(self) -> bool {
+        matches!(self, Self::Blood)
     }
 }
 
@@ -129,6 +163,7 @@ impl Default for BloodRuntimeConfig {
 #[serde(rename_all = "camelCase")]
 pub struct BrowserEngineStatus {
     pub engine_mode: BrowserEngineMode,
+    pub agent_engine: AgentBrowserEngine,
     pub blood_runtime: BloodRuntimeConfig,
     pub effective_transport: Option<BloodTransportMode>,
     pub blood_installed: bool,
@@ -150,20 +185,25 @@ mod tests {
     use crate::policy::BrowserActuationPolicy;
 
     #[test]
-    fn engine_mode_lossy_parsing_and_predicates() {
+    fn engine_mode_and_agent_engine_lossy_parsing() {
         assert_eq!(BrowserEngineMode::parse_lossy("webview2"), Some(BrowserEngineMode::Webview2));
         assert_eq!(BrowserEngineMode::parse_lossy("CHROME"), Some(BrowserEngineMode::Webview2));
-        assert_eq!(BrowserEngineMode::parse_lossy("blood"), Some(BrowserEngineMode::Blood));
-        assert_eq!(BrowserEngineMode::parse_lossy("blood-browser"), Some(BrowserEngineMode::Blood));
+        assert_eq!(BrowserEngineMode::parse_lossy("blood"), Some(BrowserEngineMode::Webview2));
+        assert_eq!(BrowserEngineMode::parse_lossy("hybrid"), Some(BrowserEngineMode::Webview2));
         assert_eq!(BrowserEngineMode::parse_lossy("disabled"), Some(BrowserEngineMode::Disabled));
         assert_eq!(BrowserEngineMode::parse_lossy("off"), Some(BrowserEngineMode::Disabled));
         assert_eq!(BrowserEngineMode::parse_lossy("unknown"), None);
 
         assert!(BrowserEngineMode::Webview2.is_webview2_enabled());
-        assert!(!BrowserEngineMode::Blood.is_webview2_enabled());
-        assert!(BrowserEngineMode::Blood.is_blood_enabled());
         assert!(BrowserEngineMode::Disabled.is_disabled());
         assert!(!BrowserEngineMode::Disabled.is_webview2_enabled());
+
+        assert_eq!(AgentBrowserEngine::parse_lossy("blood"), Some(AgentBrowserEngine::Blood));
+        assert_eq!(AgentBrowserEngine::parse_lossy("blood-browser"), Some(AgentBrowserEngine::Blood));
+        assert_eq!(AgentBrowserEngine::parse_lossy("webview2"), Some(AgentBrowserEngine::Webview2));
+        assert_eq!(AgentBrowserEngine::parse_lossy("unknown"), None);
+        assert!(AgentBrowserEngine::Blood.is_blood());
+        assert!(!AgentBrowserEngine::Webview2.is_blood());
     }
 
     #[test]
@@ -177,7 +217,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_policy_json_defaults_to_webview2_and_auto_blood_runtime() {
+    fn legacy_policy_json_defaults_and_normalizes_legacy_blood_mode() {
         let legacy_json = r#"{
             "rules": [],
             "autoAllowDiscoveredLoopback": true,
@@ -188,19 +228,28 @@ mod tests {
         let parsed: BrowserActuationPolicy =
             serde_json::from_str(legacy_json).expect("legacy policy deserializes");
         assert_eq!(parsed.engine_mode, BrowserEngineMode::Webview2);
+        assert_eq!(parsed.agent_engine, AgentBrowserEngine::Blood);
         assert_eq!(parsed.blood_runtime, BloodRuntimeConfig::default());
+
+        let legacy_blood_json = r#"{ "engineMode": "blood" }"#;
+        let migrated: BrowserActuationPolicy =
+            serde_json::from_str(legacy_blood_json).expect("legacy blood mode migrates");
+        assert_eq!(migrated.engine_mode, BrowserEngineMode::Webview2);
+        assert_eq!(migrated.agent_engine, AgentBrowserEngine::Blood);
     }
 
     #[test]
-    fn policy_roundtrips_blood_engine_and_runtime_config() {
+    fn policy_roundtrips_hybrid_agent_engine_and_runtime_config() {
         let mut policy = BrowserActuationPolicy::default();
-        policy.engine_mode = BrowserEngineMode::Blood;
+        policy.engine_mode = BrowserEngineMode::Webview2;
+        policy.agent_engine = AgentBrowserEngine::Webview2;
         policy.blood_runtime.transport = BloodTransportMode::Docker;
         policy.blood_runtime.external_cdp_url = Some("http://127.0.0.1:9222".to_string());
 
         let json = serde_json::to_string(&policy).expect("serialize");
         let back: BrowserActuationPolicy = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(back.engine_mode, BrowserEngineMode::Blood);
+        assert_eq!(back.engine_mode, BrowserEngineMode::Webview2);
+        assert_eq!(back.agent_engine, AgentBrowserEngine::Webview2);
         assert_eq!(back.blood_runtime.transport, BloodTransportMode::Docker);
         assert_eq!(
             back.blood_runtime.external_cdp_url.as_deref(),

@@ -1,5 +1,5 @@
 //! Semantic background thread title generation (fast HTTP + isolated warm ACP daemon)
-//! with generate-once initial titling, whole-arc context for manual regeneration, and
+//! with generate-once initial titling, recent-focus context for manual regeneration, and
 //! ES/EN local heuristic fallback.
 
 #[path = "title_lang.rs"]
@@ -49,8 +49,15 @@ const CONTEXT_ASSISTANT_CAP_CHARS: usize = 220;
 const CONTEXT_TOOL_LABEL_CAP_CHARS: usize = 60;
 const CONTEXT_MAX_TOOL_LABELS: usize = 5;
 const CONTEXT_TOTAL_CAP_CHARS: usize = 1440;
+const REGEN_RECENT_WINDOW_PROMPTS: usize = 3;
+const REGEN_EARLIER_USER_CAP_CHARS: usize = 140;
+const REGEN_PREV_USER_CAP_CHARS: usize = 180;
+const REGEN_LATEST_USER_CAP_CHARS: usize = 380;
+const REGEN_ASSISTANT_CAP_CHARS: usize = 280;
+const REGEN_TOOL_LABEL_CAP_CHARS: usize = 52;
 
 const TITLE_SYSTEM_PROMPT_INITIAL: &str = "Generate a concise 3-6 word conversation title capturing the main subject in the conversation's language (max 60 chars, plain text only, no quotes, no trailing period). Focus on the core feature, bug, or goal rather than routine git, test, build, or wrap-up commands.";
+const TITLE_SYSTEM_PROMPT_MANUAL_REGENERATE: &str = "Generate a concise 3-6 word conversation title reflecting the CURRENT/MOST RECENT topic in the conversation's language (max 60 chars, plain text only, no quotes, no trailing period). Prioritize the latest user requests and assistant response over earlier topics if the conversation has moved on, while ignoring routine git, test, build, or wrap-up commands.";
 
 /// Conversational greetings and ES/EN filler preambles, ordered longest-first
 /// within logical groups and matched at word/punctuation boundaries.
@@ -1178,6 +1185,157 @@ fn topic_bearing_human_prompts(thread: &Value) -> Vec<String> {
         .collect()
 }
 
+fn next_human_turn_upper_bound(items: &[Value], after_idx: usize) -> usize {
+    items
+        .iter()
+        .enumerate()
+        .skip(after_idx.saturating_add(1))
+        .find(|(_, it)| is_human_user_item(it))
+        .map(|(idx, _)| idx)
+        .unwrap_or(items.len())
+}
+
+fn find_latest_completed_assistant(slice: &[Value], max_chars: usize) -> Option<String> {
+    for item in slice.iter().rev() {
+        if item.get("kind").and_then(|v| v.as_str()) != Some("assistant")
+            || item.get("streaming").and_then(|v| v.as_bool()) == Some(true)
+        {
+            continue;
+        }
+        if let Some(raw) = item.get("text").and_then(|v| v.as_str()) {
+            let decoded = replace_pua_tokens(raw)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !decoded.is_empty() {
+                return Some(truncate_chars_boundary(&decoded, max_chars));
+            }
+        }
+    }
+    None
+}
+
+fn collect_recent_tool_labels(
+    slice: &[Value],
+    skip_operational: bool,
+    max_label_chars: usize,
+) -> Vec<String> {
+    let mut tool_labels: Vec<String> = Vec::new();
+    let mut seen_tools: HashSet<String> = HashSet::new();
+    for item in slice.iter().rev() {
+        let kind = item.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+        if kind != "tool" && kind != "command" {
+            continue;
+        }
+        let raw_label = item
+            .get("title")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "tool")
+            .or_else(|| {
+                item.get("toolName")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && *s != "tool")
+            });
+        let Some(label) = raw_label else {
+            continue;
+        };
+        let cleaned = replace_pua_tokens(label)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if cleaned.is_empty() || (skip_operational && is_operational_tool_label(&cleaned)) {
+            continue;
+        }
+        let clipped = truncate_chars_boundary(&cleaned, max_label_chars);
+        if seen_tools.insert(clipped.to_lowercase()) {
+            tool_labels.push(clipped);
+            if tool_labels.len() >= CONTEXT_MAX_TOOL_LABELS {
+                break;
+            }
+        }
+    }
+    tool_labels.reverse();
+    tool_labels
+}
+
+/// Derives a concise heuristic fallback title for manual regeneration from the latest
+/// topic-bearing human prompt (skipping operational wrap-ups when topic turns exist).
+pub fn derive_recent_heuristic_thread_title(thread: &Value) -> Option<String> {
+    let items = thread.get("items").and_then(|v| v.as_array())?;
+    let all_entries = substantive_human_prompt_entries(thread);
+    let pick_latest = |only_topic: bool| -> Option<String> {
+        all_entries
+            .iter()
+            .rev()
+            .filter(|e| !only_topic || e.is_topic_bearing)
+            .filter_map(|e| items.get(e.item_idx)?.get("text")?.as_str())
+            .filter_map(|raw| clean_heuristic_title(raw, DEFAULT_THREAD_TITLE_MAX_CHARS))
+            .find(|cleaned| !is_low_signal_greeting(cleaned))
+    };
+    pick_latest(true)
+        .or_else(|| pick_latest(false))
+        .or_else(|| derive_heuristic_thread_title(thread))
+}
+
+/// Builds a bounded (< 1,440 chars) recent-focus excerpt for manual title regeneration:
+/// last 2–3 topic-bearing prompts (newest weighted as primary focus), aligned completed
+/// assistant reply, and non-operational tools scoped strictly to the recent window.
+pub fn build_manual_regenerate_context(thread: &Value) -> Option<String> {
+    let items = thread.get("items").and_then(|v| v.as_array())?;
+    let all_entries = substantive_human_prompt_entries(thread);
+    if all_entries.is_empty() {
+        return None;
+    }
+    let topic_entries: Vec<&SubstantivePromptEntry> =
+        all_entries.iter().filter(|e| e.is_topic_bearing).collect();
+    let has_topic = !topic_entries.is_empty();
+    let selected: Vec<&SubstantivePromptEntry> = if has_topic {
+        topic_entries
+    } else {
+        all_entries.iter().collect()
+    };
+    let window = &selected[selected.len().saturating_sub(REGEN_RECENT_WINDOW_PROMPTS)..];
+    let win_start = window.first().map(|e| e.item_idx).unwrap_or(0);
+    let last_idx = window.last().map(|e| e.item_idx).unwrap_or(items.len());
+    let upper = next_human_turn_upper_bound(items, last_idx);
+
+    let assistant = find_latest_completed_assistant(&items[last_idx..upper], REGEN_ASSISTANT_CAP_CHARS)
+        .or_else(|| find_latest_completed_assistant(&items[win_start..upper], REGEN_ASSISTANT_CAP_CHARS));
+    let tools = collect_recent_tool_labels(&items[win_start..upper], has_topic, REGEN_TOOL_LABEL_CAP_CHARS);
+
+    let mut out = match window {
+        [only] => format!(
+            "Latest user request (primary focus): {}",
+            truncate_chars_boundary(&only.text, REGEN_LATEST_USER_CAP_CHARS)
+        ),
+        [prev, latest] => format!(
+            "Prior user context: {}\nLatest user request (primary focus): {}",
+            truncate_chars_boundary(&prev.text, REGEN_PREV_USER_CAP_CHARS),
+            truncate_chars_boundary(&latest.text, REGEN_LATEST_USER_CAP_CHARS)
+        ),
+        _ => {
+            let n = window.len();
+            format!(
+                "Prior user context: {}\nPrevious user: {}\nLatest user request (primary focus): {}",
+                truncate_chars_boundary(&window[n - 3].text, REGEN_EARLIER_USER_CAP_CHARS),
+                truncate_chars_boundary(&window[n - 2].text, REGEN_PREV_USER_CAP_CHARS),
+                truncate_chars_boundary(&window[n - 1].text, REGEN_LATEST_USER_CAP_CHARS)
+            )
+        }
+    };
+    if let Some(reply) = assistant {
+        out.push_str("\nLatest assistant response: ");
+        out.push_str(&reply);
+    }
+    if !tools.is_empty() {
+        out.push_str("\nRecent tools: ");
+        out.push_str(&tools.join("; "));
+    }
+    Some(out)
+}
+
 /// Builds a bounded (< 1,450 chars) whole-arc conversation excerpt for semantic title
 /// generation: prefers topic-bearing prompts (omitting operational git/test/wrap-up turns
 /// whenever topic prompts exist), preserves initial goal + mid-thread milestones + latest
@@ -1204,82 +1362,16 @@ pub fn build_title_context(thread: &Value) -> Option<String> {
         .last()
         .map(|e| e.item_idx)
         .unwrap_or(items.len());
-    let assistant_upper_bound = items
-        .iter()
-        .enumerate()
-        .skip(last_selected_idx.saturating_add(1))
-        .find(|(_, it)| is_human_user_item(it))
-        .map(|(idx, _)| idx)
-        .unwrap_or(items.len());
+    let assistant_upper_bound = next_human_turn_upper_bound(items, last_selected_idx);
 
-    let find_assistant_in = |slice: &[Value]| -> Option<String> {
-        for item in slice.iter().rev() {
-            if item.get("kind").and_then(|v| v.as_str()) != Some("assistant") {
-                continue;
-            }
-            if item.get("streaming").and_then(|v| v.as_bool()) == Some(true) {
-                continue;
-            }
-            if let Some(raw) = item.get("text").and_then(|v| v.as_str()) {
-                let decoded = replace_pua_tokens(raw)
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                if !decoded.is_empty() {
-                    return Some(truncate_chars_boundary(
-                        &decoded,
-                        CONTEXT_ASSISTANT_CAP_CHARS,
-                    ));
-                }
-            }
-        }
-        None
-    };
+    let assistant_excerpt = find_latest_completed_assistant(
+        &items[..assistant_upper_bound],
+        CONTEXT_ASSISTANT_CAP_CHARS,
+    )
+    .or_else(|| find_latest_completed_assistant(items, CONTEXT_ASSISTANT_CAP_CHARS));
 
-    let assistant_excerpt = find_assistant_in(&items[..assistant_upper_bound])
-        .or_else(|| find_assistant_in(items));
-
-    let mut tool_labels: Vec<String> = Vec::new();
-    let mut seen_tools: HashSet<String> = HashSet::new();
-    for item in items.iter().rev() {
-        let kind = item.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-        if kind != "tool" && kind != "command" {
-            continue;
-        }
-        let raw_label = item
-            .get("title")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && *s != "tool")
-            .or_else(|| {
-                item.get("toolName")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty() && *s != "tool")
-            });
-        let Some(label) = raw_label else {
-            continue;
-        };
-        let cleaned = replace_pua_tokens(label)
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        if cleaned.is_empty() {
-            continue;
-        }
-        if has_topic_entries && is_operational_tool_label(&cleaned) {
-            continue;
-        }
-        let clipped = truncate_chars_boundary(&cleaned, CONTEXT_TOOL_LABEL_CAP_CHARS);
-        let dedup_key = clipped.to_lowercase();
-        if seen_tools.insert(dedup_key) {
-            tool_labels.push(clipped);
-            if tool_labels.len() >= CONTEXT_MAX_TOOL_LABELS {
-                break;
-            }
-        }
-    }
-    tool_labels.reverse();
+    let tool_labels =
+        collect_recent_tool_labels(items, has_topic_entries, CONTEXT_TOOL_LABEL_CAP_CHARS);
 
     let mut out = String::new();
     match selected_entries.len() {
@@ -2948,6 +3040,12 @@ fn title_prompt_basis(thread: &Value) -> Vec<String> {
     }
 }
 
+fn recent_title_prompt_basis(thread: &Value) -> Vec<String> {
+    let prompts = title_prompt_basis(thread);
+    let start = prompts.len().saturating_sub(REGEN_RECENT_WINDOW_PROMPTS);
+    prompts[start..].to_vec()
+}
+
 fn is_settled_title_origin(origin: &str) -> bool {
     matches!(
         origin,
@@ -3175,6 +3273,14 @@ fn build_initial_prompts(ctx: &str, lang: title_lang::TitleLanguage) -> (String,
     )
 }
 
+fn build_manual_regenerate_prompts(ctx: &str, lang: title_lang::TitleLanguage) -> (String, String) {
+    title_lang::apply_language_directive(
+        TITLE_SYSTEM_PROMPT_MANUAL_REGENERATE,
+        format!("Recent conversation:\n{ctx}"),
+        lang,
+    )
+}
+
 /// Executes one-time initial semantic title generation synchronously with a caller-provided
 /// generator, honoring eligibility checks, context extraction, in-flight dedup, single-attempt
 /// persistence, and rename race guards.
@@ -3303,8 +3409,8 @@ where
             .map(|t| {
                 (
                     t.clone(),
-                    build_title_context(t),
-                    derive_heuristic_thread_title(t),
+                    build_manual_regenerate_context(t),
+                    derive_recent_heuristic_thread_title(t),
                 )
             })
     };
@@ -3350,9 +3456,9 @@ where
     existing
 }
 
-/// Regenerates a thread's title semantically across the current sliding-window focus
-/// (with Layer 3 heuristic fallback), persists it, updates the search index, emits
-/// `chat-thread-title-updated`, and returns the updated thread.
+/// Regenerates a thread's title semantically from the recent conversation window
+/// (with recent-first Layer 3 heuristic fallback), persists it, updates the search index,
+/// emits `chat-thread-title-updated`, and returns the updated thread.
 pub fn regenerate_semantic_title(thread_id: &str, profile_id: Option<&str>) -> Value {
     if llm_titles_disabled() {
         regenerate_semantic_title_with::<fn(&str) -> Result<String, String>>(
@@ -3371,7 +3477,7 @@ pub fn regenerate_semantic_title(thread_id: &str, profile_id: Option<&str>) -> V
                     .find(|t| t.get("id").and_then(Value::as_str) == Some(thread_id))
                     .map(|t| {
                         title_lang::detect_title_language(
-                            &title_prompt_basis(t),
+                            &recent_title_prompt_basis(t),
                             &crate::remote::current_app_locale(),
                         )
                     })
@@ -3381,7 +3487,7 @@ pub fn regenerate_semantic_title(thread_id: &str, profile_id: Option<&str>) -> V
             thread_id,
             profile_id,
             Some(move |ctx: &str| {
-                let (sys, user_prompt) = build_initial_prompts(ctx, lang);
+                let (sys, user_prompt) = build_manual_regenerate_prompts(ctx, lang);
                 generate_title_layer2(&sys, &user_prompt)
             }),
         )
@@ -4446,5 +4552,126 @@ mod tests {
         assert_eq!(regenerated["title"], json!("Refreshed Manual Title"));
         assert_eq!(regenerated["titleOrigin"], json!("llm"));
         assert_eq!(regenerated["titleAutoAttempted"], json!(true));
+    }
+
+    #[test]
+    fn manual_regenerate_focuses_on_recent_conversation_not_initial_prompt() {
+        let tid = format!("title-regen-recent-{}", uuid::Uuid::new_v4().simple());
+        let _c1 = RemoveThread(tid.clone());
+
+        let mut old_tool = chat_item("t-old", "tool", "", false);
+        old_tool["title"] = json!("Edit src-tauri/src/chat/search_fts.rs");
+        let mut recent_tool = chat_item("t-recent", "tool", "", false);
+        recent_tool["title"] = json!("Edit src-tauri/src/chat/title_gen.rs");
+        let mut git_tool = chat_item("t-git", "command", "", false);
+        git_tool["title"] = json!("Run git push origin main");
+
+        {
+            let mut list = threads().lock().unwrap();
+            list.push(json!({
+                "id": tid,
+                "title": "SQLite FTS5 Thread Search",
+                "titleOrigin": "llm",
+                "titleAutoAttempted": true,
+                "updatedAtUnixMs": 888_000,
+                "items": [
+                    chat_item("u1", "user", "Implement SQLite FTS5 indexing for old threads", false),
+                    old_tool,
+                    chat_item("a1", "assistant", "Added FTS5 virtual table and backfill.", false),
+                    chat_item("u2", "user", "Tune BM25 ranking weights for title matches", false),
+                    chat_item("a2", "assistant", "Tuned BM25 weights.", false),
+                    chat_item("u3", "user", "Now let's review sidebar title badge polish", false),
+                    chat_item("a3", "assistant", "Reviewed sidebar title badge styles.", false),
+                    chat_item("u4", "user", "Switch manual title regeneration to use recent prompts", false),
+                    recent_tool,
+                    chat_item("a4", "assistant", "Separated manual regeneration context from initial titling.", false),
+                    chat_item("u5", "user", "Also make offline regenerate fallback use the latest topic", false),
+                    chat_item("a5", "assistant", "Updated manual regenerate fallback to pick the latest topic prompt.", false),
+                    chat_item("u6", "user", "Haz el push a los commits", false),
+                    git_tool,
+                    chat_item("a6", "assistant", "Listo, subí los commits al remoto.", false)
+                ]
+            }));
+        }
+
+        let captured_ctx = Arc::new(Mutex::new(String::new()));
+        let captured_ref = Arc::clone(&captured_ctx);
+        let llm_updated = regenerate_semantic_title_with(
+            &tid,
+            None,
+            Some(move |ctx: &str| {
+                *captured_ref.lock().unwrap() = ctx.to_string();
+                Ok::<String, String>("Recent-Focus Manual Title Regeneration".to_string())
+            }),
+        );
+        assert_eq!(llm_updated["title"], json!("Recent-Focus Manual Title Regeneration"));
+        assert_eq!(llm_updated["titleOrigin"], json!("llm"));
+        assert_eq!(llm_updated["updatedAtUnixMs"], json!(888_000));
+
+        let ctx = captured_ctx.lock().unwrap().clone();
+        assert!(ctx.chars().count() <= CONTEXT_TOTAL_CAP_CHARS);
+        assert!(!ctx.contains("Initial user topic:"), "unexpected anchor: {ctx}");
+        assert!(!ctx.contains("Implement SQLite FTS5 indexing"), "stale turn 1: {ctx}");
+        assert!(!ctx.contains("Tune BM25 ranking weights"), "stale turn 2: {ctx}");
+        assert!(!ctx.contains("Edit src-tauri/src/chat/search_fts.rs"), "stale tool: {ctx}");
+        assert!(!ctx.contains("Haz el push") && !ctx.contains("Listo, subí") && !ctx.contains("Run git push"), "op leak: {ctx}");
+        assert!(ctx.contains("Now let's review sidebar title badge polish"));
+        assert!(ctx.contains("Switch manual title regeneration to use recent prompts"));
+        assert!(ctx.contains("Latest user request (primary focus): Also make offline regenerate fallback use the latest topic"));
+        assert!(ctx.contains("Updated manual regenerate fallback to pick the latest topic prompt."));
+        assert!(ctx.contains("Edit src-tauri/src/chat/title_gen.rs"));
+
+        // Offline / error fallback must pick the latest topic-bearing prompt, not u1 or operational u6.
+        let fallback_updated = regenerate_semantic_title_with(
+            &tid,
+            None,
+            Some(|_ctx: &str| Err::<String, String>("provider offline".to_string())),
+        );
+        assert_eq!(fallback_updated["titleOrigin"], json!("generated"));
+        let fallback_title = fallback_updated["title"].as_str().unwrap_or("");
+        assert!(fallback_title.starts_with("Also make offline regenerate fallback"), "got: {fallback_title}");
+        assert!(!fallback_title.contains("SQLite FTS5") && !fallback_title.contains("push"));
+
+        // 2-turn topic pivot frames turn 2 as primary focus rather than a subordinate follow-up.
+        let tid_pivot = format!("title-regen-pivot2-{}", uuid::Uuid::new_v4().simple());
+        let _c2 = RemoveThread(tid_pivot.clone());
+        {
+            let mut list = threads().lock().unwrap();
+            list.push(json!({
+                "id": tid_pivot, "title": "Old Initial Topic", "titleOrigin": "llm",
+                "items": [
+                    chat_item("u1", "user", "Investigate OAuth token expiry crash", false),
+                    chat_item("a1", "assistant", "Checked OAuth handler.", false),
+                    chat_item("u2", "user", "Redesign sidebar compact spacing and hover states", false),
+                    chat_item("a2", "assistant", "Updated sidebar hover transitions and compact spacing.", false)
+                ]
+            }));
+        }
+        let pivot_ctx = Arc::new(Mutex::new(String::new()));
+        let pivot_ref = Arc::clone(&pivot_ctx);
+        let _ = regenerate_semantic_title_with(&tid_pivot, None, Some(move |ctx: &str| {
+            *pivot_ref.lock().unwrap() = ctx.to_string();
+            Ok::<String, String>("Sidebar Compact Spacing Redesign".to_string())
+        }));
+        let pctx = pivot_ctx.lock().unwrap().clone();
+        assert!(pctx.contains("Prior user context: Investigate OAuth token expiry crash"));
+        assert!(pctx.contains("Latest user request (primary focus): Redesign sidebar compact spacing and hover states"));
+        assert!(pctx.contains("Updated sidebar hover transitions") && !pctx.contains("Checked OAuth handler."));
+
+        // Manual regenerate prompt & recent language detection prioritize recent turns.
+        let (sys_prompt, user_prompt) = build_manual_regenerate_prompts(&pctx, title_lang::TitleLanguage::Spanish);
+        assert!(sys_prompt.contains("CURRENT/MOST RECENT topic") && sys_prompt.contains("MANDATORY OUTPUT LANGUAGE: Spanish"));
+        assert!(user_prompt.contains("Recent conversation:\n"));
+
+        let lang_pivot_thread = json!({
+            "items": [
+                chat_item("u1", "user", "Please investigate the database connection pool leak", false),
+                chat_item("u2", "user", "Also check retry backoff metrics in production", false),
+                chat_item("u3", "user", "Check SQLite WAL checkpoint performance", false),
+                chat_item("u4", "user", "Ahora cambiemos el diseño del selector de modelos en el compositor", false),
+                chat_item("u5", "user", "También ajustemos los bordes y la altura compacta del panel", false)
+            ]
+        });
+        assert_eq!(title_lang::detect_title_language(&recent_title_prompt_basis(&lang_pivot_thread), "en"), title_lang::TitleLanguage::Spanish);
     }
 }

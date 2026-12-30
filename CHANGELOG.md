@@ -6,6 +6,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.1.170] - 2026-12-30
+
+> Desktop-Mobile LAN, Daemon Gateway Proxy & DHCP Auto-Discovery
+
+### Added
+- Add zero-config UDP LAN discovery responder (port 17421), continuous DHCP IP watcher while Kite Relay is active, and authenticated /api/v1/hub/peers and /api/v1/session candidateUrls endpoints
+
+### Changed
+- Remove lingering Tailscale labels from Listen Mode, QR pairing, detected addresses, and Remote Nodes settings while keeping Tailscale tucked under Advanced
+
+### Fixed
+- Allow RFC 1918 private LAN and .local WebSocket origins so Android direct LAN connections succeed instead of failing with HTTP 403
+- Proxy remote gateway status, configuration, QR pairing, device listing, and revocation through kite-core --daemon to eliminate os error 10048 split-brain and STOPPED state in Settings
+
+---
+
 ## [0.1.169] - 2026-12-29
 
 > Multi-interface LAN detection & negotiated WebSocket gzip compression

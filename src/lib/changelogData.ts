@@ -23,6 +23,30 @@ export type {
 /** Official historical and current releases for Kite Code Desktop */
 export const KITE_RELEASES: RawReleaseNote[] = [
   {
+    version: '0.1.170',
+    tag: 'v0.1.170',
+    date: 'Dec 30, 2026',
+    title: 'Desktop-Mobile LAN, Daemon Gateway Proxy & DHCP Auto-Discovery',
+    items: [
+      {
+        kind: 'fixed',
+        description: 'Allow RFC 1918 private LAN and .local WebSocket origins so Android direct LAN connections succeed instead of failing with HTTP 403',
+      },
+      {
+        kind: 'fixed',
+        description: 'Proxy remote gateway status, configuration, QR pairing, device listing, and revocation through kite-core --daemon to eliminate os error 10048 split-brain and STOPPED state in Settings',
+      },
+      {
+        kind: 'added',
+        description: 'Add zero-config UDP LAN discovery responder (port 17421), continuous DHCP IP watcher while Kite Relay is active, and authenticated /api/v1/hub/peers and /api/v1/session candidateUrls endpoints',
+      },
+      {
+        kind: 'changed',
+        description: 'Remove lingering Tailscale labels from Listen Mode, QR pairing, detected addresses, and Remote Nodes settings while keeping Tailscale tucked under Advanced',
+      },
+    ],
+  },
+  {
     version: '0.1.169',
     tag: 'v0.1.169',
     date: 'Dec 29, 2026',

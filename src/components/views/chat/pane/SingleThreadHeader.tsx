@@ -14,17 +14,15 @@ import {
 } from 'lucide-react';
 import {
   FolderIcon,
-  GitBranchIcon,
   PlusIcon,
   CloseIcon,
   CheckIcon,
   ChevronDownIcon,
-  SearchIcon,
   PencilIcon,
   RefreshIcon,
 } from '../ChatIcons';
+import { GitBranchMenu } from '../GitBranchMenu';
 import { isEphemeralDraftId } from '../ephemeralDraft';
-import { BrandLogo } from '../../../ui/BrandLogo';
 import { AgentStatusIndicator } from '../../../ui/AgentStatusIndicator';
 import { resolveDockScopeKey, useDockScopeState } from '../../../dock/dockScopeStore';
 import { useThreadViewAnchor } from '../../../../lib/workbench';
@@ -81,8 +79,8 @@ export interface SingleThreadHeaderProps {
   onRegenerateTitle?: (threadId: string) => void;
   regeneratingTitle?: boolean;
   titleRecentlyUpdated?: boolean;
-  providerMeta: { engineId?: string; label: string; [key: string]: any };
-  currentModelName: string;
+  providerMeta?: { engineId?: string; label: string; [key: string]: any };
+  currentModelName?: string;
   usageCard?: React.ReactNode;
   running: boolean;
   onNewThread?: () => void | Promise<string | null | undefined | void>;
@@ -122,8 +120,8 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
   onRegenerateTitle,
   regeneratingTitle = false,
   titleRecentlyUpdated = false,
-  providerMeta,
-  currentModelName,
+  providerMeta: _providerMeta,
+  currentModelName: _currentModelName,
   usageCard,
   running,
   onNewThread: _onNewThread,
@@ -157,15 +155,10 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
   const {
     isRepo,
     gitBranch,
+    branches,
     branchesLoading,
-    branchSearch,
-    setBranchSearch,
     branchDropdownOpen,
     setBranchDropdownOpen,
-    isCreatingBranch,
-    setIsCreatingBranch,
-    newBranchInput,
-    setNewBranchInput,
     branchError,
     setBranchError,
     branchDropdownRef,
@@ -174,6 +167,7 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
     handleSwitchBranch,
     handleCreateBranch,
   } = branchState;
+  const availableBranches = branches && branches.length > 0 ? branches : filteredBranches;
 
   useEffect(() => {
     if (!wsDropdownOpen) return;
@@ -330,145 +324,28 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
           )}
         </div>
 
-        {/* Git Branch Selector & Creator */}
+        {/* Unified Git Branch Selector & Creator */}
         {(isRepo || gitBranch) && (
-          <div className="chat-thread-header__menu-wrap" ref={branchDropdownRef}>
-            <button
-              type="button"
-              className={`chat-thread-header__branch-btn${branchDropdownOpen ? ' chat-thread-header__branch-btn--active' : ''}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                const next = !branchDropdownOpen;
-                setBranchDropdownOpen(next);
-                setWsDropdownOpen(false);
-                setSplitMenuOpen(false);
-                if (next) {
-                  setBranchSearch('');
-                  setIsCreatingBranch(false);
-                  setNewBranchInput('');
-                  void loadBranches();
-                }
-              }}
-              title={t('gitBranchTitle', { branch: gitBranch || t('detachedBranch') })}
-            >
-              <GitBranchIcon size={11} />
-              <span>{gitBranch || t('branchFallback')}</span>
-              <ChevronDownIcon size={10} className={`chat-thread-header__chevron${branchDropdownOpen ? ' chat-thread-header__chevron--open' : ''}`} />
-            </button>
-
-            {branchDropdownOpen && (
-              <div className="chat-thread-header__menu chat-thread-header__menu--branch" data-no-drag data-tauri-drag-region="false" onClick={(e) => e.stopPropagation()}>
-                <div className="chat-thread-header__menu-header">
-                  <span>{t('gitBranchesHeader')}</span>
-                  {!isCreatingBranch && (
-                    <button
-                      type="button"
-                      className="chat-thread-header__menu-action-btn"
-                      onClick={() => {
-                        setIsCreatingBranch(true);
-                        setBranchError(null);
-                      }}
-                      title={t('createNewBranchTitle')}
-                    >
-                      <PlusIcon size={10} />
-                      <span>{t('newShort')}</span>
-                    </button>
-                  )}
-                </div>
-
-                {branchError && (
-                  <div className="chat-thread-header__menu-error">
-                    {branchError}
-                  </div>
-                )}
-
-                {isCreatingBranch ? (
-                  <div className="chat-thread-header__create-branch-box">
-                    <input
-                      type="text"
-                      placeholder={t('branchNamePlaceholder')}
-                      value={newBranchInput}
-                      autoFocus
-                      onChange={(e) => setNewBranchInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') void handleCreateBranch();
-                        if (e.key === 'Escape') setIsCreatingBranch(false);
-                      }}
-                    />
-                    <div className="chat-thread-header__create-branch-actions">
-                      <button
-                        type="button"
-                        className="primary-button"
-                        onClick={() => void handleCreateBranch()}
-                        disabled={!newBranchInput.trim()}
-                      >
-                        {t('create')}
-                      </button>
-                      <button
-                        type="button"
-                        className="secondary-button"
-                        onClick={() => setIsCreatingBranch(false)}
-                      >
-                        {t('cancel')}
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <>
-                    <div className="chat-thread-header__menu-search">
-                      <SearchIcon size={12} />
-                      <input
-                        type="text"
-                        placeholder={t('filterBranchesPlaceholder')}
-                        value={branchSearch}
-                        autoFocus
-                        onChange={(e) => setBranchSearch(e.target.value)}
-                      />
-                    </div>
-
-                    <div className="chat-thread-header__menu-list">
-                      {branchesLoading ? (
-                        <div className="chat-thread-header__menu-loading">{t('loadingBranches')}</div>
-                      ) : filteredBranches.length > 0 ? (
-                        filteredBranches.map((b) => {
-                          const isCurrent = b === gitBranch;
-                          return (
-                            <button
-                              key={b}
-                              type="button"
-                              className={`chat-thread-header__menu-item${isCurrent ? ' chat-thread-header__menu-item--selected' : ''}`}
-                              onClick={() => void handleSwitchBranch(b)}
-                            >
-                              <GitBranchIcon size={12} />
-                              <span className="chat-thread-header__menu-item-text">{b}</span>
-                              {isCurrent && <CheckIcon size={12} className="chat-thread-header__menu-item-check" />}
-                            </button>
-                          );
-                        })
-                      ) : (
-                        <div className="chat-thread-header__menu-empty">
-                          {branchSearch.trim() ? (
-                            <button
-                              type="button"
-                              className="chat-thread-header__create-from-search-btn"
-                              onClick={() => {
-                                setNewBranchInput(branchSearch.trim());
-                                setIsCreatingBranch(true);
-                              }}
-                            >
-                              {t('createNamedBranch', { name: branchSearch.trim() })}
-                            </button>
-                          ) : (
-                            t('noBranchesFound')
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  </>
-                )}
-              </div>
-            )}
-          </div>
+          <GitBranchMenu
+            className="chat-thread-header__menu-wrap"
+            containerRef={branchDropdownRef}
+            currentBranch={gitBranch}
+            branches={availableBranches}
+            loading={branchesLoading}
+            error={branchError}
+            placement="bottom"
+            triggerVariant="header"
+            open={branchDropdownOpen}
+            onOpenChange={setBranchDropdownOpen}
+            onWillOpen={() => {
+              setWsDropdownOpen(false);
+              setSplitMenuOpen(false);
+              void loadBranches();
+            }}
+            onClearError={() => setBranchError(null)}
+            onSelectBranch={(branch) => handleSwitchBranch(branch)}
+            onCreateBranch={(name) => handleCreateBranch(name)}
+          />
         )}
 
         {/* Chat Title with inline rename (draggable in multi-pane mode to reorder) */}
@@ -573,16 +450,6 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
 
       {/* Trailing controls */}
       <div className="chat-thread-header__trailing" data-no-drag data-tauri-drag-region="false">
-        {/* Informative model badge */}
-        <span className="chat-thread-header__model">
-          <BrandLogo
-            engine={providerMeta.engineId || thread.provider}
-            label={providerMeta.label}
-            size={13}
-          />
-          <span>{currentModelName.replace(/^Claude /u, '')}</span>
-        </span>
-
         {usageCard}
 
         {/* Status indicator (single counter lives at the bottom of the transcript) */}

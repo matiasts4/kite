@@ -698,7 +698,6 @@
 @container chat-thread (width <= 620px) {
   .thread-grid--multi .chat-thread-header[data-top-right-chrome='true'] .chat-thread-header__branch,
   .thread-grid--multi .chat-thread-header[data-top-right-chrome='true'] .chat-thread-header__branch-btn,
-  .thread-grid--multi .chat-thread-header[data-top-right-chrome='true'] .chat-thread-header__model,
   .thread-grid--multi .chat-thread-header[data-top-right-chrome='true'] .chat-thread-header__usage {
     display: none;
   }
@@ -729,10 +728,6 @@
     max-width: 112px;
   }
 
-  .chat-thread-header[data-workbench-subbar='true'] .chat-thread-header__model {
-    display: none;
-  }
-
   .chat-thread-header__title-wrap {
     flex: 1 1 56px;
     min-width: 48px;
@@ -747,7 +742,6 @@
 @container chat-thread (width <= 460px) {
   .chat-thread-header__branch,
   .chat-thread-header__branch-btn,
-  .chat-thread-header__model,
   .chat-thread-header__usage {
     display: none;
   }

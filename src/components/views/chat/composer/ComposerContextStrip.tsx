@@ -4,12 +4,11 @@ import { useIsPresent } from 'motion/react';
 import { composerMenuStyle } from './composerMenu';
 import {
   FolderIcon,
-  GitBranchIcon,
   ChevronDownIcon,
-  SearchIcon,
   CheckIcon,
   PlusIcon,
 } from '../ChatIcons';
+import { GitBranchMenu } from '../GitBranchMenu';
 import { ComposerSurface } from './ComposerSurface';
 import { useMessages } from '../../../../lib/i18n/react';
 import { chatComposerToolsMessages } from '../../../../lib/i18n/messages/chatComposerTools';
@@ -56,7 +55,6 @@ const FolderGitSvg: React.FC<{ size?: number; className?: string }> = ({ size = 
 );
 
 const MENU_WIDTH = 256;
-const MENU_HEIGHT = 260;
 
 export const ComposerContextStrip: React.FC<ComposerContextStripProps> = ({
   currentBranch = 'main',
@@ -76,53 +74,35 @@ export const ComposerContextStrip: React.FC<ComposerContextStripProps> = ({
   const { t } = useMessages(chatComposerToolsMessages);
   const isPresent = useIsPresent();
   const [isEnvOpen, setIsEnvOpen] = useState(false);
-  const [isBranchOpen, setIsBranchOpen] = useState(false);
-  const [branchSearch, setBranchSearch] = useState('');
 
   useEffect(() => {
     if (!isPresent) {
       setIsEnvOpen(false);
-      setIsBranchOpen(false);
     }
   }, [isPresent]);
 
   const [envCoords, setEnvCoords] = useState<PopoverCoords | null>(null);
-  const [branchCoords, setBranchCoords] = useState<PopoverCoords | null>(null);
 
   const envBtnRef = useRef<HTMLButtonElement | null>(null);
-  const branchBtnRef = useRef<HTMLButtonElement | null>(null);
   const envMenuRef = useRef<HTMLDivElement | null>(null);
-  const branchMenuRef = useRef<HTMLDivElement | null>(null);
-  const branchSearchInputRef = useRef<HTMLInputElement | null>(null);
 
   const updatePositions = useCallback(() => {
     if (envBtnRef.current) {
       setEnvCoords(getAnchoredPopoverCoords(envBtnRef.current, MENU_WIDTH, 140, 8, 'top'));
     }
-    if (branchBtnRef.current) {
-      setBranchCoords(getAnchoredPopoverCoords(branchBtnRef.current, MENU_WIDTH, MENU_HEIGHT, 8, 'top'));
-    }
   }, []);
 
   useLayoutEffect(() => {
-    if (isEnvOpen || isBranchOpen) {
+    if (isEnvOpen) {
       updatePositions();
     } else {
       setEnvCoords(null);
-      setBranchCoords(null);
     }
-  }, [isEnvOpen, isBranchOpen, updatePositions]);
+  }, [isEnvOpen, updatePositions]);
 
+  // Close env menu on outside click or escape
   useEffect(() => {
-    if (isBranchOpen) {
-      setBranchSearch('');
-      requestAnimationFrame(() => branchSearchInputRef.current?.focus());
-    }
-  }, [isBranchOpen]);
-
-  // Close menus on outside click or escape
-  useEffect(() => {
-    if (!isEnvOpen && !isBranchOpen) return;
+    if (!isEnvOpen) return;
     const handleClick = (e: MouseEvent) => {
       const target = e.target as Node;
       if (
@@ -134,20 +114,10 @@ export const ComposerContextStrip: React.FC<ComposerContextStripProps> = ({
       ) {
         setIsEnvOpen(false);
       }
-      if (
-        isBranchOpen &&
-        branchBtnRef.current &&
-        !branchBtnRef.current.contains(target) &&
-        branchMenuRef.current &&
-        !branchMenuRef.current.contains(target)
-      ) {
-        setIsBranchOpen(false);
-      }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setIsEnvOpen(false);
-        setIsBranchOpen(false);
       }
     };
     document.addEventListener('mousedown', handleClick);
@@ -158,7 +128,7 @@ export const ComposerContextStrip: React.FC<ComposerContextStripProps> = ({
       document.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('resize', updatePositions);
     };
-  }, [isEnvOpen, isBranchOpen, updatePositions]);
+  }, [isEnvOpen, updatePositions]);
 
   const effectiveBranches = useMemo<string[]>(() => {
     const list: string[] = [...branches];
@@ -167,10 +137,6 @@ export const ComposerContextStrip: React.FC<ComposerContextStripProps> = ({
     }
     return list.length > 0 ? Array.from(new Set(list)) : [currentBranch || 'main'];
   }, [branches, currentBranch]);
-
-  const filteredBranches = effectiveBranches.filter((b: string) =>
-    b.toLowerCase().includes(branchSearch.toLowerCase().trim())
-  );
 
   return (
     <ComposerSurface.ContextStrip className={className}>
@@ -325,95 +291,16 @@ export const ComposerContextStrip: React.FC<ComposerContextStripProps> = ({
           )}
       </div>
 
-      {/* Right: Git Branch Selector */}
-      <div>
-        <button
-          ref={branchBtnRef}
-          type="button"
-          onClick={() => setIsBranchOpen((prev) => !prev)}
-          className="kite-context-strip-btn"
-          title={t('gitBranchTitle', { branch: currentBranch || 'main' })}
-          aria-expanded={isBranchOpen}
-        >
-          <GitBranchIcon size={13} className="text-icon-muted shrink-0" />
-          <span style={{ maxWidth: '150px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {currentBranch || 'main'}
-          </span>
-          <ChevronDownIcon size={10} className="opacity-60 shrink-0" />
-        </button>
-
-        {isBranchOpen &&
-          branchCoords &&
-          createPortal(
-            <div
-              ref={branchMenuRef}
-              role="dialog"
-              aria-label={t('selectGitBranchAria')}
-              className="kite-floating-card kite-context-menu"
-              style={composerMenuStyle(anchoredPopoverPositionStyle(branchCoords))}
-            >
-              {/* Branch Search Input */}
-              <div className="kite-context-menu-search">
-                <SearchIcon size={13} className="text-muted-foreground shrink-0" />
-                <input
-                  ref={branchSearchInputRef}
-                  type="text"
-                  placeholder={t('filterBranchesPlaceholder')}
-                  value={branchSearch}
-                  onChange={(e) => setBranchSearch(e.target.value)}
-                />
-              </div>
-
-              {/* Branch Items List */}
-              <div className="kite-context-menu-list">
-                {filteredBranches.map((b: string) => {
-                  const isCurrent = b === currentBranch;
-                  return (
-                    <button
-                      key={b}
-                      type="button"
-                      onClick={() => {
-                        onSelectBranch?.(b);
-                        setIsBranchOpen(false);
-                      }}
-                      className={`kite-context-menu-item ${
-                        isCurrent ? 'kite-context-menu-item--selected' : ''
-                      }`}
-                    >
-                      <GitBranchIcon size={12} className="shrink-0 text-icon-muted" />
-                      <span className="kite-context-menu-item-text">{b}</span>
-                      {isCurrent && (
-                        <CheckIcon size={13} className="shrink-0 text-primary" />
-                      )}
-                    </button>
-                  );
-                })}
-
-                {/* Option to create new branch if search does not match */}
-                {branchSearch.trim() &&
-                  !effectiveBranches.some(
-                    (b: string) => b.toLowerCase() === branchSearch.trim().toLowerCase()
-                  ) && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onCreateBranch?.(branchSearch.trim());
-                        setIsBranchOpen(false);
-                      }}
-                      className="kite-context-menu-item"
-                      style={{ color: 'var(--accent, #5c8fff)' }}
-                    >
-                      <PlusIcon size={13} className="shrink-0" />
-                      <span className="kite-context-menu-item-text">
-                        {t('createBranchNamed', { branch: branchSearch.trim() })}
-                      </span>
-                    </button>
-                  )}
-              </div>
-            </div>,
-            document.body
-          )}
-      </div>
+      {/* Right: Unified Git Branch Selector */}
+      <GitBranchMenu
+        currentBranch={currentBranch || 'main'}
+        branches={effectiveBranches}
+        placement="top"
+        triggerVariant="composer"
+        onWillOpen={() => setIsEnvOpen(false)}
+        onSelectBranch={(branch) => onSelectBranch?.(branch)}
+        onCreateBranch={onCreateBranch ? (branch) => onCreateBranch(branch) : undefined}
+      />
     </ComposerSurface.ContextStrip>
   );
 };

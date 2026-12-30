@@ -523,25 +523,66 @@
   font-size: 11.5px;
 }
 
-/* Docked above the composer (blocking failures: usage limit, sign-in). */
+/* Docked above the composer (blocking & network-recoverable failures). */
 .thread-error-banner {
+  position: relative;
   width: 100%;
   max-width: var(--chat-content-max-width, 46rem);
   margin: 0 auto var(--space-2);
-  padding: 8px 10px 8px 12px;
+  padding: 10px 12px 10px 14px;
   display: flex;
-  gap: var(--space-3);
-  align-items: center;
-  background: var(--glass-elevated-bg, var(--menu-plate));
-  border: 1px solid var(--glass-border, var(--panel-stroke));
-  font-size: var(--text-caption, 11px);
-  line-height: var(--leading-caption, 14px);
+  flex-direction: column;
+  gap: 8px;
+  background: var(--surface-panel, var(--glass-elevated-bg, var(--menu-plate)));
+  border: 1px solid color-mix(in srgb, var(--status-failed) 28%, var(--vl-stroke, var(--panel-stroke)));
+  font-size: var(--text-caption, 12px);
+  line-height: 1.4;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.thread-error-banner::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 3px;
+  background: var(--status-failed);
+  pointer-events: none;
 }
 
 .thread-error-banner--usageLimit,
-.thread-error-banner--authRequired {
-  background: var(--warning-tint, rgba(210, 153, 34, 0.15));
-  border-color: transparent;
+.thread-error-banner--authRequired,
+.thread-error-banner--networkError {
+  background: color-mix(in srgb, var(--warning) 6%, var(--surface-panel, var(--composer)));
+  border-color: color-mix(in srgb, var(--warning) 30%, var(--vl-stroke, var(--panel-stroke)));
+}
+
+.thread-error-banner--usageLimit::before,
+.thread-error-banner--authRequired::before,
+.thread-error-banner--networkError::before {
+  background: var(--warning);
+}
+
+.thread-error-banner__main {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+
+.thread-error-banner__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--vl-radius-sm, 6px);
+  border: 1px solid color-mix(in srgb, var(--warning) 28%, transparent);
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
+  color: var(--warning-text, var(--warning));
+  flex: none;
 }
 
 .thread-error-banner__body {
@@ -554,6 +595,7 @@
 
 .thread-error-banner__title {
   color: var(--text-primary);
+  font-size: 13px;
   font-weight: var(--weight-semibold, 600);
 }
 
@@ -564,38 +606,91 @@
 }
 
 .thread-error-banner__reset {
-  color: var(--text-faint, var(--text-secondary));
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  color: var(--text-tertiary, var(--text-secondary));
 }
 
 .thread-error-banner__actions {
   flex: none;
   display: flex;
   align-items: center;
-  gap: var(--space-1);
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 .thread-error-banner__actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
   height: var(--control-row, 28px);
-  padding: 0 var(--space-2);
-  border: 0;
+  padding: 0 10px;
+  border: 1px solid var(--separator, var(--vl-stroke));
   border-radius: var(--control-radius, 8px);
-  background: var(--chip-fill);
-  color: var(--text-primary);
+  background: transparent;
+  color: var(--text-secondary);
   font: inherit;
+  font-size: var(--text-meta, 11.5px);
   font-weight: var(--weight-medium, 500);
   white-space: nowrap;
   cursor: pointer;
+  transition:
+    background-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    border-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    color var(--duration-ink, 120ms) var(--ease-ink, ease);
 }
 
 .thread-error-banner__actions button:hover {
   background: var(--hover-fill);
+  border-color: var(--control-stroke, var(--vl-stroke-strong));
+  color: var(--text-primary);
+}
+
+.thread-error-banner__actions .thread-error-banner__btn--primary {
+  border-color: transparent;
+  background: var(--text-primary);
+  color: var(--background, var(--pane));
+  font-weight: var(--weight-semibold, 600);
+}
+
+.thread-error-banner__actions .thread-error-banner__btn--primary:hover {
+  background: var(--text-primary);
+  color: var(--background, var(--pane));
+  opacity: 0.88;
 }
 
 .thread-error-banner__actions .thread-error-banner__dismiss {
   width: var(--control-row, 28px);
   padding: 0;
+  border-color: transparent;
   background: transparent;
   color: var(--text-secondary);
+}
+
+.thread-error-banner__chevron {
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.thread-error-banner__chevron--open {
+  transform: rotate(180deg);
+}
+
+.thread-error-banner__raw {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--separator);
+  background: var(--glass-terminal-bg, var(--terminal-canvas, var(--block-fill)));
+  color: var(--text-secondary);
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  line-height: 1.5;
+  max-height: 120px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 
 .queued-run {
@@ -799,30 +894,6 @@
   align-items: center;
   gap: 12px;
   margin-bottom: 12px;
-}
-
-/* Refined Thread Header Model Indicator Pill */
-.chat-thread-header__model {
-  height: var(--vl-control-sm, 26px);
-  padding: 0 9px 0 7px;
-  gap: 6px;
-  max-width: 210px;
-  border-radius: var(--pill-radius, 9999px);
-  border: 1px solid var(--vl-primary-border, var(--vl-stroke));
-  border-top-color: var(--vl-primary-border-top, var(--vl-stroke));
-  background: var(--vl-primary-bg, var(--chip-fill));
-  box-shadow: var(--vl-inset);
-  color: var(--text-primary);
-  font-size: var(--text-caption, 12px);
-  font-weight: var(--weight-medium, 500);
-  box-sizing: border-box;
-}
-
-@container chat-thread (width <= 520px) {
-  .chat-thread-header__model {
-    padding: 0 7px;
-    gap: 0;
-  }
 }
 
 .chat-voice-stage__eyebrow {

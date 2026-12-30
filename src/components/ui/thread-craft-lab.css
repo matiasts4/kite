@@ -1,0 +1,709 @@
+/* ==========================================================================
+   Kite Code — Scrollable Before vs After Craft Lab (`/?ui-kit`)
+   Pure semantic tokens, 4-tier radii (AGENTS.md §1), 3-tier heights (§2).
+   ========================================================================== */
+
+.kite-uikit {
+  height: 100vh;
+  padding: 0 24px 48px;
+  background: var(--vl-surface-canvas, var(--background, rgb(11, 15, 20)));
+  overflow-y: auto;
+  overflow-x: hidden;
+  scroll-behavior: smooth;
+  overscroll-behavior: contain;
+}
+
+.craft-lab {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+}
+
+/* Sticky top control bar */
+.craft-lab__toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 0 12px;
+  background: color-mix(in srgb, var(--vl-surface-canvas, var(--background)) 92%, transparent);
+  border-bottom: 1px solid var(--separator);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.craft-lab__toolbar-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.craft-lab__title-block {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.craft-lab__title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.25;
+}
+
+.craft-lab__subtitle {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.craft-lab__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.craft-lab__seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--separator);
+  background: var(--chip-fill);
+  gap: 2px;
+}
+
+.craft-lab__seg-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 9px;
+  border: 0;
+  border-radius: var(--vl-radius-sm, 6px);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.craft-lab__seg-btn:hover {
+  color: var(--text-primary);
+}
+
+.craft-lab__seg-btn--active {
+  background: var(--surface-panel, var(--pane));
+  color: var(--text-primary);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+}
+
+.craft-lab__nav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.craft-lab__nav-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 8px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--separator);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.craft-lab__nav-pill:hover {
+  background: var(--hover-fill);
+  border-color: var(--control-stroke, var(--vl-stroke-strong));
+  color: var(--text-primary);
+}
+
+.craft-lab__nav-num {
+  font-family: var(--font-mono, monospace);
+  font-size: 10px;
+  color: var(--text-tertiary);
+}
+
+/* Individual Before vs After comparison card */
+.craft-lab__section {
+  scroll-margin-top: 116px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border-radius: var(--card-radius, 12px);
+  border: 1px solid var(--separator);
+  background: color-mix(in srgb, var(--surface-panel, var(--pane)) 55%, transparent);
+}
+
+.craft-lab__section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.craft-lab__section-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.craft-lab__index {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: var(--vl-radius-sm, 6px);
+  background: var(--chip-fill);
+  border: 1px solid var(--separator);
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.craft-lab__section-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.craft-lab__section-desc {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.craft-lab__compare {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  align-items: stretch;
+}
+
+@media (max-width: 960px) {
+  .craft-lab__compare {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.craft-lab__pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-radius: var(--card-radius, 12px);
+  border: 1px solid var(--separator);
+  background: var(--pane, var(--background));
+  overflow: visible;
+}
+
+.craft-lab__pane--after {
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--separator));
+}
+
+.craft-lab__pane-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--separator);
+  border-radius: var(--card-radius, 12px) var(--card-radius, 12px) 0 0;
+  background: color-mix(in srgb, var(--text-primary) 2.5%, transparent);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.craft-lab__badge-before {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-tertiary);
+}
+
+.craft-lab__badge-after {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--accent);
+}
+
+.craft-lab__pane-note {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-tertiary);
+}
+
+.craft-lab__stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+/* Force-visible helper for inspecting hover actions without moving mouse */
+.craft-lab__force-hover .chat-turn__actions {
+  visibility: visible !important;
+  opacity: 1 !important;
+  transform: translateY(0) !important;
+  pointer-events: auto !important;
+}
+
+.craft-lab__receipt {
+  padding: 6px 10px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--separator);
+  background: var(--chip-fill);
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+/* ==========================================================================
+   Faithful "BEFORE" Legacy Snapshots (scoped strictly under .legacy-before)
+   ========================================================================== */
+
+.legacy-hover-box {
+  position: relative;
+  padding-bottom: 36px;
+}
+
+.legacy-hover-bubble {
+  padding: 10px 14px;
+  border-radius: var(--card-radius, 12px);
+  background: var(--chip-fill);
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.45;
+  max-width: 85%;
+  margin-left: auto;
+}
+
+.legacy-hover-bar {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--control-stroke, var(--block-stroke));
+  background: var(--menu-plate, var(--composer));
+  box-shadow: var(--vl-shadow-overlay, 0 12px 28px -8px rgba(0, 0, 0, 0.55));
+}
+
+.legacy-hover-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--vl-radius-sm, 6px);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.legacy-branch-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 248px;
+  padding: 6px;
+  border-radius: var(--card-radius, 12px);
+  border: 1px solid var(--separator);
+  background: var(--menu-plate, var(--composer));
+}
+
+.legacy-branch-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--control-row, 28px);
+  padding: 0 8px;
+  border-radius: var(--vl-radius-sm, 6px);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.legacy-branch-item--active {
+  background: var(--selected-fill);
+  color: var(--text-primary);
+}
+
+.legacy-task-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--control-row, 28px);
+  padding: 0 8px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--separator);
+  background: var(--block-fill);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.legacy-task-list {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 6px 8px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--separator);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.legacy-bg-strip {
+  padding: 8px 12px;
+  border: 1px dashed var(--separator);
+  border-radius: var(--control-radius, 8px);
+  margin-bottom: 6px;
+}
+
+.legacy-bg-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: var(--control-row, 28px);
+  padding: 0 12px;
+  border-radius: var(--pill-radius, 9999px);
+  border: 1px solid var(--block-stroke);
+  background: var(--chip-fill);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.legacy-bg-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--pill-radius, 9999px);
+  background: var(--status-running);
+}
+
+.legacy-composer-stub {
+  padding: 10px 12px;
+  border-radius: var(--card-radius, 12px);
+  border: 1px solid var(--separator);
+  background: var(--composer, var(--block-fill));
+  color: var(--text-tertiary);
+  font-size: 12px;
+}
+
+.legacy-approval-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--card-radius, 12px);
+  border: 1px solid var(--separator);
+  background: var(--composer, var(--block-fill));
+}
+
+.legacy-approval-card::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 12px;
+  bottom: 12px;
+  width: 2px;
+  background: var(--warning);
+}
+
+.legacy-approval-code {
+  padding: 8px 10px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--separator);
+  background: var(--block-fill);
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  color: var(--text-primary);
+  overflow-x: auto;
+}
+
+.legacy-approval-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--separator);
+}
+
+.legacy-btn-blue {
+  height: var(--control-row, 28px);
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--control-radius, 8px);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.legacy-btn-plain {
+  height: var(--control-row, 28px);
+  padding: 0 10px;
+  border: 1px solid var(--separator);
+  border-radius: var(--control-radius, 8px);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.legacy-error-raw {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid color-mix(in srgb, var(--status-failed) 35%, transparent);
+  background: var(--danger-fill);
+  color: var(--danger-ink, var(--status-failed));
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.legacy-header-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--separator);
+  background: var(--pane);
+  font-size: 12px;
+}
+
+.legacy-model-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 9px;
+  border-radius: var(--pill-radius, 9999px);
+  border: 1px solid var(--vl-stroke);
+  background: var(--chip-fill);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.legacy-statusbar-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--separator);
+  background: var(--sidebar-fill, var(--pane));
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.legacy-statusbar-icons {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.legacy-blue-orb {
+  position: relative;
+  width: 11px;
+  height: 11px;
+  border-radius: var(--pill-radius, 9999px);
+  display: inline-block;
+  background: radial-gradient(
+    circle at 34% 30%,
+    color-mix(in srgb, var(--text-primary) 58%, var(--accent)) 0%,
+    var(--accent) 52%,
+    color-mix(in srgb, var(--accent) 42%, var(--pane)) 100%
+  );
+  box-shadow:
+    inset 0 -1px 2px color-mix(in srgb, var(--pane) 48%, transparent),
+    0 0 6px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.legacy-blue-orb::before {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 4px;
+  height: 4px;
+  border-radius: var(--pill-radius, 9999px);
+  background: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--text-primary) 92%, transparent) 0%,
+    transparent 72%
+  );
+}
+
+.craft-lab__codeblock-demo {
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--separator);
+  background: var(--block-fill);
+  overflow: hidden;
+}
+
+.craft-lab__codeblock-demo pre {
+  margin: 0;
+  padding: 10px 12px;
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  color: var(--text-primary);
+  overflow-x: auto;
+}
+
+.craft-lab__hover-pad {
+  padding-bottom: 28px;
+}
+
+.craft-lab__branch-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  align-items: center;
+}
+
+.craft-lab__branch-label {
+  margin-bottom: 6px;
+}
+
+.craft-lab__row-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.craft-lab__row-gap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.craft-lab__warn-band {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--warning-text);
+}
+
+.craft-lab__title-sm {
+  font-size: 13px;
+}
+
+.craft-lab__muted-sm {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.craft-lab__tertiary {
+  color: var(--text-tertiary);
+}
+
+.craft-lab__legacy-opt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--control-row, 28px);
+  padding: 6px 10px;
+  border: 1px solid var(--separator);
+  border-radius: var(--control-radius, 8px);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.craft-lab__header-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.craft-lab__header-title {
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.craft-lab__status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--pill-radius, 9999px);
+  background: var(--status-running);
+  flex: none;
+}
+
+.craft-lab__legacy-codebar {
+  display: flex;
+  justify-content: space-between;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--separator);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.craft-lab__mono {
+  font-family: var(--font-mono, monospace);
+}
+
+.craft-lab__grow {
+  flex: 1 1 auto;
+}
+
+.craft-lab__icon-top {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+

@@ -22,10 +22,11 @@ function readDocumentThemeMode(): ColorMode {
 }
 
 function readDocumentIconPack(): IconPackStyle {
-  if (typeof document === 'undefined') return 'solid';
+  if (typeof document === 'undefined') return 'line';
   const raw = document.documentElement.dataset.iconPack;
+  if (raw === 'solid' || raw === 'solid-cutout') return 'solid';
   if (raw === 'bulk' || raw === 'duotone-mass') return 'bulk';
-  return 'solid';
+  return 'line';
 }
 
 /**
@@ -98,7 +99,11 @@ if (import.meta.env.DEV && params.has('animate')) {
   void import('./motion/MotionLab').then(({ renderMotionLab }) => renderMotionLab(root));
 } else if (import.meta.env.DEV && params.has('ui-kit')) {
   void import('./components/ui/UiKitPreview').then(({ renderUiKitPreview }) =>
-    renderUiKitPreview(root)
+    renderUiKitPreview(root, (node) => (
+      <KiteCantoRoot>
+        <MotionProvider>{node}</MotionProvider>
+      </KiteCantoRoot>
+    ))
   );
 } else {
   ReactDOM.createRoot(root).render(

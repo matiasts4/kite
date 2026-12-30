@@ -12,7 +12,9 @@ use super::config::{
 };
 use super::daemon::{ensure_blood_daemon_running, stop_blood_daemon};
 use super::installer::install_blood_browser_for_transport;
-use super::session::{capture_blood_frame, close_all_blood_surfaces, dispatch_blood_input};
+use super::session::{
+    capture_blood_frame, close_all_blood_surfaces_with_app, dispatch_blood_input,
+};
 
 #[tauri::command]
 pub async fn get_browser_engine_status(_request: Option<Value>) -> Result<Value, String> {
@@ -90,7 +92,7 @@ pub async fn set_browser_engine_mode(
 
         // Leaving Blood Browser immediately stops any managed Blood daemon/container.
         if !policy.engine_mode.is_blood_enabled() {
-            close_all_blood_surfaces();
+            close_all_blood_surfaces_with_app(Some(&app_clone));
             stop_blood_daemon();
         }
 
@@ -184,8 +186,9 @@ pub async fn stop_blood_browser_runtime(
     app: tauri::AppHandle,
     _request: Option<Value>,
 ) -> Result<Value, String> {
-    let status = tauri::async_runtime::spawn_blocking(|| {
-        close_all_blood_surfaces();
+    let app_clone = app.clone();
+    let status = tauri::async_runtime::spawn_blocking(move || {
+        close_all_blood_surfaces_with_app(Some(&app_clone));
         stop_blood_daemon();
         collect_engine_status()
     })

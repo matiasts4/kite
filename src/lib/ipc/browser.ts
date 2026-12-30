@@ -668,6 +668,7 @@ export type BloodBrowserInputPayload =
       modifiers?: number;
       deltaX?: number;
       deltaY?: number;
+      skipCapture?: boolean;
     }
   | {
       kind: 'key';
@@ -676,8 +677,9 @@ export type BloodBrowserInputPayload =
       code?: string;
       text?: string;
       modifiers?: number;
+      skipCapture?: boolean;
     }
-  | { kind: 'text'; text: string }
+  | { kind: 'text'; text: string; skipCapture?: boolean }
   | { kind: 'resize'; width: number; height: number }
   | { kind: 'refresh' };
 

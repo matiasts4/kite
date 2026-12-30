@@ -93,6 +93,31 @@ pub fn manifest_path() -> PathBuf {
     blood_engines_dir().join("manifest.json")
 }
 
+/// Path to the managed Mozilla CA root bundle mounted read-only into Docker Blood containers.
+pub fn ca_bundle_path() -> PathBuf {
+    blood_engines_dir().join("ca-certificates.crt")
+}
+
+/// Host system font directory mounted read-only into Docker Blood containers for crisp text layout.
+pub fn host_fonts_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".to_string());
+        let fonts = PathBuf::from(windir).join("Fonts");
+        fonts.is_dir().then_some(fonts)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let fonts = PathBuf::from("/System/Library/Fonts");
+        fonts.is_dir().then_some(fonts)
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let fonts = PathBuf::from("/usr/share/fonts");
+        fonts.is_dir().then_some(fonts)
+    }
+}
+
 pub fn read_install_manifest() -> Option<BloodInstallManifest> {
     let raw = std::fs::read_to_string(manifest_path()).ok()?;
     serde_json::from_str(&raw).ok()

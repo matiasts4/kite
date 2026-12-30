@@ -52,10 +52,24 @@ describe('BloodCanvasViewport', () => {
 
     const viewport = screen.getByTestId('blood-canvas-viewport');
     fireEvent.mouseDown(viewport, { clientX: 50, clientY: 30, button: 0, detail: 1 });
+    fireEvent.mouseUp(viewport, { clientX: 50, clientY: 30, button: 0, detail: 1 });
     await waitFor(() => {
       expect(ipcMocks.dispatchBloodBrowserInput).toHaveBeenCalledWith(
         'surf-blood-1',
-        expect.objectContaining({ kind: 'mouse', eventType: 'mousePressed', button: 'left' })
+        expect.objectContaining({
+          kind: 'mouse',
+          eventType: 'mousePressed',
+          button: 'left',
+          skipCapture: true,
+        })
+      );
+      expect(ipcMocks.dispatchBloodBrowserInput).toHaveBeenCalledWith(
+        'surf-blood-1',
+        expect.objectContaining({
+          kind: 'mouse',
+          eventType: 'mouseReleased',
+          button: 'left',
+        })
       );
     });
 

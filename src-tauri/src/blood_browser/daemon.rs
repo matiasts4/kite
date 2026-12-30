@@ -14,8 +14,8 @@ use crate::hidden_exec::hidden_command;
 
 use super::config::{
     append_query_token, blood_engines_dir, detect_docker_available, detect_wsl_linux_distros,
-    managed_binary_path_for_transport, native_cdp_supported, resolve_effective_transport,
-    windows_path_to_wsl,
+    host_fonts_dir, managed_binary_path_for_transport, native_cdp_supported,
+    resolve_effective_transport, windows_path_to_wsl,
 };
 
 const DOCKER_BASE_IMAGE: &str = "debian:bookworm-slim";
@@ -160,13 +160,15 @@ pub fn build_docker_run_args(
     engines_dir: &str,
     binary_name: &str,
     token: &str,
+    ca_bundle_path: Option<&str>,
+    fonts_dir: Option<&str>,
 ) -> Vec<String> {
     let mount_spec = format!("{engines_dir}:/opt/blood:ro");
     let port_spec = format!("127.0.0.1:{host_port}:9222");
     let inner_cmd = format!(
         "cp /opt/blood/{binary_name} /tmp/blood-browser && chmod +x /tmp/blood-browser && exec /tmp/blood-browser serve --cdp --shared --allow-private-networks --host 0.0.0.0 --port 9222 --token {token} --host-resolver-rules=\"MAP localhost host.docker.internal, MAP 127.0.0.1 host.docker.internal\""
     );
-    vec![
+    let mut args = vec![
         "run".to_string(),
         "--rm".to_string(),
         "--name".to_string(),
@@ -178,11 +180,26 @@ pub fn build_docker_run_args(
         "host.docker.internal:host-gateway".to_string(),
         "-v".to_string(),
         mount_spec,
+    ];
+    if let Some(ca_path) = ca_bundle_path.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("-v".to_string());
+        args.push(format!("{ca_path}:/etc/ssl/certs/ca-certificates.crt:ro"));
+        args.push("-v".to_string());
+        args.push(format!("{ca_path}:/etc/ssl/cert.pem:ro"));
+        args.push("-e".to_string());
+        args.push("SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt".to_string());
+    }
+    if let Some(fonts) = fonts_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("-v".to_string());
+        args.push(format!("{fonts}:/usr/share/fonts:ro"));
+    }
+    args.extend([
         DOCKER_BASE_IMAGE.to_string(),
         "sh".to_string(),
         "-c".to_string(),
         inner_cmd,
-    ]
+    ]);
+    args
 }
 
 fn resolve_binary_for_launch(
@@ -313,6 +330,14 @@ pub async fn ensure_blood_daemon_running(
             (child, None, None)
         }
         BloodTransportMode::Docker => {
+            let ca_bundle = super::installer::ensure_ca_bundle()
+                .await
+                .map_err(|err| {
+                    record_daemon_error(&err);
+                    err
+                })?;
+            let ca_bundle_str = ca_bundle.display().to_string();
+            let fonts_dir_str = host_fonts_dir().map(|p| p.display().to_string());
             let token = Uuid::new_v4().simple().to_string();
             let container = format!("kite-blood-{}", &Uuid::new_v4().simple().to_string()[..10]);
             let engines_dir = blood_engines_dir().display().to_string();
@@ -320,7 +345,15 @@ pub async fn ensure_blood_daemon_running(
                 .file_name()
                 .and_then(|s| s.to_str())
                 .unwrap_or("blood-browser-linux-x64");
-            let args = build_docker_run_args(&container, port, &engines_dir, binary_name, &token);
+            let args = build_docker_run_args(
+                &container,
+                port,
+                &engines_dir,
+                binary_name,
+                &token,
+                Some(&ca_bundle_str),
+                fonts_dir_str.as_deref(),
+            );
             let bin = if cfg!(windows) { "docker.exe" } else { "docker" };
             let child = hidden_command(bin)
                 .args(&args)
@@ -400,10 +433,16 @@ mod tests {
             r"C:\kite\engines\blood-browser",
             "blood-browser-linux-x64",
             "secret123",
+            Some(r"C:\kite\engines\blood-browser\ca-certificates.crt"),
+            Some(r"C:\Windows\Fonts"),
         );
         assert!(args.contains(&"127.0.0.1:19222:9222".to_string()));
         assert!(args.contains(&"host.docker.internal:host-gateway".to_string()));
         assert!(args.contains(&"kite-blood-abc".to_string()));
+        assert!(args.contains(&r"C:\kite\engines\blood-browser\ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro".to_string()));
+        assert!(args.contains(&r"C:\kite\engines\blood-browser\ca-certificates.crt:/etc/ssl/cert.pem:ro".to_string()));
+        assert!(args.contains(&"SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt".to_string()));
+        assert!(args.contains(&r"C:\Windows\Fonts:/usr/share/fonts:ro".to_string()));
         let shell = args.last().expect("inner shell cmd");
         assert!(shell.contains("--cdp"));
         assert!(shell.contains("--shared"));

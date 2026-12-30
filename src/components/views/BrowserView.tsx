@@ -277,6 +277,7 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
 
     let unlistenUpdated: (() => void) | null = null;
     let unlistenClosed: (() => void) | null = null;
+    let unlistenCleared: (() => void) | null = null;
     if (isTauriEnvironment()) {
       void listen<BrowserSurfaceView>('browser:surface-updated', (event) => {
         if (!active || !event.payload?.surfaceId) return;
@@ -318,12 +319,28 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
         .catch((err) => {
           console.warn('[BrowserView] Failed to subscribe to browser:surface-closed:', err);
         });
+
+      void listen<{ engine?: string }>('browser:surfaces-cleared', (event) => {
+        if (!active) return;
+        const clearedEngine = event.payload?.engine;
+        const cur = session.getSnapshot().view;
+        if (cur && (!clearedEngine || (cur.engine ?? 'webview2') === clearedEngine)) {
+          invalidateFreezeFrame(cur.surfaceId);
+          session.handleExternalClose(cur.surfaceId);
+        }
+        setSurfaces((prev) => {
+          const next = clearedEngine ? prev.filter((item) => (item.engine ?? 'webview2') !== clearedEngine) : [];
+          setCachedScopeSurfaces(workspaceId, scopeKey, next);
+          return next;
+        });
+      }).then((fn) => (active ? (unlistenCleared = fn) : fn())).catch(() => {});
     }
 
     return () => {
       active = false;
       unlistenUpdated?.();
       unlistenClosed?.();
+      unlistenCleared?.();
     };
   }, [workspaceId, scopeKey, session, invalidateFreezeFrame]);
 

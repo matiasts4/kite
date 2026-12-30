@@ -39,22 +39,27 @@ export const BloodCanvasViewport: React.FC<BloodCanvasViewportProps> = ({ surfac
   const [error, setError] = useState<string | null>(null);
   const resizeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastSizeRef = useRef<{ width: number; height: number } | null>(null);
+  const inputQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   const sendInput = useCallback(
-    async (payload: BloodBrowserInputPayload) => {
+    (payload: BloodBrowserInputPayload) => {
       const dispatchFn = readOptionalFn<
         (sid: string, input: BloodBrowserInputPayload) => Promise<BloodBrowserFrameDto>
       >('dispatchBloodBrowserInput');
-      if (!dispatchFn) return;
-      try {
-        const next = await dispatchFn(surfaceId, payload);
-        if (next?.dataBase64) {
-          setFrame(next);
-          setError(null);
+      if (!dispatchFn) return Promise.resolve();
+      const task = inputQueueRef.current.then(async () => {
+        try {
+          const next = await dispatchFn(surfaceId, payload);
+          if (next?.dataBase64) {
+            setFrame(next);
+            setError(null);
+          }
+        } catch (err) {
+          setError(err instanceof Error ? err.message : String(err));
         }
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
-      }
+      });
+      inputQueueRef.current = task.catch(() => undefined);
+      return task;
     },
     [surfaceId]
   );
@@ -115,10 +120,11 @@ export const BloodCanvasViewport: React.FC<BloodCanvasViewportProps> = ({ surfac
         return;
       }
       if (resizeTimerRef.current) clearTimeout(resizeTimerRef.current);
+      const delayMs = prev === null ? 0 : 120;
       resizeTimerRef.current = setTimeout(() => {
         lastSizeRef.current = { width, height };
         void sendInput({ kind: 'resize', width, height });
-      }, 140);
+      }, delayMs);
     };
 
     const observer = new ResizeObserver((entries) => {
@@ -159,6 +165,7 @@ export const BloodCanvasViewport: React.FC<BloodCanvasViewportProps> = ({ surfac
       button: buttonName(e.button),
       clickCount: Math.max(1, e.detail),
       modifiers: modifierMask(e),
+      skipCapture: true,
     });
   };
 

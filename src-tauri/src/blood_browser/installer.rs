@@ -13,11 +13,77 @@ use kite_browser_core::engine::BloodTransportMode;
 use sha2::{Digest, Sha256};
 
 use super::config::{
-    blood_engines_dir, managed_binary_filename, manifest_path, release_asset_for_transport,
-    BloodInstallManifest,
+    blood_engines_dir, ca_bundle_path, managed_binary_filename, manifest_path,
+    release_asset_for_transport, BloodInstallManifest,
 };
 
 const UPSTREAM_REPO: &str = "context-dot-dev/blood-browser";
+const MOZILLA_CA_BUNDLE_URL: &str = "https://curl.se/ca/cacert.pem";
+const MIN_CA_BUNDLE_BYTES: usize = 32 * 1024;
+
+/// Ensures a valid PEM root CA bundle exists under Kite's managed Blood Browser directory
+/// so minimal Docker images (e.g. `debian:bookworm-slim`) verify `https://` TLS chains reliably.
+pub async fn ensure_ca_bundle() -> Result<PathBuf, String> {
+    let target = ca_bundle_path();
+    if let Ok(existing) = std::fs::read_to_string(&target) {
+        if existing.len() >= MIN_CA_BUNDLE_BYTES
+            && existing.contains("-----BEGIN CERTIFICATE-----")
+            && existing.contains("-----END CERTIFICATE-----")
+        {
+            return Ok(target);
+        }
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .user_agent("kite-code-blood-installer")
+        .build()
+        .map_err(|err| format!("Failed to initialize HTTP client for CA bundle: {err}"))?;
+
+    let resp = client
+        .get(MOZILLA_CA_BUNDLE_URL)
+        .send()
+        .await
+        .map_err(|err| format!("Failed to download CA certificates bundle ({MOZILLA_CA_BUNDLE_URL}): {err}"))?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "CA certificates download failed with HTTP {} ({MOZILLA_CA_BUNDLE_URL})",
+            resp.status()
+        ));
+    }
+    let body = resp
+        .text()
+        .await
+        .map_err(|err| format!("Failed to read CA certificates bundle: {err}"))?;
+    let normalized = body.replace("\r\n", "\n");
+    if normalized.len() < MIN_CA_BUNDLE_BYTES
+        || !normalized.contains("-----BEGIN CERTIFICATE-----")
+        || !normalized.contains("-----END CERTIFICATE-----")
+    {
+        return Err("Downloaded CA certificates bundle failed PEM validation".to_string());
+    }
+
+    let target_clone = target.clone();
+    tokio::task::spawn_blocking(move || -> Result<PathBuf, String> {
+        if let Some(parent) = target_clone.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|err| format!("Failed to create CA bundle directory: {err}"))?;
+        }
+        let tmp = target_clone.with_extension(format!("crt.tmp-{}", std::process::id()));
+        std::fs::write(&tmp, normalized.as_bytes())
+            .map_err(|err| format!("Failed to write staged CA bundle {}: {err}", tmp.display()))?;
+        if target_clone.exists() {
+            let _ = std::fs::remove_file(&target_clone);
+        }
+        std::fs::rename(&tmp, &target_clone).map_err(|err| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("Failed to finalize CA bundle {}: {err}", target_clone.display())
+        })?;
+        Ok(target_clone)
+    })
+    .await
+    .map_err(|err| format!("CA bundle write task panicked: {err}"))?
+}
 
 /// Result returned after downloading, verifying, and extracting Blood Browser.
 #[derive(Debug, Clone)]
@@ -217,6 +283,11 @@ pub async fn install_blood_browser_for_transport(
     })
     .await
     .map_err(|err| format!("Blood Browser extraction task panicked: {err}"))??;
+
+    // Pre-provision the Mozilla CA bundle alongside Docker/Auto installs so HTTPS works on first boot.
+    if matches!(transport, BloodTransportMode::Docker | BloodTransportMode::Auto) {
+        let _ = ensure_ca_bundle().await;
+    }
 
     Ok(BloodInstallResult {
         version,

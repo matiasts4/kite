@@ -453,20 +453,171 @@ pub async fn set_blood_viewport_size(
     Ok(())
 }
 
+fn blood_now_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn is_localhost_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.contains("://localhost")
+        || lower.contains("://127.0.0.1")
+        || lower.contains("://[::1]")
+}
+
+fn update_blood_surface_record(
+    app: Option<&tauri::AppHandle>,
+    surface_id: &str,
+    loading: Option<bool>,
+    url: Option<&str>,
+    title: Option<&str>,
+    navigation_error: Option<Option<crate::browser::NavigationErrorInfo>>,
+) {
+    let updated_view = {
+        let Ok(mut map) = crate::browser::surfaces().lock() else {
+            return;
+        };
+        map.get_mut(surface_id).and_then(|record| {
+            let mut changed = false;
+            if let Some(next_loading) = loading {
+                if record.loading != next_loading {
+                    record.loading = next_loading;
+                    changed = true;
+                }
+            }
+            if let Some(next_url) = url.map(str::trim).filter(|u| !u.is_empty() && *u != "about:blank") {
+                if record.url != next_url {
+                    if record.history.get(record.history_index).map(String::as_str) != Some(next_url) {
+                        record.history.truncate(record.history_index + 1);
+                        record.history.push(next_url.to_string());
+                        record.history_index = record.history.len().saturating_sub(1);
+                    }
+                    record.url = next_url.to_string();
+                    changed = true;
+                }
+            }
+            if let Some(next_title) = title.map(str::trim).filter(|t| !t.is_empty()) {
+                if record.title != next_title {
+                    record.title = next_title.to_string();
+                    changed = true;
+                }
+            }
+            if let Some(next_err) = navigation_error {
+                record.navigation_error = next_err;
+                changed = true;
+            }
+            if changed {
+                record.revision = record.revision.saturating_add(1);
+                Some(crate::browser::surface_view(record))
+            } else {
+                None
+            }
+        })
+    };
+
+    if let (Some(handle), Some(view)) = (
+        app.cloned()
+            .or_else(crate::browser::cached_app_handle)
+            .or_else(|| crate::get_app_handle().cloned()),
+        updated_view,
+    ) {
+        let _ = handle.emit("browser:surface-updated", view);
+    }
+}
+
+async fn wait_for_blood_document_settle(surface_id: &str) {
+    for _ in 0..18 {
+        let state = call_surface_cdp(
+            surface_id,
+            "Runtime.evaluate",
+            json!({ "expression": "document.readyState", "returnByValue": true }),
+            1500,
+        )
+        .await
+        .ok()
+        .and_then(|v| {
+            v.get("result")
+                .and_then(|r| r.get("value"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        });
+        if matches!(state.as_deref(), Some("interactive" | "complete")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+}
+
+fn spawn_delayed_blood_refresh(app: Option<&tauri::AppHandle>, surface_id: &str, delay_ms: u64) {
+    let Some(handle) = app
+        .cloned()
+        .or_else(crate::browser::cached_app_handle)
+        .or_else(|| crate::get_app_handle().cloned())
+    else {
+        return;
+    };
+    let sid = surface_id.to_string();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        if has_blood_surface(&sid) {
+            let _ = sync_blood_page_meta_and_frame(Some(&handle), &sid).await;
+        }
+    });
+}
+
 pub async fn navigate_blood_surface(
     app: Option<&tauri::AppHandle>,
     surface_id: &str,
     url: &str,
 ) -> Result<Value, String> {
     if !url.is_empty() && url != "about:blank" {
-        let nav = call_surface_cdp(surface_id, "Page.navigate", json!({ "url": url }), 15_000).await?;
-        if let Some(err_text) = nav.get("errorText").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-            return Err(format!("Blood Browser navigation failed ({url}): {err_text}"));
+        update_blood_surface_record(app, surface_id, Some(true), Some(url), None, Some(None));
+        let nav = call_surface_cdp(surface_id, "Page.navigate", json!({ "url": url }), 20_000).await;
+        let page_error = match nav {
+            Ok(val) => val
+                .get("errorText")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            Err(err) => {
+                if err.contains("blood_surface_not_found") || err.contains("Blood WS") {
+                    return Err(err);
+                }
+                Some(err)
+            }
+        };
+        if let Some(err_text) = page_error {
+            update_blood_surface_record(
+                app,
+                surface_id,
+                Some(false),
+                Some(url),
+                None,
+                Some(Some(crate::browser::NavigationErrorInfo {
+                    code: "blood_navigation_error".to_string(),
+                    title: "This page could not be loaded".to_string(),
+                    message: err_text.clone(),
+                    url: url.to_string(),
+                    is_localhost: is_localhost_url(url),
+                    occurred_at_ms: blood_now_epoch_ms(),
+                })),
+            );
+            return Ok(json!({
+                "ok": false,
+                "surfaceId": surface_id,
+                "navigationError": err_text,
+                "engine": "blood",
+            }));
         }
-        // Brief settle window for initial DOM + first paint.
-        tokio::time::sleep(Duration::from_millis(120)).await;
+        wait_for_blood_document_settle(surface_id).await;
     }
-    sync_blood_page_meta_and_frame(app, surface_id).await
+    let frame = sync_blood_page_meta_and_frame(app, surface_id).await?;
+    spawn_delayed_blood_refresh(app, surface_id, 750);
+    Ok(frame)
 }
 
 pub async fn control_blood_surface(
@@ -556,21 +707,29 @@ pub async fn sync_blood_page_meta_and_frame(
         3000,
     )
     .await;
-    if let Ok(val) = eval {
-        if let Some(raw) = val
-            .get("result")
-            .and_then(|r| r.get("value"))
-            .and_then(Value::as_str)
-        {
-            if let Ok(meta) = serde_json::from_str::<Value>(raw) {
-                if let Some(title) = meta.get("title").and_then(Value::as_str) {
-                    if !title.trim().is_empty() {
-                        crate::browser::update_surface_title_and_emit(app, surface_id, title);
-                    }
-                }
-            }
-        }
-    }
+    let (live_url, live_title) = eval
+        .ok()
+        .and_then(|val| {
+            val.get("result")
+                .and_then(|r| r.get("value"))
+                .and_then(Value::as_str)
+                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        })
+        .map(|meta| {
+            (
+                meta.get("url").and_then(Value::as_str).map(str::to_string),
+                meta.get("title").and_then(Value::as_str).map(str::to_string),
+            )
+        })
+        .unwrap_or((None, None));
+    update_blood_surface_record(
+        app,
+        surface_id,
+        Some(false),
+        live_url.as_deref(),
+        live_title.as_deref(),
+        Some(None),
+    );
 
     let frame = capture_blood_frame(surface_id, "png", 85).await?;
     if let Some(handle) = app {
@@ -659,10 +818,30 @@ pub async fn dispatch_blood_input(
         }
     }
 
+    let skip_capture = input
+        .get("skipCapture")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if skip_capture {
+        return Ok(json!({
+            "ok": true,
+            "surfaceId": surface_id,
+            "skipped": true,
+            "engine": "blood",
+        }));
+    }
+
     if matches!(kind.as_str(), "mouse" | "key" | "text") {
         tokio::time::sleep(Duration::from_millis(45)).await;
     }
-    sync_blood_page_meta_and_frame(app, surface_id).await
+    let frame = sync_blood_page_meta_and_frame(app, surface_id).await?;
+    let may_navigate = (kind == "mouse"
+        && input.get("eventType").and_then(Value::as_str) == Some("mouseReleased"))
+        || (kind == "key" && input.get("key").and_then(Value::as_str) == Some("Enter"));
+    if may_navigate {
+        spawn_delayed_blood_refresh(app, surface_id, 550);
+    }
+    Ok(frame)
 }
 
 /// Closes a Blood Browser target remotely and drops its local WebSocket task.
@@ -694,14 +873,43 @@ pub fn close_blood_surface(surface_id: &str) {
     }
 }
 
-pub fn close_all_blood_surfaces() {
-    let ids: Vec<String> = tab_registry()
+pub fn close_all_blood_surfaces_with_app(app: Option<&tauri::AppHandle>) -> usize {
+    let ws_ids: Vec<String> = tab_registry()
         .lock()
         .map(|reg| reg.keys().cloned().collect())
         .unwrap_or_default();
-    for id in ids {
-        close_blood_surface(&id);
+    for id in &ws_ids {
+        close_blood_surface(id);
     }
+    let removed_records: Vec<String> = {
+        let Ok(mut map) = crate::browser::surfaces().lock() else {
+            return ws_ids.len();
+        };
+        let ids: Vec<String> = map
+            .values()
+            .filter(|r| r.engine == "blood")
+            .map(|r| r.surface_id.clone())
+            .collect();
+        for sid in &ids {
+            map.remove(sid);
+        }
+        ids
+    };
+    for sid in &removed_records {
+        crate::browser_cdp::clear_surface_cdp_state(sid);
+    }
+    let closed = removed_records.len().max(ws_ids.len());
+    if let Some(handle) = app {
+        let _ = handle.emit(
+            "browser:surfaces-cleared",
+            json!({ "engine": "blood", "closed": closed }),
+        );
+    }
+    closed
+}
+
+pub fn close_all_blood_surfaces() {
+    let _ = close_all_blood_surfaces_with_app(None);
 }
 
 /// Keeps `Arc` reference available for future batched session diagnostics.
@@ -709,151 +917,5 @@ pub fn close_all_blood_surfaces() {
 fn _assert_send_sync(_: Arc<Mutex<()>>) {}
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rewrite_ws_url_for_daemon_remaps_docker_host_port_and_adds_token() {
-        assert_eq!(
-            rewrite_ws_url_for_daemon(
-                "ws://0.0.0.0:9222/devtools/page/target-42",
-                "http://127.0.0.1:54321",
-                Some("tok99")
-            ),
-            "ws://127.0.0.1:54321/devtools/page/target-42?token=tok99"
-        );
-        assert_eq!(
-            rewrite_ws_url_for_daemon(
-                "ws://127.0.0.1:9222/devtools/page/1",
-                "http://127.0.0.1:19222/",
-                None
-            ),
-            "ws://127.0.0.1:19222/devtools/page/1"
-        );
-    }
-
-    #[test]
-    fn parse_cdp_target_info_reads_id_and_ws() {
-        let val = json!({
-            "id": "page-1",
-            "webSocketDebuggerUrl": "ws://0.0.0.0:9222/devtools/page/page-1"
-        });
-        assert_eq!(
-            parse_cdp_target_info(&val),
-            Some((
-                "page-1".to_string(),
-                "ws://0.0.0.0:9222/devtools/page/page-1".to_string()
-            ))
-        );
-    }
-
-    /// Live end-to-end verification against official MIT Blood Browser running in Docker Desktop
-    /// on Windows (or native/WSL on Linux/macOS): verifies SHA-256 install, daemon startup,
-    /// localhost dev-server reachability, JS eval, AX tree, PNG screenshot, and clean teardown.
-    #[tokio::test]
-    #[ignore = "live network/docker integration test"]
-    async fn live_blood_browser_install_cdp_and_localhost_smoke() {
-        use std::io::{Read, Write};
-        use std::net::TcpListener;
-        use std::time::Instant;
-
-        // 1. Spin up a real local Windows HTTP test server on 127.0.0.1:<port>
-        let listener = TcpListener::bind("0.0.0.0:0").expect("bind local test server");
-        let port = listener.local_addr().unwrap().port();
-        std::thread::spawn(move || {
-            for stream in listener.incoming().flatten().take(12) {
-                let mut stream = stream;
-                let mut buf = [0u8; 2048];
-                let _ = stream.read(&mut buf);
-                let body = r#"<!doctype html><html><head><title>Kite Blood Smoke</title></head><body><main><h1>Hello Blood</h1><button id="go" onclick="document.title='Clicked OK'">Run Action</button><script>window.__kite_sum = 21 + 21;</script></main></body></html>"#;
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.len(),
-                    body
-                );
-                let _ = stream.write_all(resp.as_bytes());
-                let _ = stream.flush();
-            }
-        });
-
-        // 2. Ensure binary installed (SHA-256 verified)
-        let transport = if crate::blood_browser::config::native_cdp_supported() {
-            kite_browser_core::engine::BloodTransportMode::Native
-        } else {
-            kite_browser_core::engine::BloodTransportMode::Docker
-        };
-        let managed = crate::blood_browser::config::managed_binary_path_for_transport(transport)
-            .expect("managed binary path");
-        if !managed.exists() {
-            let inst = crate::blood_browser::installer::install_blood_browser_for_transport(
-                transport,
-                None,
-            )
-            .await
-            .expect("SHA-256 verified install");
-            eprintln!("[smoke] installed {} sha256={}", inst.version, inst.sha256);
-        }
-
-        // 3. Start daemon & open real localhost page over persistent Blood CDP WS
-        let t0 = Instant::now();
-        let url = format!("http://localhost:{port}/");
-        let sid = "blood-smoke-tab-1";
-        let frame = open_blood_surface(None, sid, &url, 1024, 640)
-            .await
-            .expect("open_blood_surface");
-        let open_ms = t0.elapsed().as_millis();
-        let b64 = frame.get("dataBase64").and_then(Value::as_str).unwrap_or("");
-        assert!(b64.len() > 200, "expected real PNG base64 frame, got {} bytes", b64.len());
-
-        // 4. Verify JS execution & DOM reachability
-        let eval = call_surface_cdp(
-            sid,
-            "Runtime.evaluate",
-            json!({ "expression": "JSON.stringify({ title: document.title, sum: window.__kite_sum })", "returnByValue": true }),
-            5000,
-        )
-        .await
-        .expect("Runtime.evaluate");
-        let raw_val = eval
-            .get("result")
-            .and_then(|r| r.get("value"))
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        eprintln!("[smoke] open_ms={open_ms} frame_b64_len={} eval={raw_val}", b64.len());
-        assert!(raw_val.contains("Kite Blood Smoke"), "unexpected eval: {raw_val}");
-        assert!(raw_val.contains("42"), "JS did not execute: {raw_val}");
-
-        // 5. Verify AX tree & interactive click via agent_dispatch
-        let ax = call_surface_cdp(sid, "Accessibility.getFullAXTree", json!({ "depth": 10 }), 5000).await;
-        eprintln!("[smoke] ax_ok={} keys={:?}", ax.is_ok(), ax.as_ref().ok().and_then(Value::as_object).map(|m| m.keys().collect::<Vec<_>>()));
-
-        let click_res = crate::blood_browser::agent_dispatch::execute_blood_surface_action(
-            None,
-            &json!({ "op": "click", "selector": "#go" }),
-            "act",
-            sid,
-            "smoke-session",
-            "smoke-agent",
-            "local",
-            "blood",
-        )
-        .await;
-        assert_eq!(click_res.get("ok").and_then(Value::as_bool), Some(true), "click failed: {click_res}");
-
-        let after_click = call_surface_cdp(
-            sid,
-            "Runtime.evaluate",
-            json!({ "expression": "document.title", "returnByValue": true }),
-            5000,
-        )
-        .await
-        .expect("title after click");
-        let clicked_title = after_click.get("result").and_then(|r| r.get("value")).and_then(Value::as_str).unwrap_or("");
-        eprintln!("[smoke] clicked_title={clicked_title}");
-        assert_eq!(clicked_title, "Clicked OK");
-
-        // 6. Clean teardown
-        close_all_blood_surfaces();
-        crate::blood_browser::daemon::stop_blood_daemon();
-    }
-}
+#[path = "session_tests.rs"]
+mod tests;

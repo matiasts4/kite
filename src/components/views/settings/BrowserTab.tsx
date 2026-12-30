@@ -20,6 +20,7 @@ import {
 import { useMessages } from '../../../lib/i18n';
 import { settingsRuntimeMessages } from '../../../lib/i18n/messages/settingsRuntime';
 import { SegmentedIndicator } from '../../ui/SegmentedIndicator';
+import { BrowserEngineCard } from './BrowserEngineCard';
 import './browser-settings.css';
 
 const DEFAULT_POLICY: BrowserActuationPolicy = {
@@ -228,6 +229,9 @@ export const BrowserTab: React.FC = () => {
           </button>
         </div>
       )}
+
+      {/* 0. Pluggable Browser Engine */}
+      <BrowserEngineCard />
 
       {/* 1. Navigation & behavior */}
       <section className="settings-group" aria-labelledby="settings-browser-behavior-title">

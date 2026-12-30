@@ -36,6 +36,10 @@ import { BrowserCostStrip } from './browser/BrowserCostStrip';
 import { BrowserNavigationError } from './browser/BrowserNavigationError';
 import { BrowserServersPopover } from './browser/BrowserServersPopover';
 import { BrowserStartScreen } from './browser/BrowserStartScreen';
+import { BrowserDisabledScreen } from './browser/BrowserDisabledScreen';
+import { BloodCanvasViewport } from './browser/BloodCanvasViewport';
+import { BrowserFreezeUnderlay } from './browser/BrowserFreezeUnderlay';
+import { useBrowserEngineMode } from './browser/useBrowserEngineMode';
 import { BrowserFindBar } from './browser/BrowserFindBar';
 import { BrowserToolbar } from './browser/BrowserToolbar';
 import { BrowserInspectorDrawer } from './browser/BrowserInspectorDrawer';
@@ -147,6 +151,7 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
   navigationNonce,
 }) => {
   const { t } = useMessages(browserMarketplacePanelsMessages);
+  const { engineMode, switchingEngine, switchEngine } = useBrowserEngineMode();
   const session = useMemo(
     () => getBrowserSurfaceSession(workspaceId, scopeKey),
     [workspaceId, scopeKey]
@@ -836,42 +841,14 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
         className={`browser-pane-content${isAgentControlled ? ' browser-pane-content--agent-controlled' : ''}`}
       >
         <div className="browser-runtime">
-          {/* Decoded underlay behind native WebView2 HWND to prevent flicker on popover occlusion */}
-          {canRenderFreezeBackdrop && freezeFrameSrc && (
-            <div
-              className={`browser-freeze-backdrop${effectiveOccluded ? ' browser-freeze-backdrop--occluded' : ''}`}
-              data-testid={effectiveOccluded ? 'browser-freeze-backdrop' : 'browser-freeze-underlay'}
-              aria-hidden="true"
-              style={
-                showDevicePreview && localFittedBounds
-                  ? {
-                      left: localFittedBounds.x,
-                      top: localFittedBounds.y,
-                      width: localFittedBounds.width,
-                      height: localFittedBounds.height,
-                      right: 'auto',
-                      bottom: 'auto',
-                    }
-                  : undefined
-              }
-            >
-              <img
-                src={freezeFrameSrc}
-                alt=""
-                decoding="sync"
-                className={`browser-freeze-backdrop__img${
-                  freezeFrame?.width && freezeFrame?.height && !showDevicePreview
-                    ? ' browser-freeze-backdrop__img--sized'
-                    : ''
-                }`}
-                style={
-                  freezeFrame?.width && freezeFrame?.height && !showDevicePreview
-                    ? { width: freezeFrame.width, height: freezeFrame.height }
-                    : undefined
-                }
-              />
-            </div>
-          )}
+          <BrowserFreezeUnderlay
+            visible={canRenderFreezeBackdrop && view?.engine !== 'blood'}
+            src={freezeFrameSrc}
+            occluded={effectiveOccluded}
+            showDevicePreview={showDevicePreview}
+            localFittedBounds={localFittedBounds}
+            freezeFrame={freezeFrame}
+          />
 
           {/* Native Kite-themed error screen when page fails to reach host/server */}
           {phase === 'ready' && view?.navigationError && (
@@ -889,8 +866,11 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
             />
           )}
 
-          {/* Native WebView2 Mounting Anchor (Bounds Reference & Device Frame Overlay) */}
+          {/* Native WebView2 Mounting Anchor or Interactive Blood Canvas Viewport */}
           <div className="browser-runtime__anchor" ref={anchorRef}>
+            {engineMode !== 'disabled' && phase === 'ready' && view?.engine === 'blood' && (
+              <BloodCanvasViewport surfaceId={view.surfaceId} url={view.displayUrl} />
+            )}
             {showDevicePreview && localFittedBounds !== null && (
               <>
                 <div
@@ -922,8 +902,16 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
             )}
           </div>
 
+          {/* Disabled Engine Screen (0 RAM) */}
+          {engineMode === 'disabled' && (
+            <BrowserDisabledScreen
+              busy={switchingEngine}
+              onSelectEngine={(mode) => void switchEngine(mode)}
+            />
+          )}
+
           {/* Initial Blank Start Screen */}
-          {phase === 'blank' && (
+          {engineMode !== 'disabled' && phase === 'blank' && (
             <BrowserStartScreen
               scopeKey={scopeKey}
               startInput={startInput}

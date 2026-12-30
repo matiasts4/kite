@@ -176,6 +176,8 @@ export interface BrowserSurfaceView {
   zoomFactor?: number;
   spawnedPopups?: string[];
   faviconUrl?: string | null;
+  suspended?: boolean;
+  engine?: 'webview2' | 'blood' | string;
 }
 
 export interface SubagentMeta {
@@ -783,6 +785,34 @@ export interface BrowserDomainRule {
   decision: unknown;
 }
 
+export type BrowserEngineMode = 'webview2' | 'blood' | 'disabled';
+
+export type BloodTransportMode = 'auto' | 'native' | 'wsl' | 'docker' | 'external';
+
+export interface BloodRuntimeConfig {
+  transport: BloodTransportMode;
+  binaryPath?: string | null;
+  externalCdpUrl?: string | null;
+  wslDistro?: string | null;
+}
+
+export interface BrowserEngineStatus {
+  engineMode: BrowserEngineMode;
+  bloodRuntime: BloodRuntimeConfig;
+  effectiveTransport: BloodTransportMode | null;
+  bloodInstalled: boolean;
+  bloodBinaryPath: string | null;
+  bloodVersion: string | null;
+  bloodRunning: boolean;
+  bloodCdpUrl: string | null;
+  dockerAvailable: boolean;
+  wslDistros: string[];
+  nativeCdpSupported: boolean;
+  activeWebview2Surfaces: number;
+  activeBloodSurfaces: number;
+  lastError: string | null;
+}
+
 export interface BrowserActuationPolicy {
   rules: BrowserDomainRule[];
   autoAllowDiscoveredLoopback: boolean;
@@ -791,6 +821,8 @@ export interface BrowserActuationPolicy {
   allowCrossOriginIframes: boolean;
   downloadRules?: BrowserDomainRule[];
   downloadDir?: string | null;
+  engineMode?: BrowserEngineMode;
+  bloodRuntime?: BloodRuntimeConfig;
 }
 
 export interface ModelPricingRowView {

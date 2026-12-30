@@ -143,3 +143,15 @@
 .browser-settings__chip-rm:hover {
   color: var(--text-primary);
 }
+
+.browser-settings__engine-meta {
+  padding-top: 6px;
+  padding-bottom: 10px;
+}
+
+.browser-settings__engine-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}

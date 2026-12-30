@@ -332,21 +332,23 @@ html[data-statusbar-visible='true'] {
   color: var(--text-primary);
 }
 
-/* Right-cluster assistant orb & notification bell */
+/* Right-cluster assistant aperture glyph & notification bell */
 .kite-statusbar-operator-btn {
   justify-content: center;
-  min-width: 22px;
+  min-width: 24px;
   padding: 0 5px;
+  color: var(--text-secondary);
+}
+.kite-statusbar-operator-btn:hover {
+  color: var(--text-primary);
 }
 .kite-statusbar-operator-btn .zed-mini-orb {
   width: 11px;
   height: 11px;
-  box-shadow:
-    inset 0 -1px 2px color-mix(in srgb, var(--pane) 48%, transparent),
-    0 0 4px color-mix(in srgb, var(--accent) 35%, transparent);
+  box-shadow: none;
 }
 .kite-statusbar-operator-btn .zed-mini-orb[data-active='true'] {
-  box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 55%, transparent);
+  box-shadow: none;
 }
 .kite-statusbar-operator-btn:hover .zed-mini-orb { transform: scale(1.08); }
 .kite-statusbar-operator-btn:hover .zed-mini-orb::after {

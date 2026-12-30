@@ -315,9 +315,23 @@ export function useSidebarWidth({
           window.dispatchEvent(new Event(BROWSER_DRAG_BOUNDS_EVENT));
         });
       }
-      void setBrowserDragPassthrough(false).catch((err) => {
-        console.warn('[useSidebarWidth] Failed to disable browser drag passthrough:', err);
-      });
+      void setBrowserDragPassthrough(false)
+        .catch((err) => {
+          console.warn('[useSidebarWidth] Failed to disable browser drag passthrough:', err);
+        })
+        .finally(() => {
+          const flushFinal = () => {
+            invalidateBrowserChromeRectCache();
+            window.dispatchEvent(
+              new CustomEvent(BROWSER_DRAG_BOUNDS_EVENT, { detail: { forceFullPresent: true } }),
+            );
+          };
+          if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(() => requestAnimationFrame(flushFinal));
+          } else {
+            flushFinal();
+          }
+        });
     };
 
     dragCleanupRef.current = stopDragging;

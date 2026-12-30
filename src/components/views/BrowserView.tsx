@@ -437,12 +437,7 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
     },
     [],
   );
-  const freezeFrameSrcRef = useRef(freezeFrameSrc);
-  freezeFrameSrcRef.current = freezeFrameSrc;
-  const viewEngineRef = useRef(view?.engine);
-  viewEngineRef.current = view?.engine;
-  const canFreezeDuringDrag = useCallback(() => Boolean(freezeFrameSrcRef.current && viewEngineRef.current !== 'blood'), []);
-  useBrowserResizeSync({ anchorRef, session, isDeviceMode, onAnchorBoxChange: handleAnchorBoxChange, canFreezeDuringDrag });
+  useBrowserResizeSync({ anchorRef, session, isDeviceMode, onAnchorBoxChange: handleAnchorBoxChange });
 
   // Record visited URLs into persisted history once a page finishes loading.
   useEffect(() => {
@@ -683,8 +678,9 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
   const canRenderFreezeBackdrop =
     phase === 'ready' &&
     !hasNavError &&
+    !isDraggingResize &&
     Boolean(freezeFrameSrc) &&
-    (isDraggingResize || freezeFrameAspectOk);
+    freezeFrameAspectOk;
 
   return (
     <div
@@ -860,7 +856,7 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
           <BrowserFreezeUnderlay
             visible={canRenderFreezeBackdrop && view?.engine !== 'blood'}
             src={freezeFrameSrc}
-            occluded={effectiveOccluded || isDraggingResize}
+            occluded={effectiveOccluded}
             showDevicePreview={showDevicePreview}
             localFittedBounds={localFittedBounds}
             freezeFrame={freezeFrame}

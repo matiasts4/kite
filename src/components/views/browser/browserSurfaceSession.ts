@@ -18,6 +18,7 @@ import {
   type BrowserBounds,
   type BrowserViewport,
 } from './browserGeometry';
+import { OutwardExpandPipeline, defaultNowMs } from './browserExpandPipeline';
 import {
   isBrowserNotFound,
   messageOf,
@@ -127,16 +128,6 @@ async function closeSurfaceSafely(
   return false;
 }
 
-interface DeferredOutwardExpand {
-  request: PresentationRequest;
-  commitTick: number;
-  framesRemaining: number;
-}
-
-// Wait 2 rAFs before outward HWND expansion so parent DWM paints first (0-frame lag on shrink).
-const OUTWARD_EXPAND_PAINT_FRAMES = 2;
-const MAX_DEFERRED_EXPAND_QUEUE = 4;
-
 export class BrowserSurfaceSession {
   private state: BrowserSessionState;
   private readonly listeners = new Set<() => void>();
@@ -147,15 +138,12 @@ export class BrowserSurfaceSession {
   private presentationInFlight: PresentationRequest | null = null;
   private lastAppliedPresentation: PresentationRequest | null = null;
   private presentationDrain: Promise<void> | null = null;
-  private expandQueue: DeferredOutwardExpand[] = [];
-  private expandRafId: number | null = null;
-  private expandPipelineTick = 0;
+  private readonly expandPipeline: OutwardExpandPipeline<PresentationRequest>;
   private zeroRectRafId: number | null = null;
   private zeroRectRetryCount = 0;
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private pollInFlight = false;
   private occluded = false;
-  private dragHidden = false;
   private liveDragging = false;
   private disposed = false;
   private pendingCloseTarget: BrowserTargetRef | null = null;
@@ -166,9 +154,16 @@ export class BrowserSurfaceSession {
     private readonly owner: BrowserOwnerRef,
     private readonly api: BrowserSurfaceApi,
     private readonly measure: BrowserMeasure,
-    private readonly isNative: () => boolean
+    private readonly isNative: () => boolean,
+    now: () => number = defaultNowMs
   ) {
     this.state = initialState({ ...DEFAULT_BROWSER_VIEWPORT });
+    this.expandPipeline = new OutwardExpandPipeline<PresentationRequest>(
+      now,
+      () => this.generation,
+      () => !this.disposed && this.closing === null && !this.occluded,
+      (ready) => this.applyMatureOutwardExpand(ready)
+    );
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -204,14 +199,6 @@ export class BrowserSurfaceSession {
     else this.updatePolling();
   };
 
-  /** Temporarily hides the native WebView2 HWND during splitter drag while a freeze-frame renders. */
-  setDragHidden = (hidden: boolean): void => {
-    if (this.disposed || this.dragHidden === hidden) return;
-    this.dragHidden = hidden;
-    if (hidden) this.clearExpandPipeline();
-    this.refreshPresentation(true);
-  };
-
   /** Recomputes bounds and visibility from the anchor and queues a presentation update if needed. */
   refreshPresentation = (forceFullPresent = false): void => {
     const view = this.state.view;
@@ -240,7 +227,7 @@ export class BrowserSurfaceSession {
     const request: PresentationRequest = {
       target: targetOf(this.owner, view.surfaceId, view.descriptorId),
       bounds: this.lastBounds,
-      visible: measured !== null && anchor !== null && anchor.visible && !this.occluded && !this.dragHidden,
+      visible: measured !== null && anchor !== null && anchor.visible && !this.occluded,
       generation: this.generation,
       forceFullPresent,
     };
@@ -837,32 +824,14 @@ export class BrowserSurfaceSession {
   }
 
   private clearExpandPipeline(): void {
-    this.expandQueue = [];
-    if (this.expandRafId !== null && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(this.expandRafId);
-    }
-    this.expandRafId = null;
+    this.expandPipeline.clear();
   }
 
   private clampExpandQueueInward(limitBounds: BrowserBounds): void {
-    if (this.expandQueue.length === 0) return;
     const appliedBounds = this.lastAppliedPresentation?.visible
       ? this.lastAppliedPresentation.bounds
       : null;
-    const nextQueue: DeferredOutwardExpand[] = [];
-    for (const entry of this.expandQueue) {
-      const clamped = intersectBoundsInward(entry.request.bounds, limitBounds);
-      if (clamped === null) continue;
-      if (appliedBounds !== null && !boundsExpandOutward(appliedBounds, clamped)) continue;
-      nextQueue.push({
-        ...entry,
-        request: { ...entry.request, bounds: clamped },
-      });
-    }
-    this.expandQueue = nextQueue;
-    if (this.expandQueue.length === 0) {
-      this.clearExpandPipeline();
-    }
+    this.expandPipeline.clampInward(limitBounds, appliedBounds);
   }
 
   private enqueueOutwardExpand(request: PresentationRequest): void {
@@ -875,94 +844,33 @@ export class BrowserSurfaceSession {
     ) {
       this.presentationPending = null;
     }
+    this.expandPipeline.enqueue(request);
+  }
 
-    const tail = this.expandQueue[this.expandQueue.length - 1];
+  private applyMatureOutwardExpand(ready: PresentationRequest): void {
+    const anchor = this.anchor;
+    const view = this.state.view;
+    const liveBounds = anchor !== null && anchor.visible ? this.visibleAnchorBounds() : null;
     if (
-      tail !== undefined &&
-      tail.request.generation === request.generation &&
-      tail.request.target.surfaceId === request.target.surfaceId &&
-      sameBounds(tail.request.bounds, request.bounds)
+      liveBounds === null ||
+      view === null ||
+      view.surfaceId !== ready.target.surfaceId ||
+      ready.generation !== this.generation
     ) {
-      // Exact same target bounds already committed in an earlier frame; preserve its countdown.
-      this.scheduleExpandPipelineFrame();
       return;
     }
-
-    if (tail !== undefined && tail.commitTick === this.expandPipelineTick) {
-      // Coalesce multiple notifications (e.g. drag event + ResizeObserver) within the same frame.
-      tail.request = request;
-      tail.framesRemaining = OUTWARD_EXPAND_PAINT_FRAMES;
-    } else {
-      this.expandQueue.push({
-        request,
-        commitTick: this.expandPipelineTick,
-        framesRemaining: OUTWARD_EXPAND_PAINT_FRAMES,
-      });
-      if (this.expandQueue.length > MAX_DEFERRED_EXPAND_QUEUE) {
-        this.expandQueue.splice(0, this.expandQueue.length - MAX_DEFERRED_EXPAND_QUEUE);
-      }
-    }
-    this.scheduleExpandPipelineFrame();
-  }
-
-  private scheduleExpandPipelineFrame(): void {
-    if (this.expandRafId !== null || this.expandQueue.length === 0) return;
-    if (typeof requestAnimationFrame !== 'function') return;
-    this.expandRafId = requestAnimationFrame(() => {
-      this.expandRafId = null;
-      this.flushExpandPipelineFrame();
-    });
-  }
-
-  private flushExpandPipelineFrame(): void {
-    if (this.disposed || this.closing !== null || this.occluded || this.expandQueue.length === 0) {
-      this.clearExpandPipeline();
-      return;
-    }
-    this.expandPipelineTick += 1;
-
-    let ready: PresentationRequest | null = null;
-    const remaining: DeferredOutwardExpand[] = [];
-    for (const entry of this.expandQueue) {
-      if (entry.request.generation !== this.generation) continue;
-      entry.framesRemaining -= 1;
-      if (entry.framesRemaining <= 0) {
-        ready = entry.request;
-      } else {
-        remaining.push(entry);
-      }
-    }
-    this.expandQueue = remaining;
-
-    if (ready !== null) {
-      const anchor = this.anchor;
-      const view = this.state.view;
-      const liveBounds = anchor !== null && anchor.visible ? this.visibleAnchorBounds() : null;
-      if (
-        liveBounds !== null &&
-        view !== null &&
-        view.surfaceId === ready.target.surfaceId &&
-        ready.generation === this.generation
-      ) {
-        // Clamp against the live anchor so a queued expansion can never exceed the current DOM box.
-        const safeBounds = intersectBoundsInward(ready.bounds, liveBounds);
-        if (safeBounds !== null) {
-          const applied = this.lastAppliedPresentation;
-          const alreadyApplied =
-            applied !== null &&
-            applied.visible &&
-            applied.generation === ready.generation &&
-            applied.target.surfaceId === ready.target.surfaceId &&
-            sameBounds(applied.bounds, safeBounds);
-          if (!alreadyApplied) {
-            this.applyVisibleFastResize({ ...ready, bounds: safeBounds });
-          }
-        }
-      }
-    }
-
-    if (this.expandQueue.length > 0) {
-      this.scheduleExpandPipelineFrame();
+    // Clamp against the live anchor so a queued expansion can never exceed the current DOM box.
+    const safeBounds = intersectBoundsInward(ready.bounds, liveBounds);
+    if (safeBounds === null) return;
+    const applied = this.lastAppliedPresentation;
+    const alreadyApplied =
+      applied !== null &&
+      applied.visible &&
+      applied.generation === ready.generation &&
+      applied.target.surfaceId === ready.target.surfaceId &&
+      sameBounds(applied.bounds, safeBounds);
+    if (!alreadyApplied) {
+      this.applyVisibleFastResize({ ...ready, bounds: safeBounds });
     }
   }
 

@@ -387,12 +387,15 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
     const prevRaf = globalThis.requestAnimationFrame;
     const prevCancelRaf = globalThis.cancelAnimationFrame;
     let nextRafId = 1;
+    let clockMs = 1000;
     const rafCallbacks = new Map<number, FrameRequestCallback>();
-    const flushNextFrame = () => {
+    const flushNextFrame = (stepMs = 16.7) => {
+      clockMs += stepMs;
+      const frameTime = clockMs;
       const batch = [...rafCallbacks.entries()];
       rafCallbacks.clear();
       for (const [, cb] of batch) {
-        cb(16.7);
+        cb(frameTime);
       }
     };
     globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
@@ -422,7 +425,8 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
           close: vi.fn(async () => ({ closed: true })),
         },
         () => ({ ...currentBounds }),
-        () => true
+        () => true,
+        () => clockMs
       );
 
       const el = {} as Element;
@@ -512,6 +516,119 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
       flushNextFrame();
       flushNextFrame();
       expect(resizeBounds).not.toHaveBeenCalled();
+    } finally {
+      globalThis.requestAnimationFrame = prevRaf;
+      globalThis.cancelAnimationFrame = prevCancelRaf;
+    }
+  });
+
+  it('prevents same-frame rAF clobbering/decrement and enforces the 28ms paint-commit floor on 120Hz displays', async () => {
+    const { BrowserSurfaceSession } = await import('./browserSurfaceSession');
+    const prevRaf = globalThis.requestAnimationFrame;
+    const prevCancelRaf = globalThis.cancelAnimationFrame;
+    let nextRafId = 1;
+    let clockMs = 1000;
+    const rafCallbacks = new Map<number, FrameRequestCallback>();
+    const runRafAt = (frameTime: number) => {
+      const batch = [...rafCallbacks.entries()];
+      rafCallbacks.clear();
+      for (const [, cb] of batch) {
+        cb(frameTime);
+      }
+    };
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      const id = nextRafId++;
+      rafCallbacks.set(id, cb);
+      return id;
+    }) as typeof requestAnimationFrame;
+    globalThis.cancelAnimationFrame = ((id: number) => {
+      rafCallbacks.delete(id);
+    }) as typeof cancelAnimationFrame;
+
+    try {
+      const initialView = makeSurface({ surfaceId: 'surf-hz-gate', descriptorId: 'desc-hz', revision: 1 });
+      let currentBounds = { x: 800, y: 100, width: 566, height: 700 };
+      const present = vi.fn(async () => ({ ...initialView, revision: 2 }));
+      const resizeBounds = vi.fn(async () => ({ ok: true }));
+
+      const session = new BrowserSurfaceSession(
+        { workspaceId: 'ws-1', paneId: 'pane-1', descriptorId: 'desc-hz', ownerThreadId: null },
+        {
+          create: vi.fn(async () => initialView),
+          navigate: vi.fn(async () => initialView),
+          control: vi.fn(async () => initialView),
+          read: vi.fn(async () => initialView),
+          present,
+          resizeBounds,
+          close: vi.fn(async () => ({ closed: true })),
+        },
+        () => ({ ...currentBounds }),
+        () => true,
+        () => clockMs
+      );
+
+      session.setAnchor({} as Element, true);
+      await session.attachSurface(initialView);
+      await Promise.resolve();
+      await Promise.resolve();
+      session.setLiveDragging(true);
+
+      // Case A: dragRafId runs BEFORE expandRafId in Frame 1 (60Hz).
+      // Frame 0 (vsync 1000, callback runs at 1001ms): expand left to x=760.
+      clockMs = 1001;
+      currentBounds = { x: 760, y: 100, width: 606, height: 700 };
+      session.refreshPresentation();
+      expect(resizeBounds).not.toHaveBeenCalled();
+
+      // Frame 1 (vsync 1016.7): dragRafId runs first at 1017.2ms with x=720 BEFORE expandRafId runs for 1016.7.
+      clockMs = 1017.2;
+      currentBounds = { x: 720, y: 100, width: 646, height: 700 };
+      session.refreshPresentation();
+      // Now expandRafId runs in the SAME Frame 1 with rafTime=1016.7 <= 1017.2.
+      runRafAt(1016.7);
+      expect(resizeBounds).not.toHaveBeenCalled();
+
+      // Frame 2 (vsync 1033.4): x=760 (not clobbered!) matures at 32.4ms; x=720 must NOT fire yet (only 16.2ms elapsed).
+      clockMs = 1033.6;
+      runRafAt(1033.4);
+      expect(resizeBounds).toHaveBeenCalledTimes(1);
+      expect(resizeBounds).toHaveBeenLastCalledWith(
+        expect.objectContaining({ bounds: expect.objectContaining({ x: 760, width: 606 }) })
+      );
+
+      // Frame 3 (vsync 1050.1): x=720 now matures after 2 full future frames & 32.9ms.
+      clockMs = 1050.3;
+      runRafAt(1050.1);
+      expect(resizeBounds).toHaveBeenCalledTimes(2);
+      expect(resizeBounds).toHaveBeenLastCalledWith(
+        expect.objectContaining({ bounds: expect.objectContaining({ x: 720, width: 646 }) })
+      );
+
+      // Case B: High-refresh-rate 120Hz monitor (8.33ms per frame).
+      // 2 rAFs is only 16.7ms — must wait until >= 28ms (Frame 4 at 33.3ms) so HWND never overshoots parent DWM paint.
+      resizeBounds.mockClear();
+      clockMs = 2000.5;
+      currentBounds = { x: 680, y: 100, width: 686, height: 700 };
+      session.refreshPresentation();
+
+      // Frame 1 (8.33ms), Frame 2 (16.67ms), Frame 3 (25.00ms): still below 28ms paint-commit floor.
+      clockMs = 2008.5;
+      runRafAt(2008.33);
+      expect(resizeBounds).not.toHaveBeenCalled();
+      clockMs = 2016.8;
+      runRafAt(2016.67);
+      expect(resizeBounds).not.toHaveBeenCalled();
+      clockMs = 2025.2;
+      runRafAt(2025.0);
+      expect(resizeBounds).not.toHaveBeenCalled();
+
+      // Frame 4 (33.33ms >= 28ms): flushes smoothly.
+      clockMs = 2033.5;
+      runRafAt(2033.33);
+      expect(resizeBounds).toHaveBeenCalledTimes(1);
+      expect(resizeBounds).toHaveBeenLastCalledWith(
+        expect.objectContaining({ bounds: expect.objectContaining({ x: 680, width: 686 }) })
+      );
     } finally {
       globalThis.requestAnimationFrame = prevRaf;
       globalThis.cancelAnimationFrame = prevCancelRaf;

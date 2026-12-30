@@ -77,45 +77,69 @@ describe('useBrowserResizeSync retained-surface-attached recovery', () => {
     expect(refreshPresentation).toHaveBeenCalledWith(true);
   });
 
-  it('hides the native HWND during splitter drag when a freeze-frame is ready and restores on release', () => {
-    const refreshPresentation = vi.fn();
-    const setLiveDragging = vi.fn();
-    const setDragHidden = vi.fn();
-    const session = {
-      refreshPresentation,
-      setLiveDragging,
-      setDragHidden,
-    } as unknown as BrowserSurfaceSession;
+  it('keeps native WebView2 live during splitter drag and settles with a double-rAF forceFullPresent on release', () => {
+    const prevRaf = globalThis.requestAnimationFrame;
+    const prevCancelRaf = globalThis.cancelAnimationFrame;
+    let nextRafId = 1;
+    const rafCallbacks = new Map<number, FrameRequestCallback>();
+    const flushFrame = () => {
+      const batch = [...rafCallbacks.entries()];
+      rafCallbacks.clear();
+      for (const [, cb] of batch) cb(16.7);
+    };
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      const id = nextRafId++;
+      rafCallbacks.set(id, cb);
+      return id;
+    }) as typeof requestAnimationFrame;
+    globalThis.cancelAnimationFrame = ((id: number) => {
+      rafCallbacks.delete(id);
+    }) as typeof cancelAnimationFrame;
 
-    function FreezeHost() {
-      const anchorRef = useRef<HTMLDivElement | null>(null);
-      useBrowserResizeSync({
-        anchorRef,
-        session,
-        isDeviceMode: false,
-        onAnchorBoxChange: () => undefined,
-        canFreezeDuringDrag: () => true,
+    try {
+      const refreshPresentation = vi.fn();
+      const setLiveDragging = vi.fn();
+      const session = {
+        refreshPresentation,
+        setLiveDragging,
+      } as unknown as BrowserSurfaceSession;
+
+      render(<TestHost session={session} />);
+      refreshPresentation.mockClear();
+      setLiveDragging.mockClear();
+
+      act(() => {
+        window.dispatchEvent(new CustomEvent('kite:browser-drag-state', { detail: { dragging: true } }));
       });
-      return <div ref={anchorRef} />;
+      expect(setLiveDragging).toHaveBeenCalledWith(true);
+
+      // Live drag bounds events must push non-forced live resize updates (never hide HWND).
+      act(() => {
+        window.dispatchEvent(new CustomEvent('kite:browser-drag-bounds', { detail: {} }));
+      });
+      expect(refreshPresentation).toHaveBeenCalledWith(false);
+      refreshPresentation.mockClear();
+
+      // Releasing drag pushes a live sync first and waits 2 paint frames before forcing full present.
+      act(() => {
+        window.dispatchEvent(new CustomEvent('kite:browser-drag-state', { detail: { dragging: false } }));
+      });
+      expect(setLiveDragging).toHaveBeenCalledWith(false);
+      expect(refreshPresentation).toHaveBeenCalledWith(false);
+      expect(refreshPresentation).not.toHaveBeenCalledWith(true);
+
+      act(() => {
+        flushFrame();
+      });
+      expect(refreshPresentation).not.toHaveBeenCalledWith(true);
+
+      act(() => {
+        flushFrame();
+      });
+      expect(refreshPresentation).toHaveBeenCalledWith(true);
+    } finally {
+      globalThis.requestAnimationFrame = prevRaf;
+      globalThis.cancelAnimationFrame = prevCancelRaf;
     }
-
-    render(<FreezeHost />);
-    refreshPresentation.mockClear();
-
-    act(() => {
-      window.dispatchEvent(new CustomEvent('kite:browser-drag-state', { detail: { dragging: true } }));
-    });
-    expect(setDragHidden).toHaveBeenCalledWith(true);
-
-    // Per-frame drag bounds events must not push SetWindowPos updates while frozen.
-    act(() => {
-      window.dispatchEvent(new CustomEvent('kite:browser-drag-bounds', { detail: {} }));
-    });
-    expect(refreshPresentation).not.toHaveBeenCalled();
-
-    act(() => {
-      window.dispatchEvent(new CustomEvent('kite:browser-drag-state', { detail: { dragging: false } }));
-    });
-    expect(setDragHidden).toHaveBeenCalledWith(false);
   });
 });

@@ -13,7 +13,6 @@ export interface UseBrowserResizeSyncOptions {
   session: BrowserSurfaceSession;
   isDeviceMode: boolean;
   onAnchorBoxChange: (next: { width: number; height: number } | null) => void;
-  canFreezeDuringDrag?: () => boolean;
 }
 
 /**
@@ -31,14 +30,11 @@ export function useBrowserResizeSync({
   session,
   isDeviceMode,
   onAnchorBoxChange,
-  canFreezeDuringDrag,
 }: UseBrowserResizeSyncOptions): void {
   const isDeviceModeRef = useRef<boolean>(isDeviceMode);
   isDeviceModeRef.current = isDeviceMode;
   const onAnchorBoxChangeRef = useRef(onAnchorBoxChange);
   onAnchorBoxChangeRef.current = onAnchorBoxChange;
-  const canFreezeDuringDragRef = useRef(canFreezeDuringDrag);
-  canFreezeDuringDragRef.current = canFreezeDuringDrag;
 
   useEffect(() => {
     if (!isDeviceMode) {
@@ -58,15 +54,26 @@ export function useBrowserResizeSync({
     let frameFlushId: number | null = null;
     let dragDedupRafId: number | null = null;
     let postDragSettleRafId: number | null = null;
+    let postDragSettleRaf2Id: number | null = null;
     let windowResizeSettleTimer: ReturnType<typeof setTimeout> | null = null;
     let syncedThisFrame = false;
     let dragSyncedThisFrame = false;
     let trailingNeeded = false;
     let draggingNow = false;
-    let frozenDuringDrag = false;
     let lastWindowScaleFactor: number | null = null;
     let wasMinimized = false;
     let active = true;
+
+    const cancelPostDragSettle = () => {
+      if (postDragSettleRafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(postDragSettleRafId);
+      }
+      postDragSettleRafId = null;
+      if (postDragSettleRaf2Id !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(postDragSettleRaf2Id);
+      }
+      postDragSettleRaf2Id = null;
+    };
 
     const syncAnchorBox = () => {
       if (!isDeviceModeRef.current) return;
@@ -94,10 +101,6 @@ export function useBrowserResizeSync({
 
     const onObservedResize = () => {
       if (draggingNow) {
-        if (frozenDuringDrag) {
-          syncAnchorBox();
-          return;
-        }
         // RightDock/Sidebar drag already dispatches BROWSER_DRAG_BOUNDS_EVENT in the same rAF.
         // Skip duplicate same-frame layout read + IPC push while preserving fallback syncs.
         if (dragSyncedThisFrame) return;
@@ -143,32 +146,19 @@ export function useBrowserResizeSync({
       draggingNow = Boolean(detail?.dragging);
       dragSyncedThisFrame = false;
       session.setLiveDragging(draggingNow);
-      if (postDragSettleRafId !== null && typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(postDragSettleRafId);
-        postDragSettleRafId = null;
-      }
-      if (draggingNow) {
-        if (
-          typeof session.setDragHidden === 'function' &&
-          Boolean(canFreezeDuringDragRef.current?.())
-        ) {
-          frozenDuringDrag = true;
-          session.setDragHidden(true);
-        }
-      } else {
-        const wasFrozen = frozenDuringDrag;
-        frozenDuringDrag = false;
-        if (wasFrozen && typeof session.setDragHidden === 'function') {
-          session.setDragHidden(false);
-        } else {
-          syncNow(false);
-        }
+      cancelPostDragSettle();
+      if (!draggingNow) {
+        syncNow(false);
         if (typeof requestAnimationFrame === 'function') {
           postDragSettleRafId = requestAnimationFrame(() => {
             postDragSettleRafId = null;
-            if (!draggingNow) {
-              syncNow(true);
-            }
+            if (draggingNow) return;
+            postDragSettleRaf2Id = requestAnimationFrame(() => {
+              postDragSettleRaf2Id = null;
+              if (!draggingNow) {
+                syncNow(true);
+              }
+            });
           });
         } else {
           syncNow(true);
@@ -179,10 +169,6 @@ export function useBrowserResizeSync({
     const onDragBounds = (event: Event) => {
       const detail = (event as CustomEvent<{ forceFullPresent?: boolean }> | undefined)?.detail;
       const force = Boolean(detail?.forceFullPresent);
-      if (draggingNow && frozenDuringDrag && !force) {
-        syncAnchorBox();
-        return;
-      }
       if (draggingNow && !force) {
         armDragFrameDedup();
       }
@@ -255,16 +241,11 @@ export function useBrowserResizeSync({
       if (dragDedupRafId !== null && typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(dragDedupRafId);
       }
-      if (postDragSettleRafId !== null && typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(postDragSettleRafId);
-      }
+      cancelPostDragSettle();
       if (windowResizeSettleTimer !== null) {
         window.clearTimeout(windowResizeSettleTimer);
       }
       if (draggingNow) {
-        if (frozenDuringDrag && typeof session.setDragHidden === 'function') {
-          session.setDragHidden(false);
-        }
         session.setLiveDragging(false);
       }
       observer.disconnect();

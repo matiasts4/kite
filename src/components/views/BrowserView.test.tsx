@@ -1648,4 +1648,66 @@ describe('BrowserView (Multi-Tab, Agent Takeover/Resume, Dev-Server Picker & Scr
     });
     expect(ipcMocks.navigateBrowserSurface).not.toHaveBeenCalled();
   });
+
+  it('keeps WebView2 live and hides freeze underlay during splitter drag', async () => {
+    ipcMocks.isTauriEnvironment.mockReturnValue(true);
+    const tab = makeSurface({
+      surfaceId: 'tab-live-drag',
+      descriptorId: 'desc-live-drag',
+      workspaceId: 'ws-live-drag',
+      ownerThreadId: 't-live-drag',
+      displayUrl: 'https://example.com/',
+      engine: 'webview2',
+    });
+    ipcMocks.listBrowserSurfaces.mockResolvedValue({ surfaces: [tab] });
+    ipcMocks.updateBrowserSurfacePresentation.mockResolvedValue(tab);
+    ipcMocks.captureBrowserSurfaceScreenshot.mockResolvedValue({
+      ok: true,
+      mimeType: 'image/jpeg',
+      dataBase64: 'ZmFrZQ==',
+      viewportWidth: 800,
+      viewportHeight: 600,
+    });
+
+    render(<BrowserView workspaceId="ws-live-drag" scopeKey="thread:t-live-drag" />);
+    act(() => {
+      requestAttachBrowserSurface({ surface: tab, scopeKey: 'thread:t-live-drag' });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('browser-tab-tab-live-drag')).toHaveAttribute('aria-selected', 'true');
+    });
+
+    // Warm the freeze frame via brief occlusion so freezeFrameSrc is populated before drag starts.
+    let releaseOcclusion: () => void = () => {};
+    act(() => {
+      releaseOcclusion = acquireBrowserOcclusion('test-warm-drag');
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('browser-freeze-backdrop')).toBeInTheDocument();
+    });
+    act(() => {
+      releaseOcclusion();
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('browser-freeze-underlay')).toBeInTheDocument();
+    });
+
+    ipcMocks.updateBrowserSurfacePresentation.mockClear();
+
+    // Starting a splitter drag must keep WebView2 live (never present visible=false) and hide the stale underlay.
+    act(() => {
+      window.dispatchEvent(new CustomEvent('kite:browser-drag-state', { detail: { dragging: true } }));
+    });
+    expect(screen.queryByTestId('browser-freeze-underlay')).toBeNull();
+    expect(screen.queryByTestId('browser-freeze-backdrop')).toBeNull();
+    const hiddenCalls = ipcMocks.updateBrowserSurfacePresentation.mock.calls.filter(
+      ([, , , visible]) => visible === false,
+    );
+    expect(hiddenCalls).toHaveLength(0);
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent('kite:browser-drag-state', { detail: { dragging: false } }));
+    });
+  });
 });

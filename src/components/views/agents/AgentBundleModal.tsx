@@ -1,7 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useMessages } from '../../../lib/i18n';
-import { agentConfigSkillsMessages } from '../../../lib/i18n/messages/agentConfigSkills';
+import { agentBundleModalMessages } from '../../../lib/i18n/messages/agentBundleModal';
 import { RECOMMENDED_SPECIALIST_TEMPLATES } from './agentPresets';
 import type { CuratedAgentTemplate } from './types';
 
@@ -28,13 +28,14 @@ export const AgentBundleModal: React.FC<AgentBundleModalProps> = ({
   onClose,
   onImported,
 }) => {
-  const { t } = useMessages(agentConfigSkillsMessages);
+  const { t } = useMessages(agentBundleModalMessages);
   const [exportedJson, setExportedJson] = useState<string>('');
   const [importJson, setImportJson] = useState<string>('');
   const [templates, setTemplates] = useState<CuratedAgentTemplate[]>([]);
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -85,14 +86,42 @@ export const AgentBundleModal: React.FC<AgentBundleModalProps> = ({
     }
   };
 
+  const handleFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    setError(null);
+    try {
+      const content = await file.text();
+      setImportJson(content);
+      setStatus(t('bundleFileLoaded', { name: file.name }));
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : t('bundleFileReadError'));
+    }
+  };
+
   const handleImport = async () => {
     if (!importJson.trim()) return;
     setBusy(true);
     setError(null);
     try {
       const parsed = JSON.parse(importJson);
-      await invoke('import_agent_bundle', { request: { bundle: parsed } });
-      setStatus(t('bundleImportSuccess'));
+      const res = await invoke<{
+        soulImported?: boolean;
+        importedRoutineCount?: number;
+      }>('import_agent_bundle', { request: { bundle: parsed } });
+      const parts: string[] = [];
+      if (res?.soulImported) {
+        parts.push(t('bundleImportDetailSoul'));
+      }
+      if (typeof res?.importedRoutineCount === 'number' && res.importedRoutineCount > 0) {
+        parts.push(t('bundleImportDetailRoutines', { count: res.importedRoutineCount }));
+      }
+      setStatus(
+        parts.length > 0
+          ? t('bundleImportSuccessDetail', { details: parts.join(', ') })
+          : t('bundleImportSuccess'),
+      );
       setImportJson('');
       onImported?.();
     } catch (err: unknown) {
@@ -192,7 +221,23 @@ export const AgentBundleModal: React.FC<AgentBundleModalProps> = ({
             value={importJson}
             onChange={(e) => setImportJson(e.currentTarget.value)}
           />
-          <div>
+          <div className="agent-modal-row">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".json,.kite-agent.json,application/json"
+              aria-label={t('bundleLoadFileAria')}
+              style={{ display: 'none' }}
+              onChange={(e) => void handleFileChange(e)}
+            />
+            <button
+              type="button"
+              className="chrome-button"
+              disabled={busy}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              {t('bundleLoadFileBtn')}
+            </button>
             <button
               type="button"
               className="secondary-button"

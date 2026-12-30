@@ -684,3 +684,110 @@ use serde_json::{json, Value};
         let _ = std::fs::remove_dir_all(crate::agent_mind::agents_root().join(&aid));
     }
 
+    #[test]
+    fn agent_bundle_round_trips_soul_and_routines_and_keeps_legacy_compat() {
+        let created = create_agent(Some(json!({
+            "name": "Growth Studio Roundtrip",
+            "engine": "antigravity",
+            "brief": "Scouts trending repos and manages bilingual Reels.",
+            "proactivePosture": "proactive",
+            "allowAgentScheduling": true
+        })));
+        let aid = created["id"].as_str().unwrap().to_string();
+        let mind_root = crate::agent_mind::agents_root();
+
+        let soul_text = "# Identity\nProactive Growth Producer.\nAlways ask before spending ElevenLabs credits or publishing live.\n";
+        crate::agent_mind::home::write_agent_soul_at(&mind_root, &aid, soul_text, None).unwrap();
+
+        let routine_id = format!("rt-bundle-{}", Uuid::new_v4());
+        {
+            let mut routines = crate::persist::routines().lock().unwrap();
+            routines.push(json!({
+                "id": routine_id,
+                "agentId": aid,
+                "name": "Trending Repo Radar (Every 3h)",
+                "prompt": "Run radar with strict dedup and return HEARTBEAT_OK when quiet.",
+                "cadence": { "kind": "cron", "expr": "0 */3 * * *" },
+                "triggerType": "cron",
+                "routineMode": "look_around",
+                "missedRunPolicy": "skip",
+                "precheckCommand": Value::Null,
+                "precheckExpect": "zero",
+                "permissionMode": "fullAccess",
+                "enabled": true,
+                "outputActions": ["notify_desktop"]
+            }));
+        }
+
+        let bundle = export_agent_bundle_at(&mind_root, &aid).unwrap();
+        assert!(
+            bundle["soul"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Proactive Growth Producer"),
+            "export_agent_bundle_at should export sanitized SOUL.md content"
+        );
+        let exported_routines = bundle["routineTemplates"].as_array().unwrap();
+        assert_eq!(exported_routines.len(), 1);
+        assert_eq!(exported_routines[0]["routineMode"], json!("look_around"));
+        assert_eq!(exported_routines[0]["enabled"], json!(true));
+        assert_eq!(exported_routines[0]["cadence"]["expr"], json!("0 */3 * * *"));
+
+        let imported = import_agent_bundle(Some(json!({ "bundle": bundle }))).unwrap();
+        let imported_id = imported["agent"]["id"].as_str().unwrap().to_string();
+        assert_eq!(imported["soulImported"], json!(true));
+        assert_eq!(imported["importedRoutineCount"], json!(1));
+
+        let imported_soul =
+            std::fs::read_to_string(crate::agent_mind::home::soul_path(&mind_root, &imported_id))
+                .expect("imported SOUL.md must exist");
+        assert!(imported_soul.contains("Proactive Growth Producer"));
+
+        let imported_routines: Vec<Value> = crate::persist::routines()
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.get("agentId").and_then(Value::as_str) == Some(imported_id.as_str()))
+            .cloned()
+            .collect();
+        assert_eq!(imported_routines.len(), 1);
+        assert_eq!(imported_routines[0]["name"], json!("Trending Repo Radar (Every 3h)"));
+        assert_eq!(imported_routines[0]["routineMode"], json!("look_around"));
+        assert_eq!(imported_routines[0]["enabled"], json!(true));
+        assert!(
+            imported_routines[0]["nextRunAtUnixMs"].as_i64().is_some(),
+            "enabled cron routine should compute nextRunAtUnixMs on import"
+        );
+
+        // Legacy v1 bundle without soul or routineTemplates must still import cleanly
+        let legacy_bundle = json!({
+            "schema": "kite-agent/v1",
+            "bundleVersion": 1,
+            "agent": {
+                "name": "Legacy Importer Check",
+                "engine": "antigravity",
+                "brief": "Minimal legacy bundle"
+            },
+            "skills": [],
+            "knowledgePacks": []
+        });
+        let legacy_res = import_agent_bundle(Some(json!({ "bundle": legacy_bundle }))).unwrap();
+        let legacy_id = legacy_res["agent"]["id"].as_str().unwrap().to_string();
+        assert_eq!(legacy_res["imported"], json!(true));
+        assert_eq!(legacy_res["soulImported"], json!(false));
+        assert_eq!(legacy_res["importedRoutineCount"], json!(0));
+
+        // Cleanup
+        crate::persist::routines().lock().unwrap().retain(|r| {
+            let r_aid = r.get("agentId").and_then(Value::as_str);
+            r_aid != Some(aid.as_str()) && r_aid != Some(imported_id.as_str())
+        });
+        agents()
+            .lock()
+            .unwrap()
+            .retain(|a| a.id != aid && a.id != imported_id && a.id != legacy_id);
+        let _ = std::fs::remove_dir_all(mind_root.join(&aid));
+        let _ = std::fs::remove_dir_all(mind_root.join(&imported_id));
+        let _ = std::fs::remove_dir_all(mind_root.join(&legacy_id));
+    }
+

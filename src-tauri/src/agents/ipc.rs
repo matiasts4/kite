@@ -6,7 +6,7 @@ use super::autonomy::{
 use super::availability::{availability_snapshot, now_ms, studio_dir, teammate_engine};
 use super::crud::{
     create_agent, load_agent_profile, parse_string_list,
-    plain_text, request_body,
+    plain_text, request_body, resolve_agent_default_workspace_id,
 };
 use super::drafts::{installs_path, read_json_array, write_json_array};
 use super::paths::resolve_agent_authorized_roots;
@@ -170,6 +170,14 @@ pub fn export_agent_bundle_at(mind_root: &Path, agent_id: &str) -> Result<Value,
             })
         })
         .collect();
+    let exported_soul = std::fs::read_to_string(
+        crate::agent_mind::home::soul_path(mind_root, agent_id),
+    )
+    .ok()
+    .map(|raw| strip_bundle_secrets_and_paths(&raw))
+    .map(|s| s.trim().to_string())
+    .filter(|s| !s.is_empty());
+
     let routine_templates: Vec<Value> = crate::persist::routines()
         .lock()
         .ok()
@@ -177,11 +185,22 @@ pub fn export_agent_bundle_at(mind_root: &Path, agent_id: &str) -> Result<Value,
             list.iter()
                 .filter(|r| r.get("agentId").and_then(Value::as_str) == Some(agent_id))
                 .map(|r| {
+                    let precheck = r
+                        .get("precheckCommand")
+                        .and_then(Value::as_str)
+                        .map(strip_bundle_secrets_and_paths)
+                        .filter(|s| !s.trim().is_empty());
                     json!({
                         "name": strip_bundle_secrets_and_paths(r.get("name").and_then(Value::as_str).unwrap_or("")),
                         "prompt": strip_bundle_secrets_and_paths(r.get("prompt").and_then(Value::as_str).unwrap_or("")),
                         "cadence": r.get("cadence").cloned().unwrap_or_else(|| json!({ "kind": "interval", "seconds": 3600 })),
                         "triggerType": r.get("triggerType").and_then(Value::as_str).unwrap_or("schedule"),
+                        "routineMode": r.get("routineMode").and_then(Value::as_str).unwrap_or("standard"),
+                        "missedRunPolicy": r.get("missedRunPolicy").and_then(Value::as_str).unwrap_or("skip"),
+                        "precheckCommand": precheck,
+                        "precheckExpect": r.get("precheckExpect").and_then(Value::as_str).unwrap_or("zero"),
+                        "permissionMode": r.get("permissionMode").and_then(Value::as_str).unwrap_or("fullAccess"),
+                        "enabled": r.get("enabled").and_then(Value::as_bool).unwrap_or(false),
                         "outputActions": r.get("outputActions").cloned().unwrap_or_else(|| json!([])),
                     })
                 })
@@ -223,7 +242,7 @@ pub fn export_agent_bundle_at(mind_root: &Path, agent_id: &str) -> Result<Value,
             obj.insert("templateVersion".to_string(), json!(tv));
         }
     }
-    Ok(json!({
+    let mut payload = json!({
         "schema": "kite-agent/v1",
         "bundleVersion": 1,
         "exportedAtUnixMs": now_unix_ms(),
@@ -231,7 +250,202 @@ pub fn export_agent_bundle_at(mind_root: &Path, agent_id: &str) -> Result<Value,
         "skills": exported_skills,
         "knowledgePacks": exported_packs,
         "routineTemplates": routine_templates,
-    }))
+    });
+    if let Some(soul_text) = exported_soul {
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("soul".to_string(), json!(soul_text));
+        }
+    }
+    Ok(payload)
+}
+
+fn bundle_next_run_after_cadence(cadence: &Value, from_ms: i64) -> i64 {
+    match cadence.get("kind").and_then(Value::as_str) {
+        Some("interval") => {
+            let seconds = cadence.get("seconds").and_then(Value::as_f64).unwrap_or(3600.0).max(60.0);
+            from_ms.saturating_add((seconds * 1000.0).round() as i64)
+        }
+        Some("cron") => {
+            let expr = cadence
+                .get("expr")
+                .and_then(Value::as_str)
+                .unwrap_or("0 * * * *");
+            crate::routines::next_cron_after(expr, from_ms)
+        }
+        Some("event" | "on_session_open") => from_ms.saturating_add(86_400_000 * 365),
+        _ => from_ms.saturating_add(3_600_000),
+    }
+}
+
+fn seed_bundle_routines(agent_id: &str, workspace_id: Option<&str>, templates: &[Value]) -> usize {
+    if templates.is_empty() {
+        return 0;
+    }
+    let now = now_unix_ms();
+    let ws_val = workspace_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| json!(s))
+        .unwrap_or(Value::Null);
+
+    let mut to_insert: Vec<(String, Value)> = Vec::new();
+    for item in templates {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let name = strip_bundle_secrets_and_paths(
+            obj.get("name").and_then(Value::as_str).unwrap_or(""),
+        );
+        let name = name.trim().to_string();
+        let prompt = strip_bundle_secrets_and_paths(
+            obj.get("prompt").and_then(Value::as_str).unwrap_or(""),
+        );
+        let prompt = prompt.trim().to_string();
+        if name.is_empty() || prompt.is_empty() {
+            continue;
+        }
+        let cadence = obj
+            .get("cadence")
+            .filter(|v| v.is_object())
+            .cloned()
+            .unwrap_or_else(|| json!({ "kind": "interval", "seconds": 3600 }));
+        let cadence_kind = cadence.get("kind").and_then(Value::as_str).unwrap_or("interval");
+        let trigger_type = obj
+            .get("triggerType")
+            .or_else(|| obj.get("trigger_type"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(match cadence_kind {
+                "cron" => "cron",
+                "event" => "event",
+                "on_session_open" => "on_session_open",
+                _ => "schedule",
+            });
+        let routine_mode = match obj
+            .get("routineMode")
+            .or_else(|| obj.get("routine_mode"))
+            .and_then(Value::as_str)
+            .unwrap_or("standard")
+        {
+            "look_around" => "look_around",
+            "watch_pr" => "watch_pr",
+            "safe_background" => "safe_background",
+            _ => "standard",
+        };
+        let missed_run_policy = match obj
+            .get("missedRunPolicy")
+            .or_else(|| obj.get("missed_run_policy"))
+            .and_then(Value::as_str)
+            .unwrap_or("skip")
+        {
+            "catch_up_once" => "catch_up_once",
+            _ => "skip",
+        };
+        let precheck_command = obj
+            .get("precheckCommand")
+            .or_else(|| obj.get("precheck_command"))
+            .and_then(Value::as_str)
+            .map(strip_bundle_secrets_and_paths)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let precheck_expect = match obj
+            .get("precheckExpect")
+            .or_else(|| obj.get("precheck_expect"))
+            .and_then(Value::as_str)
+            .unwrap_or("zero")
+        {
+            "nonzero" => "nonzero",
+            _ => "zero",
+        };
+        let permission_mode = match obj
+            .get("permissionMode")
+            .or_else(|| obj.get("permission_mode"))
+            .and_then(Value::as_str)
+            .unwrap_or("fullAccess")
+        {
+            "readOnly" => "readOnly",
+            "auto" => "auto",
+            _ => "fullAccess",
+        };
+        let enabled = obj.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+        let output_actions: Vec<String> = obj
+            .get("outputActions")
+            .or_else(|| obj.get("output_actions"))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let next_run_at = if enabled {
+            json!(bundle_next_run_after_cadence(&cadence, now))
+        } else {
+            Value::Null
+        };
+
+        let record = json!({
+            "id": Uuid::new_v4().to_string(),
+            "agentId": agent_id,
+            "name": name,
+            "prompt": prompt,
+            "cadence": cadence,
+            "triggerType": trigger_type,
+            "maxRetries": 0,
+            "outputActions": output_actions,
+            "notifyTeammateId": Value::Null,
+            "precheckCommand": precheck_command,
+            "precheckExpect": precheck_expect,
+            "oneShot": false,
+            "deadlineUnixMs": Value::Null,
+            "routineMode": routine_mode,
+            "missedRunPolicy": missed_run_policy,
+            "backgroundPreset": Value::Null,
+            "isolationMode": Value::Null,
+            "commitPolicy": Value::Null,
+            "lastRunStatus": Value::Null,
+            "pendingApprovalItemId": Value::Null,
+            "enabled": enabled,
+            "author": "bundle_import",
+            "workspaceId": ws_val,
+            "permissionMode": permission_mode,
+            "createdAtUnixMs": now,
+            "nextRunAtUnixMs": next_run_at,
+            "lastRunAtUnixMs": Value::Null,
+            "lastRunThreadId": Value::Null,
+            "lastError": Value::Null,
+        });
+        to_insert.push((name.to_lowercase(), record));
+    }
+
+    if to_insert.is_empty() {
+        return 0;
+    }
+
+    let mut inserted = 0usize;
+    if let Ok(mut list) = crate::persist::routines().lock() {
+        for (lower_name, record) in to_insert {
+            let duplicate = list.iter().any(|existing| {
+                existing.get("agentId").and_then(Value::as_str) == Some(agent_id)
+                    && existing
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .is_some_and(|n| n.to_lowercase() == lower_name)
+            });
+            if !duplicate {
+                list.push(record);
+                inserted += 1;
+            }
+        }
+    }
+    if inserted > 0 {
+        crate::persist::persist();
+    }
+    inserted
 }
 
 #[tauri::command]
@@ -370,10 +584,47 @@ pub fn import_agent_bundle(request: Option<Value>) -> Result<Value, String> {
             }
         }
     }
+    let mut soul_imported = false;
+    let raw_soul = bundle
+        .get("soul")
+        .or_else(|| agent_obj.get("soul"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(soul_src) = raw_soul {
+        let sanitized_soul = strip_bundle_secrets_and_paths(soul_src);
+        if !sanitized_soul.trim().is_empty()
+            && crate::agent_mind::home::write_agent_soul_at(&root, &new_id, &sanitized_soul, None)
+                .is_ok()
+        {
+            let sha = crate::agent_mind::utils::sha256_hex(sanitized_soul.as_bytes());
+            let _ = crate::agent_mind::home::set_mind_baseline_hash_at(
+                &root, &new_id, "SOUL.md", &sha,
+            );
+            soul_imported = true;
+        }
+    }
+
+    let imported_routine_count = bundle
+        .get("routineTemplates")
+        .or_else(|| bundle.get("routine_templates"))
+        .and_then(Value::as_array)
+        .map(|routines| {
+            let primary_ws_id = agents()
+                .lock()
+                .ok()
+                .and_then(|list| list.iter().find(|a| a.id == new_id).cloned())
+                .and_then(|profile| resolve_agent_default_workspace_id(None, &profile));
+            seed_bundle_routines(&new_id, primary_ws_id.as_deref(), routines)
+        })
+        .unwrap_or(0);
+
     let _ = crate::agent_mind::sync_agent_instructions(&root, &new_id);
 
     Ok(json!({
         "imported": true,
+        "soulImported": soul_imported,
+        "importedRoutineCount": imported_routine_count,
         "agent": load_agent_profile(json!({ "agentId": new_id })),
     }))
 }

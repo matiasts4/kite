@@ -479,30 +479,6 @@ export const agentConfigSkillsMessages = defineMessages({
     avatarCharacterMissingPack:
       'Pack "{packId}" is not installed — showing fallback shape until reinstalled.',
     avatarShuffleCharacterTitle: 'Pick a random character from your installed packs',
-
-    // AgentBundleModal
-    bundleDialogAria: 'Portable Bundles & Templates — {agentName}',
-    bundleTitle: 'Portable `.kite-agent.json` Bundles & Templates',
-    bundleSubtitle:
-      'Share specialist charters, skills, tool policies, and relative Knowledge Pack globs without credentials or local paths.',
-    bundleExportBtn: 'Export {agentName} (.kite-agent.json)',
-    bundleExportedTextareaAria: 'Exported agent bundle JSON',
-    bundleExportSuccess:
-      'Exported portable .kite-agent.json (secrets and local paths stripped).',
-    bundleExportError: 'Export failed',
-    bundleImportTitle: 'Import `.kite-agent.json` Bundle',
-    bundleImportTextareaAria: 'Paste bundle JSON',
-    bundleImportBtn: 'Import Bundle',
-    bundleImportSuccess: 'Agent bundle imported cleanly.',
-    bundleImportError: 'Invalid .kite-agent.json bundle',
-    bundleScoreSuffix: ' (Readiness {score}/100)',
-    bundleTemplateUpdated: 'Updated specialist: {name}{scoreSuffix}',
-    bundleTemplateInstalled: 'Installed specialist: {name}{scoreSuffix}',
-    bundleTemplateError: 'Template install failed',
-    bundleRecommendedHeading: 'Recommended Specialists (Antigravity)',
-    bundleInstallTemplateBtn: 'Install {name}',
-    bundleCoreHeading: 'Curated Core Templates',
-    bundleCreateFromTemplateBtn: 'Create from template',
   },
   es: {
     // Shared / Common
@@ -1013,29 +989,5 @@ export const agentConfigSkillsMessages = defineMessages({
     avatarCharacterMissingPack:
       'El paquete "{packId}" no está instalado — se muestra la forma de respaldo hasta reinstalarlo.',
     avatarShuffleCharacterTitle: 'Elegir un personaje al azar entre tus paquetes instalados',
-
-    // AgentBundleModal
-    bundleDialogAria: 'Paquetes portables y plantillas — {agentName}',
-    bundleTitle: 'Paquetes portables `.kite-agent.json` y plantillas',
-    bundleSubtitle:
-      'Comparte instrucciones de especialistas, habilidades, políticas de herramientas y patrones relativos de paquetes de conocimiento sin credenciales ni rutas locales.',
-    bundleExportBtn: 'Exportar {agentName} (.kite-agent.json)',
-    bundleExportedTextareaAria: 'JSON exportado del paquete del agente',
-    bundleExportSuccess:
-      'Archivo portable .kite-agent.json exportado (sin secretos ni rutas locales).',
-    bundleExportError: 'Error al exportar',
-    bundleImportTitle: 'Importar paquete `.kite-agent.json`',
-    bundleImportTextareaAria: 'Pegar JSON del paquete',
-    bundleImportBtn: 'Importar paquete',
-    bundleImportSuccess: 'Paquete del agente importado correctamente.',
-    bundleImportError: 'Paquete .kite-agent.json no válido',
-    bundleScoreSuffix: ' (Preparación {score}/100)',
-    bundleTemplateUpdated: 'Especialista actualizado: {name}{scoreSuffix}',
-    bundleTemplateInstalled: 'Especialista instalado: {name}{scoreSuffix}',
-    bundleTemplateError: 'Error al instalar la plantilla',
-    bundleRecommendedHeading: 'Especialistas recomendados (Antigravity)',
-    bundleInstallTemplateBtn: 'Instalar {name}',
-    bundleCoreHeading: 'Plantillas principales seleccionadas',
-    bundleCreateFromTemplateBtn: 'Crear desde plantilla',
   },
 });

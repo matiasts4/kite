@@ -96,6 +96,15 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
         .and_then(Value::as_str)
         .unwrap_or("webview2-cdp");
 
+    if crate::blood_browser::is_browser_disabled()
+        && !matches!(action.as_str(), "discover" | "tabs" | "cost" | "recipes")
+    {
+        return json!({
+            "ok": false,
+            "error": "browser_disabled: embedded browser is disabled in Settings -> Browser."
+        });
+    }
+
     match action.as_str() {
         "discover" => {
             let extra_ports: Vec<u16> = request
@@ -232,6 +241,21 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                         "reason": reason
                     });
                 }
+            }
+
+            if crate::blood_browser::is_blood_engine_active() {
+                return crate::blood_browser::agent_dispatch::execute_blood_open(
+                    app,
+                    request,
+                    url,
+                    session_id,
+                    dock_owner_thread_id.as_deref(),
+                    creator_thread_id,
+                    agent,
+                    provider,
+                    model,
+                )
+                .await;
             }
 
             let Some(app_handle) = app else {

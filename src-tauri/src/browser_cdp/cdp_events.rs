@@ -522,7 +522,7 @@ pub fn build_emulate_media_features(
     features
 }
 
-pub(super) fn build_tab_host_facts(surface_id: &str, url: &str) -> Value {
+pub(crate) fn build_tab_host_facts(surface_id: &str, url: &str) -> Value {
     let facts = telemetry_map()
         .lock()
         .ok()

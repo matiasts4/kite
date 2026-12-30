@@ -301,7 +301,7 @@ pub(super) fn telemetry_map() -> &'static Mutex<HashMap<String, TabTelemetryStat
     CELL.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-pub(super) fn ax_index_map() -> &'static Mutex<HashMap<String, AxSnapshotIndex>> {
+pub(crate) fn ax_index_map() -> &'static Mutex<HashMap<String, AxSnapshotIndex>> {
     static CELL: OnceLock<Mutex<HashMap<String, AxSnapshotIndex>>> = OnceLock::new();
     CELL.get_or_init(|| Mutex::new(HashMap::new()))
 }

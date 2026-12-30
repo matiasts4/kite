@@ -49,6 +49,20 @@ pub(super) async fn execute_surface_browser_action(
         return save_recipe_for_surface(&sid, intent, route_pattern, steps);
     }
 
+    if crate::blood_browser::session::is_blood_surface(&sid) {
+        return crate::blood_browser::agent_dispatch::execute_blood_surface_action(
+            app,
+            request,
+            action,
+            &sid,
+            session_id,
+            agent,
+            provider,
+            model,
+        )
+        .await;
+    }
+
     let Some(app_handle) = app else {
         return json!({ "ok": false, "error": "gui_unavailable: Kite Code desktop app must be running" });
     };

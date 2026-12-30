@@ -30,6 +30,10 @@ pub(in crate::browser_cdp) use self::{
     screenshot::*, snapshot::*, telemetry::*, transport::*,
 };
 
+pub(crate) use self::cdp_events::build_tab_host_facts;
+pub(crate) use self::snapshot::build_ax_tree_fallback_from_dom_rects;
+pub(crate) use self::telemetry::ax_index_map;
+
 pub use actions::{execute_single_step, execute_single_step_with_overlay};
 pub use actions_nav::{set_viewport_emulation, wait_for_navigation_ready};
 pub use ax_dom::{finalize_ax_with_dom_geometry, parse_cdp_ax_tree, resolve_locator_in_index};

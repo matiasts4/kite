@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Folder, FolderOpen, Server, ShieldAlert } from 'lucide-react';
 import { remoteNodeStore } from '../../../lib/remote/remoteNodeStore';
 import { buildRemoteThreadKey } from '../../../lib/remote/workspaceMatcher';
@@ -83,6 +83,74 @@ export function openRemoteThreadContextMenu(params: {
   });
 }
 
+const REMOTE_ERROR_ACK_KEY = 'kite.remoteFailedAck.v1';
+const remoteErrorAckCache = new Set<string>();
+const remoteErrorAckListeners = new Set<() => void>();
+let remoteErrorAckLoaded = false;
+
+function ensureRemoteErrorAckLoaded(): void {
+  if (remoteErrorAckLoaded) return;
+  remoteErrorAckLoaded = true;
+  if (typeof window === 'undefined') return;
+  try {
+    const raw = window.localStorage?.getItem(REMOTE_ERROR_ACK_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      for (const entry of parsed) {
+        if (typeof entry === 'string' && entry.length > 0) {
+          remoteErrorAckCache.add(entry);
+        }
+      }
+    }
+  } catch {
+    // Ignore storage read failures in restricted contexts
+  }
+}
+
+function remoteErrorSignature(remoteKey: string, updatedAtUnixMs?: number): string {
+  return `${remoteKey}:${updatedAtUnixMs ?? 0}`;
+}
+
+export function isRemoteErrorAcknowledged(remoteKey: string, updatedAtUnixMs?: number): boolean {
+  ensureRemoteErrorAckLoaded();
+  return remoteErrorAckCache.has(remoteErrorSignature(remoteKey, updatedAtUnixMs));
+}
+
+export function acknowledgeRemoteThreadError(remoteKey: string, updatedAtUnixMs?: number): void {
+  ensureRemoteErrorAckLoaded();
+  const sig = remoteErrorSignature(remoteKey, updatedAtUnixMs);
+  if (remoteErrorAckCache.has(sig)) return;
+  remoteErrorAckCache.add(sig);
+  if (remoteErrorAckCache.size > 400) {
+    const first = remoteErrorAckCache.values().next().value;
+    if (first !== undefined) remoteErrorAckCache.delete(first);
+  }
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage?.setItem(
+        REMOTE_ERROR_ACK_KEY,
+        JSON.stringify(Array.from(remoteErrorAckCache)),
+      );
+    } catch {
+      // Ignore storage quota failures
+    }
+  }
+  for (const listener of remoteErrorAckListeners) listener();
+}
+
+export function clearRemoteErrorAckForTest(): void {
+  remoteErrorAckCache.clear();
+  remoteErrorAckLoaded = true;
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage?.removeItem(REMOTE_ERROR_ACK_KEY);
+    } catch {
+      // Ignore
+    }
+  }
+}
+
 export interface RemoteThreadRosterRowProps {
   item: RemoteRosterEntry;
   nested?: boolean;
@@ -109,6 +177,22 @@ export const RemoteThreadRosterRow: React.FC<RemoteThreadRosterRowProps> = React
   const { node, entry, summary, isRunning, hasPendingApproval } = item;
   const remoteKey = buildRemoteThreadKey(node.id, summary.id);
   const isSelected = selectedRemoteThreadKey === remoteKey;
+  const [, setAckTick] = useState(0);
+  useEffect(() => {
+    const onAck = () => setAckTick((v) => v + 1);
+    remoteErrorAckListeners.add(onAck);
+    return () => {
+      remoteErrorAckListeners.delete(onAck);
+    };
+  }, []);
+  useEffect(() => {
+    if (isSelected && summary.status === 'error') {
+      acknowledgeRemoteThreadError(remoteKey, summary.updatedAtUnixMs);
+    }
+  }, [isSelected, remoteKey, summary.status, summary.updatedAtUnixMs]);
+  const errorAcknowledged =
+    summary.status === 'error' &&
+    (isSelected || isRemoteErrorAcknowledged(remoteKey, summary.updatedAtUnixMs));
   const threadTitle = summary.title?.trim() || t('remoteSidebarUntitledThread');
   const osLabel = entry.hostProfile?.os || node.hostProfile?.os || null;
   const hostTooltipLabel = formatRemoteHostTooltip(node.name, osLabel);
@@ -117,7 +201,9 @@ export const RemoteThreadRosterRow: React.FC<RemoteThreadRosterRowProps> = React
     ? 'running'
     : hasPendingApproval
       ? 'waiting'
-      : summary.status;
+      : errorAcknowledged
+        ? 'idle'
+        : summary.status;
   const relativeTimestamp = summary.updatedAtUnixMs
     ? formatRelativeTime(summary.updatedAtUnixMs, undefined, locale)
     : '';
@@ -156,6 +242,9 @@ export const RemoteThreadRosterRow: React.FC<RemoteThreadRosterRowProps> = React
             void remoteNodeStore.prefetchThread(node.id, summary.id);
           }}
           onClick={() => {
+            if (summary.status === 'error') {
+              acknowledgeRemoteThreadError(remoteKey, summary.updatedAtUnixMs);
+            }
             if (onSelectRemoteThread) {
               onSelectRemoteThread({
                 nodeId: node.id,

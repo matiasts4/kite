@@ -461,7 +461,7 @@ pub fn finish_run_with_options(
             }
             if !ok && !stopped && !waiting_for_permission && error_item.is_none() {
                 let transient_failure_msg = match thread.pointer("/turnFailure/kind").and_then(Value::as_str) {
-                    Some("processError" | "cliUsageError") => thread
+                    Some("processError" | "cliUsageError" | "networkError") => thread
                         .pointer("/turnFailure/message")
                         .and_then(Value::as_str)
                         .map(str::trim)

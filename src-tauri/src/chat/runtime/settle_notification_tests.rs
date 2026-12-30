@@ -114,6 +114,39 @@ fn finish_run_marks_unread_on_successful_top_level_reply_and_excludes_subagents_
 }
 
 #[test]
+fn mark_chat_thread_read_clears_stale_error_status_back_to_idle() {
+    let tid = format!("thr-err-ack-{}", uuid::Uuid::new_v4().simple());
+    {
+        let mut list = threads().lock().unwrap();
+        let mut t = crate::chat::threads::blank_thread(&tid, None, "Failed thread", "antigravity", None);
+        t["status"] = json!("error");
+        t["unread"] = json!(false);
+        list.push(t);
+    }
+
+    let res = crate::chat_commands::threads_cmd::mark_chat_thread_read(Some(json!({
+        "threadId": tid
+    })));
+    assert_eq!(res["ok"], json!(true));
+    assert_eq!(res["changed"], json!(true));
+
+    let status_after = {
+        let list = threads().lock().unwrap();
+        list.iter()
+            .find(|t| t["id"] == tid)
+            .and_then(|t| t.get("status").and_then(Value::as_str))
+            .map(str::to_string)
+    };
+    assert_eq!(
+        status_after.as_deref(),
+        Some("idle"),
+        "opening a failed thread must clear stale sidebar error status back to idle"
+    );
+
+    threads().lock().unwrap().retain(|t| t["id"] != tid);
+}
+
+#[test]
 fn finish_run_suppresses_unread_and_notification_while_async_children_are_live() {
     let suffix = Uuid::new_v4().simple().to_string();
     let parent_tid = format!("async-parent-{suffix}");

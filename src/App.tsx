@@ -791,8 +791,17 @@ export const App: React.FC = () => {
     const cleanId = typeof threadId === 'string' ? threadId.trim() : '';
     if (!cleanId || isEphemeralDraftId(cleanId)) return;
     setThreads((prev) =>
-      prev.some((t) => t.id === cleanId && t.unread)
-        ? prev.map((t) => (t.id === cleanId ? { ...t, unread: false, isSettled: true } : t))
+      prev.some((t) => t.id === cleanId && (t.unread || t.status === 'error'))
+        ? prev.map((t) =>
+            t.id === cleanId
+              ? {
+                  ...t,
+                  unread: false,
+                  status: t.status === 'error' ? 'idle' : t.status,
+                  isSettled: true,
+                }
+              : t,
+          )
         : prev,
     );
     if (!isTauriEnvironment()) return;

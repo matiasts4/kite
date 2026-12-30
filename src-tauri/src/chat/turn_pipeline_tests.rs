@@ -761,6 +761,30 @@ fn malformed_function_call_payload_keywords_do_not_misclassify_as_usage_limit_or
         classify_turn_failure(Some(1), "authentication required: please sign in", "antigravity"),
         Some(TurnFailure::AuthRequired { .. })
     ));
+    assert!(matches!(
+        classify_turn_failure(
+            Some(1),
+            r#"API error (attempt 3): request failed: Post "https://daily-cloudcode-pa.googleapis.com": dial tcp: i/o timeout"#,
+            "antigravity"
+        ),
+        Some(TurnFailure::NetworkError { .. })
+    ));
+    assert!(matches!(
+        classify_turn_failure(
+            Some(1),
+            "UNAVAILABLE (code 503): upstream connect error",
+            "antigravity"
+        ),
+        Some(TurnFailure::NetworkError { .. })
+    ));
+    assert!(matches!(
+        classify_turn_failure(
+            Some(1),
+            "The stream was interrupted: wsarecv: connection reset by peer",
+            "antigravity"
+        ),
+        Some(TurnFailure::NetworkError { .. })
+    ));
 }
 
 #[test]

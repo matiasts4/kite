@@ -468,7 +468,8 @@ pub fn mark_chat_thread_read(request: Option<Value>) -> Value {
             break;
         };
         let was_unread = thread.get("unread").and_then(Value::as_bool).unwrap_or(false);
-        if !was_unread {
+        let was_error = thread.get("status").and_then(Value::as_str) == Some("error");
+        if !was_unread && !was_error {
             break;
         }
         if crate::persist::is_thread_stub(thread) && !hydrated_once {
@@ -478,9 +479,12 @@ pub fn mark_chat_thread_read(request: Option<Value>) -> Value {
             continue;
         }
         thread["unread"] = json!(false);
+        if was_error {
+            thread["status"] = json!("idle");
+        }
         if let Some(obj) = thread.as_object_mut() {
             // Advance revision without bumping updatedAtUnixMs so dirty SQLite
-            // persistence flushes `unread = false` without re-sorting the sidebar.
+            // persistence flushes read/acknowledged state without re-sorting the sidebar.
             obj.insert(
                 "revision".into(),
                 Value::String(crate::persist::next_revision()),

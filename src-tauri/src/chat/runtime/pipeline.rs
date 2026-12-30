@@ -1645,6 +1645,28 @@ fn settle_approval_ui_state(
     persist_async();
     crate::notifications::emit_notifications_updated();
     crate::background_tasks::on_thread_state_changed(tid);
+    if outcome.matched {
+        let next_status = if decision == "denyAndStop" {
+            "idle"
+        } else if outcome.remaining > 0 {
+            "waiting"
+        } else {
+            "running"
+        };
+        let payload = json!({
+            "kind": "approvalResolved",
+            "threadId": tid,
+            "requestId": effective_req_id,
+            "decision": decision,
+            "status": next_status,
+        });
+        if let Some(app) = crate::get_app_handle() {
+            use tauri::Emitter;
+            let _ = app.emit("chat-thread-event", payload);
+        } else {
+            crate::core_daemon::broadcast_daemon_ui_event("chat-thread-event", payload);
+        }
+    }
     (outcome, effective_req_id)
 }
 
@@ -1705,6 +1727,24 @@ fn settle_user_input_ui_state(thread_id: &str, request_id: &str) {
     persist_async();
     crate::notifications::emit_notifications_updated();
     crate::background_tasks::on_thread_state_changed(tid);
+    let next_status = if still_waiting_approvals {
+        "waiting"
+    } else {
+        "running"
+    };
+    let payload = json!({
+        "kind": "approvalResolved",
+        "threadId": tid,
+        "requestId": request_id,
+        "decision": "allowOnce",
+        "status": next_status,
+    });
+    if let Some(app) = crate::get_app_handle() {
+        use tauri::Emitter;
+        let _ = app.emit("chat-thread-event", payload);
+    } else {
+        crate::core_daemon::broadcast_daemon_ui_event("chat-thread-event", payload);
+    }
 }
 
 pub(crate) fn drain_pending_approvals_on_stop(thread_id: &str) {

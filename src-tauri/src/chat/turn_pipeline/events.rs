@@ -162,6 +162,10 @@ pub enum TurnFailure {
         provider: String,
         message: String,
     },
+    NetworkError {
+        provider: String,
+        message: String,
+    },
     CliUsageError {
         command: String,
         message: String,

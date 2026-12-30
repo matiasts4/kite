@@ -249,6 +249,48 @@ pub fn classify_turn_failure(exit_code: Option<i32>, stderr: &str, provider: &st
             message: bounded(text, 400),
         });
     }
+    if lower.contains("dial tcp")
+        || lower.contains("no such host")
+        || lower.contains("network is unreachable")
+        || lower.contains("connection reset")
+        || lower.contains("connection refused")
+        || lower.contains("forcibly closed by the remote host")
+        || lower.contains("wsarecv")
+        || lower.contains("wsasend")
+        || lower.contains("econnreset")
+        || lower.contains("etimedout")
+        || lower.contains("enetunreach")
+        || lower.contains("ehostunreach")
+        || lower.contains("enotfound")
+        || lower.contains("err_internet_disconnected")
+        || lower.contains("err_network_changed")
+        || lower.contains("failed to fetch")
+        || lower.contains("fetch failed")
+        || lower.contains("client.timeout")
+        || lower.contains("context deadline exceeded")
+        || lower.contains("i/o timeout")
+        || lower.contains("tls handshake timeout")
+        || lower.contains("request failed: post")
+        || lower.contains("request failed: get")
+        || lower.contains("socket hang up")
+        || lower.contains("broken pipe")
+        || lower.contains("unexpected eof")
+        || lower.contains("the stream was interrupted")
+        || lower.contains("stream closed unexpectedly")
+        || lower.contains("stream terminated unexpectedly")
+        || lower.contains("transport error")
+        || lower.contains("unavailable (code 503)")
+        || lower.contains("503 service unavailable")
+        || lower.contains("502 bad gateway")
+        || lower.contains("504 gateway timeout")
+        || lower.contains("temporarily unavailable")
+        || lower.contains("upstream connect error")
+    {
+        return Some(TurnFailure::NetworkError {
+            provider: provider.to_string(),
+            message: bounded(text, 400),
+        });
+    }
     if lower.contains("a value is required")
         || lower.contains("usage:")
         || lower.contains("unexpected argument")

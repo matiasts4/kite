@@ -234,7 +234,7 @@ export interface ExtendedChatThread extends Omit<ChatThread, 'provider'> {
   /** Set when the user stopped the turn. Cleared when the next turn starts. */
   stoppedByBuilder?: boolean;
   turnFailure?: {
-    kind: 'usageLimit' | 'authRequired' | 'cliUsageError' | 'processError';
+    kind: 'usageLimit' | 'authRequired' | 'networkError' | 'cliUsageError' | 'processError';
     message: string;
     resetAtUnixMs?: number | null;
     provider?: string;

@@ -30,6 +30,8 @@ import {
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_ICON_RAIL_WIDTH,
   clampSidebarWidth,
+  computeMaxSidebarWidth,
+  readVisibleRightDockWidth,
   useActiveLayoutId,
   useSidebarWidth,
 } from './sidebar/useSidebarWidth';
@@ -43,6 +45,8 @@ export {
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_ICON_RAIL_WIDTH,
   clampSidebarWidth,
+  computeMaxSidebarWidth,
+  readVisibleRightDockWidth,
 };
 
 // ---------------------------------------------------------------------------
@@ -184,6 +188,7 @@ const SidebarInner: React.FC<
 
   const {
     effectiveWidth,
+    maxWidth,
     isResizing,
     handleGripPointerDown,
     handleGripKeyDown,
@@ -734,7 +739,7 @@ const SidebarInner: React.FC<
               aria-label={t('resizeSidebar')}
               aria-orientation="vertical"
               aria-valuemin={SIDEBAR_MIN_WIDTH}
-              aria-valuemax={SIDEBAR_MAX_WIDTH}
+              aria-valuemax={maxWidth}
               aria-valuenow={effectiveWidth}
               data-dragging={isResizing ? 'true' : undefined}
               tabIndex={0}

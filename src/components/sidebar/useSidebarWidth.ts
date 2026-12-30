@@ -13,11 +13,13 @@ import {
   BROWSER_DRAG_STATE_EVENT,
   invalidateBrowserChromeRectCache,
 } from '../views/browser/browserGeometry';
+import { publishVisibleLeftSidebarWidth } from './sidebarWidthCache';
 
 export const SIDEBAR_WIDTH_STORAGE_KEY = 'kite:sidebar-width';
 export const SIDEBAR_DEFAULT_WIDTH = 252;
 export const SIDEBAR_MIN_WIDTH = 200;
-export const SIDEBAR_MAX_WIDTH = 360;
+export const SIDEBAR_MAX_WIDTH = 720;
+export const SIDEBAR_CENTER_MIN_WIDTH = 348;
 export const SIDEBAR_ICON_RAIL_WIDTH = 52;
 const SIDEBAR_STEP_PX = 12;
 
@@ -37,19 +39,63 @@ export function useActiveLayoutId(): string {
   return layoutId;
 }
 
-export function clampSidebarWidth(width: number, viewportWidth: number): number {
+export function readVisibleRightDockWidth(): number {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return 0;
+  const dock = document.querySelector<HTMLElement>(
+    '.app-browser-sidebar:not(.app-browser-sidebar--fullscreen)',
+  );
+  if (!dock || dock.hidden) return 0;
+  const style = window.getComputedStyle(dock);
+  if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+    return 0;
+  }
+  const rect = dock.getBoundingClientRect();
+  if (rect.width <= 1) return 0;
+  return Math.round(rect.width);
+}
+
+export function computeMaxSidebarWidth(
+  viewportWidth: number,
+  rightDockWidthPx?: number,
+): number {
+  if (!Number.isFinite(viewportWidth) || viewportWidth <= 0) {
+    return SIDEBAR_MAX_WIDTH;
+  }
+  if (viewportWidth <= 860) {
+    return 184;
+  }
+  if (viewportWidth <= 960) {
+    return 216;
+  }
+  const safeRightDockWidth =
+    typeof rightDockWidthPx === 'number' && Number.isFinite(rightDockWidthPx)
+      ? Math.max(0, Math.round(rightDockWidthPx))
+      : 0;
+  const maxByRatio = Math.round(viewportWidth * 0.65);
+  const maxLeavingCenter = viewportWidth - safeRightDockWidth - SIDEBAR_CENTER_MIN_WIDTH;
+  return Math.min(
+    SIDEBAR_MAX_WIDTH,
+    Math.max(SIDEBAR_MIN_WIDTH, Math.min(maxByRatio, maxLeavingCenter)),
+  );
+}
+
+export function clampSidebarWidth(
+  width: number,
+  viewportWidth: number,
+  rightDockWidthPx?: number,
+): number {
   const safe = Number.isFinite(width) ? width : SIDEBAR_DEFAULT_WIDTH;
   const bounded = Math.max(SIDEBAR_MIN_WIDTH, Math.min(SIDEBAR_MAX_WIDTH, Math.round(safe)));
   if (!Number.isFinite(viewportWidth) || viewportWidth <= 0) {
     return bounded;
   }
-  if (viewportWidth <= 860) {
-    return Math.min(bounded, 184);
-  }
+  const resolvedRightDockWidth =
+    rightDockWidthPx !== undefined ? rightDockWidthPx : readVisibleRightDockWidth();
+  const maxWidth = computeMaxSidebarWidth(viewportWidth, resolvedRightDockWidth);
   if (viewportWidth <= 960) {
-    return Math.min(bounded, 216);
+    return Math.min(bounded, maxWidth);
   }
-  return bounded;
+  return Math.max(SIDEBAR_MIN_WIDTH, Math.min(maxWidth, Math.round(safe)));
 }
 
 function loadInitialSidebarWidth(): number {
@@ -150,13 +196,15 @@ export function useSidebarWidth({
     };
   }, []);
 
+  const rightDockWidth = readVisibleRightDockWidth();
+  const maxWidth = computeMaxSidebarWidth(viewportWidth, rightDockWidth);
   const effectiveWidth = isIconRail
     ? SIDEBAR_ICON_RAIL_WIDTH
-    : clampSidebarWidth(sidebarWidth, viewportWidth);
+    : clampSidebarWidth(sidebarWidth, viewportWidth, rightDockWidth);
   const resizeDeltaSign = sidebarPosition === 'right' ? -1 : 1;
 
   const commitSidebarWidth = (nextWidth: number) => {
-    const clamped = Math.max(SIDEBAR_MIN_WIDTH, Math.min(SIDEBAR_MAX_WIDTH, Math.round(nextWidth)));
+    const clamped = clampSidebarWidth(nextWidth, viewportWidth, readVisibleRightDockWidth());
     setSidebarWidth(clamped);
     sidebarWidthRef.current = clamped;
     setLayoutResizeOverride(activeLayoutId, { sidebarWidthPx: clamped });
@@ -173,6 +221,8 @@ export function useSidebarWidth({
     const startX = e.clientX;
     const startWidth = effectiveWidth;
     const sign = resizeDeltaSign;
+    const dragViewportWidth = readStableViewportWidth(viewportWidth);
+    const dragRightDockWidth = readVisibleRightDockWidth();
     const gripEl = e.currentTarget;
     const sidebarEl =
       gripEl.closest<HTMLElement>('.sidebar') ??
@@ -185,6 +235,9 @@ export function useSidebarWidth({
 
     const applyDomWidth = (next: number) => {
       gripEl.setAttribute('aria-valuenow', String(next));
+      if (sidebarPosition === 'left') {
+        publishVisibleLeftSidebarWidth(next);
+      }
       if (sidebarEl) {
         sidebarEl.style.width = `${next}px`;
         sidebarEl.style.minWidth = `${next}px`;
@@ -208,9 +261,10 @@ export function useSidebarWidth({
 
     const handlePointerMove = (moveEvent: PointerEvent) => {
       const delta = (moveEvent.clientX - startX) * sign;
-      const next = Math.max(
-        SIDEBAR_MIN_WIDTH,
-        Math.min(SIDEBAR_MAX_WIDTH, Math.round(startWidth + delta)),
+      const next = clampSidebarWidth(
+        startWidth + delta,
+        dragViewportWidth,
+        dragRightDockWidth,
       );
       if (next === sidebarWidthRef.current) return;
       sidebarWidthRef.current = next;
@@ -274,18 +328,19 @@ export function useSidebarWidth({
   };
 
   const handleGripKeyDown = (e: React.KeyboardEvent<HTMLHRElement>) => {
+    const liveMaxWidth = computeMaxSidebarWidth(viewportWidth, readVisibleRightDockWidth());
     if (e.key === 'ArrowLeft') {
       e.preventDefault();
-      commitSidebarWidth(sidebarWidth - SIDEBAR_STEP_PX * resizeDeltaSign);
+      commitSidebarWidth(effectiveWidth - SIDEBAR_STEP_PX * resizeDeltaSign);
     } else if (e.key === 'ArrowRight') {
       e.preventDefault();
-      commitSidebarWidth(sidebarWidth + SIDEBAR_STEP_PX * resizeDeltaSign);
+      commitSidebarWidth(effectiveWidth + SIDEBAR_STEP_PX * resizeDeltaSign);
     } else if (e.key === 'Home') {
       e.preventDefault();
       commitSidebarWidth(SIDEBAR_MIN_WIDTH);
     } else if (e.key === 'End') {
       e.preventDefault();
-      commitSidebarWidth(SIDEBAR_MAX_WIDTH);
+      commitSidebarWidth(liveMaxWidth);
     }
   };
 
@@ -300,6 +355,7 @@ export function useSidebarWidth({
 
   return {
     effectiveWidth,
+    maxWidth,
     isResizing,
     handleGripPointerDown,
     handleGripKeyDown,

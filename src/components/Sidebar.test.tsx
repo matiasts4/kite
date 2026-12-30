@@ -3,8 +3,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import {
   Sidebar,
   SIDEBAR_DEFAULT_WIDTH,
+  SIDEBAR_MAX_WIDTH,
   SIDEBAR_WIDTH_STORAGE_KEY,
   clampSidebarWidth,
+  computeMaxSidebarWidth,
+  readVisibleRightDockWidth,
 } from './Sidebar';
 
 const { mockInvokeCommand } = vi.hoisted(() => ({
@@ -274,12 +277,12 @@ describe('Sidebar resize grip', () => {
     const grip = screen.getByRole('separator', { name: 'Resize sidebar' });
     expect(grip).toHaveAttribute('aria-orientation', 'vertical');
     expect(grip).toHaveAttribute('aria-valuemin', '200');
-    expect(grip).toHaveAttribute('aria-valuemax', '360');
+    expect(grip).toHaveAttribute('aria-valuemax', String(SIDEBAR_MAX_WIDTH));
     expect(grip).toHaveAttribute('aria-valuenow', String(SIDEBAR_DEFAULT_WIDTH));
     expect(screen.getByTestId('sidebar')).toHaveStyle({ width: '252px' });
   });
 
-  it('resizes via keyboard arrows/Home/End, clamps to [200, 360], and persists', () => {
+  it('resizes via keyboard arrows/Home/End, clamps to [200, maxWidth], and persists', () => {
     renderSidebar();
     const grip = screen.getByRole('separator', { name: 'Resize sidebar' });
 
@@ -297,10 +300,137 @@ describe('Sidebar resize grip', () => {
     expect(grip).toHaveAttribute('aria-valuenow', '200');
 
     fireEvent.keyDown(grip, { key: 'End' });
-    expect(grip).toHaveAttribute('aria-valuenow', '360');
+    expect(grip).toHaveAttribute('aria-valuenow', String(SIDEBAR_MAX_WIDTH));
     fireEvent.keyDown(grip, { key: 'ArrowRight' });
-    expect(grip).toHaveAttribute('aria-valuenow', '360');
-    expect(window.localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY)).toBe('360');
+    expect(grip).toHaveAttribute('aria-valuenow', String(SIDEBAR_MAX_WIDTH));
+    expect(window.localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY)).toBe(String(SIDEBAR_MAX_WIDTH));
+  });
+
+  it('computes symmetric responsive max width and clamps against visible RightDock', () => {
+    expect(computeMaxSidebarWidth(0)).toBe(SIDEBAR_MAX_WIDTH);
+    expect(computeMaxSidebarWidth(Number.NaN)).toBe(SIDEBAR_MAX_WIDTH);
+    expect(computeMaxSidebarWidth(860, 400)).toBe(184);
+    expect(computeMaxSidebarWidth(960, 400)).toBe(216);
+    expect(computeMaxSidebarWidth(1536, 360)).toBe(720);
+    expect(computeMaxSidebarWidth(1366, 700)).toBe(318);
+    expect(clampSidebarWidth(600, 1536, 360)).toBe(600);
+    expect(clampSidebarWidth(900, 1536, 360)).toBe(720);
+    expect(clampSidebarWidth(500, 1366, 700)).toBe(318);
+    expect(clampSidebarWidth(340, 960, 0)).toBe(216);
+    expect(clampSidebarWidth(340, 820, 0)).toBe(184);
+  });
+
+  it('ignores absent, hidden, zero-width, and fullscreen RightDock when measuring width', () => {
+    expect(readVisibleRightDockWidth()).toBe(0);
+
+    const dock = document.createElement('aside');
+    dock.className = 'app-browser-sidebar';
+    vi.spyOn(dock, 'getBoundingClientRect').mockReturnValue({
+      width: 360,
+      height: 800,
+      top: 0,
+      left: 1176,
+      right: 1536,
+      bottom: 800,
+      x: 1176,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    document.body.appendChild(dock);
+
+    try {
+      expect(readVisibleRightDockWidth()).toBe(360);
+
+      dock.classList.add('app-browser-sidebar--fullscreen');
+      expect(readVisibleRightDockWidth()).toBe(0);
+      dock.classList.remove('app-browser-sidebar--fullscreen');
+
+      dock.hidden = true;
+      expect(readVisibleRightDockWidth()).toBe(0);
+      dock.hidden = false;
+
+      dock.style.display = 'none';
+      expect(readVisibleRightDockWidth()).toBe(0);
+    } finally {
+      dock.remove();
+    }
+  });
+
+  it('allows wide-viewport pointer drag past 360px up to 720px and publishes live left width', async () => {
+    const { getCachedVisibleLeftSidebarWidth } = await import('./sidebar/sidebarWidthCache');
+    const dock = document.createElement('aside');
+    dock.className = 'app-browser-sidebar';
+    vi.spyOn(dock, 'getBoundingClientRect').mockReturnValue({
+      width: 360,
+      height: 900,
+      top: 0,
+      left: 1176,
+      right: 1536,
+      bottom: 900,
+      x: 1176,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    document.body.appendChild(dock);
+    setViewportWidth(1536);
+
+    try {
+      renderSidebar();
+      const grip = screen.getByRole('separator', { name: 'Resize sidebar' });
+      expect(grip).toHaveAttribute('aria-valuemax', '720');
+
+      fireEvent.pointerDown(grip, { button: 0, clientX: 252 });
+      fireEvent.pointerMove(window, { clientX: 552 });
+      expect(grip).toHaveAttribute('aria-valuenow', '552');
+
+      fireEvent.pointerMove(window, { clientX: 1100 });
+      expect(grip).toHaveAttribute('aria-valuenow', '720');
+
+      fireEvent.pointerUp(window);
+      expect(getCachedVisibleLeftSidebarWidth()).toBe(720);
+      expect(window.localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY)).toBe('720');
+      expect(1536 - 360 - 720).toBeGreaterThanOrEqual(348);
+    } finally {
+      dock.remove();
+    }
+  });
+
+  it('caps Left Sidebar at 318px on 1366px viewport when RightDock is 700px wide', () => {
+    const dock = document.createElement('aside');
+    dock.className = 'app-browser-sidebar';
+    vi.spyOn(dock, 'getBoundingClientRect').mockReturnValue({
+      width: 700,
+      height: 840,
+      top: 0,
+      left: 666,
+      right: 1366,
+      bottom: 840,
+      x: 666,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    document.body.appendChild(dock);
+    setViewportWidth(1366);
+
+    try {
+      renderSidebar();
+      const grip = screen.getByRole('separator', { name: 'Resize sidebar' });
+      expect(grip).toHaveAttribute('aria-valuemax', '318');
+
+      fireEvent.pointerDown(grip, { button: 0, clientX: 252 });
+      fireEvent.pointerMove(window, { clientX: 600 });
+      expect(grip).toHaveAttribute('aria-valuenow', '318');
+      fireEvent.pointerUp(window);
+      expect(window.localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY)).toBe('318');
+
+      fireEvent.keyDown(grip, { key: 'Home' });
+      expect(grip).toHaveAttribute('aria-valuenow', '200');
+      fireEvent.keyDown(grip, { key: 'End' });
+      expect(grip).toHaveAttribute('aria-valuenow', '318');
+      expect(1366 - 700 - 318).toBe(348);
+    } finally {
+      dock.remove();
+    }
   });
 
   it('resizes via pointer drag, persists on pointerup, and resets on double click', () => {

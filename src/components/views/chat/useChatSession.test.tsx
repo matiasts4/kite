@@ -2589,7 +2589,7 @@ describe('useChatSession split view', () => {
   });
 
   it('evicts oldest idle hydrated threads above MAX_HYDRATED_THREADS_IN_MEMORY while keeping protected, running, waiting, and draft threads', () => {
-    expect(MAX_HYDRATED_THREADS_IN_MEMORY).toBe(24);
+    expect(MAX_HYDRATED_THREADS_IN_MEMORY).toBe(10);
     const makeThread = (id: string, status: 'idle' | 'running' | 'waiting' = 'idle') =>
       ({
         id,
@@ -2623,10 +2623,10 @@ describe('useChatSession split view', () => {
     expect(evicted['t-running']).toBeDefined();
     expect(evicted['t-waiting']).toBeDefined();
     expect(evicted['draft-active']).toBeDefined();
-    // Oldest unprotected idle threads (2..6) evicted; newest idle threads (7..26) kept
+    // Oldest unprotected idle threads (2..20) evicted; newest 6 idle threads (21..26) kept
     expect(evicted['t-idle-2']).toBeUndefined();
-    expect(evicted['t-idle-6']).toBeUndefined();
-    expect(evicted['t-idle-7']).toBeDefined();
+    expect(evicted['t-idle-20']).toBeUndefined();
+    expect(evicted['t-idle-21']).toBeDefined();
     expect(evicted['t-idle-26']).toBeDefined();
   });
 

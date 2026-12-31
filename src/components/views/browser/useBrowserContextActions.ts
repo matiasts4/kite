@@ -38,6 +38,8 @@ export interface UseBrowserContextActionsOptions {
   onNewTab: () => void;
   onCloseActiveTab: () => void;
   onToggleFind?: () => void;
+  isAgentControlled?: boolean;
+  onTakeover?: () => void;
   onFlashNotice: (message: string) => void;
 }
 
@@ -77,6 +79,8 @@ export function useBrowserContextActions({
   onNewTab,
   onCloseActiveTab,
   onToggleFind,
+  isAgentControlled = false,
+  onTakeover,
   onFlashNotice,
 }: UseBrowserContextActionsOptions): {
   onPaneKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
@@ -178,6 +182,12 @@ export function useBrowserContextActions({
         target !== null &&
         (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
 
+      if (event.key === 'Escape' && isAgentControlled && onTakeover) {
+        event.preventDefault();
+        onTakeover();
+        return;
+      }
+
       if (event.key === 'F12' && activeSurface) {
         event.preventDefault();
         onControl('openDevTools');
@@ -229,7 +239,7 @@ export function useBrowserContextActions({
         onControl('zoomReset');
       }
     },
-    [activeSurface, busy, onControl, onFocusAddress, onNewTab, onCloseActiveTab, onToggleFind]
+    [activeSurface, busy, isAgentControlled, onControl, onFocusAddress, onNewTab, onCloseActiveTab, onTakeover, onToggleFind]
   );
 
   return { onPaneKeyDown };

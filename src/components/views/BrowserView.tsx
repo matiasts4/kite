@@ -658,7 +658,8 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
   };
 
   const { onPaneKeyDown } = useBrowserContextActions({
-    activeSurface: view, busy, onControl: control,
+    activeSurface: view, busy, onControl: control, isAgentControlled,
+    onTakeover: () => void handleTakeover(),
     onFocusAddress: () => setIsEditingAddress(true),
     onNewTab: handleNewTab,
     onCloseActiveTab: () => { if (view) void handleCloseTab(view); },
@@ -754,6 +755,7 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
         onToggleCostStrip={toggleCostStrip}
         onTakeover={() => void handleTakeover()}
         onResumeAgent={() => void handleResumeAgent()}
+        onDetachAgent={() => void handleTakeover()}
         onToggleDesignMode={() => void session.setDesignMode(!designMode)}
         onSelectViewport={(next) => {
           if (next.mode !== 'custom') {
@@ -854,8 +856,12 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
       >
         <div className="browser-runtime">
           <BrowserFreezeUnderlay
-            visible={canRenderFreezeBackdrop && view?.engine !== 'blood'}
-            src={freezeFrameSrc}
+            visible={
+              (canRenderFreezeBackdrop ||
+                Boolean(view?.discardThumbnailDataUrl && (view?.discarded || view?.loading))) &&
+              view?.engine !== 'blood'
+            }
+            src={freezeFrameSrc || (view?.discardThumbnailDataUrl ?? null)}
             occluded={effectiveOccluded}
             showDevicePreview={showDevicePreview}
             localFittedBounds={localFittedBounds}

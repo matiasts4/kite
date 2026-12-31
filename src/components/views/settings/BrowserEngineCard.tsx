@@ -2,44 +2,35 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import type {
   AgentBrowserEngine,
-  BloodTransportMode,
   BrowserEngineMode,
   BrowserEngineStatus,
 } from '../../../types';
 import {
+  connectLocalChromeBrowser,
+  disconnectLocalChromeBrowser,
+  discoverLocalChromeProfiles,
   getBrowserEngineStatus,
-  installBloodBrowserRuntime,
   isTauriEnvironment,
   setBrowserEngineMode,
-  stopBloodBrowserRuntime,
+  type LocalChromeInstallationDto,
 } from '../../../lib/ipc';
 import { SegmentedIndicator } from '../../ui/SegmentedIndicator';
 
 const ENGINE_OPTIONS: ReadonlyArray<{ id: BrowserEngineMode; label: string }> = [
-  { id: 'webview2', label: 'WebView2' },
+  { id: 'webview2', label: 'Active' },
   { id: 'disabled', label: 'Off (0 RAM)' },
 ];
 
-const AGENT_ENGINE_OPTIONS: ReadonlyArray<{ id: AgentBrowserEngine; label: string }> = [
-  { id: 'blood', label: 'Blood Browser' },
-  { id: 'webview2', label: 'WebView2' },
+type CleanAgentEngine = 'built_in_isolated' | 'local_chrome';
+
+const AGENT_ENGINE_OPTIONS: ReadonlyArray<{ id: CleanAgentEngine; label: string }> = [
+  { id: 'built_in_isolated', label: 'Built-in Isolated' },
+  { id: 'local_chrome', label: 'Local Chrome Profile' },
 ];
 
-const TRANSPORT_OPTIONS: ReadonlyArray<{ id: BloodTransportMode; label: string }> = [
-  { id: 'auto', label: 'Auto' },
-  { id: 'docker', label: 'Docker' },
-  { id: 'wsl', label: 'WSL2' },
-  { id: 'native', label: 'Native' },
-  { id: 'external', label: 'External CDP' },
-];
-
-const TRANSPORT_LABELS: Record<BloodTransportMode, string> = {
-  auto: 'Auto',
-  docker: 'Docker',
-  wsl: 'WSL2',
-  native: 'Native',
-  external: 'External CDP',
-};
+function normalizeAgentEngine(raw: AgentBrowserEngine | undefined): CleanAgentEngine {
+  return raw === 'local_chrome' ? 'local_chrome' : 'built_in_isolated';
+}
 
 function formatErrorMessage(err: unknown): string {
   if (typeof err === 'string') return err;
@@ -57,7 +48,6 @@ interface LiveStatusInfo {
 
 function getLiveStatus(
   status: BrowserEngineStatus,
-  busyAction: string | null,
   error: string | null
 ): LiveStatusInfo {
   const hasError = Boolean(error || status.lastError);
@@ -66,83 +56,45 @@ function getLiveStatus(
     return {
       tone: 'off',
       title: 'Browser Off · 0 RAM',
-      detail: 'No browser processes running.',
+      detail: 'No embedded browser processes running.',
     };
   }
 
-  if (status.agentEngine === 'webview2') {
-    const count = status.activeWebview2Surfaces;
-    return {
-      tone: hasError ? 'error' : 'running',
-      title: 'WebView2 · Active',
-      detail:
-        count === 1
-          ? 'Human & agent tabs use WebView2 (1 active surface).'
-          : `Human & agent tabs use WebView2 (${count} active surfaces).`,
-    };
-  }
-
-  if (busyAction === 'install') {
-    return {
-      tone: 'busy',
-      title: 'Blood Agent Runtime · Downloading & verifying SHA-256...',
-      detail: 'Pre-installing the official MIT runtime for AI agent tabs.',
-    };
-  }
-
-  if (busyAction === 'stop') {
-    return {
-      tone: 'busy',
-      title: 'Blood Agent Runtime · Stopping...',
-      detail: 'Closing agent runtime to reclaim memory.',
-    };
-  }
-
-  if (status.bloodRunning) {
-    const transportKey = status.effectiveTransport ?? status.bloodRuntime.transport;
-    const transportLabel = TRANSPORT_LABELS[transportKey] ?? transportKey;
-    const endpoint = status.bloodCdpUrl ?? 'loopback CDP';
-    const tabs = status.activeBloodSurfaces;
-    const tabLabel = tabs === 1 ? '1 agent tab' : `${tabs} agent tabs`;
-    return {
-      tone: 'running',
-      title: 'Hybrid Mode · Blood Agents Running',
-      detail: `Your tabs: WebView2 · Agents: ${transportLabel} (${endpoint}) · ${tabLabel} · Auto-stops when idle`,
-    };
-  }
-
-  const hasHostRuntime =
-    status.nativeCdpSupported || status.wslDistros.length > 0 || status.dockerAvailable;
-
-  if (!hasHostRuntime && status.bloodRuntime.transport !== 'external') {
+  const normalizedAgent = normalizeAgentEngine(status.agentEngine);
+  if (normalizedAgent === 'local_chrome') {
+    if (status.chromeAttachConnected) {
+      const profile = status.chromeAttachProfile || status.localChrome?.profileDirectory || 'Default';
+      const endpoint = status.chromeAttachEndpoint || '127.0.0.1';
+      return {
+        tone: hasError ? 'error' : 'running',
+        title: 'Local Chrome Profile · Connected',
+        detail: `Attached over loopback CDP (${endpoint}) · Profile: ${profile} · 0 MB extra browser RAM inside Kite.`,
+      };
+    }
     return {
       tone: hasError ? 'error' : 'standby',
-      title: 'Hybrid Mode · WebView2 Fallback',
+      title: 'Local Chrome Profile · Standby',
       detail:
-        'No Native, WSL2, or Docker runtime detected. Agents automatically use WebView2 until a Blood runtime is available.',
+        'Connects to your installed Chrome/Chromium profile over loopback DevToolsActivePort (127.0.0.1) on demand.',
     };
   }
 
-  if (!status.bloodInstalled && status.bloodRuntime.transport !== 'external') {
-    return {
-      tone: hasError ? 'error' : 'standby',
-      title: 'Hybrid Mode · Automatic (First-Run Auto-Install)',
-      detail:
-        'Your tabs use WebView2. Agents automatically install (SHA-256) and launch Blood on first browser run, then stop it when idle.',
-    };
-  }
-
+  const count = status.activeWebview2Surfaces;
+  const discarded = status.discardedSurfacesCount ?? 0;
+  const tabCopy =
+    count === 1 ? '1 live tab' : `${count} live tabs`;
+  const discardCopy =
+    discarded > 0 ? ` · ${discarded} discarded (0 renderer RAM)` : '';
   return {
-    tone: hasError ? 'error' : 'standby',
-    title: 'Hybrid Mode · Automatic (Standby · 0 RAM)',
-    detail:
-      'Your tabs use WebView2. Agents automatically launch Blood on demand and stop it when idle.',
+    tone: hasError ? 'error' : count > 0 ? 'running' : 'standby',
+    title: count > 0 ? 'Built-in Isolated · Active' : 'Built-in Isolated · Standby (0 RAM)',
+    detail: `Dedicated WebView2 host profile with native occlusion throttling & automatic tab discarding (${tabCopy}${discardCopy}).`,
   };
 }
 
 const DEFAULT_STATUS: BrowserEngineStatus = {
   engineMode: 'webview2',
-  agentEngine: 'blood',
+  agentEngine: 'built_in_isolated',
   bloodRuntime: { transport: 'auto', binaryPath: null, externalCdpUrl: null, wslDistro: null },
   effectiveTransport: null,
   bloodInstalled: false,
@@ -156,6 +108,11 @@ const DEFAULT_STATUS: BrowserEngineStatus = {
   activeWebview2Surfaces: 0,
   activeBloodSurfaces: 0,
   lastError: null,
+  discardedSurfacesCount: 0,
+  chromeAttachConnected: false,
+  chromeAttachEndpoint: null,
+  chromeAttachProfile: null,
+  localChrome: { profileDirectory: null, userDataDir: null, cdpPort: null },
 };
 
 export const BrowserEngineCard: React.FC = () => {
@@ -163,7 +120,21 @@ export const BrowserEngineCard: React.FC = () => {
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [externalUrl, setExternalUrl] = useState<string>('');
+  const [profileDirInput, setProfileDirInput] = useState<string>('');
+  const [cdpPortInput, setCdpPortInput] = useState<string>('');
+  const [chromeInstalls, setChromeInstalls] = useState<LocalChromeInstallationDto[]>([]);
+
+  const refreshChromeProfiles = useCallback(async () => {
+    if (!isTauriEnvironment() || typeof discoverLocalChromeProfiles !== 'function') return;
+    try {
+      const res = await discoverLocalChromeProfiles();
+      if (Array.isArray(res?.installations)) {
+        setChromeInstalls(res.installations);
+      }
+    } catch (err) {
+      console.warn('[BrowserEngineCard] Failed to discover local Chrome profiles:', err);
+    }
+  }, []);
 
   const refreshStatus = useCallback(async () => {
     if (!isTauriEnvironment() || typeof getBrowserEngineStatus !== 'function') return;
@@ -171,7 +142,10 @@ export const BrowserEngineCard: React.FC = () => {
       const res = await getBrowserEngineStatus();
       if (res?.status) {
         setStatus(res.status);
-        setExternalUrl(res.status.bloodRuntime?.externalCdpUrl ?? '');
+        setProfileDirInput(res.status.localChrome?.profileDirectory ?? '');
+        setCdpPortInput(
+          res.status.localChrome?.cdpPort ? String(res.status.localChrome.cdpPort) : ''
+        );
       }
     } catch (err) {
       setError(formatErrorMessage(err));
@@ -180,6 +154,7 @@ export const BrowserEngineCard: React.FC = () => {
 
   useEffect(() => {
     void refreshStatus();
+    void refreshChromeProfiles();
     if (!isTauriEnvironment()) return;
     let disposed = false;
     let unlisten: (() => void) | null = null;
@@ -216,11 +191,11 @@ export const BrowserEngineCard: React.FC = () => {
       if (mode === 'disabled') {
         setFeedback(
           closed > 0
-            ? `Embedded browser disabled. Closed ${closed} WebView2 surface(s) to free memory.`
+            ? `Embedded browser disabled. Closed ${closed} live surface(s) to reclaim memory.`
             : 'Embedded browser disabled. Zero browser processes active.'
         );
       } else {
-        setFeedback('Embedded WebView2 browser enabled.');
+        setFeedback('Built-in Isolated Browser enabled.');
       }
     } catch (err) {
       setError(formatErrorMessage(err));
@@ -229,20 +204,23 @@ export const BrowserEngineCard: React.FC = () => {
     }
   };
 
-  const handleAgentEngineChange = async (agentEngine: AgentBrowserEngine) => {
-    if (busyAction || agentEngine === status.agentEngine) return;
+  const handleAgentEngineChange = async (agentEngine: CleanAgentEngine) => {
+    const currentNormalized = normalizeAgentEngine(status.agentEngine);
+    if (busyAction || agentEngine === currentNormalized) return;
     setBusyAction('agent');
     setError(null);
     setFeedback(null);
     try {
       const res = await setBrowserEngineMode({ agentEngine });
       if (res?.status) setStatus(res.status);
-      if (agentEngine === 'blood') {
+      if (agentEngine === 'local_chrome') {
         setFeedback(
-          'AI agents will automatically launch Blood Browser when needed (auto-stops when idle). Your tabs stay on WebView2.'
+          'Switched to Local Chrome Profile mode. Kite will attach over loopback DevToolsActivePort (127.0.0.1).'
         );
       } else {
-        setFeedback('AI agents switched to WebView2 (shares your browser session).');
+        setFeedback(
+          'Switched to Built-in Isolated Browser (native occlusion throttling + automatic tab discarding).'
+        );
       }
     } catch (err) {
       setError(formatErrorMessage(err));
@@ -251,33 +229,31 @@ export const BrowserEngineCard: React.FC = () => {
     }
   };
 
-  const handleTransportChange = async (transport: BloodTransportMode) => {
+  const handleSaveLocalChrome = async () => {
     if (busyAction) return;
-    setBusyAction('transport');
+    setBusyAction('chrome');
     setError(null);
     setFeedback(null);
-    try {
-      const res = await setBrowserEngineMode({ bloodTransport: transport });
-      if (res?.status) setStatus(res.status);
-    } catch (err) {
-      setError(formatErrorMessage(err));
-    } finally {
+    const trimmedPort = cdpPortInput.trim();
+    const parsedPort = trimmedPort ? Number(trimmedPort) : null;
+    if (
+      trimmedPort &&
+      (!Number.isInteger(parsedPort) || (parsedPort as number) < 1 || (parsedPort as number) > 65535)
+    ) {
+      setError('CDP port must be a valid TCP port (1–65535) on 127.0.0.1.');
       setBusyAction(null);
+      return;
     }
-  };
-
-  const handleSaveExternalUrl = async () => {
-    if (busyAction) return;
-    setBusyAction('external');
-    setError(null);
-    setFeedback(null);
     try {
       const res = await setBrowserEngineMode({
-        bloodTransport: 'external',
-        externalCdpUrl: externalUrl.trim() || null,
+        agentEngine: 'local_chrome',
+        localChrome: {
+          profileDirectory: profileDirInput.trim() || null,
+          cdpPort: parsedPort,
+        },
       });
       if (res?.status) setStatus(res.status);
-      setFeedback('Saved external Blood CDP endpoint.');
+      setFeedback('Saved Local Chrome profile attach configuration.');
     } catch (err) {
       setError(formatErrorMessage(err));
     } finally {
@@ -285,18 +261,30 @@ export const BrowserEngineCard: React.FC = () => {
     }
   };
 
-  const handleInstallBlood = async () => {
+  const handleConnectLocalChrome = async (launchIfNeeded = false) => {
     if (busyAction) return;
-    setBusyAction('install');
+    setBusyAction('chrome-connect');
     setError(null);
     setFeedback(null);
+    const trimmedPort = cdpPortInput.trim();
+    const parsedPort = trimmedPort ? Number(trimmedPort) : null;
+    if (
+      trimmedPort &&
+      (!Number.isInteger(parsedPort) || (parsedPort as number) < 1 || (parsedPort as number) > 65535)
+    ) {
+      setError('CDP port must be a valid TCP port (1–65535) on 127.0.0.1.');
+      setBusyAction(null);
+      return;
+    }
     try {
-      const res = await installBloodBrowserRuntime({ transport: status.bloodRuntime.transport });
-      if (res?.status) setStatus(res.status);
-      const versionSuffix = res?.version ? ` ${res.version}` : '';
-      setFeedback(
-        `Pre-installed Blood Browser${versionSuffix} (SHA-256 verified). Agents will auto-launch it on demand.`
-      );
+      const res = await connectLocalChromeBrowser({
+        profileDirectory: profileDirInput.trim() || null,
+        cdpPort: parsedPort,
+        launchIfNeeded,
+      });
+      if (res?.engineStatus) setStatus(res.engineStatus);
+      if (Array.isArray(res?.installations)) setChromeInstalls(res.installations);
+      setFeedback('Connected to Local Chrome over loopback DevToolsActivePort (127.0.0.1).');
     } catch (err) {
       setError(formatErrorMessage(err));
     } finally {
@@ -304,15 +292,15 @@ export const BrowserEngineCard: React.FC = () => {
     }
   };
 
-  const handleStopDaemon = async () => {
-    if (busyAction || !status.bloodRunning) return;
-    setBusyAction('stop');
+  const handleDisconnectLocalChrome = async () => {
+    if (busyAction) return;
+    setBusyAction('chrome-disconnect');
     setError(null);
     setFeedback(null);
     try {
-      const res = await stopBloodBrowserRuntime();
-      if (res?.status) setStatus(res.status);
-      setFeedback('Stopped Blood Agent Runtime. Agents will auto-launch it again when needed.');
+      const res = await disconnectLocalChromeBrowser({ closeOwnedTabs: true });
+      if (res?.engineStatus) setStatus(res.engineStatus);
+      setFeedback('Disconnected from Local Chrome and closed Kite-owned tabs.');
     } catch (err) {
       setError(formatErrorMessage(err));
     } finally {
@@ -320,27 +308,30 @@ export const BrowserEngineCard: React.FC = () => {
     }
   };
 
-  const hostCapabilities = [
-    status.nativeCdpSupported ? 'Native' : null,
-    status.wslDistros.length > 0 ? `WSL2 (${status.wslDistros[0]})` : null,
-    status.dockerAvailable ? 'Docker Desktop' : null,
-  ].filter(Boolean);
-
-  const liveStatus = getLiveStatus(status, busyAction, error);
-  const showBloodControls = status.engineMode !== 'disabled' && status.agentEngine === 'blood';
+  const activeAgentMode = normalizeAgentEngine(status.agentEngine);
+  const discoveredProfiles = chromeInstalls.flatMap((inst) =>
+    inst.profiles.map((prof) => ({
+      key: `${inst.browserName}:${prof.directory}`,
+      browserName: inst.browserName,
+      ...prof,
+    }))
+  );
+  const liveStatus = getLiveStatus(status, error);
+  const showLocalChromeConfig =
+    status.engineMode !== 'disabled' && activeAgentMode === 'local_chrome';
 
   return (
     <section className="settings-group" aria-labelledby="settings-browser-engine-title">
       <h2 id="settings-browser-engine-title" className="settings-group__title">
-        Browser Engine
+        Browser Runtime
       </h2>
       <div className="ui-card" data-testid="browser-engine-card">
         <div className="ui-card__row settings-row">
           <div className="settings-row__copy">
             <h3 className="settings-row__title">Embedded browser</h3>
             <p>
-              Your tabs always render in native WebView2 (60 FPS GPU). Switch Off to close all
-              browser surfaces and reclaim 100% of browser memory.
+              Keep the isolated browser ready on demand, or switch Off to close all browser
+              surfaces and reclaim 100% of browser memory.
             </p>
           </div>
           <div className="settings-row__control">
@@ -368,25 +359,26 @@ export const BrowserEngineCard: React.FC = () => {
         {status.engineMode !== 'disabled' && (
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">AI agent browser engine</h3>
+              <h3 className="settings-row__title">Browser mode</h3>
               <p>
-                Blood Browser runs <code>kite_browser</code> agent tabs at ~31 MiB RAM with full{' '}
-                <code>kite-ctx</code> parity, live tab watching, and automatic WebView2 fallback.
+                Choose <strong>Built-in Isolated</strong> for a fast, aggressively discarded
+                embedded WebView2 runtime, or <strong>Local Chrome Profile</strong> to attach to
+                your installed Chrome over loopback CDP with zero extra RAM inside Kite.
               </p>
             </div>
             <div className="settings-row__control">
-              <fieldset aria-label="AI agent browser engine" className="ui-segmented">
+              <fieldset aria-label="Browser execution mode" className="ui-segmented">
                 {AGENT_ENGINE_OPTIONS.map((opt) => (
                   <button
                     key={opt.id}
                     type="button"
-                    aria-pressed={status.agentEngine === opt.id}
+                    aria-pressed={activeAgentMode === opt.id}
                     className="ui-segmented__item"
                     data-testid={`browser-agent-engine-${opt.id}`}
                     disabled={busyAction !== null}
                     onClick={() => void handleAgentEngineChange(opt.id)}
                   >
-                    {status.agentEngine === opt.id && (
+                    {activeAgentMode === opt.id && (
                       <SegmentedIndicator group="settings-browser-agent-engine" />
                     )}
                     <span>{opt.label}</span>
@@ -425,123 +417,107 @@ export const BrowserEngineCard: React.FC = () => {
               }`}
               data-testid="browser-engine-webview2-count"
             >
-              WebView2: {status.activeWebview2Surfaces} active
+              Live tabs: {status.activeWebview2Surfaces}
+            </span>
+            <span
+              className="browser-settings__badge browser-settings__badge--allow"
+              data-testid="browser-engine-discarded-count"
+            >
+              Discarded: {status.discardedSurfacesCount ?? 0}
             </span>
             <span
               className={`browser-settings__badge ${
-                status.bloodRunning
+                status.chromeAttachConnected
                   ? 'browser-settings__badge--allow'
                   : 'browser-settings__badge--ask'
               }`}
-              data-testid="browser-engine-blood-state"
+              data-testid="browser-engine-chrome-state"
             >
-              Blood Agents:{' '}
-              {status.bloodRunning
-                ? `Running (${status.bloodCdpUrl ?? 'CDP'})`
-                : status.bloodInstalled
-                  ? `Auto-ready (${status.bloodVersion ?? 'installed'})`
-                  : 'Auto-install on first agent run'}
-            </span>
-            <span className="browser-settings__chip">
-              Host runtimes: {hostCapabilities.length > 0 ? hostCapabilities.join(' · ') : 'External CDP only'}
+              Local Chrome: {status.chromeAttachConnected ? 'Connected' : 'Standby'}
             </span>
           </div>
         </div>
 
-        {showBloodControls && (
-          <>
-            <div className="ui-card__row settings-row">
-              <div className="settings-row__copy">
-                <h3 className="settings-row__title">Blood agent transport</h3>
-                <p>
-                  Upstream MIT runtime (`context-dot-dev/blood-browser`). Auto prefers Native on
-                  Linux/macOS and WSL2 or Docker Desktop on Windows.
-                </p>
-              </div>
-              <div className="settings-row__control">
-                <fieldset aria-label="Blood Browser transport" className="ui-segmented">
-                  {TRANSPORT_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      aria-pressed={status.bloodRuntime.transport === opt.id}
-                      className="ui-segmented__item"
-                      data-testid={`browser-blood-transport-${opt.id}`}
-                      disabled={busyAction !== null}
-                      onClick={() => void handleTransportChange(opt.id)}
-                    >
-                      {status.bloodRuntime.transport === opt.id && (
-                        <SegmentedIndicator group="settings-browser-blood-transport" />
-                      )}
-                      <span>{opt.label}</span>
-                    </button>
-                  ))}
-                </fieldset>
-              </div>
+        {showLocalChromeConfig && (
+          <div className="ui-card__row settings-row settings-row--stacked">
+            <div className="settings-row__copy">
+              <h3 className="settings-row__title">Local Chrome Profile &amp; Loopback Port</h3>
+              <p>
+                Auto-discovers <code>DevToolsActivePort</code> strictly on <code>127.0.0.1</code>.
+                Optionally pin a Chrome profile directory (e.g. <code>Default</code>,{' '}
+                <code>Profile 1</code>) or explicit loopback debugging port.
+              </p>
             </div>
-
-            {status.bloodRuntime.transport === 'external' && (
-              <div className="ui-card__row settings-row">
-                <div className="browser-settings__rule-form">
-                  <input
-                    type="text"
-                    className="ui-field browser-settings__input"
-                    aria-label="External Blood CDP URL"
-                    placeholder="http://127.0.0.1:9222"
-                    value={externalUrl}
-                    onChange={(e) => setExternalUrl(e.target.value)}
-                  />
+            <div className="browser-settings__rule-form">
+              <input
+                type="text"
+                className="ui-field browser-settings__input"
+                aria-label="Chrome profile directory"
+                data-testid="browser-local-chrome-profile-input"
+                placeholder="Profile directory (e.g. Default)"
+                value={profileDirInput}
+                disabled={busyAction !== null}
+                onChange={(e) => setProfileDirInput(e.target.value)}
+              />
+              <input
+                type="text"
+                className="ui-field browser-settings__input"
+                aria-label="Loopback CDP port"
+                data-testid="browser-local-chrome-port-input"
+                placeholder="Port (auto DevToolsActivePort)"
+                value={cdpPortInput}
+                disabled={busyAction !== null}
+                onChange={(e) => setCdpPortInput(e.target.value)}
+              />
+              <button
+                type="button"
+                className="primary-button browser-settings__action-btn"
+                data-testid="browser-local-chrome-connect-btn"
+                disabled={busyAction !== null}
+                onClick={() => void handleConnectLocalChrome(false)}
+              >
+                {busyAction === 'chrome-connect'
+                  ? 'Connecting...'
+                  : status.chromeAttachConnected
+                    ? 'Reconnect Chrome'
+                    : 'Connect to Local Chrome'}
+              </button>
+              {status.chromeAttachConnected && (
+                <button
+                  type="button"
+                  className="secondary-button browser-settings__action-btn"
+                  data-testid="browser-local-chrome-disconnect-btn"
+                  disabled={busyAction !== null}
+                  onClick={() => void handleDisconnectLocalChrome()}
+                >
+                  Disconnect
+                </button>
+              )}
+              <button
+                type="button"
+                className="secondary-button browser-settings__action-btn"
+                data-testid="browser-local-chrome-save-btn"
+                disabled={busyAction !== null}
+                onClick={() => void handleSaveLocalChrome()}
+              >
+                Save Chrome Config
+              </button>
+            </div>
+            {discoveredProfiles.length > 0 && (
+              <div className="browser-settings__chips" data-testid="browser-local-chrome-profiles">
+                {discoveredProfiles.map((prof) => (
                   <button
+                    key={prof.key}
                     type="button"
-                    className="secondary-button browser-settings__action-btn"
-                    disabled={busyAction !== null}
-                    onClick={() => void handleSaveExternalUrl()}
+                    className="browser-settings__chip"
+                    onClick={() => setProfileDirInput(prof.directory)}
                   >
-                    Save URL
+                    {prof.browserName} · {prof.displayName} ({prof.directory})
                   </button>
-                </div>
+                ))}
               </div>
             )}
-
-            <div className="ui-card__row settings-row">
-              <div className="settings-row__copy">
-                <h3 className="settings-row__title">Automatic agent runtime</h3>
-                <p>
-                  Agents automatically install (SHA-256 verified), launch, and idle-stop Blood
-                  Browser as a prerequisite of <code>kite_browser</code>. Manual actions are
-                  optional. Notice stored in THIRD_PARTY_NOTICES.md.
-                </p>
-              </div>
-              <div className="browser-settings__engine-actions">
-                {status.bloodRuntime.transport !== 'external' && (
-                  <button
-                    type="button"
-                    className="secondary-button browser-settings__action-btn"
-                    data-testid="browser-blood-install-btn"
-                    disabled={busyAction !== null}
-                    onClick={() => void handleInstallBlood()}
-                  >
-                    {busyAction === 'install'
-                      ? 'Installing...'
-                      : status.bloodInstalled
-                        ? 'Update Binary'
-                        : 'Pre-install Now'}
-                  </button>
-                )}
-                {status.bloodRunning && (
-                  <button
-                    type="button"
-                    className="secondary-button browser-settings__action-btn"
-                    data-testid="browser-blood-stop-btn"
-                    disabled={busyAction !== null}
-                    onClick={() => void handleStopDaemon()}
-                  >
-                    {busyAction === 'stop' ? 'Stopping...' : 'Stop Now'}
-                  </button>
-                )}
-              </div>
-            </div>
-          </>
+          </div>
         )}
 
         {(error || status.lastError) && (
@@ -553,7 +529,11 @@ export const BrowserEngineCard: React.FC = () => {
         )}
         {feedback && (
           <div className="ui-card__row">
-            <div className="browser-settings__banner" role="status" data-testid="browser-engine-feedback">
+            <div
+              className="browser-settings__banner"
+              role="status"
+              data-testid="browser-engine-feedback"
+            >
               <span>{feedback}</span>
             </div>
           </div>

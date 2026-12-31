@@ -12,6 +12,11 @@ import {
   listBrowserApprovals,
   resolveBrowserApproval,
 } from '../../../lib/ipc';
+import {
+  BROWSER_APPROVAL_LOCAL_RESOLVED_EVENT,
+  extractResolvedApprovalId,
+  type BrowserApprovalResolvedPayload,
+} from '../../app/GlobalBrowserApprovalHost';
 
 const COST_OPEN_DEBOUNCE_MS = 1500;
 const COST_CLOSED_THROTTLE_MS = 5000;
@@ -115,8 +120,8 @@ export function useBrowserApprovalsAndCost(
           console.warn('[BrowserView] Failed to subscribe to browser:approval-requested:', err);
         });
 
-      void listen<{ id?: string; approvalId?: string }>('browser:approval-resolved', (event) => {
-        const resolvedId = event.payload?.approvalId || event.payload?.id;
+      void listen<BrowserApprovalResolvedPayload>('browser:approval-resolved', (event) => {
+        const resolvedId = extractResolvedApprovalId(event.payload);
         if (!active || !resolvedId) return;
         setApprovals((prev) => prev.filter((a) => a.id !== resolvedId));
       })
@@ -129,10 +134,19 @@ export function useBrowserApprovalsAndCost(
         });
     }
 
+    const onLocalResolved = (event: Event) => {
+      const detail = (event as CustomEvent<BrowserApprovalResolvedPayload>).detail;
+      const resolvedId = extractResolvedApprovalId(detail);
+      if (!active || !resolvedId) return;
+      setApprovals((prev) => prev.filter((a) => a.id !== resolvedId));
+    };
+    window.addEventListener(BROWSER_APPROVAL_LOCAL_RESOLVED_EVENT, onLocalResolved);
+
     return () => {
       active = false;
       mountedRef.current = false;
       clearCostTimer();
+      window.removeEventListener(BROWSER_APPROVAL_LOCAL_RESOLVED_EVENT, onLocalResolved);
       unlistenReq?.();
       unlistenRes?.();
     };
@@ -246,6 +260,11 @@ export function useBrowserApprovalsAndCost(
         return;
       }
       setApprovals((prev) => prev.filter((a) => a.id !== approvalId));
+      window.dispatchEvent(
+        new CustomEvent<BrowserApprovalResolvedPayload>(BROWSER_APPROVAL_LOCAL_RESOLVED_EVENT, {
+          detail: { approvalId, id: approvalId, decision },
+        })
+      );
       const label =
         decision === 'allow_once'
           ? 'Approved once for this request.'

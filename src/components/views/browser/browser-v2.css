@@ -374,6 +374,81 @@
   color: var(--warning, var(--accent));
 }
 
+.browser-live-takeover-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  max-width: 320px;
+  height: var(--control-row, 28px);
+  padding: 0 4px 0 10px;
+  border-radius: var(--pill-radius, 9999px);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--panel-stroke));
+  background: var(--browser-control-bg, var(--pane));
+  color: var(--text-primary);
+  font-size: var(--text-caption, 11px);
+  font-weight: var(--weight-medium, 500);
+}
+
+.browser-live-takeover-pill--takeover {
+  border-color: color-mix(in srgb, var(--warning, var(--accent)) 60%, var(--panel-stroke));
+  background: color-mix(in srgb, var(--warning, var(--accent)) 12%, var(--pane));
+}
+
+.browser-live-takeover-pill__dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: var(--pill-radius, 9999px);
+  background: var(--accent);
+}
+
+.browser-live-takeover-pill__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.browser-live-takeover-pill__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  flex: none;
+  height: var(--vl-control-sm, 26px);
+  padding: 0 8px;
+  border-radius: var(--pill-radius, 9999px);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--text-caption, 11px);
+  font-weight: var(--weight-semibold, 600);
+  cursor: pointer;
+}
+
+.browser-live-takeover-pill__btn--pause {
+  color: var(--status-failed);
+  background: color-mix(in srgb, var(--status-failed) 14%, var(--pane));
+  border-color: color-mix(in srgb, var(--status-failed) 36%, var(--pane));
+}
+
+.browser-live-takeover-pill__btn--done {
+  color: var(--on-accent);
+  background: var(--accent);
+}
+
+.browser-live-takeover-pill__btn--detach {
+  width: var(--vl-control-sm, 26px);
+  padding: 0;
+  color: var(--text-secondary);
+}
+
+.browser-live-takeover-pill__btn--detach:hover:not(:disabled) {
+  background: var(--danger-fill);
+  color: var(--danger-ink);
+}
+
 /* Native Kite-themed navigation error screen (replaces default browser error pages) */
 .browser-nav-error {
   position: absolute;

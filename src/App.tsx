@@ -45,6 +45,7 @@ const SettingsView = lazy(() => import('./components/views/SettingsView').then((
 const VoiceOverlayHost = lazy(() => import('./components/app/VoiceOverlayHost').then((m) => ({ default: m.VoiceOverlayHost })));
 import { publishShellCatalogCache } from './components/views/subagents/allThreadsAgentsCache';
 import { AppToaster } from './components/app/AppToaster';
+import { GlobalBrowserApprovalHost } from './components/app/GlobalBrowserApprovalHost';
 import { ModHostDataBridge } from './components/app/ModHostDataBridge';
 import {
   type DockScopeKey,
@@ -2654,6 +2655,9 @@ export const App: React.FC = () => {
           onReopenEntry={(r) => { if (r.entry.kind === 'thread' && r.entry.id) handleSelectThread(r.entry.id); }}
         />
         <AppIntro open={!introDismissed} />
+
+        {/* Global Browser Permission Approval Host (always mounted independent of BrowserView) */}
+        <GlobalBrowserApprovalHost threads={threads} />
 
         {/* Ambient Sileo Toast System */}
         <AppToaster theme={appearance} isStatusBarMounted={isStatusBarMounted} />

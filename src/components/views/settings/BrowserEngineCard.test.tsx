@@ -6,9 +6,9 @@ const ipcMocks = vi.hoisted(() => ({
   isTauriEnvironment: vi.fn(() => true),
   getBrowserEngineStatus: vi.fn(),
   setBrowserEngineMode: vi.fn(),
-  installBloodBrowserRuntime: vi.fn(),
-  startBloodBrowserRuntime: vi.fn(),
-  stopBloodBrowserRuntime: vi.fn(),
+  discoverLocalChromeProfiles: vi.fn(),
+  connectLocalChromeBrowser: vi.fn(),
+  disconnectLocalChromeBrowser: vi.fn(),
 }));
 
 vi.mock('../../../lib/ipc', async () => {
@@ -18,9 +18,9 @@ vi.mock('../../../lib/ipc', async () => {
     isTauriEnvironment: ipcMocks.isTauriEnvironment,
     getBrowserEngineStatus: ipcMocks.getBrowserEngineStatus,
     setBrowserEngineMode: ipcMocks.setBrowserEngineMode,
-    installBloodBrowserRuntime: ipcMocks.installBloodBrowserRuntime,
-    startBloodBrowserRuntime: ipcMocks.startBloodBrowserRuntime,
-    stopBloodBrowserRuntime: ipcMocks.stopBloodBrowserRuntime,
+    discoverLocalChromeProfiles: ipcMocks.discoverLocalChromeProfiles,
+    connectLocalChromeBrowser: ipcMocks.connectLocalChromeBrowser,
+    disconnectLocalChromeBrowser: ipcMocks.disconnectLocalChromeBrowser,
   };
 });
 
@@ -30,27 +30,61 @@ vi.mock('@tauri-apps/api/event', () => ({
 
 const BASE_STATUS = {
   engineMode: 'webview2' as const,
-  agentEngine: 'blood' as const,
+  agentEngine: 'built_in_isolated' as const,
   bloodRuntime: { transport: 'auto' as const, binaryPath: null, externalCdpUrl: null, wslDistro: null },
-  effectiveTransport: 'docker' as const,
+  effectiveTransport: null,
   bloodInstalled: false,
   bloodBinaryPath: null,
   bloodVersion: null,
   bloodRunning: false,
   bloodCdpUrl: null,
-  dockerAvailable: true,
+  dockerAvailable: false,
   wslDistros: [],
   nativeCdpSupported: false,
   activeWebview2Surfaces: 2,
   activeBloodSurfaces: 0,
+  discardedSurfacesCount: 1,
+  chromeAttachConnected: false,
+  chromeAttachEndpoint: null,
+  chromeAttachProfile: null,
+  localChrome: { profileDirectory: null, userDataDir: null, cdpPort: null },
   lastError: null,
 };
 
-describe('BrowserEngineCard (Hybrid Mode)', () => {
+describe('BrowserEngineCard (Dual-Mode Runtime)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     ipcMocks.isTauriEnvironment.mockReturnValue(true);
     ipcMocks.getBrowserEngineStatus.mockResolvedValue({ ok: true, status: BASE_STATUS });
+    ipcMocks.discoverLocalChromeProfiles.mockResolvedValue({
+      ok: true,
+      installations: [
+        {
+          kind: 'chrome',
+          browserName: 'Google Chrome',
+          userDataDir: 'C:\\Users\\Dev\\AppData\\Local\\Google\\Chrome\\User Data',
+          profiles: [{ directory: 'Default', displayName: 'Personal', isDefault: true }],
+        },
+      ],
+    });
+    ipcMocks.connectLocalChromeBrowser.mockResolvedValue({
+      ok: true,
+      engineStatus: {
+        ...BASE_STATUS,
+        agentEngine: 'local_chrome',
+        chromeAttachConnected: true,
+        chromeAttachEndpoint: 'http://127.0.0.1:9222',
+        chromeAttachProfile: 'Profile 1',
+      },
+    });
+    ipcMocks.disconnectLocalChromeBrowser.mockResolvedValue({
+      ok: true,
+      engineStatus: {
+        ...BASE_STATUS,
+        agentEngine: 'local_chrome',
+        chromeAttachConnected: false,
+      },
+    });
     ipcMocks.setBrowserEngineMode.mockImplementation(async (params) => ({
       ok: true,
       closedWebview2Surfaces: params.engineMode === 'disabled' ? 2 : 0,
@@ -59,170 +93,95 @@ describe('BrowserEngineCard (Hybrid Mode)', () => {
         engineMode: params.engineMode ?? BASE_STATUS.engineMode,
         agentEngine: params.agentEngine ?? BASE_STATUS.agentEngine,
         activeWebview2Surfaces: params.engineMode === 'disabled' ? 0 : 2,
-        bloodRuntime: {
-          ...BASE_STATUS.bloodRuntime,
-          ...(params.bloodTransport ? { transport: params.bloodTransport } : {}),
+        localChrome: {
+          ...BASE_STATUS.localChrome,
+          ...(params.localChrome ?? {}),
         },
       },
     }));
-    ipcMocks.installBloodBrowserRuntime.mockResolvedValue({
-      ok: true,
-      version: 'v0.1.14',
-      status: {
-        ...BASE_STATUS,
-        bloodInstalled: true,
-        bloodVersion: 'v0.1.14',
-      },
-    });
-    ipcMocks.startBloodBrowserRuntime.mockResolvedValue({
-      ok: true,
-      status: {
-        ...BASE_STATUS,
-        bloodInstalled: true,
-        bloodRunning: true,
-        bloodCdpUrl: 'http://127.0.0.1:19222',
-        activeBloodSurfaces: 1,
-      },
-    });
-    ipcMocks.stopBloodBrowserRuntime.mockResolvedValue({
-      ok: true,
-      status: {
-        ...BASE_STATUS,
-        bloodInstalled: true,
-        bloodRunning: false,
-        bloodCdpUrl: null,
-        activeBloodSurfaces: 0,
-      },
-    });
   });
 
-  it('does not offer Blood Browser as a human browser option and closes WebView2 in Off mode', async () => {
+  it('defaults to Built-in Isolated mode without retired Blood controls and closes tabs in Off mode', async () => {
     render(<BrowserEngineCard />);
     await waitFor(() => {
-      expect(screen.getByTestId('browser-engine-webview2-count')).toHaveTextContent('WebView2: 2 active');
+      expect(screen.getByTestId('browser-engine-webview2-count')).toHaveTextContent('Live tabs: 2');
+      expect(screen.getByTestId('browser-engine-discarded-count')).toHaveTextContent('Discarded: 1');
       expect(screen.getByTestId('browser-engine-live-status')).toHaveTextContent(
-        'Hybrid Mode · Automatic (First-Run Auto-Install)'
+        'Built-in Isolated · Active'
       );
     });
 
-    expect(screen.queryByTestId('browser-engine-mode-blood')).toBeNull();
-    expect(screen.queryByTestId('browser-blood-stop-btn')).toBeNull();
-    expect(screen.getByTestId('browser-agent-engine-blood')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByTestId('browser-agent-engine-blood')).toBeNull();
+    expect(screen.queryByTestId('browser-blood-install-btn')).toBeNull();
+    expect(screen.getByTestId('browser-agent-engine-built_in_isolated')).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
 
     fireEvent.click(screen.getByTestId('browser-engine-mode-disabled'));
 
     await waitFor(() => {
       expect(ipcMocks.setBrowserEngineMode).toHaveBeenCalledWith({ engineMode: 'disabled' });
-      expect(screen.getByTestId('browser-engine-webview2-count')).toHaveTextContent('WebView2: 0 active');
+      expect(screen.getByTestId('browser-engine-webview2-count')).toHaveTextContent('Live tabs: 0');
       expect(screen.getByTestId('browser-engine-live-status')).toHaveTextContent('Browser Off · 0 RAM');
-      expect(screen.getByTestId('browser-engine-feedback')).toHaveTextContent('Closed 2 WebView2 surface(s)');
+      expect(screen.getByTestId('browser-engine-feedback')).toHaveTextContent('Closed 2 live surface(s)');
     });
   });
 
-  it('pre-installs Blood binary without prematurely launching an idle runtime container', async () => {
+  it('switches cleanly to Local Chrome Profile mode and saves loopback profile settings', async () => {
     render(<BrowserEngineCard />);
     await waitFor(() => {
-      expect(screen.getByTestId('browser-blood-install-btn')).toHaveTextContent('Pre-install Now');
+      expect(screen.getByTestId('browser-agent-engine-local_chrome')).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByTestId('browser-blood-install-btn'));
+    fireEvent.click(screen.getByTestId('browser-agent-engine-local_chrome'));
+
     await waitFor(() => {
-      expect(ipcMocks.installBloodBrowserRuntime).toHaveBeenCalledTimes(1);
-      expect(ipcMocks.startBloodBrowserRuntime).not.toHaveBeenCalled();
-      expect(screen.getByTestId('browser-engine-feedback')).toHaveTextContent('SHA-256 verified');
+      expect(ipcMocks.setBrowserEngineMode).toHaveBeenCalledWith({ agentEngine: 'local_chrome' });
       expect(screen.getByTestId('browser-engine-live-status')).toHaveTextContent(
-        'Hybrid Mode · Automatic (Standby · 0 RAM)'
+        'Local Chrome Profile · Standby'
       );
-      expect(screen.getByTestId('browser-engine-webview2-count')).toHaveTextContent('WebView2: 2 active');
-      expect(screen.getByTestId('browser-engine-blood-state')).toHaveTextContent('Auto-ready (v0.1.14)');
-    });
-  });
-
-  it('enables automatic Blood agent mode without eagerly starting a container while idle', async () => {
-    ipcMocks.getBrowserEngineStatus.mockResolvedValueOnce({
-      ok: true,
-      status: { ...BASE_STATUS, agentEngine: 'webview2', bloodInstalled: true, bloodVersion: 'v0.1.14' },
-    });
-    ipcMocks.setBrowserEngineMode.mockResolvedValueOnce({
-      ok: true,
-      closedWebview2Surfaces: 0,
-      status: {
-        ...BASE_STATUS,
-        agentEngine: 'blood',
-        bloodInstalled: true,
-        bloodVersion: 'v0.1.14',
-        bloodRunning: false,
-      },
     });
 
-    render(<BrowserEngineCard />);
-    await waitFor(() => {
-      expect(screen.getByTestId('browser-agent-engine-webview2')).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.change(screen.getByTestId('browser-local-chrome-profile-input'), {
+      target: { value: 'Profile 1' },
     });
-
-    fireEvent.click(screen.getByTestId('browser-agent-engine-blood'));
+    fireEvent.change(screen.getByTestId('browser-local-chrome-port-input'), {
+      target: { value: '9222' },
+    });
+    fireEvent.click(screen.getByTestId('browser-local-chrome-save-btn'));
 
     await waitFor(() => {
-      expect(ipcMocks.setBrowserEngineMode).toHaveBeenCalledWith({ agentEngine: 'blood' });
-      expect(ipcMocks.startBloodBrowserRuntime).not.toHaveBeenCalled();
-      expect(screen.getByTestId('browser-engine-live-status')).toHaveTextContent(
-        'Hybrid Mode · Automatic (Standby · 0 RAM)'
-      );
+      expect(ipcMocks.setBrowserEngineMode).toHaveBeenCalledWith({
+        agentEngine: 'local_chrome',
+        localChrome: {
+          profileDirectory: 'Profile 1',
+          cdpPort: 9222,
+        },
+      });
       expect(screen.getByTestId('browser-engine-feedback')).toHaveTextContent(
-        'automatically launch Blood Browser when needed'
+        'Saved Local Chrome profile attach configuration.'
       );
     });
-  });
 
-  it('shows running auto-launched runtime status with Stop Now override and handles host fallback', async () => {
-    ipcMocks.getBrowserEngineStatus.mockResolvedValueOnce({
-      ok: true,
-      status: {
-        ...BASE_STATUS,
-        bloodInstalled: true,
-        bloodVersion: 'v0.1.14',
-        bloodRunning: true,
-        bloodCdpUrl: 'http://127.0.0.1:19222',
-        activeBloodSurfaces: 1,
-      },
-    });
-
-    render(<BrowserEngineCard />);
+    fireEvent.click(screen.getByTestId('browser-local-chrome-connect-btn'));
     await waitFor(() => {
+      expect(ipcMocks.connectLocalChromeBrowser).toHaveBeenCalledWith({
+        profileDirectory: 'Profile 1',
+        cdpPort: 9222,
+        launchIfNeeded: false,
+      });
       expect(screen.getByTestId('browser-engine-live-status')).toHaveTextContent(
-        'Hybrid Mode · Blood Agents Running'
+        'Local Chrome Profile · Connected'
       );
-      expect(screen.getByTestId('browser-engine-live-status')).toHaveTextContent('Auto-stops when idle');
-      expect(screen.getByTestId('browser-blood-stop-btn')).toHaveTextContent('Stop Now');
+      expect(screen.getByTestId('browser-local-chrome-disconnect-btn')).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByTestId('browser-blood-stop-btn'));
-
+    fireEvent.click(screen.getByTestId('browser-local-chrome-disconnect-btn'));
     await waitFor(() => {
-      expect(ipcMocks.stopBloodBrowserRuntime).toHaveBeenCalledTimes(1);
+      expect(ipcMocks.disconnectLocalChromeBrowser).toHaveBeenCalledWith({ closeOwnedTabs: true });
       expect(screen.getByTestId('browser-engine-live-status')).toHaveTextContent(
-        'Hybrid Mode · Automatic (Standby · 0 RAM)'
-      );
-      expect(screen.queryByTestId('browser-blood-stop-btn')).toBeNull();
-    });
-  });
-
-  it('reports automatic WebView2 fallback when no Native, WSL2, or Docker runtime is available', async () => {
-    ipcMocks.getBrowserEngineStatus.mockResolvedValueOnce({
-      ok: true,
-      status: {
-        ...BASE_STATUS,
-        effectiveTransport: null,
-        dockerAvailable: false,
-        wslDistros: [],
-        nativeCdpSupported: false,
-      },
-    });
-
-    render(<BrowserEngineCard />);
-    await waitFor(() => {
-      expect(screen.getByTestId('browser-engine-live-status')).toHaveTextContent(
-        'Hybrid Mode · WebView2 Fallback'
+        'Local Chrome Profile · Standby'
       );
     });
   });

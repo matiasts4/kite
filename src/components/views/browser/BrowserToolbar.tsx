@@ -61,6 +61,7 @@ export interface BrowserToolbarProps {
   onToggleCostStrip: () => void;
   onTakeover: () => void;
   onResumeAgent: () => void;
+  onDetachAgent?: () => void;
   onToggleDesignMode: () => void;
   onSelectViewport: (viewport: BrowserViewport) => void;
   onSelectCustomSize: (width: number, height: number, mobile: boolean) => void;
@@ -107,6 +108,7 @@ export const BrowserToolbar: React.FC<BrowserToolbarProps> = ({
   onToggleCostStrip,
   onTakeover,
   onResumeAgent,
+  onDetachAgent,
   onToggleDesignMode,
   onSelectViewport,
   onSelectCustomSize,
@@ -211,32 +213,76 @@ export const BrowserToolbar: React.FC<BrowserToolbarProps> = ({
         <span aria-hidden="true">$</span>
       </button>
 
-      {/* Inline Agent Control Fallback / Auth Resume (zero extra vertical rows) */}
+      {/* Live Agent Status & Instant Human Takeover Pill */}
       {isAgentControlled && (
-        <button
-          type="button"
-          aria-label={t('browserStopAgentAria')}
-          className="browser-toolbar-action browser-toolbar-action--stop"
-          data-testid="browser-takeover-btn"
-          disabled={actionBusy}
-          onClick={onTakeover}
-          title={t('browserStopAgentTitle')}
+        <div
+          className="browser-live-takeover-pill browser-live-takeover-pill--active"
+          data-testid="browser-live-agent-pill"
+          role="status"
         >
-          <HandIcon size={12} />
-        </button>
+          <span className="browser-live-takeover-pill__dot" aria-hidden="true" />
+          <span className="browser-live-takeover-pill__label" title={view?.statusPill || 'Agent active'}>
+            {view?.statusPill || 'Agent active'}
+          </span>
+          <button
+            type="button"
+            aria-label={t('browserStopAgentAria')}
+            className="browser-live-takeover-pill__btn browser-live-takeover-pill__btn--pause"
+            data-testid="browser-takeover-btn"
+            disabled={actionBusy}
+            onClick={onTakeover}
+            title={t('browserStopAgentTitle')}
+          >
+            <HandIcon size={11} />
+            <span>Pause</span>
+          </button>
+          <button
+            type="button"
+            aria-label="Detach agent"
+            className="browser-live-takeover-pill__btn browser-live-takeover-pill__btn--detach"
+            data-testid="browser-detach-btn"
+            disabled={actionBusy}
+            onClick={onDetachAgent ?? onTakeover}
+            title="Detach agent"
+          >
+            ×
+          </button>
+        </div>
       )}
       {view && (view.pausedForAuth || view.takeoverRequested) && (
-        <button
-          type="button"
-          className={`browser-toolbar-pill browser-toolbar-pill--resume${view.pausedForAuth ? ' browser-toolbar-pill--paused' : ''}`}
-          data-testid="browser-resume-btn"
-          disabled={actionBusy}
-          onClick={onResumeAgent}
-          title={view.pauseReason || t('browserResumeAgentTitle')}
+        <div
+          className="browser-live-takeover-pill browser-live-takeover-pill--takeover"
+          data-testid="browser-takeover-control-pill"
+          role="status"
         >
           {view.pausedForAuth ? <ShieldAlertIcon size={12} /> : <PlayIcon size={12} />}
-          <span>{view.pausedForAuth ? t('browserResumeAuth') : t('browserResume')}</span>
-        </button>
+          <span className="browser-live-takeover-pill__label">
+            You&apos;re in control · {view.pauseReason || (view.pausedForAuth ? 'Auth pause' : 'Manual pause')}
+          </span>
+          <button
+            type="button"
+            className="browser-live-takeover-pill__btn browser-live-takeover-pill__btn--done"
+            data-testid="browser-resume-btn"
+            disabled={actionBusy}
+            onClick={onResumeAgent}
+            title={view.pauseReason || t('browserResumeAgentTitle')}
+          >
+            Done
+          </button>
+          {onDetachAgent && (
+            <button
+              type="button"
+              aria-label="Detach agent"
+              className="browser-live-takeover-pill__btn browser-live-takeover-pill__btn--detach"
+              data-testid="browser-detach-btn"
+              disabled={actionBusy}
+              onClick={onDetachAgent}
+              title="Detach permanently"
+            >
+              ×
+            </button>
+          )}
+        </div>
       )}
       {view?.emulatedViewport && (
         <button

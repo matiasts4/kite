@@ -177,7 +177,9 @@ export interface BrowserSurfaceView {
   spawnedPopups?: string[];
   faviconUrl?: string | null;
   suspended?: boolean;
-  engine?: 'webview2' | 'blood' | string;
+  discarded?: boolean;
+  discardThumbnailDataUrl?: string | null;
+  engine?: 'webview2' | 'local_chrome' | 'blood' | string;
 }
 
 export interface SubagentMeta {
@@ -787,7 +789,7 @@ export interface BrowserDomainRule {
 
 export type BrowserEngineMode = 'webview2' | 'disabled';
 
-export type AgentBrowserEngine = 'blood' | 'webview2';
+export type AgentBrowserEngine = 'built_in_isolated' | 'local_chrome' | 'webview2' | 'blood';
 
 export type BloodTransportMode = 'auto' | 'native' | 'wsl' | 'docker' | 'external';
 
@@ -796,6 +798,21 @@ export interface BloodRuntimeConfig {
   binaryPath?: string | null;
   externalCdpUrl?: string | null;
   wslDistro?: string | null;
+}
+
+export interface LocalChromeConfig {
+  profileDirectory?: string | null;
+  userDataDir?: string | null;
+  cdpPort?: number | null;
+}
+
+export interface TabDiscardPolicy {
+  maxLiveUserTabs: number;
+  maxLiveAgentTabs: number;
+  agentDiscardIdleSecs: number;
+  userDiscardIdleSecs: number;
+  blockMediaInAgentTabs: boolean;
+  blockTrackersInHumanTabs: boolean;
 }
 
 export interface BrowserEngineStatus {
@@ -814,6 +831,11 @@ export interface BrowserEngineStatus {
   activeWebview2Surfaces: number;
   activeBloodSurfaces: number;
   lastError: string | null;
+  discardedSurfacesCount?: number;
+  chromeAttachConnected?: boolean;
+  chromeAttachEndpoint?: string | null;
+  chromeAttachProfile?: string | null;
+  localChrome?: LocalChromeConfig;
 }
 
 export interface BrowserActuationPolicy {
@@ -827,6 +849,8 @@ export interface BrowserActuationPolicy {
   engineMode?: BrowserEngineMode;
   agentEngine?: AgentBrowserEngine;
   bloodRuntime?: BloodRuntimeConfig;
+  localChrome?: LocalChromeConfig;
+  discardPolicy?: TabDiscardPolicy;
 }
 
 export interface ModelPricingRowView {

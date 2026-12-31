@@ -8,7 +8,9 @@ import type {
   BrowserEngineMode,
   BrowserEngineStatus,
   BrowserSurfaceView,
+  LocalChromeConfig,
   PendingBrowserApproval,
+  TabDiscardPolicy,
 } from '../../types';
 import { invokeCommand, invokeFlatCommand, isTauriEnvironment } from './core';
 
@@ -391,6 +393,7 @@ export interface BrowserPolicyUpdatePatch {
   addDownloadDenyRule?: string;
   removeDownloadRule?: string;
   downloadDir?: string | null;
+  discardPolicy?: Partial<TabDiscardPolicy>;
 }
 
 export async function getBrowserPolicy(): Promise<{
@@ -606,6 +609,7 @@ export async function setBrowserEngineMode(params: {
   binaryPath?: string | null;
   wslDistro?: string | null;
   bloodRuntime?: Partial<BloodRuntimeConfig>;
+  localChrome?: Partial<LocalChromeConfig>;
 }): Promise<{
   ok: boolean;
   policy?: BrowserActuationPolicy;
@@ -710,4 +714,72 @@ export async function captureBloodBrowserFrame(
     format,
     quality,
   });
+}
+
+export interface LocalChromeProfileDto {
+  directory: string;
+  displayName: string;
+  accountHint?: string | null;
+  isDefault: boolean;
+}
+
+export interface LocalChromeInstallationDto {
+  kind: 'chrome' | 'edge' | 'brave' | 'chromium' | string;
+  browserName: string;
+  userDataDir: string;
+  executablePath?: string | null;
+  activePort?: {
+    port: number;
+    wsPath: string;
+    wsUrl: string;
+    httpBaseUrl: string;
+  } | null;
+  profiles: LocalChromeProfileDto[];
+}
+
+export interface LocalChromeAttachStatusDto {
+  connected: boolean;
+  endpoint?: string | null;
+  browserWsUrl?: string | null;
+  browserVersion?: string | null;
+  profileDirectory?: string | null;
+  kiteOwnedTabCount: number;
+  lastError?: string | null;
+}
+
+export async function discoverLocalChromeProfiles(params?: {
+  userDataDir?: string | null;
+}): Promise<{
+  ok: boolean;
+  status?: LocalChromeAttachStatusDto;
+  installations?: LocalChromeInstallationDto[];
+  error?: string;
+}> {
+  return invokeCommand('discover_local_chrome_profiles', (params ?? {}) as Record<string, unknown>);
+}
+
+export async function connectLocalChromeBrowser(params?: {
+  profileDirectory?: string | null;
+  userDataDir?: string | null;
+  cdpPort?: number | null;
+  launchIfNeeded?: boolean;
+}): Promise<{
+  ok: boolean;
+  chromeStatus?: LocalChromeAttachStatusDto;
+  engineStatus?: BrowserEngineStatus;
+  installations?: LocalChromeInstallationDto[];
+  error?: string;
+}> {
+  return invokeCommand('connect_local_chrome_browser', (params ?? {}) as Record<string, unknown>);
+}
+
+export async function disconnectLocalChromeBrowser(params?: {
+  closeOwnedTabs?: boolean;
+}): Promise<{
+  ok: boolean;
+  chromeStatus?: LocalChromeAttachStatusDto;
+  engineStatus?: BrowserEngineStatus;
+  error?: string;
+}> {
+  return invokeCommand('disconnect_local_chrome_browser', (params ?? {}) as Record<string, unknown>);
 }

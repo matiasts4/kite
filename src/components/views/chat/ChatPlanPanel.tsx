@@ -223,22 +223,6 @@ export const ChatPlanPanel: React.FC<ChatPlanPanelProps> = ({
                 <RefreshCw size={12} aria-hidden="true" />
                 <span>{t('revise')}</span>
               </button>
-              <button
-                type="button"
-                className="chat-plan-panel__btn"
-                onClick={handleCopy}
-              >
-                {copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
-                <span>{copied ? t('copied') : t('copy')}</span>
-              </button>
-              <button
-                type="button"
-                className="chat-plan-panel__btn"
-                disabled={isBusy}
-                onClick={() => setFormMode((m) => (m === 'new' ? null : 'new'))}
-              >
-                <span>{t('newPlan')}</span>
-              </button>
 
               <div className="chat-plan-panel__delegate" ref={subagentWrapRef}>
                 <button
@@ -292,6 +276,26 @@ export const ChatPlanPanel: React.FC<ChatPlanPanelProps> = ({
                   </div>
                 ) : null}
               </div>
+
+              <span className="chat-plan-panel__divider" aria-hidden="true" />
+
+              <button
+                type="button"
+                className="chat-plan-panel__btn chat-plan-panel__btn--ghost"
+                onClick={handleCopy}
+                title={copied ? t('copied') : t('copy')}
+              >
+                {copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+                <span>{copied ? t('copied') : t('copy')}</span>
+              </button>
+              <button
+                type="button"
+                className="chat-plan-panel__btn chat-plan-panel__btn--ghost"
+                disabled={isBusy}
+                onClick={() => setFormMode((m) => (m === 'new' ? null : 'new'))}
+              >
+                <span>{t('newPlan')}</span>
+              </button>
             </div>
 
             <button
@@ -307,7 +311,7 @@ export const ChatPlanPanel: React.FC<ChatPlanPanelProps> = ({
                 })
               }
             >
-              <Play size={12} strokeWidth={2.2} aria-hidden="true" />
+              <Play size={12} strokeWidth={2.4} aria-hidden="true" />
               <span>{isSubmitting ? t('startingEllipsis') : t('implement')}</span>
             </button>
           </footer>

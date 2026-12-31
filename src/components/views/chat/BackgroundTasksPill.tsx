@@ -51,8 +51,8 @@ interface BackgroundTasksUpdatedPayload {
   waitingCount?: number;
 }
 
-const POPOVER_WIDTH = 336;
-const POPOVER_HEIGHT = 272;
+const POPOVER_WIDTH = 384;
+const POPOVER_HEIGHT = 284;
 const EMPTY_SNAPSHOT: BackgroundTasksSnapshot = { tasks: [], activeCount: 0, waitingCount: 0 };
 
 const KIND_LABEL_KEY: Record<BackgroundTaskKind, BackgroundTasksMessageKey> = {
@@ -264,15 +264,30 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setOpen(false);
     };
+    const handleScroll = (event: Event) => {
+      if (popoverRef.current && event.target instanceof Node && popoverRef.current.contains(event.target)) {
+        return;
+      }
+      const trigger = triggerRef.current;
+      if (!trigger) return;
+      const rect = trigger.getBoundingClientRect();
+      if (rect.bottom < 0 || rect.top > window.innerHeight) {
+        setOpen(false);
+        return;
+      }
+      updatePosition();
+    };
     document.addEventListener('pointerdown', handleOutsidePointer);
     document.addEventListener('mousedown', handleOutsidePointer);
     document.addEventListener('keydown', handleKeyDown);
     window.addEventListener('resize', updatePosition);
+    window.addEventListener('scroll', handleScroll, true);
     return () => {
       document.removeEventListener('pointerdown', handleOutsidePointer);
       document.removeEventListener('mousedown', handleOutsidePointer);
       document.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('scroll', handleScroll, true);
     };
   }, [open, updatePosition]);
 
@@ -380,34 +395,57 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
 
   const dotVariant = waitingCount > 0 ? 'waiting' : 'running';
   const pillLabel = t(activeCount === 1 ? 'pillOne' : 'pillMany', { count: activeCount });
-  const leadTaskTitle = visibleTasks[0]?.title?.trim() || '';
+  const leadTask = visibleTasks[0];
+  const leadTaskTitle = leadTask?.title?.trim() || '';
+  const extraCount = activeCount > 1 ? activeCount - 1 : 0;
 
   return (
     <div className={className ? `bg-tasks-strip ${className}` : 'bg-tasks-strip'}>
       <button
         ref={triggerRef}
         type="button"
-        className={`bg-tasks-pill${open ? ' bg-tasks-pill--open' : ''}`}
+        className={`bg-tasks-pill bg-tasks-pill--${dotVariant}${open ? ' bg-tasks-pill--open' : ''}`}
         data-testid="background-tasks-pill"
         aria-expanded={open}
         aria-haspopup="dialog"
         aria-label={t('ariaToggleLabel')}
         onClick={() => setOpen((prev) => !prev)}
       >
-        <span className={`bg-tasks-pill__dot bg-tasks-pill__dot--${dotVariant}`} aria-hidden="true" />
+        <span className={`bg-tasks-pill__eq bg-tasks-pill__dot bg-tasks-pill__dot--${dotVariant}`} aria-hidden="true">
+          <i />
+          <i />
+          <i />
+        </span>
+
         <span className="bg-tasks-pill__label">{pillLabel}</span>
-        {activeCount === 1 && leadTaskTitle ? (
+
+        {!open && leadTaskTitle ? (
           <span className="bg-tasks-pill__lead" title={leadTaskTitle}>
-            {leadTaskTitle}
+            <span className="bg-tasks-pill__lead-name">{leadTaskTitle}</span>
+            {extraCount > 0 ? (
+              <span className="bg-tasks-pill__extra">+{extraCount}</span>
+            ) : null}
           </span>
         ) : null}
-        {waitingCount > 0 && (
-          <span className="bg-tasks-pill__waiting">{t('waitingBadge', { waiting: waitingCount })}</span>
-        )}
-        <ChevronDownIcon
-          size={11}
-          className={`bg-tasks-pill__chevron${open ? ' bg-tasks-pill__chevron--open' : ''}`}
-        />
+
+        <span className="bg-tasks-pill__right">
+          {waitingCount > 0 && (
+            <span className="bg-tasks-pill__waiting">{t('waitingBadge', { waiting: waitingCount })}</span>
+          )}
+          {leadTask && leadTask.startedAtUnixMs > 0 ? (
+            <LiveElapsedClock
+              running={true}
+              startedAtUnixMs={leadTask.startedAtUnixMs}
+              completedAtUnixMs={null}
+              idleLabel=""
+              className="bg-tasks-pill__clock"
+            />
+          ) : null}
+          <ChevronDownIcon
+            size={11}
+            className={`bg-tasks-pill__chevron${open ? ' bg-tasks-pill__chevron--open' : ''}`}
+          />
+        </span>
       </button>
 
       {open &&

@@ -57,11 +57,11 @@ const PRESETS: readonly PackPixelPreset[] = [
 ];
 
 describe('packPixelPack', () => {
-  it('keeps core built-in presets lean with 2D pack default, accepts Studio 3D, Marketplace and registered sideload slugs, and defaults unknown values to pack', () => {
-    expect(PACK_PIXEL_PRESETS).toEqual(['studio3d', 'pack', 'prowl']);
+  it('keeps core built-in presets lean with 2D pack default, normalizes legacy studio3d values to pack, accepts Marketplace and registered sideload slugs, and defaults unknown values to pack', () => {
+    expect(PACK_PIXEL_PRESETS).toEqual(['pack', 'prowl']);
     expect(normalizePackPixelPreset()).toBe('pack');
-    expect(normalizePackPixelPreset('studio3d')).toBe('studio3d');
-    expect(normalizePackPixelPreset('studio3d-plush')).toBe('studio3d-plush');
+    expect(normalizePackPixelPreset('studio3d')).toBe('pack');
+    expect(normalizePackPixelPreset('studio3d-plush')).toBe('pack');
     expect(normalizePackPixelPreset('pack')).toBe('pack');
     expect(normalizePackPixelPreset('arcade')).toBe('kittens');
     expect(normalizePackPixelPreset('prowl')).toBe('prowl');

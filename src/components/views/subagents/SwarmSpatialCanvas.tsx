@@ -3,7 +3,6 @@ import type { AppLocale } from '../../../lib/i18n';
 import type { PackPixelPresetInput } from '../../../lib/pack/packPixelPack';
 import { PACK_CHARACTERS } from '../../../lib/packCharacters';
 import type { SwarmMember } from '../../../types';
-import { PEDESTAL_ACCENT_HEX } from '../../agent-presence/studio3d/studio3dPedestalBuilder';
 import { PackCharacterAvatar, PackPoseFigure } from '../../ui/PackCharacterAvatar';
 import { formatCompactSwarmActivity } from './swarmBoardHelpers';
 import type { SwarmLivingMember, SwarmLivingModel } from './swarmPackModel';
@@ -12,7 +11,7 @@ import {
   packIdentityProps,
   type SwarmSpatialLayout,
 } from './swarmSpatialLayout';
-import { Studio3DPedestal } from './Studio3DPedestal';
+import { PEDESTAL_ACCENT_HEX, SwarmPedestal } from './SwarmPedestal';
 import { SwarmArchiveCapsule } from './SwarmArchiveCapsule';
 import './swarm-spatial-canvas.css';
 
@@ -179,7 +178,7 @@ export const SwarmSpatialCanvas: React.FC<SwarmSpatialCanvasProps> = ({
       </svg>
 
       <div className="swarm-spatial__nodes-layer">
-        {/* Alpha Flagship Three.js 3D Sculpted Command Dais */}
+        {/* Alpha Flagship Isometric SVG Command Dais */}
         <button
           type="button"
           data-testid="swarm-alpha-dais"
@@ -205,7 +204,7 @@ export const SwarmSpatialCanvas: React.FC<SwarmSpatialCanvasProps> = ({
             }}
           >
             <span className="swarm-alpha-dais__ambient" aria-hidden="true" />
-            <Studio3DPedestal
+            <SwarmPedestal
               kind="alpha"
               accent={layout.alpha.accent}
               active={layout.alpha.isActive}
@@ -251,7 +250,7 @@ export const SwarmSpatialCanvas: React.FC<SwarmSpatialCanvasProps> = ({
           )}
         </button>
 
-        {/* Subagent Three.js 3D Sculpted Ceramic Coaster Pedestals */}
+        {/* Subagent Isometric SVG Coaster Pedestals */}
         {layout.allNodes.map((node) => {
           const { living, tier, accent, x, y, pedestalW, pedestalH, rigSize } = node;
           const charMeta = PACK_CHARACTERS[living.archetype];
@@ -295,7 +294,7 @@ export const SwarmSpatialCanvas: React.FC<SwarmSpatialCanvasProps> = ({
                     aria-hidden="true"
                   />
                 )}
-                <Studio3DPedestal
+                <SwarmPedestal
                   kind={tier}
                   accent={accent}
                   active={isActive}

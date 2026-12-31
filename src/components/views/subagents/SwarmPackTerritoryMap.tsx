@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Minus, Plus, Sparkles, Store, X } from 'lucide-react';
+import { Minus, Plus, Store, X } from 'lucide-react';
 import {
   CommandMatrixIcon,
   LayersIcon,
@@ -14,7 +14,6 @@ import { subagentsCampaignsMessages } from '../../../lib/i18n/messages/subagents
 import type { SubagentRun, SwarmMember, SwarmState } from '../../../types';
 import { PackCharacterAvatar, PackPoseFigure, usePackPixelPreset } from '../../ui/PackCharacterAvatar';
 import { useAvailableCharacterPresets } from '../../../lib/pack/characterPackRegistry';
-import { isStudio3DCharacterPack } from '../../../lib/pack/studio3dCharacterPacks';
 import { openMarketplace } from '../../../lib/marketplaceNav';
 import { formatCompactSwarmActivity } from './swarmBoardHelpers';
 import { buildSwarmLivingModel, type SwarmLivingMember, type SwarmTerritoryCell } from './swarmPackModel';
@@ -170,20 +169,14 @@ export const SwarmPackTerritoryMap: React.FC<SwarmPackTerritoryMapProps> = ({
   const [territoryMode, setTerritoryMode] = useState<TerritoryLayoutMode>('open');
   const [pixelPreset, setPixelPreset] = usePackPixelPreset();
   const availablePresets = useAvailableCharacterPresets({
-    studio3d: 'Studio 3D',
     pack: locale === 'es' ? 'La Manada' : 'The Pack',
     prowl: locale === 'es' ? 'Manada · 4 Patas' : 'Pack · Side Prowl',
   });
   const activePresetItem = useMemo(() => availablePresets.find((item) => item.id === pixelPreset) ?? availablePresets[0] ?? null, [availablePresets, pixelPreset]);
-  const presetRows = useMemo<SelectMenuRow[]>(() => {
-    const studioRows = availablePresets.filter((item) => item.engine === 'studio3d');
-    const pixelRows = availablePresets.filter((item) => item.engine !== 'studio3d');
-    return [
-      ...studioRows.map((item, idx) => ({ id: item.id, title: item.name, badge: '3D', icon: <Sparkles size={12} aria-hidden="true" />, sectionTitle: idx === 0 ? 'Studio 3D' : undefined })),
-      ...pixelRows.map((item, idx) => ({ id: item.id, title: item.name, badge: 'Pixel', icon: <PackCrestIcon size={12} aria-hidden="true" />, sectionTitle: idx === 0 ? (locale === 'es' ? 'Packs Pixel' : 'Pixel Packs') : undefined, ruleBefore: idx === 0 && studioRows.length > 0 })),
-      { id: '__open_marketplace__', title: locale === 'es' ? 'Explorar Marketplace…' : 'Browse Marketplace…', icon: <Store size={12} aria-hidden="true" />, ruleBefore: true },
-    ];
-  }, [availablePresets, locale]);
+  const presetRows = useMemo<SelectMenuRow[]>(() => [
+    ...availablePresets.map((item, idx) => ({ id: item.id, title: item.name, badge: 'Pixel', icon: <PackCrestIcon size={12} aria-hidden="true" />, sectionTitle: idx === 0 ? (locale === 'es' ? 'Packs Pixel' : 'Pixel Packs') : undefined })),
+    { id: '__open_marketplace__', title: locale === 'es' ? 'Explorar Marketplace…' : 'Browse Marketplace…', icon: <Store size={12} aria-hidden="true" />, ruleBefore: true },
+  ], [availablePresets, locale]);
 
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
@@ -467,8 +460,8 @@ export const SwarmPackTerritoryMap: React.FC<SwarmPackTerritoryMapProps> = ({
             value={pixelPreset}
             rows={presetRows}
             minWidth={210}
-            triggerIcon={isStudio3DCharacterPack(pixelPreset) ? <Sparkles size={12} aria-hidden="true" /> : <PackCrestIcon size={12} aria-hidden="true" />}
-            triggerLabel={activePresetItem?.name ?? 'Studio 3D'}
+            triggerIcon={<PackCrestIcon size={12} aria-hidden="true" />}
+            triggerLabel={activePresetItem?.name ?? (locale === 'es' ? 'La Manada' : 'The Pack')}
             onSelect={(nextId) => {
               if (nextId === '__open_marketplace__') {
                 openMarketplace({ pillar: 'characters', subTab: 'gallery' });

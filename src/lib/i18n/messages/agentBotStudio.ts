@@ -3,12 +3,11 @@ import { defineMessages } from '../core';
 export const agentBotStudioMessages = defineMessages({
   en: {
     // Mode switcher
-    modeStudio3D: '3D Studio',
     modePixelCharacters: 'Pixel Characters',
     modeShapes2D: '2D Shapes',
 
-    // 5 Studio Tabs (3D)
-    tabsAria: '3D bot studio sections',
+    // Studio sections
+    tabsAria: 'Avatar studio sections',
     tabEyes: 'Eyes',
     tabFace: 'Face',
     tabMaterial: 'Material',
@@ -262,12 +261,11 @@ export const agentBotStudioMessages = defineMessages({
   },
   es: {
     // Mode switcher
-    modeStudio3D: 'Estudio 3D',
     modePixelCharacters: 'Personajes Pixel',
     modeShapes2D: 'Formas 2D',
 
-    // 5 Studio Tabs (3D)
-    tabsAria: 'Secciones del estudio 3D de bot',
+    // Studio sections
+    tabsAria: 'Secciones del estudio de avatar',
     tabEyes: 'Ojos',
     tabFace: 'Cara',
     tabMaterial: 'Material',

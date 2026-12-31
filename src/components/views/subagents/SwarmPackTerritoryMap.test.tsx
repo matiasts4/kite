@@ -5,10 +5,6 @@ import {
   PACK_PIXEL_PRESET_STORAGE_KEY,
   writeStoredPackPixelPreset,
 } from '../../../lib/pack/packPixelPack';
-import {
-  clearInstalledStudio3DPacksForTests,
-  installStudio3DPack,
-} from '../../../lib/pack/studio3dCharacterPacks';
 import { OPEN_MARKETPLACE_EVENT } from '../../../lib/marketplaceNav';
 import type { SwarmState } from '../../../types';
 import { SwarmActivityGraph } from './SwarmActivityGraph';
@@ -78,13 +74,11 @@ const baseSwarm: SwarmState = {
 describe('SwarmPackTerritoryMap', () => {
   beforeEach(() => {
     window.localStorage.removeItem(PACK_PIXEL_PRESET_STORAGE_KEY);
-    clearInstalledStudio3DPacksForTests();
     resetAppLocaleForTests();
   });
 
   afterEach(() => {
     window.localStorage.removeItem(PACK_PIXEL_PRESET_STORAGE_KEY);
-    clearInstalledStudio3DPacksForTests();
     resetAppLocaleForTests();
   });
 
@@ -106,7 +100,7 @@ describe('SwarmPackTerritoryMap', () => {
     expect(svg.querySelectorAll('.swarm-hex')).toHaveLength(0);
     expect(svg.querySelectorAll('animateMotion')).toHaveLength(0);
 
-    // Three.js Studio3DPedestal for Alpha flagship dais + tapered luminous filaments + 3D subagent coasters
+    // Pure SVG SwarmPedestal for Alpha flagship dais + tapered luminous filaments + SVG subagent coasters
     const alphaDais = screen.getByTestId('swarm-alpha-dais');
     expect(alphaDais).toBeInTheDocument();
     expect(alphaDais.querySelector('[data-pedestal-kind="alpha"]')).not.toBeNull();
@@ -400,7 +394,7 @@ describe('SwarmPackTerritoryMap', () => {
     expect(screen.getByTestId('swarm-graph-hide-inactive')).toHaveTextContent('Hide inactive');
   });
 
-  it('renders Studio 3D figures by default with a dedicated single-row non-overlapping toolbar, SelectMenu pack switcher, and Pixel pack fallback', async () => {
+  it('renders 2D Pixel figures and pure SVG pedestals by default with a single-row non-overlapping toolbar and SelectMenu pack switcher', async () => {
     const richSwarm: SwarmState = {
       ...baseSwarm,
       members: [
@@ -438,10 +432,6 @@ describe('SwarmPackTerritoryMap', () => {
       },
     };
 
-    act(() => {
-      installStudio3DPack('studio3d-plush');
-    });
-
     const graphData = buildSwarmGraphData(richSwarm.posts, richSwarm.members);
     render(
       <SwarmActivityGraph
@@ -464,6 +454,7 @@ describe('SwarmPackTerritoryMap', () => {
     expect(map.querySelector('canvas')).toBeNull();
     expect(map.querySelector('.swarm-territory__wolf-wrap--flip-x')).toBeNull();
     expect(map).toHaveAttribute('data-pixel-preset', 'pack');
+    expect(map.querySelector('[data-pedestal-kind="alpha"]')).toHaveAttribute('data-pedestal-render', 'svg');
 
     const coordFig = screen
       .getByTestId('swarm-territory-member-coordinator')
@@ -486,12 +477,12 @@ describe('SwarmPackTerritoryMap', () => {
     expect(hunterFig).toHaveAttribute('data-pack-pixel-state', 'done');
     expect(sentinelFig).toHaveAttribute('data-pack-pixel-state', 'issue');
 
-    // Compact SelectMenu switches cleanly to installed Studio 3D packs and opens Marketplace
+    // Compact SelectMenu switches cleanly between built-in Pixel packs and opens Marketplace
     const presetPicker = screen.getByTestId('swarm-territory-preset-picker');
     const trigger = within(presetPicker).getByRole('combobox');
     fireEvent.click(trigger);
-    fireEvent.click(await screen.findByRole('option', { name: /Plush Crew/i }));
-    expect(map).toHaveAttribute('data-pixel-preset', 'studio3d-plush');
+    fireEvent.click(await screen.findByRole('option', { name: /Side Prowl/i }));
+    expect(map).toHaveAttribute('data-pixel-preset', 'prowl');
 
     const openMktSpy = vi.fn();
     window.addEventListener(OPEN_MARKETPLACE_EVENT, openMktSpy);
@@ -500,7 +491,7 @@ describe('SwarmPackTerritoryMap', () => {
     expect(openMktSpy).toHaveBeenCalledTimes(1);
     window.removeEventListener(OPEN_MARKETPLACE_EVENT, openMktSpy);
 
-    // Mentions Constellation uses 2D Pixel sprites when 3D is off (and Studio 3D when opted in)
+    // Mentions Constellation uses 2D Pixel sprites with zero WebGL
     fireEvent.click(screen.getByTestId('swarm-graph-view-mentions'));
     const topologySvg = screen.getByTestId('swarm-topology-svg');
     act(() => {
@@ -516,7 +507,7 @@ describe('SwarmPackTerritoryMap', () => {
     }
   });
 
-  it('groups 21 workers into 4 primary + 3 secondary 3D pedestals + expandable glass Archive Capsule in sidebar portrait mode', () => {
+  it('groups 21 workers into 4 primary + 3 secondary SVG pedestals + expandable glass Archive Capsule in sidebar portrait mode', () => {
     const bigMembers = Array.from({ length: 21 }, (_, idx) => ({
       name: `w-${idx + 1}`,
       role: `Task slice ${idx + 1}`,

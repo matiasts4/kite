@@ -668,14 +668,8 @@
   padding: 4px 0;
 }
 
-.bot-studio__viewport .agent-avatar,
-.bot-studio__viewport .studio3d-bot__live-wrap {
+.bot-studio__viewport .agent-avatar {
   max-width: 100%;
-}
-
-.bot-studio__viewport canvas {
-  max-width: 100%;
-  height: auto !important;
 }
 
 @media (max-width: 1080px) {

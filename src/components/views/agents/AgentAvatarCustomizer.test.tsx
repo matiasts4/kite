@@ -120,7 +120,7 @@ describe('AgentAvatarCustomizer (Unified 2-Column Avatar Studio)', () => {
     expect(getFormPath('clover')).toContain('M ');
   });
 
-  it('keeps the exact same 2-column .bot-studio shell across 3D Studio, Pixel Characters, and 2D Shapes without inline consumption telemetry', () => {
+  it('keeps the exact same 2-column .bot-studio shell across Pixel Characters and 2D Shapes with zero 3D Studio tab', () => {
     const onUpdateAvatar = vi.fn();
     const onResetAvatar = vi.fn();
 
@@ -138,14 +138,10 @@ describe('AgentAvatarCustomizer (Unified 2-Column Avatar Studio)', () => {
 
     expect(screen.getByRole('button', { name: 'Done' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Core/i })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('agent-avatar-mode-studio3d')).not.toBeInTheDocument();
 
-    // Auto-generated null avatars open in 2D Shapes mode by default; switching to 3D Studio still works cleanly
+    // Auto-generated null avatars open in 2D Shapes mode by default
     expect(screen.getByTestId('agent-avatar-shapes-shell')).toHaveClass('bot-studio');
-    fireEvent.click(screen.getByTestId('agent-avatar-mode-studio3d'));
-    expect(screen.getByTestId('agent-avatar-studio3d')).toHaveClass('bot-studio');
-    expect(screen.getByTestId('bot-studio-stage')).toBeInTheDocument();
-    expect(screen.queryByTestId('bot-studio-telemetry')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('bot-studio-hud-toggle')).not.toBeInTheDocument();
 
     // Switching to Pixel Characters preserves the 2-column .bot-studio shell & sticky right stage
     fireEvent.click(screen.getByTestId('agent-avatar-mode-character'));
@@ -182,60 +178,35 @@ describe('AgentAvatarCustomizer (Unified 2-Column Avatar Studio)', () => {
     expect(previewSvg).toHaveAttribute('data-action', 'spin');
   });
 
-  it('supports 5-tab 3D Bot Studio (Eyes, Face, Material, Accessories, Personality, Presets, Camera, Action Pad & JSON import)', () => {
+  it('gracefully degrades legacy persisted studio3d avatars to 2D Shapes preserving saved color and HSV wheel interaction', () => {
     const onUpdateAvatar = vi.fn();
     const onResetAvatar = vi.fn();
+    const legacyStudioChoice = {
+      form: 'clover',
+      swatch: 1,
+      eyes: 'oval',
+      kind: 'studio3d',
+      studio3d: { color: '#34d399', material: 'crystal' },
+    } as unknown as AvatarChoice;
 
-    render(
+    const { container } = render(
       <AgentAvatarCustomizer
-        effectiveId="agent-3d-studio"
-        customAvatar={null}
+        effectiveId="agent-legacy-3d"
+        customAvatar={legacyStudioChoice}
         defaultExpanded
         onUpdateAvatar={onUpdateAvatar}
         onResetAvatar={onResetAvatar}
       />
     );
 
-    fireEvent.click(screen.getByTestId('agent-avatar-mode-studio3d'));
+    expect(screen.getByTestId('agent-avatar-shapes-shell')).toBeInTheDocument();
+    expect(container.querySelector('canvas')).toBeNull();
 
-    // Default active tab is Material with all 8 finishes and interactive HSV color wheel (no native OS color input)
-    expect(screen.getByTestId('bot-studio-tab-material')).toBeInTheDocument();
-    expect(screen.getByTestId('bot-studio-color-wheel')).toBeInTheDocument();
-    expect(screen.getByTestId('bot-studio-color-value')).toBeInTheDocument();
+    // Color & Material tab preserves legacy hex color and commits once on HSV wheel pointer release
+    fireEvent.click(screen.getByTestId('shapes-studio-nav-material'));
+    expect(screen.getByTestId('bot-studio-hex-input')).toHaveValue('#34d399');
     expect(document.querySelector('input[type="color"]')).toBeNull();
 
-    // Starter archetype preset applies curated look in 1 click
-    expect(screen.getByTestId('bot-studio-presets')).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('bot-studio-preset-arctic'));
-    expect(onUpdateAvatar).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        kind: 'studio3d',
-        studio3d: expect.objectContaining({
-          material: 'crystal',
-          accessories: expect.objectContaining({ hat: 'beanie', outfit: 'scarf' }),
-        }),
-      })
-    );
-
-    fireEvent.click(screen.getByTestId('bot-studio-material-crystal'));
-    expect(onUpdateAvatar).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        kind: 'studio3d',
-        studio3d: expect.objectContaining({ material: 'crystal' }),
-      })
-    );
-
-    fireEvent.change(screen.getByTestId('bot-studio-hex-input'), {
-      target: { value: '#ff6b5c' },
-    });
-    expect(onUpdateAvatar).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        kind: 'studio3d',
-        studio3d: expect.objectContaining({ color: '#ff6b5c' }),
-      })
-    );
-
-    // Dragging the color wheel updates live stage locally and commits ONCE on pointer release
     const wheel = screen.getByTestId('bot-studio-color-wheel');
     wheel.getBoundingClientRect = () =>
       ({
@@ -255,47 +226,9 @@ describe('AgentAvatarCustomizer (Unified 2-Column Avatar Studio)', () => {
     expect(onUpdateAvatar).not.toHaveBeenCalled();
     fireEvent.pointerUp(wheel, { clientX: 40, clientY: 86, pointerId: 1 });
     expect(onUpdateAvatar).toHaveBeenCalledTimes(1);
-
-    // Eyes, Face, Accessories, Personality tabs
-    fireEvent.click(screen.getByTestId('bot-studio-nav-eyes'));
-    fireEvent.click(screen.getByTestId('bot-studio-eye-visor'));
-    fireEvent.click(screen.getByTestId('bot-studio-nav-face'));
-    fireEvent.click(screen.getByTestId('bot-studio-appendage-antennae'));
-    fireEvent.click(screen.getByTestId('bot-studio-nav-accessories'));
-    fireEvent.click(screen.getByTestId('bot-studio-hat-crown'));
-    fireEvent.click(screen.getByTestId('bot-studio-nav-personality'));
-    fireEvent.click(screen.getByTestId('bot-studio-personality-energetic'));
-
-    // Camera angle pills & Action pad
-    fireEvent.click(screen.getByTestId('bot-studio-camera-front'));
-    expect(screen.getByTestId('bot-studio-camera-front')).toHaveAttribute('aria-pressed', 'true');
-    for (const act of ['hop', 'wave', 'spin', 'celebrate', 'pulse']) {
-      fireEvent.click(screen.getByTestId(`bot-studio-action-${act}`));
-    }
-
-    // Randomize & JSON import
-    fireEvent.click(screen.getByTestId('bot-studio-randomize'));
-    fireEvent.click(screen.getByTestId('bot-studio-import-toggle'));
-    fireEvent.change(screen.getByRole('textbox', { name: 'Import bot' }), {
-      target: {
-        value: JSON.stringify({
-          material: 'metal',
-          appendage: 'kite_wings',
-          color: '#34d399',
-        }),
-      },
-    });
-    fireEvent.click(screen.getByTestId('bot-studio-import-apply'));
-    expect(onUpdateAvatar).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        kind: 'studio3d',
-        studio3d: expect.objectContaining({
-          material: 'metal',
-          appendage: 'kite_wings',
-          color: '#34d399',
-        }),
-      })
-    );
+    const saved = onUpdateAvatar.mock.calls[0][0] as Record<string, unknown>;
+    expect(saved.kind).toBeUndefined();
+    expect(saved.studio3d).toBeUndefined();
   });
 
   it('supports full 4-tab 2D Shapes Studio (presets, 10 shapes, 7 eyes, mouths, cheeks, 6 finishes, HSV color, accessories, auras, personality, randomize & JSON import)', () => {
@@ -552,8 +485,6 @@ describe('AgentAvatarCustomizer (Unified 2-Column Avatar Studio)', () => {
 
     expect(screen.getByText('Apariencia')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Listo' })).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('agent-avatar-mode-studio3d'));
-    expect(screen.getByRole('tab', { name: 'Accesorios' })).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId('agent-avatar-mode-character'));
     expect(screen.getByRole('tab', { name: 'Color y estilo' })).toBeInTheDocument();

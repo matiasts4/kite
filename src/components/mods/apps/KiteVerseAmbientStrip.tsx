@@ -4,7 +4,6 @@ import { setShared } from '../../../lib/extensions/extensionSharedBus';
 import { dispatchModIntent } from '../../../lib/mods/modIntentDispatcher';
 import { useModHostSlice } from '../../../lib/mods/useModHostSlice';
 import { useCharacterPackRegistryVersion } from '../../../lib/pack/characterPackRegistry';
-import { isStudio3DCharacterPack } from '../../../lib/pack/studio3dCharacterPacks';
 import { mapKiteArchetypeToPixel } from '../../../lib/pack/packPixelPack';
 import { resolvePackCharacter } from '../../../lib/packCharacters';
 import { toPixelFxSpriteBudgetMode, usePixelFxBudget } from '../../../lib/pixelfx/pixelFxPrefs';
@@ -14,7 +13,6 @@ import {
   type BakedCharacterPreset,
 } from '../../pixelfx/PixelFxCharacterStage';
 import { usePackPixelPreset } from '../../ui/PackCharacterAvatar';
-import { Studio3DPackActor } from '../../ui/Studio3DPackActor';
 import {
   AMBIENT_STRIP_BUS_KEY,
   ESCALATION_META,
@@ -68,7 +66,6 @@ export const KiteVerseAmbientStrip: React.FC<KiteVerseAmbientStripProps> = ({
   useCharacterPackRegistryVersion();
   const [budget] = usePixelFxBudget();
   const budgetMode = toPixelFxSpriteBudgetMode(budget);
-  const isStudio3D = isStudio3DCharacterPack(storedPreset);
   const activePreset: BakedCharacterPreset = isBakedPixelCharacterPreset(storedPreset)
     ? storedPreset
     : 'pack';
@@ -154,23 +151,13 @@ export const KiteVerseAmbientStrip: React.FC<KiteVerseAmbientStripProps> = ({
                   ) : null}
 
                   <span className="kv-ambient-actor__sprite" aria-hidden="true">
-                    {isStudio3D ? (
-                      <Studio3DPackActor
-                        presetId={storedPreset}
-                        archetype={archetype}
-                        pixelState={meta.pixelState}
-                        size={28}
-                        mode="snapshot"
-                      />
-                    ) : (
-                      <PixelCharacterV2Sprite
-                        archetype={archetype}
-                        state={meta.pixelState}
-                        preset={activePreset}
-                        size={28}
-                        budgetMode={budgetMode}
-                      />
-                    )}
+                    <PixelCharacterV2Sprite
+                      archetype={archetype}
+                      state={meta.pixelState}
+                      preset={activePreset}
+                      size={28}
+                      budgetMode={budgetMode}
+                    />
                     {actor.graduating ? (
                       <span className="kv-ambient-actor__grad" title="Graduated">
                         <Sparkles {...ICON_PROPS} />

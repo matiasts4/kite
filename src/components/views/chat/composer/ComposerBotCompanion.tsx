@@ -5,10 +5,10 @@ import { agentBotStudioMessages } from '../../../../lib/i18n/messages/agentBotSt
 import {
   AgentAvatar,
   type AvatarChoice,
+  type AvatarEmotion,
   type AvatarMood,
   type AvatarState,
 } from '../../../AgentAvatar';
-import type { StudioBotEmotion } from '../../../agent-presence/studio3d/types';
 import './composer-bot-companion.css';
 
 const VISIBILITY_STORAGE_KEY = 'kite.composerBotCompanion.visible';
@@ -120,7 +120,7 @@ export const ComposerBotCompanion: React.FC<ComposerBotCompanionProps> = ({
       ? 'curious'
       : 'idle';
 
-  const emotion: StudioBotEmotion =
+  const emotion: AvatarEmotion =
     avatarState === 'error'
       ? 'error'
       : avatarState === 'needsYou'
@@ -160,7 +160,6 @@ export const ComposerBotCompanion: React.FC<ComposerBotCompanionProps> = ({
           choice={agentAvatar}
           size={64}
           variant="card"
-          studioRenderMode="live"
           state={avatarState}
           mood={avatarMood}
           emotion={emotion}

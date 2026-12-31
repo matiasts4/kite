@@ -31,13 +31,13 @@ import type {
   PackPixelState,
 } from '../packCharacters';
 
-export const BUILT_IN_PACK_PIXEL_PRESETS = ['studio3d', 'pack', 'prowl'] as const;
+export const BUILT_IN_PACK_PIXEL_PRESETS = ['pack', 'prowl'] as const;
 export type BuiltinPackPixelPreset = (typeof BUILT_IN_PACK_PIXEL_PRESETS)[number];
 
 /**
  * Built-in character presets bundled with the Kite core binary.
- * Studio 3D CLOVER-POD is the global default standard; Pixel packs (The Pack, Side Prowl)
- * remain available alongside curated Studio 3D collections and Marketplace pixel packs.
+ * Pixel packs (`pack` — The Pack, `prowl` — Side Prowl) ship built-in alongside
+ * downloadable Marketplace pixel packs. Legacy `'studio3d'` values normalize to `'pack'`.
  */
 export const PACK_PIXEL_PRESETS = BUILT_IN_PACK_PIXEL_PRESETS;
 
@@ -47,10 +47,6 @@ export type PackPixelPresetInput = PackPixelPreset | 'arcade';
 const BUILT_IN_PRESET_SET = new Set<string>(BUILT_IN_PACK_PIXEL_PRESETS);
 const CANTO_SVG_PRESET_SET = new Set<string>(['pack', 'prowl', 'kittens', 'owls', 'bots']);
 const KNOWN_MARKETPLACE_PRESET_SET = new Set<string>([
-  'studio3d-plush',
-  'studio3d-crystal',
-  'studio3d-chrome',
-  'studio3d-jelly',
   'kittens',
   'owls',
   'bots',

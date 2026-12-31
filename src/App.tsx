@@ -30,11 +30,9 @@ import {
   type OpenRightDockSidecarDetail,
 } from './lib/sidecarNav';
 import { getStageOverlaySnapshot, subscribeStageOverlay } from './lib/operator/context/stageOverlayStore';
-import { useStudio3DPrefs } from './components/agent-presence/studio3d/studio3dPrefs';
 import { AppLifecycleBridge } from './components/lifecycle/AppLifecycleBridge';
 
 const ArgosStageOverlay = lazy(() => import('./components/ArgosStageOverlay').then((m) => ({ default: m.ArgosStageOverlay })));
-const Studio3DPerfHud = lazy(() => import('./components/agent-presence/studio3d/Studio3DPerfHud').then((m) => ({ default: m.Studio3DPerfHud })));
 import type { VisualContextSnapshot } from './lib/operator/voice/companionTransfer';
 import { sendUiAck, type ControlDockPayload, type ControlThreadLayoutPayload, type NavigateViewPayload, type UiBusRequestPayload } from './lib/operator/executor/ui-bus';
 import { getLiveStageSnapshot, publishStageSnapshot, type LiveStageSnapshot } from './lib/operator/context/stageSnapshot';
@@ -191,7 +189,6 @@ export const App: React.FC = () => {
   const hasEverMountedBottomDrawerRef = useRef(hasEverMountedBottomDrawer);
   hasEverMountedBottomDrawerRef.current = hasEverMountedBottomDrawer;
   const hasStageAnnotations = useSyncExternalStore(subscribeStageOverlay, () => getStageOverlaySnapshot().annotations.length > 0, () => false);
-  const studio3dPerfHudVisible = useStudio3DPrefs().perfHudVisible;
   const rightDockVisible = dockShellFlags.visible;
   const rightDockVisibleRef = useRef(rightDockVisible);
   rightDockVisibleRef.current = rightDockVisible;
@@ -2650,7 +2647,6 @@ export const App: React.FC = () => {
         )}
 
         {hasStageAnnotations && <Suspense fallback={null}><ArgosStageOverlay /></Suspense>}
-        {studio3dPerfHudVisible && <Suspense fallback={null}><Studio3DPerfHud /></Suspense>}
 
         <AppLifecycleBridge
           onLaunchIntent={(intent) => { if (intent.threadId) { setSettingsOpen(false); handleSelectThread(intent.threadId); } }}

@@ -27,13 +27,6 @@ import {
   type PackPixelArchetype,
   type PackPixelPreset,
 } from './packPixelPack';
-import {
-  BUILTIN_STUDIO3D_PACK_ID,
-  STUDIO3D_BUILT_IN_PACK,
-  getStudio3DCharacterPackById,
-  isStudio3DCharacterPack,
-  useInstalledStudio3DPacks,
-} from './studio3dCharacterPacks';
 
 export interface KiteCharacterAuraEntry {
   backSrc: string | null;
@@ -59,7 +52,7 @@ export interface AvailableCharacterPresetItem {
   id: PackPixelPreset;
   name: string;
   builtIn: boolean;
-  engine: 'studio3d' | 'pixel';
+  engine: 'pixel';
   version?: string;
   category?: string;
 }
@@ -174,7 +167,7 @@ export function isInstalledCharacterPack(id: string): boolean {
 }
 
 export function hasCustomArchetypeLabels(id: string): boolean {
-  return isStudio3DCharacterPack(id) || installedPacksMap.has(id);
+  return installedPacksMap.has(id);
 }
 
 function buildRuntimeEntries(
@@ -421,10 +414,6 @@ export function getCharacterPackArchetypeMeta(
   preset: string,
   archetype: PackPixelArchetype,
 ): CharacterArchetypeMetaDto {
-  const studio3dPack = getStudio3DCharacterPackById(preset);
-  if (studio3dPack?.archetypes?.[archetype]) {
-    return studio3dPack.archetypes[archetype];
-  }
   const runtime = installedPacksMap.get(preset);
   if (runtime?.manifest.archetypes?.[archetype]) {
     return runtime.manifest.archetypes[archetype];
@@ -452,40 +441,13 @@ export function useCharacterPackRegistryVersion(): number {
 
 export function useAvailableCharacterPresets(
   labels: {
-    studio3d?: string;
     pack: string;
     prowl: string;
   },
-  options?: { includeStudio3D?: boolean },
 ): readonly AvailableCharacterPresetItem[] {
-  const includeStudio3D = options?.includeStudio3D ?? true;
   const installedPixel = useInstalledCharacterPacks();
-  const installedStudio3D = useInstalledStudio3DPacks();
 
-  const studio3dItems: AvailableCharacterPresetItem[] = includeStudio3D
-    ? [
-        {
-          id: BUILTIN_STUDIO3D_PACK_ID,
-          name: labels.studio3d ?? STUDIO3D_BUILT_IN_PACK.name,
-          builtIn: true,
-          engine: 'studio3d',
-          version: STUDIO3D_BUILT_IN_PACK.version,
-          category: STUDIO3D_BUILT_IN_PACK.category,
-        },
-        ...installedStudio3D.map((pack) => ({
-          id: pack.id as PackPixelPreset,
-          name: pack.name,
-          builtIn: false,
-          engine: 'studio3d' as const,
-          version: pack.version,
-          category: pack.category,
-        })),
-      ]
-    : [];
-
-  const pixelBuiltins: AvailableCharacterPresetItem[] = BUILT_IN_PACK_PIXEL_PRESETS.filter(
-    (id) => !isStudio3DCharacterPack(id),
-  ).map((id) => ({
+  const pixelBuiltins: AvailableCharacterPresetItem[] = BUILT_IN_PACK_PIXEL_PRESETS.map((id) => ({
     id,
     name: id === 'prowl' ? labels.prowl : labels.pack,
     builtIn: true,
@@ -501,5 +463,5 @@ export function useAvailableCharacterPresets(
     category: item.dto.category,
   }));
 
-  return [...studio3dItems, ...pixelBuiltins, ...pixelDynamic];
+  return [...pixelBuiltins, ...pixelDynamic];
 }

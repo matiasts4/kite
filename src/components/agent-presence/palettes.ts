@@ -2,8 +2,8 @@ import {
   hexToRgb,
   normalizeHexColor,
   resolveFeatureInkColor,
-  type StudioBotFeatureInk,
-} from './studio3d/types';
+  type AvatarFeatureInk,
+} from './types';
 
 export interface StudioPalette {
   name: string;
@@ -211,7 +211,7 @@ export function shiftHexHue(hex: string, deltaDeg: number, satBoost = 1, lightSh
 
 export function derivePaletteFromHex(
   hex: string,
-  featureInk: StudioBotFeatureInk = 'auto'
+  featureInk: AvatarFeatureInk = 'auto'
 ): StudioPalette {
   const base = normalizeHexColor(hex);
   const { r, g, b } = hexToRgb(base);
@@ -242,7 +242,7 @@ export function getAvatarPalette(swatchIndex: number): StudioPalette {
 export function resolveAvatarPalette(
   swatchIndex: number,
   customColor?: string,
-  featureInk: StudioBotFeatureInk = 'auto'
+  featureInk: AvatarFeatureInk = 'auto'
 ): StudioPalette {
   if (customColor && customColor.trim()) {
     return derivePaletteFromHex(customColor, featureInk);

@@ -14,16 +14,6 @@ import {
   clearInstalledWallpapersForTest,
   registerInstalledWallpaperRuntime,
 } from '../../../lib/theme/wallpaperRegistry';
-import {
-  clearInstalledStudio3DPacksForTests,
-  clearStudio3DPackOverridesForTests,
-  installStudio3DPack,
-  resolveStudio3DPackBot,
-} from '../../../lib/pack/studio3dCharacterPacks';
-import {
-  getStudio3DPrefs,
-  resetStudio3DPrefsForTests,
-} from '../../agent-presence/studio3d/studio3dPrefs';
 
 describe('CustomizationsTab UI overhaul', () => {
   beforeEach(() => {
@@ -657,10 +647,9 @@ describe('CustomizationsTab UI overhaul', () => {
     window.localStorage.removeItem('kite:pack-pixel-preset');
   });
 
-  it('defaults Appearance character picker to 2D Pack, surfaces installed Studio 3D collections, and keeps Pixel packs selectable', async () => {
+  it('defaults Appearance character picker to 2D Pixel packs with zero Studio 3D dead controls and normalizes legacy studio3d storage', async () => {
     const user = userEvent.setup();
-    window.localStorage.removeItem('kite:pack-pixel-preset');
-    clearInstalledStudio3DPacksForTests();
+    window.localStorage.setItem('kite:pack-pixel-preset', 'studio3d');
 
     render(
       <CustomizationsTab
@@ -676,86 +665,25 @@ describe('CustomizationsTab UI overhaul', () => {
       />
     );
 
-    const studioBtn = screen.getByTestId('customizations-pixel-preset-studio3d');
+    expect(screen.queryByTestId('customizations-pixel-preset-studio3d')).toBeNull();
+    expect(screen.queryByTestId('customizations-studio3d-quality-toggle')).toBeNull();
+    expect(screen.queryByTestId('customizations-studio3d-hud-toggle')).toBeNull();
+    expect(screen.queryByTestId('customizations-studio3d-edit-pack')).toBeNull();
+
     const packBtn = screen.getByTestId('customizations-pixel-preset-pack');
+    const prowlBtn = screen.getByTestId('customizations-pixel-preset-prowl');
     expect(packBtn).toHaveAttribute('aria-pressed', 'true');
-    expect(studioBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(prowlBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByTestId('customizations-pixelfx-budget-toggle')).toBeInTheDocument();
 
-    // Selecting Studio 3D switches to the 3D pack cleanly
-    await user.click(studioBtn);
-    expect(studioBtn).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByText(/1 · Argos Prime/i)).toBeInTheDocument();
+    await user.click(prowlBtn);
+    expect(prowlBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(window.localStorage.getItem('kite:pack-pixel-preset')).toBe('prowl');
 
-    // Installing a Studio 3D collection surfaces it immediately in Appearance
-    act(() => {
-      installStudio3DPack('studio3d-plush');
-    });
-    const plushBtn = screen.getByTestId('customizations-pixel-preset-studio3d-plush');
-    await user.click(plushBtn);
-    expect(plushBtn).toHaveAttribute('aria-pressed', 'true');
-    expect(window.localStorage.getItem('kite:pack-pixel-preset')).toBe('studio3d-plush');
-    expect(screen.getByText(/1 · Indigo Plush/i)).toBeInTheDocument();
-
-    // Switching back to Pixel pack remains seamlessly supported
     await user.click(packBtn);
     expect(packBtn).toHaveAttribute('aria-pressed', 'true');
     expect(window.localStorage.getItem('kite:pack-pixel-preset')).toBe('pack');
 
-    clearInstalledStudio3DPacksForTests();
     window.localStorage.removeItem('kite:pack-pixel-preset');
-  });
-
-  it('surfaces 3D quality & Perf HUD toggles and allows customizing individual Swarm 3D pack archetypes live', async () => {
-    const user = userEvent.setup();
-    window.localStorage.removeItem('kite:pack-pixel-preset');
-    clearInstalledStudio3DPacksForTests();
-    clearStudio3DPackOverridesForTests();
-    resetStudio3DPrefsForTests();
-
-    render(
-      <CustomizationsTab
-        mode="dark"
-        appearanceMode="dark"
-        palette="kite-dark"
-        customizations={DEFAULT_THEME_CUSTOMIZATIONS}
-        onToggleMode={vi.fn()}
-        onSelectTheme={vi.fn()}
-        onUpdateCustomizations={vi.fn()}
-        onResetThemeOverrides={vi.fn()}
-        onResetAllCustomizations={vi.fn()}
-      />
-    );
-
-    // Select Studio 3D pack to surface 3D quality (default Off 2D) + Live Perf HUD controls
-    await user.click(screen.getByTestId('customizations-pixel-preset-studio3d'));
-    expect(screen.queryByTestId('customizations-pixelfx-budget-toggle')).toBeNull();
-    expect(screen.getByTestId('customizations-studio3d-quality-off')).toHaveAttribute('aria-pressed', 'true');
-    await user.click(screen.getByTestId('customizations-studio3d-quality-balanced'));
-    expect(getStudio3DPrefs().qualityMode).toBe('balanced');
-
-    const hudSwitch = screen.getByTestId('customizations-studio3d-hud-toggle');
-    expect(hudSwitch).toHaveAttribute('aria-checked', 'false');
-    await user.click(hudSwitch);
-    expect(hudSwitch).toHaveAttribute('aria-checked', 'true');
-    expect(getStudio3DPrefs().perfHudVisible).toBe(true);
-
-    // Open Swarm 3D pack editor and customize Tracker archetype
-    await user.click(screen.getByTestId('customizations-studio3d-edit-pack'));
-    expect(screen.getByTestId('studio3d-swarm-pack-editor')).toBeInTheDocument();
-
-    await user.click(screen.getByTestId('studio3d-swarm-arch-tracker'));
-    await user.click(screen.getByTestId('bot-studio-material-crystal'));
-    expect(resolveStudio3DPackBot('studio3d', 'tracker')?.material).toBe('crystal');
-
-    // Gallery tile immediately marks customized archetype and reset restores base default
-    expect(screen.getByTestId('argos-variation-argos-pack-tracker')).toHaveAttribute(
-      'data-studio3d-customized',
-      'true'
-    );
-    await user.click(screen.getByTestId('studio3d-swarm-reset-char'));
-    expect(resolveStudio3DPackBot('studio3d', 'tracker')?.material).toBe('plastic');
-
-    clearStudio3DPackOverridesForTests();
-    resetStudio3DPrefsForTests();
   });
 });

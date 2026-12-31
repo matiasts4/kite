@@ -9,19 +9,17 @@ import {
 import {
   AURAS,
   AVATAR_CHARACTER_ARCHETYPES,
+  AVATAR_PERSONALITIES,
   AVATAR_PIXEL_TINT_MODES,
+  AVATAR_SWATCHES,
   DEFAULT_AVATAR_CHARACTER_STYLE,
   type AvatarAura,
   type AvatarCharacterArchetype,
   type AvatarCharacterStyle,
   type AvatarChoice,
+  type AvatarPersonality,
   type AvatarPixelTintMode,
-  type StudioBotPersonality,
 } from '../../../AgentAvatar';
-import {
-  STUDIO3D_PERSONALITIES,
-  STUDIO3D_SWATCHES,
-} from '../../../agent-presence/studio3d/types';
 import { PixelCharacterV2Sprite } from '../../../pixelfx/PixelFxCharacterStage';
 import { getCharacterPackArchetypeMeta } from '../../../../lib/pack/characterPackRegistry';
 import type { PixelFxBudgetMode } from '../../../pixelfx/PixelFxSprite';
@@ -39,7 +37,7 @@ interface PixelStarterLook {
   aura: AvatarAura;
   auraColor?: string;
   style: AvatarCharacterStyle;
-  personality: StudioBotPersonality;
+  personality: AvatarPersonality;
 }
 
 const PIXEL_STARTER_LOOKS: readonly PixelStarterLook[] = [
@@ -120,7 +118,7 @@ export interface PixelStudioControlsProps {
   characterStyle: AvatarCharacterStyle;
   activeAura: AvatarAura;
   auraColor: string | undefined;
-  personality: StudioBotPersonality;
+  personality: AvatarPersonality;
   cardSpriteBudget: PixelFxBudgetMode;
   saving?: boolean;
   onSelectPack: (packId: string) => void;
@@ -472,7 +470,7 @@ export const PixelStudioControls: React.FC<PixelStudioControlsProps> = ({
               >
                 {tStudio('pixelAuraAutoColor')}
               </button>
-              {STUDIO3D_SWATCHES.map((swatch) => {
+              {AVATAR_SWATCHES.map((swatch) => {
                 const active = (auraColor || characterStyle.powerAccent)?.toLowerCase() === swatch.hex.toLowerCase();
                 return (
                   <button
@@ -516,7 +514,7 @@ export const PixelStudioControls: React.FC<PixelStudioControlsProps> = ({
               role="group"
               aria-label={tStudio('personalityLabel')}
             >
-              {STUDIO3D_PERSONALITIES.map((p) => {
+              {AVATAR_PERSONALITIES.map((p) => {
                 const active = personality === p;
                 return (
                   <button

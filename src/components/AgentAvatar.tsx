@@ -8,10 +8,12 @@ import {
   AURA_NAMES,
   AVATAR_CHARACTER_ARCHETYPES,
   AVATAR_FEATURE_INKS,
+  AVATAR_PERSONALITIES,
   AVATAR_PIXEL_TINT_MODES,
   AVATAR_SHAPE_CHEEKS,
   AVATAR_SHAPE_FINISHES,
   AVATAR_SHAPE_MOUTHS,
+  AVATAR_SWATCHES,
   DEFAULT_AVATAR_CHARACTER_STYLE,
   EYE_NAMES,
   EYES,
@@ -22,29 +24,30 @@ import {
   exportAvatarChoiceJson,
   getFormPath,
   isValidAvatarCharacterSelection,
+  isValidHexColor,
+  normalizeHexColor,
   parseAvatarChoiceJson,
   sanitizeAvatarCharacterStyle,
   type AgentAvatarProps,
   type AvatarAccessory,
+  type AvatarAction,
   type AvatarAura,
   type AvatarCharacterArchetype,
   type AvatarCharacterSelection,
   type AvatarCharacterStyle,
   type AvatarChoice,
+  type AvatarEmotion,
   type AvatarEyes,
   type AvatarFeatureInk,
   type AvatarForm,
   type AvatarMood,
+  type AvatarPersonality,
   type AvatarPixelTintMode,
   type AvatarShapeCheeks,
   type AvatarShapeFinish,
   type AvatarShapeMouth,
   type AvatarState,
   type AvatarVariant,
-  type StudioBot3DConfig,
-  type StudioBotAction,
-  type StudioBotEmotion,
-  type StudioBotPersonality,
 } from './agent-presence/types';
 import {
   PALETTES,
@@ -58,8 +61,6 @@ import {
   computePixelCharacterVisualEffect,
 } from './agent-presence/AvatarAuraOverlay';
 import { CompanionPresenceSvg } from './agent-presence/CompanionPresenceSvg';
-import { StudioBot3DCanvas } from './agent-presence/studio3d/StudioBot3DCanvas';
-import { useStudio3DPrefs } from './agent-presence/studio3d/studio3dPrefs';
 import {
   PixelCharacterV2Sprite,
   isBakedPixelCharacterPreset,
@@ -75,25 +76,24 @@ import { applyElementGaze, useViewportGaze } from '../lib/useViewportGaze';
 export type {
   AgentAvatarProps,
   AvatarAccessory,
+  AvatarAction,
   AvatarAura,
   AvatarCharacterArchetype,
   AvatarCharacterSelection,
   AvatarCharacterStyle,
   AvatarChoice,
+  AvatarEmotion,
   AvatarEyes,
   AvatarFeatureInk,
   AvatarForm,
   AvatarMood,
+  AvatarPersonality,
   AvatarPixelTintMode,
   AvatarShapeCheeks,
   AvatarShapeFinish,
   AvatarShapeMouth,
   AvatarState,
   AvatarVariant,
-  StudioBot3DConfig,
-  StudioBotAction,
-  StudioBotEmotion,
-  StudioBotPersonality,
 };
 
 export {
@@ -103,10 +103,12 @@ export {
   AURA_NAMES,
   AVATAR_CHARACTER_ARCHETYPES,
   AVATAR_FEATURE_INKS,
+  AVATAR_PERSONALITIES,
   AVATAR_PIXEL_TINT_MODES,
   AVATAR_SHAPE_CHEEKS,
   AVATAR_SHAPE_FINISHES,
   AVATAR_SHAPE_MOUTHS,
+  AVATAR_SWATCHES,
   DEFAULT_AVATAR_CHARACTER_STYLE,
   EYE_NAMES,
   EYES,
@@ -121,6 +123,8 @@ export {
   getAvatarPalette,
   getFormPath,
   isValidAvatarCharacterSelection,
+  isValidHexColor,
+  normalizeHexColor,
   parseAvatarChoiceJson,
   resolveAvatarPalette,
   sanitizeAvatarCharacterStyle,
@@ -138,7 +142,7 @@ function resolveCharacterPixelState(
   return 'waiting';
 }
 
-const ACTION_DURATION_MS: Record<StudioBotAction, number> = {
+const ACTION_DURATION_MS: Record<AvatarAction, number> = {
   hop: 660,
   wave: 780,
   spin: 740,
@@ -155,17 +159,9 @@ export const AgentAvatar: React.FC<AgentAvatarProps> = ({
   size = 30,
   state = 'idle',
   mood = 'idle',
-  emotion,
   variant = 'avatar',
   interactive,
-  allowOrbit = false,
-  studioRenderMode,
-  livePriority,
-  activityState,
-  voiceLevel,
-  cameraPreset,
   actionRequest,
-  onStudioReady,
   triggerKey,
   label,
   className = '',
@@ -191,7 +187,7 @@ export const AgentAvatar: React.FC<AgentAvatarProps> = ({
   const prevActionSeqRef = useRef<number | null>(null);
   const prevEffectiveIdRef = useRef<string>(effectiveId);
   const [poked, setPoked] = useState(false);
-  const [activeAction, setActiveAction] = useState<StudioBotAction | null>(null);
+  const [activeAction, setActiveAction] = useState<AvatarAction | null>(null);
 
   useViewportGaze(wrapRef, isInteractive, {
     radius: variant === 'hero' ? 185 : 135,
@@ -204,18 +200,6 @@ export const AgentAvatar: React.FC<AgentAvatarProps> = ({
     isBakedPixelCharacterPreset(avatar.character.packId)
       ? avatar.character
       : null;
-
-  const studio3dEnabled = useStudio3DPrefs().qualityMode !== 'off';
-  const activeStudio3D =
-    studio3dEnabled && !activeCharacter && avatar.kind === 'studio3d' && avatar.studio3d
-      ? avatar.studio3d
-      : null;
-
-  const effectiveStudioMode: 'live' | 'snapshot' =
-    studioRenderMode ??
-    (variant === 'hero' || (variant === 'card' && size > 48) || size > 56
-      ? 'live'
-      : 'snapshot');
 
   const charBudgetMode =
     !isInteractive && size < 36 && state === 'idle' && !poked
@@ -271,9 +255,9 @@ export const AgentAvatar: React.FC<AgentAvatarProps> = ({
     }
   }, [isInteractive, triggerKey, triggerPoke]);
 
-  // Action choreography for 2D Shapes & Pixel Characters (Studio3D handles actionRequest natively in WebGL)
+  // Action choreography for 2D Shapes & Pixel Characters
   useEffect(() => {
-    if (!actionRequest || activeStudio3D) return;
+    if (!actionRequest) return;
     if (prevActionSeqRef.current === actionRequest.seq) return;
     prevActionSeqRef.current = actionRequest.seq;
     setActiveAction(actionRequest.action);
@@ -284,7 +268,7 @@ export const AgentAvatar: React.FC<AgentAvatarProps> = ({
       setActiveAction(null);
       actionTimerRef.current = null;
     }, ACTION_DURATION_MS[actionRequest.action] ?? 700);
-  }, [actionRequest, activeStudio3D]);
+  }, [actionRequest]);
 
   useEffect(() => {
     return () => {
@@ -336,25 +320,25 @@ export const AgentAvatar: React.FC<AgentAvatarProps> = ({
         ? 'var(--status-failed, #f85149)'
         : 'var(--warning, #f59e0b)';
 
-  const companionFallbackSvg = (
+  const companionSvg = (
     <svg
-      aria-hidden={activeStudio3D ? true : label === undefined}
-      aria-label={activeStudio3D ? undefined : label}
-      className={`agent-avatar${activeStudio3D ? ' agent-avatar--studio3d-fallback' : `${stateClass}${extraClass}`}`}
-      data-action={!activeStudio3D && activeAction ? activeAction : undefined}
-      data-finish={!activeStudio3D ? avatar.finish ?? 'glossy' : undefined}
+      aria-hidden={label === undefined}
+      aria-label={label}
+      className={`agent-avatar${stateClass}${extraClass}`}
+      data-action={activeAction ?? undefined}
+      data-finish={avatar.finish ?? 'glossy'}
       data-kind="companion"
       data-mood={mood}
-      data-personality={!activeStudio3D && avatar.personality ? avatar.personality : undefined}
+      data-personality={avatar.personality ?? undefined}
       data-state={state}
       data-variant={variant}
       height={size}
-      role={activeStudio3D || label === undefined ? 'presentation' : 'img'}
+      role={label === undefined ? 'presentation' : 'img'}
       viewBox="0 0 100 100"
       width={size}
       xmlns="http://www.w3.org/2000/svg"
     >
-      {!activeStudio3D && hasBadge && (
+      {hasBadge && (
         <defs>
           <mask id={maskId} maskUnits="userSpaceOnUse" x="-40" y="-40" width="180" height="180">
             <rect fill="white" height="180" width="180" x="-40" y="-40" />
@@ -363,7 +347,7 @@ export const AgentAvatar: React.FC<AgentAvatarProps> = ({
         </defs>
       )}
 
-      <g mask={!activeStudio3D && hasBadge ? `url(#${maskId})` : undefined}>
+      <g mask={hasBadge ? `url(#${maskId})` : undefined}>
         <CompanionPresenceSvg
           uid={uid}
           avatar={avatar}
@@ -376,7 +360,7 @@ export const AgentAvatar: React.FC<AgentAvatarProps> = ({
         />
       </g>
 
-      {!activeStudio3D && hasBadge && (
+      {hasBadge && (
         <circle
           data-avatar-badge="true"
           cx={dotCenter}
@@ -494,52 +478,8 @@ export const AgentAvatar: React.FC<AgentAvatarProps> = ({
         </span>
       );
     })()
-  ) : activeStudio3D ? (
-    <span
-      aria-hidden={label === undefined}
-      aria-label={label}
-      className={`agent-avatar agent-avatar--studio3d${stateClass}${extraClass}`}
-      data-kind="studio3d"
-      data-mood={mood}
-      data-state={state}
-      data-studio3d-appendage={activeStudio3D.appendage}
-      data-studio3d-material={activeStudio3D.material}
-      data-studio3d-mode={effectiveStudioMode}
-      data-variant={variant}
-      role={label === undefined ? 'presentation' : 'img'}
-      style={{ width: size, height: size }}
-    >
-      <StudioBot3DCanvas
-        actionRequest={actionRequest}
-        activityState={activityState}
-        allowOrbit={allowOrbit}
-        cameraPreset={cameraPreset}
-        config={activeStudio3D}
-        emotion={emotion}
-        fallback={companionFallbackSvg}
-        livePriority={
-          livePriority ??
-          (variant === 'hero' ? 'hero' : 'companion')
-        }
-        mode={effectiveStudioMode}
-        mood={mood}
-        onPoke={triggerPoke}
-        onReady={onStudioReady}
-        size={size}
-        state={state}
-        triggerKey={poked ? `poke-${triggerKey ?? 'click'}` : triggerKey}
-        voiceLevel={voiceLevel}
-      />
-      {hasBadge && (
-        <span
-          aria-hidden="true"
-          className={`agent-avatar__char-badge agent-avatar__char-badge--${state}`}
-          data-avatar-badge="true"
-        />
-      )}
-    </span>
   ) : (
-    companionFallbackSvg
+    companionSvg
   );
 
   if (!isInteractive) {

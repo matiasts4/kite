@@ -8,10 +8,10 @@ import {
   type HsvColor,
 } from '../../../ui/ColorPickerPopover';
 import {
-  STUDIO3D_SWATCHES,
+  AVATAR_SWATCHES,
   isValidHexColor,
   normalizeHexColor,
-} from '../../../agent-presence/studio3d/types';
+} from '../../../AgentAvatar';
 
 export interface BotStudioColorPickerProps {
   value: string;
@@ -248,7 +248,7 @@ export const BotStudioColorPicker: React.FC<BotStudioColorPickerProps> = ({
 
       <div className="bot-studio__color-controls">
         <div className="bot-studio__color-row" role="group" aria-label={t('bodyColorLabel')}>
-          {STUDIO3D_SWATCHES.map((swatch) => {
+          {AVATAR_SWATCHES.map((swatch) => {
             const active = safeHex.toLowerCase() === swatch.hex.toLowerCase();
             return (
               <button

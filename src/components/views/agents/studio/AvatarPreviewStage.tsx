@@ -9,13 +9,13 @@ import {
   AgentAvatar,
   exportAvatarChoiceJson,
   parseAvatarChoiceJson,
+  type AvatarAction,
   type AvatarChoice,
   type AvatarMood,
   type AvatarState,
-  type StudioBotAction,
 } from '../../../AgentAvatar';
 
-const STAGE_ACTIONS: readonly StudioBotAction[] = [
+const STAGE_ACTIONS: readonly AvatarAction[] = [
   'hop',
   'wave',
   'spin',
@@ -67,7 +67,7 @@ export const AvatarPreviewStage: React.FC<AvatarPreviewStageProps> = ({
   const [previewMood, setPreviewMood] = useState<AvatarMood>('idle');
   const [localPokeSeq, setLocalPokeSeq] = useState(0);
   const [actionRequest, setActionRequest] = useState<{
-    action: StudioBotAction;
+    action: AvatarAction;
     seq: number;
   } | null>(null);
   const [importOpen, setImportOpen] = useState(false);
@@ -84,7 +84,7 @@ export const AvatarPreviewStage: React.FC<AvatarPreviewStageProps> = ({
     };
   }, []);
 
-  const triggerStageAction = (action: StudioBotAction) => {
+  const triggerStageAction = (action: AvatarAction) => {
     setActionRequest((prev) => ({ action, seq: (prev?.seq ?? 0) + 1 }));
   };
 

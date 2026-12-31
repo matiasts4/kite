@@ -189,9 +189,6 @@ export default defineConfig(({ command, mode }) => ({
           if (/[\\/]node_modules[\\/](cytoscape|dagre|d3-[^\\/]+)[\\/]/.test(id)) {
             return 'vendor-graph';
           }
-          if (/[\\/]node_modules[\\/]three[\\/]/.test(id)) {
-            return 'vendor-three';
-          }
           if (/[\\/]node_modules[\\/]@pierre[\\/]/.test(id)) {
             return 'vendor-pierre';
           }
@@ -230,7 +227,6 @@ export default defineConfig(({ command, mode }) => ({
     environmentMatchGlobs: [
       ['**/*.test.tsx', 'jsdom'],
       // Bounded legacy DOM-dependent `.test.ts` suites (do not grow; prefer `// @vitest-environment jsdom`).
-      ['src/components/agent-presence/studio3d/studio3dSchema.test.ts', 'jsdom'],
       ['src/components/app/useAppGlobalEvents.test.ts', 'jsdom'],
       ['src/components/app/useAppSidebarHandlers.test.ts', 'jsdom'],
       ['src/components/app/useAppTheme.test.ts', 'jsdom'],
@@ -324,7 +320,6 @@ export default defineConfig(({ command, mode }) => ({
       ['src/lib/operator/voice/voiceSoundCues.test.ts', 'jsdom'],
       ['src/lib/operator/voice/zedVoice.test.ts', 'jsdom'],
       ['src/lib/operator/voice/zedVoiceNative.test.ts', 'jsdom'],
-      ['src/lib/pack/studio3dCharacterPacks.test.ts', 'jsdom'],
       ['src/lib/panels/oddTrackerData.test.ts', 'jsdom'],
       ['src/lib/panels/panelCommands.test.ts', 'jsdom'],
       ['src/lib/panels/projectRoadmapData.test.ts', 'jsdom'],

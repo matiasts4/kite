@@ -9,7 +9,6 @@ import type {
   CharacterPackCategory,
 } from '../../../lib/ipc/characterPackCatalog';
 import type { InstalledCharacterPackRuntime } from '../../../lib/pack/characterPackRegistry';
-import type { Studio3DCharacterPackDefinition } from '../../../lib/pack/studio3dCharacterPacks';
 import type {
   WallpaperCatalogEntryDto,
   WallpaperCategory,
@@ -24,8 +23,8 @@ import { MarketplaceCharacterTile } from './MarketplaceCharacterTile';
 import { MarketplaceWallpaperTile } from './MarketplaceWallpaperTile';
 
 export interface FilteredGalleryCharacterItem {
-  kind: 'builtin' | 'studio3d-curated' | 'catalog';
-  engine?: 'studio3d' | 'pixel';
+  kind: 'builtin' | 'catalog';
+  engine?: 'pixel';
   id: string;
   name: string;
   author: string;
@@ -52,7 +51,6 @@ export interface MarketplaceMediaPillarsProps {
   subTab: GallerySubTab;
   busyPackId: string | null;
   filteredGalleryCharacters: FilteredGalleryCharacterItem[];
-  installedStudio3DPacks: readonly Studio3DCharacterPackDefinition[];
   installedCharacterRuntimes: readonly InstalledCharacterPackRuntime[];
   characterCatalogById: Map<string, CharacterCatalogEntryDto>;
   activePixelPreset: string;
@@ -67,8 +65,6 @@ export interface MarketplaceMediaPillarsProps {
   onApplyCharacter: (id: string) => void;
   onInstallCharacter: (entry: CharacterCatalogEntryDto, applyAfter: boolean) => void;
   onUninstallCharacter: (id: string) => void;
-  onInstallStudio3D: (id: string, applyAfter: boolean) => void;
-  onUninstallStudio3D: (id: string) => void;
   onResetCharacterFilters: () => void;
   onSideloadWallPathChange: (next: string) => void;
   onSideloadWallSubmit: (e: React.FormEvent) => void;
@@ -102,18 +98,14 @@ export const MarketplaceMediaPillars: React.FC<MarketplaceMediaPillarsProps> = (
             name={item.name}
             onApply={() => props.onApplyCharacter(item.id)}
             onInstall={
-              item.kind === 'studio3d-curated'
-                ? () => props.onInstallStudio3D(item.id, true)
-                : item.catalogEntry
-                  ? () => props.onInstallCharacter(item.catalogEntry!, true)
-                  : undefined
+              item.catalogEntry
+                ? () => props.onInstallCharacter(item.catalogEntry!, true)
+                : undefined
             }
             onUninstall={
-              item.kind === 'studio3d-curated'
-                ? () => props.onUninstallStudio3D(item.id)
-                : item.kind === 'catalog'
-                  ? () => props.onUninstallCharacter(item.id)
-                  : undefined
+              item.kind === 'catalog'
+                ? () => props.onUninstallCharacter(item.id)
+                : undefined
             }
             previewImageSha256={item.previewImageSha256}
             previewImageUrl={item.previewImageUrl}
@@ -181,24 +173,6 @@ export const MarketplaceMediaPillars: React.FC<MarketplaceMediaPillarsProps> = (
               isActive={props.activePixelPreset === card.id}
               name={card.name}
               onApply={() => props.onApplyCharacter(card.id)}
-            />
-          ))}
-          {props.installedStudio3DPacks.map((pack) => (
-            <MarketplaceCharacterTile
-              key={pack.id}
-              archetypes={pack.archetypes}
-              author={pack.author}
-              category={pack.category}
-              description={pack.description}
-              frameHeight={64}
-              frameWidth={64}
-              id={pack.id}
-              installed
-              isActive={props.activePixelPreset === pack.id}
-              name={pack.name}
-              onApply={() => props.onApplyCharacter(pack.id)}
-              onUninstall={() => props.onUninstallStudio3D(pack.id)}
-              sizeBytes={pack.sizeBytes}
             />
           ))}
           {props.installedCharacterRuntimes.map((runtime) => {

@@ -31,8 +31,7 @@ import {
   type PackPixelArchetype,
 } from '../../../lib/pack/packPixelPack';
 import { getCharacterPackArchetypeMeta, hasCustomArchetypeLabels, useAvailableCharacterPresets } from '../../../lib/pack/characterPackRegistry';
-import { isStudio3DCharacterPack, isStudio3DPackArchetypeCustomized, useStudio3DPackOverridesVersion } from '../../../lib/pack/studio3dCharacterPacks';
-import { Studio3DAppearanceControls } from './Studio3DAppearanceControls';
+import { PixelFxBudgetRow } from './PixelFxBudgetRow';
 import { openMarketplace } from '../../../lib/marketplaceNav';
 import {
   resolveInstalledWallpaperUrl,
@@ -409,10 +408,8 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
   const indicatorStyle = useAgentActivityIndicatorStyle();
   const indicatorColor = useAgentActivityIndicatorColor();
   const [packPixelPreset, setPackPixelPreset] = usePackPixelPreset();
-  const [swarmPackEditorOpen, setSwarmPackEditorOpen] = useState(false);
-  useStudio3DPackOverridesVersion();
   const installedWallpapers = useInstalledWallpapers();
-  const availableCharacterPresets = useAvailableCharacterPresets({ studio3d: t('pixelPresetStudio3D'), pack: t('pixelPresetPack'), prowl: t('pixelPresetProwl') });
+  const availableCharacterPresets = useAvailableCharacterPresets({ pack: t('pixelPresetPack'), prowl: t('pixelPresetProwl') });
   useEffect(() => {
     void ensureAllPixelPacksLoaded();
   }, []);
@@ -1143,8 +1140,6 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
                         character={activeCharacterId}
                         color={figureColor}
                         figure={previewFigure}
-                        live3D
-                        livePriority="dialog"
                         mood={labStatus === 'writing' ? 'curious' : 'idle'}
                         paletteId={activePack.id}
                         status={labStatus}
@@ -1269,12 +1264,7 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
                   </div>
                 </div>
 
-                <Studio3DAppearanceControls
-                  packPresetId={packPixelPreset}
-                  selectedArchetype={HERO_ID_TO_ARCHETYPE[activeCharacterId]}
-                  editorOpen={swarmPackEditorOpen}
-                  onToggleEditor={setSwarmPackEditorOpen}
-                />
+                <PixelFxBudgetRow />
               </div>
 
               <div className="customizations-figure-grid" data-testid="figure-gallery">
@@ -1299,12 +1289,6 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
                     : charKeys
                       ? t(charKeys.blurbKey)
                       : variantOpt.blurb;
-                  const isArchetypeCustom =
-                    isStudio3DCharacterPack(packPixelPreset) &&
-                    isStudio3DPackArchetypeCustomized(
-                      packPixelPreset,
-                      HERO_ID_TO_ARCHETYPE[variantOpt.id]
-                    );
                   return (
                     <button
                       key={variantOpt.id}
@@ -1312,7 +1296,6 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
                       className="customizations-figure-tile"
                       data-figure-character={variantOpt.id}
                       data-figure-family="argos"
-                      data-studio3d-customized={isArchetypeCustom ? 'true' : undefined}
                       data-testid={`argos-variation-${variantOpt.id}`}
                       onClick={() =>
                         updateFigure({
@@ -1332,9 +1315,9 @@ export const CustomizationsTab: React.FC<CustomizationsTabProps> = ({
                         />
                       </span>
                       <span className="customizations-figure-tile__label">{label}</span>
-                      {(isArchetypeCustom || variantOpt.badge) && (
+                      {variantOpt.badge && (
                         <span className="customizations-figure-tile__badge">
-                          {isArchetypeCustom ? t('studio3dSwarmCustomizedBadge') : variantOpt.badge}
+                          {variantOpt.badge}
                         </span>
                       )}
                       <span className="customizations-figure-tile__blurb">{blurb}</span>

@@ -10,9 +10,11 @@ import {
   ACCESSORIES,
   AURAS,
   AVATAR_FEATURE_INKS,
+  AVATAR_PERSONALITIES,
   AVATAR_SHAPE_CHEEKS,
   AVATAR_SHAPE_FINISHES,
   AVATAR_SHAPE_MOUTHS,
+  AVATAR_SWATCHES,
   AgentAvatar,
   EYES,
   FORMS,
@@ -23,15 +25,11 @@ import {
   type AvatarChoice,
   type AvatarEyes,
   type AvatarForm,
+  type AvatarPersonality,
   type AvatarShapeCheeks,
   type AvatarShapeFinish,
   type AvatarShapeMouth,
-  type StudioBotPersonality,
 } from '../../../AgentAvatar';
-import {
-  STUDIO3D_PERSONALITIES,
-  STUDIO3D_SWATCHES,
-} from '../../../agent-presence/studio3d/types';
 import { BotStudioColorPicker } from './BotStudioColorPicker';
 
 export type ShapesStudioTabId = 'face' | 'material' | 'effects' | 'personality';
@@ -170,7 +168,7 @@ export const ShapesStudioControls: React.FC<ShapesStudioControlsProps> = ({
   const activeCheeks: AvatarShapeCheeks = shapeChoice.cheeks ?? 'none';
   const activeAccessory: AvatarAccessory = shapeChoice.accessory ?? 'none';
   const activeAura: AvatarAura = shapeChoice.aura ?? 'none';
-  const activePersonality: StudioBotPersonality = shapeChoice.personality ?? 'neutral';
+  const activePersonality: AvatarPersonality = shapeChoice.personality ?? 'neutral';
   const eyeSize = shapeChoice.eyeSize ?? 1;
   const eyeSpacing = shapeChoice.eyeSpacing ?? 1;
 
@@ -406,7 +404,6 @@ export const ShapesStudioControls: React.FC<ShapesStudioControlsProps> = ({
                           ...shapeChoice,
                           kind: undefined,
                           character: undefined,
-                          studio3d: undefined,
                           aura: 'none',
                           finish,
                         }}
@@ -521,7 +518,7 @@ export const ShapesStudioControls: React.FC<ShapesStudioControlsProps> = ({
               >
                 {tStudio('pixelAuraAutoColor')}
               </button>
-              {STUDIO3D_SWATCHES.map((swatch) => {
+              {AVATAR_SWATCHES.map((swatch) => {
                 const active = shapeChoice.auraColor?.toLowerCase() === swatch.hex.toLowerCase();
                 return (
                   <button
@@ -562,7 +559,7 @@ export const ShapesStudioControls: React.FC<ShapesStudioControlsProps> = ({
               role="group"
               aria-label={tStudio('personalityLabel')}
             >
-              {STUDIO3D_PERSONALITIES.map((p) => {
+              {AVATAR_PERSONALITIES.map((p) => {
                 const active = activePersonality === p;
                 return (
                   <button

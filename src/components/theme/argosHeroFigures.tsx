@@ -2,16 +2,8 @@ import React from 'react';
 import type { HeroCharacterId } from '../../lib/themeCustomizations';
 import type { PackPixelState } from '../../lib/packCharacters';
 import type { PackPixelArchetype } from '../../lib/pack/packPixelPack';
-import { PackCharacterAvatar, PackPoseFigure, usePackPixelPreset } from '../ui/PackCharacterAvatar';
+import { PackCharacterAvatar, PackPoseFigure } from '../ui/PackCharacterAvatar';
 import { useCharacterPackRegistryVersion } from '../../lib/pack/characterPackRegistry';
-import { isStudio3DCharacterPack } from '../../lib/pack/studio3dCharacterPacks';
-import { useStudio3DPrefs } from '../agent-presence/studio3d/studio3dPrefs';
-import type { Studio3DLivePriority } from '../agent-presence/studio3d/studio3dLiveBudget';
-import type {
-  StudioBotAction,
-  StudioBotActivityState,
-  StudioBotEmotion,
-} from '../agent-presence/studio3d/types';
 import { useMessages } from '../../lib/i18n';
 import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
 import type {
@@ -67,9 +59,6 @@ export interface ArgosHeroSvgProps {
   reaction?: FigureReaction;
   mood?: FigureMood;
   burstCount?: number;
-  triggerKey?: string | number;
-  live3D?: boolean;
-  livePriority?: Studio3DLivePriority;
   variant?: 'hero' | 'miniature' | 'watermark' | 'card' | 'assistant';
 }
 
@@ -151,23 +140,6 @@ function resolveHeroPixelState(
   return 'waiting';
 }
 
-function resolveStudio3DHeroBehavior(
-  flags: ExpressionFlags,
-  status: HeroFigureStatus,
-  voiceState: FigureVoiceState,
-): { emotion: StudioBotEmotion; activityState: StudioBotActivityState } {
-  if (flags.isError) return { emotion: 'error', activityState: 'error' };
-  if (flags.isNeedsYou) return { emotion: 'alert', activityState: 'needsYou' };
-  if (voiceState === 'speaking') return { emotion: 'happy', activityState: 'speaking' };
-  if (voiceState === 'listening') return { emotion: 'curious', activityState: 'listening' };
-  if (status === 'thinking' || voiceState === 'thinking' || voiceState === 'transcribing') {
-    return { emotion: 'curious', activityState: 'thinking' };
-  }
-  if (flags.isWriting) return { emotion: 'working', activityState: 'writing' };
-  if (flags.isExcited || flags.isGreeting) return { emotion: 'happy', activityState: 'idle' };
-  return { emotion: 'neutral', activityState: 'idle' };
-}
-
 const OpticalVoiceBars: React.FC<{
   color: string;
   xs: readonly number[];
@@ -240,8 +212,7 @@ const PixelPackOptics: React.FC<{
   kind: ArgosFigureSpec['kind'];
   lightColor: string;
   flags: ExpressionFlags;
-  studio3d?: boolean;
-}> = ({ uid, kind, lightColor, flags, studio3d = false }) => {
+}> = ({ uid, kind, lightColor, flags }) => {
   const isScanning = flags.isThinking || flags.isWriting;
   const isIgniting = flags.isGreeting || flags.isExcited;
   const glowGradId = `px-glow-${uid}`;
@@ -256,8 +227,8 @@ const PixelPackOptics: React.FC<{
     >
       <defs>
         <radialGradient id={glowGradId} cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stopColor={lightColor} stopOpacity={studio3d ? '0.1' : '0.24'} />
-          <stop offset="65%" stopColor={lightColor} stopOpacity={studio3d ? '0.03' : '0.08'} />
+          <stop offset="0%" stopColor={lightColor} stopOpacity="0.24" />
+          <stop offset="65%" stopColor={lightColor} stopOpacity="0.08" />
           <stop offset="100%" stopColor={lightColor} stopOpacity="0" />
         </radialGradient>
       </defs>
@@ -283,7 +254,7 @@ const PixelPackOptics: React.FC<{
               cy="48"
               rx="22"
               ry="14"
-              fill={studio3d && !isScanning ? 'none' : `url(#${glowGradId})`}
+              fill={`url(#${glowGradId})`}
             />
           </g>
         )
@@ -296,7 +267,7 @@ const PixelPackOptics: React.FC<{
             cy="54"
             r="46"
             stroke={lightColor}
-            strokeOpacity={studio3d ? '0.32' : '0.52'}
+            strokeOpacity="0.52"
             strokeWidth="1.4"
           />
         </g>
@@ -316,20 +287,12 @@ export const ArgosHeroSvg: React.FC<ArgosHeroSvgProps> = ({
   customColor = null,
   status = 'idle',
   voiceState = 'idle',
-  voiceLevel = 0,
   reaction = 'idle',
   mood = 'idle',
   burstCount = 0,
-  triggerKey,
-  live3D = false,
-  livePriority = 'hero',
   variant = 'hero',
 }) => {
   const { t } = useMessages(rightDockChromeMessages);
-  const [rawPixelPreset] = usePackPixelPreset();
-  const studio3dEnabled = useStudio3DPrefs().qualityMode !== 'off';
-  const pixelPreset =
-    !studio3dEnabled && isStudio3DCharacterPack(rawPixelPreset) ? 'pack' : rawPixelPreset;
   useCharacterPackRegistryVersion();
   const flags = deriveExpressionFlags(status, voiceState, reaction, mood);
   const spec = ARGOS_FIGURE_SPECS[character] ?? ARGOS_FIGURE_SPECS['argos-hound-profile'];
@@ -339,7 +302,6 @@ export const ArgosHeroSvg: React.FC<ArgosHeroSvgProps> = ({
       ? 'var(--warning-text, #f59e0b)'
       : customColor ?? getToneColor(flags, null);
   const pixelState = resolveHeroPixelState(flags, voiceState);
-  const studioBehavior = resolveStudio3DHeroBehavior(flags, status, voiceState);
   const poseSize =
     variant === 'assistant'
       ? 'sm'
@@ -352,12 +314,9 @@ export const ArgosHeroSvg: React.FC<ArgosHeroSvgProps> = ({
       : variant === 'card'
         ? 76
         : 136;
-  const isStudio3D = isStudio3DCharacterPack(pixelPreset);
-  const renderAttr = isStudio3D ? 'studio3d' : 'pixel';
   const shouldAnimate =
     variant === 'hero' &&
-    (isStudio3D ||
-      flags.isListening ||
+    (flags.isListening ||
       flags.isSpeaking ||
       flags.isThinking ||
       flags.isWriting ||
@@ -367,26 +326,11 @@ export const ArgosHeroSvg: React.FC<ArgosHeroSvgProps> = ({
       flags.isGreeting);
   const showSvgOptics = variant !== 'miniature';
 
-  const clickActionCycle: readonly StudioBotAction[] = ['hop', 'wave', 'spin', 'celebrate'];
-  const actionRequest = React.useMemo<{ action: StudioBotAction; seq: number } | null>(() => {
-    if (burstCount > 0) {
-      return {
-        action: clickActionCycle[(burstCount - 1) % clickActionCycle.length],
-        seq: burstCount * 2,
-      };
-    }
-    if (reaction === 'greeting' && triggerKey !== undefined) {
-      return { action: 'wave', seq: 1 };
-    }
-    return null;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [burstCount, reaction, triggerKey]);
-
   return (
     <div
       className={`kite-hc kite-hc--argos kite-hc--sculpture kite-hc--${character}`}
       data-argos-variation={spec.kind}
-      data-pack-render={renderAttr}
+      data-pack-render="pixel"
       data-pack-pixel-archetype={spec.pixelArchetype}
     >
       <div className="kite-hc__sentinel-stage">
@@ -400,7 +344,7 @@ export const ArgosHeroSvg: React.FC<ArgosHeroSvgProps> = ({
           <div
             className="kite-hc__sculpture-img kite-hc__pixel-stage"
             data-pack-pixel-archetype={spec.pixelArchetype}
-            data-pack-render={renderAttr}
+            data-pack-render="pixel"
           >
             {variant === 'miniature' ? (
               <PackCharacterAvatar
@@ -413,21 +357,15 @@ export const ArgosHeroSvg: React.FC<ArgosHeroSvgProps> = ({
               />
             ) : (
               <PackPoseFigure
-                actionRequest={actionRequest}
-                activityState={studioBehavior.activityState}
                 animated={shouldAnimate}
                 ariaLabel={t(spec.altKey)}
                 isCoordinator={spec.pixelArchetype === 'coordinator'}
-                livePriority={livePriority}
                 name={spec.pixelArchetype}
                 pixelArchetype={spec.pixelArchetype}
                 pixelState={pixelState}
-                preferLiveStudio3D={live3D && variant === 'hero'}
                 rigSize={poseRigSize}
                 size={poseSize}
-                studioEmotion={studioBehavior.emotion}
                 variant="floating"
-                voiceLevel={voiceLevel}
               />
             )}
           </div>
@@ -437,7 +375,6 @@ export const ArgosHeroSvg: React.FC<ArgosHeroSvgProps> = ({
               flags={flags}
               kind={spec.kind}
               lightColor={lightColor}
-              studio3d={isStudio3D}
               uid={uid}
             />
           )}

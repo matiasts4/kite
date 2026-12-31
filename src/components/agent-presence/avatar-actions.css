@@ -164,60 +164,12 @@
   }
 }
 
-/* Smooth synchronized snapshot / live 3D fade-in (zero harsh pop) */
-.studio3d-bot__snapshot {
-  animation: studio3d-snap-fade-in 140ms ease-out 1;
-}
-
-.studio3d-bot__canvas {
-  opacity: 0;
-  transition: opacity 140ms ease-out;
-}
-
-.studio3d-bot__canvas--ready {
-  opacity: 1;
-}
-
-.studio3d-bot__shimmer {
-  display: block;
-  width: 66%;
-  height: 66%;
-  border-radius: var(--dialog-radius, 14px);
-  background: color-mix(in srgb, var(--studio3d-tint, var(--accent)) 28%, var(--glass-elevated-bg, var(--block-fill)));
-  opacity: 0.72;
-  animation: studio3d-shimmer-pulse 1.3s ease-in-out infinite;
-}
-
-@keyframes studio3d-snap-fade-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
-@keyframes studio3d-shimmer-pulse {
-  0%,
-  100% {
-    opacity: 0.42;
-    transform: scale(0.96);
-  }
-  50% {
-    opacity: 0.78;
-    transform: scale(1);
-  }
-}
-
 html[data-window-state='minimized'] .ap-char-aura,
 html[data-window-state='minimized'] .ap-char-aura *,
-html[data-window-state='minimized'] .studio3d-bot__shimmer,
 html[data-window-state='blurred'] .ap-char-aura,
 html[data-window-state='blurred'] .ap-char-aura *,
-html[data-window-state='blurred'] .studio3d-bot__shimmer,
 html[data-motion='reduce'] .ap-char-aura,
 html[data-motion='reduce'] .ap-char-aura *,
-html[data-motion='reduce'] .studio3d-bot__shimmer,
 html[data-motion='reduce'] .agent-avatar[data-action] {
   animation: none !important;
 }
@@ -225,7 +177,6 @@ html[data-motion='reduce'] .agent-avatar[data-action] {
 @media (prefers-reduced-motion: reduce) {
   .ap-char-aura,
   .ap-char-aura *,
-  .studio3d-bot__shimmer,
   .agent-avatar[data-action] {
     animation: none !important;
   }

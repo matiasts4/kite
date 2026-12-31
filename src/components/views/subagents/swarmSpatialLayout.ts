@@ -1,10 +1,10 @@
 import {
   resolvePedestalHeightForWidth,
-  type Studio3DPedestalAccent,
-} from '../../agent-presence/studio3d/studio3dPedestalBuilder';
+  type SwarmPedestalAccent,
+} from './SwarmPedestal';
 import type { SwarmLivingMember, SwarmLivingModel } from './swarmPackModel';
 
-export type PedestalAccent = Studio3DPedestalAccent;
+export type PedestalAccent = SwarmPedestalAccent;
 export type SpatialTier = 'primary' | 'secondary' | 'archived';
 export type SpatialOrientation = 'vertical' | 'horizontal';
 

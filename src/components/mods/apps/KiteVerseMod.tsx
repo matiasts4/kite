@@ -26,7 +26,6 @@ import { dispatchModIntent } from '../../../lib/mods/modIntentDispatcher';
 import type { ModRegion, ModWidgetAction } from '../../../lib/mods/modTypes';
 import { useModHostSlice } from '../../../lib/mods/useModHostSlice';
 import { useCharacterPackRegistryVersion } from '../../../lib/pack/characterPackRegistry';
-import { isStudio3DCharacterPack } from '../../../lib/pack/studio3dCharacterPacks';
 import { mapKiteArchetypeToPixel } from '../../../lib/pack/packPixelPack';
 import { resolvePackCharacter } from '../../../lib/packCharacters';
 import { toPixelFxSpriteBudgetMode, usePixelFxBudget } from '../../../lib/pixelfx/pixelFxPrefs';
@@ -38,7 +37,6 @@ import {
   type BakedCharacterPreset,
 } from '../../pixelfx/PixelFxCharacterStage';
 import { usePackPixelPreset } from '../../ui/PackCharacterAvatar';
-import { Studio3DPackActor } from '../../ui/Studio3DPackActor';
 import { PanelCard, PanelShell } from '../../ui/PanelPrimitives';
 import { KiteVerseAmbientStrip } from './KiteVerseAmbientStrip';
 import {
@@ -96,30 +94,18 @@ const StudioCharacterSprite: React.FC<{
 }) => {
   const meta = resolvePackCharacter({ name: label, isCoordinator });
   const archetype = mapKiteArchetypeToPixel(meta.id, isCoordinator);
-  const isStudio3D = isStudio3DCharacterPack(preset);
   const pixelPreset: BakedCharacterPreset = isBakedPixelCharacterPreset(preset) ? preset : 'pack';
   return (
     <span className={`kv-pod__pad ${toneClass}`} aria-hidden="true">
-      {isStudio3D ? (
-        <Studio3DPackActor
-          presetId={preset}
-          archetype={archetype}
-          pixelState={pixelState}
-          size={size}
-          mode="snapshot"
-          triggerKey={castKey}
-        />
-      ) : (
-        <PixelCharacterV2Sprite
-          archetype={archetype}
-          state={pixelState}
-          preset={pixelPreset}
-          size={size}
-          budgetMode={budgetMode}
-          casting={casting}
-          castKey={castKey}
-        />
-      )}
+      <PixelCharacterV2Sprite
+        archetype={archetype}
+        state={pixelState}
+        preset={pixelPreset}
+        size={size}
+        budgetMode={budgetMode}
+        casting={casting}
+        castKey={castKey}
+      />
     </span>
   );
 };
@@ -171,10 +157,9 @@ export const KiteVerseMod: React.FC<InteractiveModProps> = ({
   useCharacterPackRegistryVersion();
   const [budget] = usePixelFxBudget();
   const budgetMode = toPixelFxSpriteBudgetMode(budget);
-  const activePreset: string =
-    isStudio3DCharacterPack(storedPreset) || isBakedPixelCharacterPreset(storedPreset)
-      ? storedPreset
-      : 'studio3d';
+  const activePreset: BakedCharacterPreset = isBakedPixelCharacterPreset(storedPreset)
+    ? storedPreset
+    : 'pack';
 
   const [searchQuery, setSearchQuery] = useState('');
   const [stateFilter, setStateFilter] = useState<KiteVerseEscalationState | 'all'>('all');

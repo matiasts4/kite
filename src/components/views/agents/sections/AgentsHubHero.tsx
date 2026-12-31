@@ -60,9 +60,7 @@ export const AgentsHubHero: React.FC<AgentsHubHeroProps> = ({
             choice={featuredAgent.avatar}
             size={168}
             variant="hero"
-            studioRenderMode="live"
             interactive
-            allowOrbit
             label={featuredAgent.name}
           />
         </div>
@@ -145,7 +143,6 @@ export const AgentsHubHero: React.FC<AgentsHubHeroProps> = ({
                   choice={agent.avatar}
                   size={20}
                   variant="avatar"
-                  studioRenderMode="snapshot"
                 />
                 <span>{agent.name}</span>
               </button>
@@ -189,7 +186,6 @@ export const AgentsHubHero: React.FC<AgentsHubHeroProps> = ({
                   id={`tpl-${tpl.id}`}
                   size={30}
                   variant="avatar"
-                  studioRenderMode="snapshot"
                 />
                 <span className="agents-hub-hero__sugg-copy">
                   <strong>{tpl.name}</strong>

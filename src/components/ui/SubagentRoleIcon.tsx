@@ -32,9 +32,6 @@ import {
 import { BrandLogo } from './BrandLogo';
 import { usePackPixelPreset } from './PackCharacterAvatar';
 import { useCharacterPackRegistryVersion } from '../../lib/pack/characterPackRegistry';
-import { isStudio3DCharacterPack } from '../../lib/pack/studio3dCharacterPacks';
-import { useStudio3DPrefs } from '../agent-presence/studio3d/studio3dPrefs';
-import { Studio3DPackActor } from './Studio3DPackActor';
 import './agent-indicators.css';
 
 export type AgentRoleKind =
@@ -183,7 +180,6 @@ export const SubagentRoleIcon: React.FC<SubagentRoleIconProps> = ({
   className = '',
 }) => {
   const [pixelPreset] = usePackPixelPreset();
-  const studio3dEnabled = useStudio3DPrefs().qualityMode !== 'off';
   useCharacterPackRegistryVersion();
 
   const resolved = resolveSubagentVisualMode({
@@ -295,29 +291,24 @@ export const SubagentRoleIcon: React.FC<SubagentRoleIconProps> = ({
   });
   const pixelArchetype = mapKiteArchetypeToPixel(packChar.id, isCoordinator);
   const pixelState = resolveRolePixelState(status);
-  const effectivePreset =
-    !studio3dEnabled && isStudio3DCharacterPack(pixelPreset) ? 'pack' : pixelPreset;
-  const isStudio3D = isStudio3DCharacterPack(effectivePreset);
-  const useBakedStrip = !isStudio3D && isBakedPixelCharacterPreset(effectivePreset);
+  const effectivePreset = pixelPreset;
+  const useBakedStrip = isBakedPixelCharacterPreset(effectivePreset);
   const v2Entry = useBakedStrip
     ? getBakedCharacterEntry(effectivePreset, pixelArchetype, pixelState)
     : null;
-  const spriteUri =
-    isStudio3D || useBakedStrip
-      ? ''
-      : getPackPixelSpriteDataUri(pixelArchetype, pixelState, effectivePreset);
+  const spriteUri = useBakedStrip
+    ? ''
+    : getPackPixelSpriteDataUri(pixelArchetype, pixelState, effectivePreset);
   const spritePx =
     variant === 'badge'
       ? Math.max(22, badgePx - 2)
       : Math.max(22, Math.round(size * 1.35));
-  const engineAttr = isStudio3D
-    ? 'studio3d'
-    : effectivePreset === 'prowl'
+  const engineAttr =
+    effectivePreset === 'prowl'
       ? 'pixelfx-prowl'
       : useBakedStrip
         ? 'v2-sculpted'
         : 'preset-svg';
-  const renderAttr = isStudio3D ? 'studio3d' : 'pixel';
 
   return (
     <span
@@ -327,7 +318,7 @@ export const SubagentRoleIcon: React.FC<SubagentRoleIconProps> = ({
       data-visual-mode="pack"
       data-visual-scope={resolved.scope}
       data-status-ring={statusDescriptor.status}
-      data-pack-render={renderAttr}
+      data-pack-render="pixel"
       data-pack-engine={engineAttr}
       data-pack-pixel-archetype={pixelArchetype}
       data-pack-pixel-state={pixelState}
@@ -339,16 +330,7 @@ export const SubagentRoleIcon: React.FC<SubagentRoleIconProps> = ({
       }
       className={`subagent-role-icon${variantClass} ${statusClass} ${ringModifier}${className ? ` ${className}` : ''}`}
     >
-      {isStudio3D ? (
-        <Studio3DPackActor
-          presetId={effectivePreset}
-          archetype={pixelArchetype}
-          pixelState={pixelState}
-          size={spritePx}
-          mode="snapshot"
-          className="subagent-role-icon__studio3d"
-        />
-      ) : v2Entry ? (
+      {v2Entry ? (
         <span
           className={`subagent-role-icon__v2-crop${effectivePreset === 'prowl' ? ' subagent-role-icon__v2-crop--prowl' : ''}`}
           style={

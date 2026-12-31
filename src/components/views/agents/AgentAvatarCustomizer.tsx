@@ -11,10 +11,12 @@ import {
   AURAS,
   AURA_NAMES,
   AVATAR_CHARACTER_ARCHETYPES,
+  AVATAR_PERSONALITIES,
   AVATAR_PIXEL_TINT_MODES,
   AVATAR_SHAPE_CHEEKS,
   AVATAR_SHAPE_FINISHES,
   AVATAR_SHAPE_MOUTHS,
+  AVATAR_SWATCHES,
   AgentAvatar,
   DEFAULT_AVATAR_CHARACTER_STYLE,
   EYES,
@@ -29,16 +31,8 @@ import {
   type AvatarCharacterArchetype,
   type AvatarCharacterStyle,
   type AvatarChoice,
-  type StudioBot3DConfig,
-  type StudioBotPersonality,
+  type AvatarPersonality,
 } from '../../AgentAvatar';
-import {
-  STUDIO3D_PERSONALITIES,
-  STUDIO3D_SWATCHES,
-  deriveStudioBot3DConfig,
-} from '../../agent-presence/studio3d/types';
-import { prewarmStudio3DEngine } from '../../agent-presence/studio3d/studio3dSnapshotPool';
-import { BotStudioPanel } from './studio/BotStudioPanel';
 import { AvatarPreviewStage } from './studio/AvatarPreviewStage';
 import { PixelStudioControls } from './studio/PixelStudioControls';
 import { ShapesStudioControls } from './studio/ShapesStudioControls';
@@ -66,7 +60,7 @@ export {
   getFormPath,
 };
 
-type CustomizerMode = 'studio3d' | 'character' | 'companion';
+type CustomizerMode = 'character' | 'companion';
 
 export interface AgentAvatarCustomizerProps {
   effectiveId: string;
@@ -92,18 +86,10 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
   const { t } = useMessages(agentConfigSkillsMessages);
   const { t: tStudio } = useMessages(agentBotStudioMessages);
   const [pixelFxBudget] = usePixelFxBudget();
-  const availablePacks = useAvailableCharacterPresets(
-    {
-      pack: t('avatarPackBuiltinPack'),
-      prowl: t('avatarPackBuiltinProwl'),
-    },
-    { includeStudio3D: false }
-  );
-
-  // Gently prewarm Three.js + persisted snapshot cache before the user even clicks Customize
-  useEffect(() => {
-    prewarmStudio3DEngine();
-  }, []);
+  const availablePacks = useAvailableCharacterPresets({
+    pack: t('avatarPackBuiltinPack'),
+    prowl: t('avatarPackBuiltinProwl'),
+  });
 
   const [uncontrolledExpanded, setUncontrolledExpanded] = useState<boolean>(defaultExpanded);
   useEffect(() => {
@@ -139,17 +125,9 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
   const hasCharacterSelection =
     derivedAvatar.kind === 'character' && Boolean(derivedAvatar.character);
   const selectedCharacter = hasCharacterSelection ? derivedAvatar.character! : null;
-  const activeStudio3DConfig = useMemo<StudioBot3DConfig>(
-    () => derivedAvatar.studio3d ?? deriveStudioBot3DConfig(effectiveId),
-    [derivedAvatar.studio3d, effectiveId]
-  );
 
   const [studioMode, setStudioMode] = useState<CustomizerMode>(() =>
-    hasCharacterSelection
-      ? 'character'
-      : derivedAvatar.kind === 'studio3d'
-        ? 'studio3d'
-        : 'companion'
+    hasCharacterSelection ? 'character' : 'companion'
   );
   const [selectedPackId, setSelectedPackId] = useState<string>(() =>
     selectedCharacter && isBakedPixelCharacterPreset(selectedCharacter.packId)
@@ -189,7 +167,7 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
 
   const activeAura: AvatarAura = derivedAvatar.aura ?? 'none';
   const activeAccessory: AvatarAccessory = derivedAvatar.accessory ?? 'none';
-  const activePersonality: StudioBotPersonality = derivedAvatar.personality ?? 'neutral';
+  const activePersonality: AvatarPersonality = derivedAvatar.personality ?? 'neutral';
 
   const activeCharacterStyle: AvatarCharacterStyle = useMemo(
     () => ({
@@ -210,19 +188,6 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
 
   const pickRandom = <T,>(items: readonly T[]): T =>
     items[Math.floor(Math.random() * items.length)] ?? items[0];
-
-  const updateStudio3DAvatar = (nextConfig: StudioBot3DConfig) => {
-    const next: AvatarChoice = {
-      form: derivedAvatar.form,
-      swatch: derivedAvatar.swatch,
-      eyes: derivedAvatar.eyes,
-      ...(activeAura !== 'none' || derivedAvatar.aura === 'none' ? { aura: activeAura } : {}),
-      ...(activeAccessory !== 'none' ? { accessory: activeAccessory } : {}),
-      kind: 'studio3d',
-      studio3d: nextConfig,
-    };
-    onUpdateAvatar(next);
-  };
 
   const updateCompanionAvatar = (patch: Partial<AvatarChoice>) => {
     setLiveShapeColor(null);
@@ -245,7 +210,6 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
     };
     delete next.character;
     delete next.characterStyle;
-    delete next.studio3d;
     delete next.kind;
     onUpdateAvatar(next);
   };
@@ -267,7 +231,6 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
       kind: 'character',
       character: nextChar,
     };
-    delete next.studio3d;
     onUpdateAvatar(next);
   };
 
@@ -300,7 +263,7 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
       }
     }
     const nextTintMode = Math.random() < 0.55 ? 'original' : pickRandom(AVATAR_PIXEL_TINT_MODES);
-    const nextAccent = pickRandom(STUDIO3D_SWATCHES).hex;
+    const nextAccent = pickRandom(AVATAR_SWATCHES).hex;
     const nextAura = Math.random() < 0.65 ? pickRandom(AURAS.filter((a) => a !== 'none')) : 'none';
     setSelectedPackId(nextPack);
     setDraftArchetype(nextArchetype);
@@ -315,7 +278,7 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
       },
       aura: nextAura,
       auraColor: nextAura !== 'none' ? nextAccent : undefined,
-      personality: pickRandom(STUDIO3D_PERSONALITIES),
+      personality: pickRandom(AVATAR_PERSONALITIES),
     });
     setPokeSeq((seq) => seq + 1);
   };
@@ -329,7 +292,7 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
     const nextFinish = pickRandom(AVATAR_SHAPE_FINISHES);
     const nextMouth = pickRandom(AVATAR_SHAPE_MOUTHS);
     const nextCheeks = Math.random() < 0.5 ? pickRandom(AVATAR_SHAPE_CHEEKS) : 'none';
-    const nextColor = pickRandom(STUDIO3D_SWATCHES).hex;
+    const nextColor = pickRandom(AVATAR_SWATCHES).hex;
 
     updateCompanionAvatar({
       form: nextForm,
@@ -344,7 +307,7 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
       aura: nextAura,
       auraColor: nextAura !== 'none' ? nextColor : undefined,
       accessory: nextAccessory,
-      personality: pickRandom(STUDIO3D_PERSONALITIES),
+      personality: pickRandom(AVATAR_PERSONALITIES),
     });
   };
 
@@ -360,12 +323,6 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
         selectedCharacter.packId;
       return `${charMeta.label} · ${packName}`;
     }
-    if (derivedAvatar.kind === 'studio3d' && derivedAvatar.studio3d) {
-      const matLabel = tStudio(
-        `material_${derivedAvatar.studio3d.material}` as AgentBotStudioMessageKey
-      );
-      return `${tStudio('modeStudio3D')} · ${matLabel}`;
-    }
     const formLabel = tStudio(`shapeForm_${derivedAvatar.form}` as AgentBotStudioMessageKey);
     const eyeLabel = tStudio(`shapeEye_${derivedAvatar.eyes}` as AgentBotStudioMessageKey);
     return `${formLabel} · ${eyeLabel}`;
@@ -374,8 +331,6 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
     customAvatar,
     derivedAvatar.eyes,
     derivedAvatar.form,
-    derivedAvatar.kind,
-    derivedAvatar.studio3d,
     selectedCharacter,
     t,
     tStudio,
@@ -399,7 +354,6 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
     delete next.kind;
     delete next.character;
     delete next.characterStyle;
-    delete next.studio3d;
     return next;
   }, [derivedAvatar, liveShapeColor]);
 
@@ -409,7 +363,7 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
   }, [activeArchetype, effectivePackId]);
 
   const cardSpriteBudget = toPixelFxSpriteBudgetMode(pixelFxBudget);
-  const isShapeSaved = !hasCharacterSelection && derivedAvatar.kind !== 'studio3d';
+  const isShapeSaved = !hasCharacterSelection;
 
   return (
     <fieldset className="form-field agent-face-picker agent-setting-group">
@@ -420,7 +374,6 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
           choice={customAvatar}
           size={44}
           variant="card"
-          studioRenderMode="snapshot"
           interactive
         />
         <div className="agent-face-picker__copy">
@@ -453,18 +406,6 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
             >
               <button
                 type="button"
-                aria-pressed={studioMode === 'studio3d'}
-                className={`ap-studio__pill-btn ${
-                  studioMode === 'studio3d' ? 'ap-studio__pill-btn--active' : ''
-                }`}
-                data-testid="agent-avatar-mode-studio3d"
-                onClick={() => setStudioMode('studio3d')}
-                disabled={saving}
-              >
-                {tStudio('modeStudio3D')}
-              </button>
-              <button
-                type="button"
                 aria-pressed={studioMode === 'character'}
                 className={`ap-studio__pill-btn ${
                   studioMode === 'character' ? 'ap-studio__pill-btn--active' : ''
@@ -490,17 +431,7 @@ export const AgentAvatarCustomizer: React.FC<AgentAvatarCustomizerProps> = ({
             </div>
           </div>
 
-          {studioMode === 'studio3d' ? (
-            <BotStudioPanel
-              effectiveId={effectiveId}
-              derivedAvatar={derivedAvatar}
-              config={activeStudio3DConfig}
-              saving={saving}
-              canReset={customAvatar !== null}
-              onChangeConfig={updateStudio3DAvatar}
-              onReset={onResetAvatar}
-            />
-          ) : studioMode === 'character' ? (
+          {studioMode === 'character' ? (
             <div className="bot-studio" data-testid="agent-avatar-pixel-shell">
               <PixelStudioControls
                 availablePacks={availablePacks}

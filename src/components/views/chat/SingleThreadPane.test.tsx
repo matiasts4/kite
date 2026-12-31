@@ -248,10 +248,12 @@ describe('SingleThreadPane component', () => {
 
     const { container } = render(createElement(SingleThreadPane, { thread, ...defaultProps }));
 
+    const hud = screen.getByTestId('thread-hud');
     const card = screen.getByRole('region', { name: '1 changed file' });
     const composerMain = container.querySelector('[data-slot="composer-main"]');
     expect(composerMain).not.toBeNull();
-    expect(container.querySelector('.kite-composer-shell')?.contains(card)).toBe(true);
+    expect(hud.contains(card)).toBe(true);
+    expect(container.querySelector('.kite-composer-shell')?.contains(card)).toBe(false);
     expect(card.compareDocumentPosition(composerMain!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     fireEvent.click(within(card).getByRole('button', { name: 'Open diff' }));
     expect(listener).toHaveBeenCalledWith({
@@ -341,9 +343,12 @@ describe('SingleThreadPane component', () => {
       ],
     });
 
-    render(createElement(SingleThreadPane, { thread, ...defaultProps }));
+    const { container } = render(createElement(SingleThreadPane, { thread, ...defaultProps }));
 
+    const hud = screen.getByTestId('thread-hud');
     const card = screen.getByRole('region', { name: '2 changed files' });
+    expect(hud.contains(card)).toBe(true);
+    expect(container.querySelector('.kite-composer-shell')?.contains(card)).toBe(false);
     expect(within(card).getByText('+9')).toBeInTheDocument();
     expect(within(card).getByText('-2')).toBeInTheDocument();
     fireEvent.click(within(card).getByRole('button', { name: 'Open diff' }));

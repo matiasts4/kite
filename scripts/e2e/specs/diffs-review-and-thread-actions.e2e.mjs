@@ -456,7 +456,7 @@ export async function run(ctx) {
   await assertFullHeightShellChrome(page, 'DIFFS-REVIEW-01 compact 960x680');
   await assertDiffToolbarClean(page, '960x680 compact');
   const changedFilesTitleCheck = await page.evaluate(() => {
-    const title = document.querySelector('.kite-composer-top-strip .changed-files-card__title');
+    const title = document.querySelector('[data-testid="thread-hud-changes-title"]');
     if (!title) return null;
     return {
       text: (title.textContent || '').trim(),
@@ -469,7 +469,7 @@ export async function run(ctx) {
     changedFilesTitleCheck.scrollWidth > changedFilesTitleCheck.clientWidth + 1
   ) {
     throw new Error(
-      `Expected ChangedFilesCard summary label to remain unclipped at 960x680, got: ${JSON.stringify(changedFilesTitleCheck)}`,
+      `Expected ThreadHud changed-files summary label to remain unclipped at 960x680, got: ${JSON.stringify(changedFilesTitleCheck)}`,
     );
   }
   await assertNoHorizontalOverflow(page, 'Thread + RightDock Diffs compact (960x680)', [

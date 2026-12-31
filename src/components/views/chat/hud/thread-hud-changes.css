@@ -1,0 +1,347 @@
+/* Top-Right Thread HUD Changed Files Chip & Docked Card
+ * Mirrors ThreadTasksHudChip surface geometry and stacks directly above Tasks
+ * inside .thread-hud__strip (zero hex literals, zero :has() invalidation).
+ */
+
+/* Ensure AgentChatShell participates in the same @container chat-thread breakpoints */
+._body_85ff1_45 {
+  container: chat-thread / inline-size;
+}
+
+.thread-hud-changes {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-width: 100%;
+  flex: 0 1 auto;
+  min-height: 0;
+}
+
+.thread-hud-changes__bar {
+  display: inline-flex;
+  align-items: center;
+  height: var(--control-row, 28px);
+  min-width: 0;
+  max-width: min(260px, calc(100cqi - 24px));
+  border: 1px solid var(--separator);
+  border-radius: var(--control-radius, 8px);
+  background: var(--surface-panel, var(--menu-plate, var(--composer)));
+  box-shadow: var(--vl-inset);
+  overflow: hidden;
+  box-sizing: border-box;
+  transition: border-color var(--duration-ink, 120ms) var(--ease-ink, ease);
+}
+
+.thread-hud-changes__bar:hover,
+.thread-hud-changes--open .thread-hud-changes__bar {
+  border-color: var(--control-stroke, var(--vl-stroke-strong));
+}
+
+.thread-hud-changes__trigger {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  padding: 0 7px 0 9px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: var(--text-row, 12px);
+  font-weight: var(--weight-medium, 500);
+  line-height: 1;
+  cursor: pointer;
+  overflow: hidden;
+  transition:
+    background-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    color var(--duration-ink, 120ms) var(--ease-ink, ease);
+}
+
+.thread-hud-changes__trigger:hover,
+.thread-hud-changes--open .thread-hud-changes__trigger {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+.thread-hud-changes__trigger:focus-visible,
+.thread-hud-changes__open-diff:focus-visible {
+  outline: 2px solid var(--focus-ring, var(--accent));
+  outline-offset: -2px;
+}
+
+.thread-hud-changes__glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--text-secondary);
+}
+
+.thread-hud-changes__title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+
+.thread-hud-changes__title-num {
+  display: none;
+  font-family: var(--font-mono, monospace);
+  font-variant-numeric: tabular-nums;
+}
+
+.thread-hud-changes .diff-stat-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-meta, 11px);
+  font-weight: var(--weight-semibold, 600);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.thread-hud-changes .diff-stat-label__add {
+  color: var(--diff-addition, var(--running-text));
+}
+
+.thread-hud-changes .diff-stat-label__del {
+  color: var(--diff-deletion, var(--danger-ink));
+}
+
+.thread-hud-changes__chevron {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-faint, var(--text-tertiary));
+  transition:
+    transform var(--duration-state, 180ms) var(--ease-snappy, ease),
+    color var(--duration-ink, 120ms) var(--ease-ink, ease);
+}
+
+.thread-hud-changes__trigger:hover .thread-hud-changes__chevron,
+.thread-hud-changes--open .thread-hud-changes__chevron {
+  color: var(--text-secondary);
+}
+
+.thread-hud-changes__chevron--open {
+  transform: rotate(180deg);
+}
+
+.thread-hud-changes__open-diff {
+  appearance: none;
+  flex: none;
+  width: var(--vl-control-sm, 26px);
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-left: 1px solid var(--separator);
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    color var(--duration-ink, 120ms) var(--ease-ink, ease);
+}
+
+.thread-hud-changes__open-diff:hover {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+/* Dropdown / Docked File List */
+.thread-hud-changes__popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 25;
+  width: min(304px, calc(100cqi - 24px));
+  max-height: var(--thread-hud-changes-max-h, 240px);
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--control-stroke, var(--separator));
+  border-radius: var(--card-radius, 12px);
+  background: var(--surface-panel, var(--menu-plate, var(--composer, var(--pane))));
+  box-shadow: var(--vl-shadow-overlay, var(--shadow-overlay));
+  overflow: hidden;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.thread-hud-changes__list {
+  list-style: none;
+  margin: 0;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.thread-hud-changes__item {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.thread-hud-changes__file-btn {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--vl-control-sm, 26px);
+  padding: 3px 6px;
+  border: 0;
+  border-radius: var(--vl-radius-sm, 6px);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: var(--text-caption, 11.5px);
+  text-align: left;
+  cursor: pointer;
+  box-sizing: border-box;
+  transition:
+    background-color var(--duration-ink, 120ms) var(--ease-ink, ease),
+    color var(--duration-ink, 120ms) var(--ease-ink, ease);
+}
+
+.thread-hud-changes__file-btn:hover {
+  background: var(--hover-fill);
+  color: var(--text-primary);
+}
+
+.thread-hud-changes__file-btn:focus-visible {
+  outline: 2px solid var(--focus-ring, var(--accent));
+  outline-offset: -2px;
+}
+
+.thread-hud-changes__file-icon {
+  flex: none;
+  opacity: 0.72;
+}
+
+.thread-hud-changes__file-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono, monospace);
+  font-size: var(--text-meta, 11px);
+  color: inherit;
+}
+
+/* Wide docked top-right HUD (>= 880px): stacks directly above Tasks with shared card width */
+@container chat-thread (width >= 880px) {
+  .thread-hud-changes {
+    border: 1px solid var(--separator);
+    border-radius: var(--card-radius, 12px);
+    background: var(--surface-panel, var(--menu-plate, var(--composer, var(--pane))));
+    box-shadow: none;
+    overflow: hidden;
+    max-width: 196px;
+    transition: border-color var(--duration-ink, 120ms) var(--ease-ink, ease);
+  }
+
+  .thread-hud-changes:hover {
+    border-color: var(--control-stroke, var(--vl-stroke-strong));
+  }
+
+  .chat-thread-layout--hud-open .thread-hud-changes,
+  .thread-hud-changes--open {
+    width: var(--thread-hud-card-w, clamp(244px, 23cqi, 276px));
+    max-width: none;
+  }
+
+  .thread-hud-changes__bar {
+    width: 100%;
+    max-width: none;
+    height: var(--vl-control-md, 32px);
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .thread-hud-changes__trigger {
+    padding: 0 8px 0 12px;
+  }
+
+  .thread-hud-changes__open-diff {
+    width: var(--vl-control-md, 32px);
+  }
+
+  .thread-hud-changes__popover {
+    position: static;
+    top: auto;
+    right: auto;
+    z-index: auto;
+    width: 100%;
+    max-height: var(--thread-hud-changes-max-h, 240px);
+    border: 0;
+    border-top: 1px solid var(--separator);
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+}
+
+/* Narrow / multi-split panes (<= 420px): compact numeric badge + edge-to-edge dropdown */
+@container chat-thread (width <= 420px) {
+  .thread-hud-changes {
+    position: static;
+  }
+
+  .thread-hud-changes__bar {
+    height: var(--vl-control-sm, 26px);
+    max-width: calc(100cqi - 16px);
+  }
+
+  .thread-hud-changes__trigger {
+    padding: 0 6px 0 7px;
+    gap: 5px;
+  }
+
+  .thread-hud-changes__title-full {
+    display: none;
+  }
+
+  .thread-hud-changes__title-num {
+    display: inline;
+  }
+
+  .thread-hud-changes__popover {
+    top: calc(100% + 2px);
+    left: 8px;
+    right: 8px;
+    width: auto;
+    max-width: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .thread-hud-changes,
+  .thread-hud-changes__bar,
+  .thread-hud-changes__trigger,
+  .thread-hud-changes__chevron,
+  .thread-hud-changes__open-diff,
+  .thread-hud-changes__file-btn {
+    transition: none;
+  }
+}

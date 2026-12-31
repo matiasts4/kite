@@ -6,6 +6,7 @@ import { prefersReducedMotion } from '../../../motion/contract';
 import { AgentProactiveBriefing } from './AgentProactiveBriefing';
 import { groupTranscriptRows, liveActivityRowIndex } from '../chat/ChatItemRow';
 import { projectThreadTaskLists } from '../chat/taskList/taskListModel';
+import { ThreadHud } from '../chat/hud/ThreadHud';
 import { BackgroundTasksPill } from '../chat/BackgroundTasksPill';
 import { QueuedRunsControl } from '../chat/QueuedRunsControl';
 import { ChatComposer } from '../chat/ChatComposer';
@@ -375,6 +376,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
     () => (running || Boolean(liveVoiceTurn) ? liveActivityRowIndex(displayedTranscriptRows) : -1),
     [running, liveVoiceTurn, displayedTranscriptRows],
   );
+  const [hudOpen, setHudOpen] = useState(false);
   const composerChangedFilesProps = React.useMemo(
     () =>
       buildComposerChangedFilesProps(
@@ -398,6 +400,9 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
       activeThread?.earlierChangedFilesSummary,
     ],
   );
+  const hasActiveHud =
+    !effectiveIsDraft &&
+    (Boolean(taskListProjection.activeList) || composerChangedFilesProps.changedFiles.length > 0);
   const composerWorkspaces = React.useMemo(
     () =>
       workspaces?.map((w) => ({
@@ -587,7 +592,11 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
         <div
           className={`chat-thread-layout _layout_85ff1_81 scroll-quiet${
             effectiveIsDraft ? ' chat-thread-layout--draft' : ''
-          }${effectiveIsDraft && isVoiceActiveOnAgent ? ' chat-thread-layout--voice-draft' : ''}`}
+          }${effectiveIsDraft && isVoiceActiveOnAgent ? ' chat-thread-layout--voice-draft' : ''}${
+            hasActiveHud ? ' chat-thread-layout--with-hud' : ''
+          }${hasActiveHud && hudOpen ? ' chat-thread-layout--hud-open' : ''}`}
+          data-has-hud={hasActiveHud ? 'true' : undefined}
+          data-hud-open={hasActiveHud ? (hudOpen ? 'true' : 'false') : undefined}
         >
           <AgentProactiveBriefing
             agentId={agentId}
@@ -604,7 +613,11 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
               }
             }}
           />
-          <div className="chat-thread-layout__body">
+          <div
+            className={`chat-thread-layout__body${hasActiveHud ? ' chat-thread-layout__body--with-hud' : ''}`}
+            data-has-hud={hasActiveHud ? 'true' : undefined}
+          >
+            <div className="chat-thread-layout__transcript-stage">
             <AnimatePresence initial={false}>
               {effectiveIsDraft ? null : (
                 <AgentTranscriptMotion
@@ -670,6 +683,19 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
                 <span>{t('jumpToLatest')}</span>
               </button>
             ) : null}
+            </div>
+            {!effectiveIsDraft ? (
+              <ThreadHud
+                threadId={effectiveThreadId}
+                activeTaskList={taskListProjection.activeList}
+                running={running}
+                onOpenChange={setHudOpen}
+                changedFiles={composerChangedFilesProps.changedFiles}
+                changedFilesWorkspaceName={composerChangedFilesProps.changedFilesWorkspaceName}
+                onOpenTurnDiff={composerChangedFilesProps.onOpenTurnDiff}
+                onOpenChangedFile={composerChangedFilesProps.onOpenChangedFile}
+              />
+            ) : null}
           </div>
 
           <AnimatePresence initial={false} mode="popLayout">
@@ -733,7 +759,7 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
 
           <div
             ref={composerRegionRef}
-            className="chat-thread-layout__composer"
+            className="chat-thread-layout__composer chat-thread-layout__composer--thread"
             data-testid="thread-composer-region"
           >
             {session && <SessionLifecycleBar projection={session} />}
@@ -794,7 +820,6 @@ export const AgentChatSurface: React.FC<AgentChatSurfaceProps> = ({
               threadId={effectiveThreadId}
               threadItems={timelineItems}
               conversationStarted={!effectiveIsDraft || queuedRuns.length > 0}
-              {...composerChangedFilesProps}
               queuedRunsSlot={queuedRuns.length > 0 ? (
                 <QueuedRunsControl
                   rows={queuedRuns}

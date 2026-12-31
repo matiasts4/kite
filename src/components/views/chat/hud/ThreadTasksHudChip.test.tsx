@@ -225,4 +225,77 @@ describe('ThreadHud & ThreadTasksHudChip', () => {
     // Zero hardcoded hex colors
     expect(css).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
   });
+
+  it('renders Changed Files HUD chip directly above Tasks inside ThreadHud, supports standalone rendering without tasks, and handles expand/diff/file actions', () => {
+    const onOpenTurnDiff = vi.fn();
+    const onOpenChangedFile = vi.fn();
+    const onOpenChange = vi.fn();
+    const files = [
+      { path: 'C:\\Users\\PC\\Desktop\\Proyectos\\kite\\src\\App.tsx', additions: 12, deletions: 3 },
+      { path: 'C:\\Users\\PC\\Desktop\\Proyectos\\kite\\src\\index.css', additions: 4, deletions: 1 },
+    ];
+
+    const { rerender } = render(
+      <div className="chat-thread-layout__body">
+        <ThreadHud
+          threadId="t-changes"
+          activeTaskList={sampleList}
+          running
+          changedFiles={files}
+          changedFilesWorkspaceName="kite"
+          onOpenTurnDiff={onOpenTurnDiff}
+          onOpenChangedFile={onOpenChangedFile}
+          onOpenChange={onOpenChange}
+        />
+      </div>,
+    );
+
+    const hud = screen.getByTestId('thread-hud');
+    const changesRegion = screen.getByRole('region', { name: '2 changed files' });
+    const tasksRoot = screen.getByTestId('thread-hud-tasks');
+    expect(hud.contains(changesRegion)).toBe(true);
+    // Changed Files sits directly above Tasks in DOM order inside .thread-hud__strip
+    expect(changesRegion.compareDocumentPosition(tasksRoot)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(changesRegion.textContent).toContain('+16');
+    expect(changesRegion.textContent).toContain('-4');
+
+    // One-click Open diff works directly from the collapsed HUD chip
+    const openDiffBtn = screen.getByRole('button', { name: 'Open diff' });
+    fireEvent.click(openDiffBtn);
+    expect(onOpenTurnDiff).toHaveBeenCalledTimes(1);
+
+    // Expanding shows repo-relative files and notifies parent HUD gutter
+    const expandBtn = screen.getByRole('button', { name: 'Expand changed files' });
+    expect(expandBtn.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(expandBtn);
+    expect(expandBtn.getAttribute('aria-expanded')).toBe('true');
+    expect(onOpenChange).toHaveBeenLastCalledWith(true);
+
+    const fileBtn = screen.getByRole('button', { name: /src\/App\.tsx/i });
+    expect(fileBtn.textContent).toContain('+12');
+    expect(fileBtn.textContent).toContain('-3');
+    fireEvent.click(fileBtn);
+    expect(onOpenChangedFile).toHaveBeenCalledWith('C:\\Users\\PC\\Desktop\\Proyectos\\kite\\src\\App.tsx');
+
+    // Escape closes compact popover and notifies gutter closed
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByTestId('thread-hud-changes-popover')).toBeNull();
+    expect(onOpenChange).toHaveBeenLastCalledWith(false);
+
+    // Still renders Changed Files HUD when there is no active task list
+    rerender(
+      <div className="chat-thread-layout__body">
+        <ThreadHud
+          threadId="t-changes"
+          activeTaskList={null}
+          changedFiles={files}
+          changedFilesWorkspaceName="kite"
+          onOpenTurnDiff={onOpenTurnDiff}
+          onOpenChangedFile={onOpenChangedFile}
+        />
+      </div>,
+    );
+    expect(screen.getByRole('region', { name: '2 changed files' })).toBeTruthy();
+    expect(screen.queryByTestId('thread-hud-tasks')).toBeNull();
+  });
 });

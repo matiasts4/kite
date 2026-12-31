@@ -1164,7 +1164,6 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
   }, [pendingScrollItem, thread.id, thread.hasEarlierItems, onEnsureFullHydrated, timelineItems.length, displayedRows.length, totalRows, pauseLiveEdge]);
   const [isClearingContext, setIsClearingContext] = useState(false);
   const [hudOpen, setHudOpen] = useState(false);
-  const hasActiveHud = !isDraft && Boolean(taskListProjection.activeList);
   const clearFadeTimerRef = useRef<number | null>(null);
   useEffect(() => () => {
     if (clearFadeTimerRef.current !== null) {
@@ -1198,6 +1197,9 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
       thread.earlierChangedFilesSummary,
     ]
   );
+  const hasActiveHud =
+    !isDraft &&
+    (Boolean(taskListProjection.activeList) || composerChangedFilesProps.changedFiles.length > 0);
   const workspaceOptions = React.useMemo(
     () => workspaces?.map((w) => ({ id: w.id, name: w.displayName || w.name || t('workspaceFallback') })),
     [workspaces, t]
@@ -1369,6 +1371,10 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
                   activeTaskList={taskListProjection.activeList}
                   running={running}
                   onOpenChange={setHudOpen}
+                  changedFiles={composerChangedFilesProps.changedFiles}
+                  changedFilesWorkspaceName={composerChangedFilesProps.changedFilesWorkspaceName}
+                  onOpenTurnDiff={composerChangedFilesProps.onOpenTurnDiff}
+                  onOpenChangedFile={composerChangedFilesProps.onOpenChangedFile}
                 />
               ) : null}
             </div>
@@ -1662,7 +1668,6 @@ const SingleThreadPaneInner: React.FC<SingleThreadPaneProps> = ({
               threadItems={transcriptItems}
               conversationStarted={!isDraft || queuedRuns.length > 0}
               hideExecutionHostSelector={isRemoteThread}
-              {...composerChangedFilesProps}
               queuedRunsSlot={
                 queuedRuns.length > 0 ? (
                   <QueuedRunsControl

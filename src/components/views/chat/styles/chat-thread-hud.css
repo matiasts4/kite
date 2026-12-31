@@ -623,7 +623,7 @@
 @container chat-thread (width >= 880px) {
   .chat-thread-layout--with-hud {
     --thread-hud-card-w: clamp(244px, 23cqi, 276px);
-    --thread-hud-gutter: 192px;
+    --thread-hud-gutter: 212px;
   }
 
   .chat-thread-layout--with-hud.chat-thread-layout--hud-open {
@@ -665,6 +665,7 @@
     align-items: flex-end;
     gap: 8px;
     max-height: 100%;
+    min-height: 0;
     pointer-events: auto;
   }
 
@@ -674,7 +675,9 @@
     background: var(--surface-panel, var(--menu-plate, var(--composer, var(--pane))));
     box-shadow: none;
     overflow: hidden;
-    max-width: 164px;
+    flex: 0 1 auto;
+    min-height: 0;
+    max-width: 196px;
     transition: border-color var(--duration-ink, 120ms) var(--ease-ink, ease);
   }
 
@@ -682,6 +685,7 @@
     border-color: var(--control-stroke, var(--vl-stroke-strong));
   }
 
+  .chat-thread-layout--hud-open .thread-hud-tasks,
   .thread-hud-tasks--open {
     width: var(--thread-hud-card-w, clamp(244px, 23cqi, 276px));
     max-width: none;

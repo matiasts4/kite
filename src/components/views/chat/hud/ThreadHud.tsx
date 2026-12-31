@@ -1,6 +1,8 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import type { NormalizedTaskList } from '../taskList/taskListModel';
+import type { ChangedFile } from '../ChangedFilesCard';
 import { ThreadTasksHudChip } from './ThreadTasksHudChip';
+import { ThreadChangedFilesHudChip } from './ThreadChangedFilesHudChip';
 import { useMessages } from '../../../../lib/i18n';
 import { chatViewCoreMessages } from '../../../../lib/i18n/messages/chatViewCore';
 
@@ -9,7 +11,12 @@ export interface ThreadHudProps {
   activeTaskList: NormalizedTaskList | null;
   running?: boolean;
   onOpenChange?: (open: boolean) => void;
-  /** Extensible slot area for future top-right thread indicators (changed files, background tasks, subagents). */
+  /** Changed workspace files for the thread, stacked directly above Tasks inside the top-right HUD. */
+  changedFiles?: ChangedFile[];
+  changedFilesWorkspaceName?: string | null;
+  onOpenTurnDiff?: () => void;
+  onOpenChangedFile?: (path: string) => void;
+  /** Extensible slot area for future top-right thread indicators (background tasks, subagents). */
   extraSlots?: React.ReactNode;
 }
 
@@ -24,11 +31,32 @@ export const ThreadHud: React.FC<ThreadHudProps> = ({
   activeTaskList,
   running = false,
   onOpenChange,
+  changedFiles = [],
+  changedFilesWorkspaceName,
+  onOpenTurnDiff,
+  onOpenChangedFile,
   extraSlots,
 }) => {
   const { t } = useMessages(chatViewCoreMessages);
+  const [tasksOpen, setTasksOpen] = useState(false);
+  const [changesOpen, setChangesOpen] = useState(false);
 
-  if (!activeTaskList && !extraSlots) {
+  const hasChangedFiles = changedFiles.length > 0;
+  const hasTasks = Boolean(activeTaskList);
+
+  useEffect(() => {
+    if (!hasTasks) setTasksOpen(false);
+  }, [hasTasks]);
+
+  useEffect(() => {
+    if (!hasChangedFiles) setChangesOpen(false);
+  }, [hasChangedFiles]);
+
+  useEffect(() => {
+    onOpenChange?.(Boolean((hasTasks && tasksOpen) || (hasChangedFiles && changesOpen)));
+  }, [hasTasks, tasksOpen, hasChangedFiles, changesOpen, onOpenChange]);
+
+  if (!hasTasks && !hasChangedFiles && !extraSlots) {
     return null;
   }
 
@@ -36,12 +64,22 @@ export const ThreadHud: React.FC<ThreadHudProps> = ({
     <aside className="thread-hud" data-testid="thread-hud" aria-label={t('threadHudAria')}>
       <div className="thread-hud__strip">
         {extraSlots}
+        {hasChangedFiles ? (
+          <ThreadChangedFilesHudChip
+            threadId={threadId}
+            files={changedFiles}
+            workspaceName={changedFilesWorkspaceName}
+            onOpenTurnDiff={onOpenTurnDiff}
+            onOpenFile={onOpenChangedFile}
+            onOpenChange={setChangesOpen}
+          />
+        ) : null}
         {activeTaskList ? (
           <ThreadTasksHudChip
             threadId={threadId}
             taskList={activeTaskList}
             running={running}
-            onOpenChange={onOpenChange}
+            onOpenChange={setTasksOpen}
           />
         ) : null}
       </div>

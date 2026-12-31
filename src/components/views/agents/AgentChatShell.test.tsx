@@ -1526,7 +1526,7 @@ describe('AgentChatSurface inline proactive briefing', () => {
       },
     ];
 
-    render(
+    const { container } = render(
       createElement(
         MotionProvider,
         null,
@@ -1542,7 +1542,10 @@ describe('AgentChatSurface inline proactive briefing', () => {
       ),
     );
 
+    const hud = screen.getByTestId('thread-hud');
     const card = screen.getByRole('region', { name: '2 changed files' });
+    expect(hud.contains(card)).toBe(true);
+    expect(container.querySelector('.kite-composer-shell')?.contains(card)).toBe(false);
     expect(within(card).getByText('+14')).toBeInTheDocument();
     expect(within(card).getByText('-3')).toBeInTheDocument();
   });

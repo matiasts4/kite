@@ -102,6 +102,8 @@ export const chatViewCoreMessages = defineMessages({
     // ChangedFilesCard
     changedFilesOne: '1 changed file',
     changedFilesMany: '{count} changed files',
+    changedFilesShortOne: '1 file',
+    changedFilesShortMany: '{count} files',
     expandChangedFilesAria: 'Expand changed files',
     collapseChangedFilesAria: 'Collapse changed files',
     openDiff: 'Open diff',
@@ -593,6 +595,8 @@ export const chatViewCoreMessages = defineMessages({
     // ChangedFilesCard
     changedFilesOne: '1 archivo modificado',
     changedFilesMany: '{count} archivos modificados',
+    changedFilesShortOne: '1 archivo',
+    changedFilesShortMany: '{count} archivos',
     expandChangedFilesAria: 'Expandir archivos modificados',
     collapseChangedFilesAria: 'Contraer archivos modificados',
     openDiff: 'Abrir diff',

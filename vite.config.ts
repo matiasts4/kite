@@ -40,7 +40,13 @@ function resolveVitestMaxWorkers(): number {
   const cpuCount =
     typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
   const maxAllowed = Math.max(4, Math.min(12, cpuCount || 4));
-  const defaultWorkers = Math.max(2, Math.min(6, Math.floor((cpuCount || 4) / 2)));
+  const isSwarmOrThreadWorker =
+    Boolean(process.env.KITE_SWARM_ID?.trim()) ||
+    process.env.KITE_THREAD_MODE === '1' ||
+    process.env.KITE_DISPATCH === '1';
+  const defaultWorkers = isSwarmOrThreadWorker
+    ? 2
+    : Math.max(2, Math.min(6, Math.floor((cpuCount || 4) / 2)));
   const raw = process.env.VITEST_MAX_WORKERS;
   if (!raw) return defaultWorkers;
   const parsed = Number.parseInt(raw, 10);

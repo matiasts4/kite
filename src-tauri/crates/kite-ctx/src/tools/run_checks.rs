@@ -781,58 +781,38 @@ fn run_single_command(
 
     let effective_cmd = unwrap_trivial_windows_powershell(&item.command)
         .unwrap_or_else(|| item.command.trim().to_string());
-
+    let gov_tier = crate::governor::VerificationGovernor::classify_command(&effective_cmd);
+    let wait_budget = Duration::from_secs(HEAVY_LOCK_MAX_WAIT_SEC).min(shared_deadline.saturating_duration_since(Instant::now()));
+    let gov_permit = match crate::governor::global_verification_governor().acquire(gov_tier, wait_budget) {
+        Ok(permit) => permit,
+        Err(bp) => return skipped_execution(item, format!("backpressure: {bp} (retryAfterMs={})", bp.retry_after_ms)),
+    };
     let _heavy_lock = if is_heavy_check_command(&effective_cmd) {
-        let lock_dir = effective_cwd.map(str::trim).filter(|s| !s.is_empty())
-            .map(PathBuf::from).unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-        let lock_path = resolve_heavy_check_lock_path(&lock_dir, &effective_cmd);
-        let wait_budget = Duration::from_secs(HEAVY_LOCK_MAX_WAIT_SEC)
-            .min(shared_deadline.saturating_duration_since(Instant::now()));
-        Some(acquire_heavy_check_lock_with_params(
-            &lock_path, wait_budget, Duration::from_millis(HEAVY_LOCK_POLL_MS), Duration::from_secs(HEAVY_LOCK_STALE_SEC),
-        ))
+        let lock_dir = effective_cwd.map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from)
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        let guard = acquire_heavy_check_lock_with_params(&resolve_heavy_check_lock_path(&lock_dir, &effective_cmd), wait_budget, Duration::from_millis(HEAVY_LOCK_POLL_MS), Duration::from_secs(HEAVY_LOCK_STALE_SEC));
+        if guard.lock_path().is_none() { return skipped_execution(item, format!("backpressure: heavy-check lock timed out after {}ms (retryAfterMs=1000)", guard.waited_ms())); }
+        Some(guard)
     } else { None };
-
-    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-        return skipped_execution(item, "skipped: cancelled by fail_fast".to_string());
-    }
-
+    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) { return skipped_execution(item, "skipped: cancelled by fail_fast".to_string()); }
     let now = Instant::now();
     if now >= shared_deadline {
         let msg = "skipped: shared 150s call budget exhausted".to_string();
-        return RawExecution {
-            name,
-            command: item.command.clone(),
-            cmd_tokens: Vec::new(),
-            exit_code: -1,
-            timed_out: true,
-            skipped: false,
-            elapsed_ms: 0,
-            stdout: String::new(),
-            stderr: msg.clone(),
-            raw_full: msg,
-            reaped_helpers: 0,
-            lossy_replacements: 0,
-        };
+        return RawExecution { name, command: item.command.clone(), cmd_tokens: Vec::new(), exit_code: -1, timed_out: true, skipped: false, elapsed_ms: 0, stdout: String::new(), stderr: msg.clone(), raw_full: msg, reaped_helpers: 0, lossy_replacements: 0 };
     }
-
-    let remaining_shared = shared_deadline.saturating_duration_since(now);
-    let timeout = Duration::from_secs(item_timeout).min(remaining_shared);
-
-    let cwd_path: Option<PathBuf> = effective_cwd
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .filter(|p| p.exists());
-
-    let mut env_pairs: Vec<(&str, &str)> = Vec::with_capacity(4 + extra_env.len());
-    env_pairs.push(("GIT_TERMINAL_PROMPT", "0"));
-    env_pairs.push(("GCM_INTERACTIVE", "never"));
-    env_pairs.push(("NO_COLOR", "1"));
-    env_pairs.push(("AGY_CLI_DISABLE_AUTO_UPDATE", "true"));
-    for (k, v) in extra_env {
-        env_pairs.push((k.as_str(), v.as_str()));
+    let timeout = Duration::from_secs(item_timeout).min(shared_deadline.saturating_duration_since(now));
+    let cwd_path: Option<PathBuf> = effective_cwd.map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from).filter(|p| p.exists());
+    if extra_env.is_empty() {
+        if let Some(w) = crate::warm_runner::try_warm_fast_path(cwd_path.as_deref(), &effective_cmd, gov_permit.vitest_max_workers(), timeout.as_millis() as u64) {
+            let raw_full = w.output.clone();
+            return RawExecution { name, command: item.command.clone(), cmd_tokens: split_command_tokens(&effective_cmd).unwrap_or_else(|| vec![effective_cmd.clone()]), exit_code: w.exit_code, timed_out: w.timed_out, skipped: false, elapsed_ms: w.elapsed_ms, stdout: w.output, stderr: String::new(), raw_full, reaped_helpers: 0, lossy_replacements: 0 };
+        }
     }
+    let cargo_envs = if gov_tier == crate::governor::GovernorTier::SharedCargo { crate::cargo_batch::prepare_and_env(cwd_path.as_deref(), gov_permit.cargo_build_jobs()) } else { Vec::new() };
+    let gov_envs = gov_permit.env_overrides();
+    let mut env_pairs: Vec<(&str, &str)> = Vec::with_capacity(4 + gov_envs.len() + cargo_envs.len() + extra_env.len());
+    env_pairs.extend([("GIT_TERMINAL_PROMPT", "0"), ("GCM_INTERACTIVE", "never"), ("NO_COLOR", "1"), ("AGY_CLI_DISABLE_AUTO_UPDATE", "true")]);
+    for (k, v) in gov_envs.iter().chain(&cargo_envs).chain(extra_env) { env_pairs.push((k.as_str(), v.as_str())); }
 
     let (exec_res, cmd_tokens) =
         if let Some((prog, args)) = try_parse_direct_allowlisted_exec(&effective_cmd) {

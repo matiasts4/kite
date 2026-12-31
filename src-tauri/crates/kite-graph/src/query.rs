@@ -343,12 +343,30 @@ impl CodeGraph {
         }
         let new_hash = *blake3::hash(bytes).as_bytes();
 
+        // Preserve live incoming caller edges keyed by symbol FQN so incremental updates
+        // of dependency modules never break `impact()`, `affected_tests()`, or `hermetic_v2`.
+        let mut preserved_in: HashMap<StrId, Vec<(u32, EdgeKind)>> = HashMap::new();
         if let Some(&old_fid) = self.path_to_file.get(&norm_rel) {
             let old = &self.files[old_fid as usize];
             if !self.dead_files.contains(&old_fid) && old.content_blake3 == new_hash {
                 self.files[old_fid as usize].mtime_ns = mtime_ns;
                 self.files[old_fid as usize].size_bytes = size_bytes;
                 return Ok(false);
+            }
+            if let Some(old_syms) = self.file_to_syms.get(&old_fid).cloned() {
+                for old_sid in old_syms {
+                    if self.dead_syms.contains(&old_sid) {
+                        continue;
+                    }
+                    let fqn_id = self.symbols[old_sid as usize].fqn_id;
+                    let incoming: Vec<(u32, EdgeKind)> = self
+                        .iter_in_edges(old_sid)
+                        .filter(|(src, _)| !self.dead_syms.contains(src))
+                        .collect();
+                    if !incoming.is_empty() {
+                        preserved_in.entry(fqn_id).or_default().extend(incoming);
+                    }
+                }
             }
             self.tombstone_file(old_fid);
         }
@@ -360,6 +378,21 @@ impl CodeGraph {
         for e in new_edges {
             self.extra_out.entry(e.src).or_default().push((e.dst, e.kind));
             self.extra_in.entry(e.dst).or_default().push((e.src, e.kind));
+        }
+        if !preserved_in.is_empty() {
+            if let Some(new_syms) = self.file_to_syms.get(&file_id).cloned() {
+                for new_sid in new_syms {
+                    let fqn_id = self.symbols[new_sid as usize].fqn_id;
+                    if let Some(callers) = preserved_in.remove(&fqn_id) {
+                        for (src, kind) in callers {
+                            if !self.dead_syms.contains(&src) && src != new_sid {
+                                self.extra_out.entry(src).or_default().push((new_sid, kind));
+                                self.extra_in.entry(new_sid).or_default().push((src, kind));
+                            }
+                        }
+                    }
+                }
+            }
         }
         self.incremental_updates += 1;
         Ok(true)
@@ -634,6 +667,16 @@ impl CodeGraph {
     /// Workspace root path.
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Returns the indexed `blake3` content digest of `rel_path`, if present and live.
+    pub fn file_content_blake3(&self, rel_path: &str) -> Option<[u8; 32]> {
+        let norm = rel_path.replace('\\', "/");
+        let &fid = self.path_to_file.get(&norm)?;
+        if self.dead_files.contains(&fid) {
+            return None;
+        }
+        self.files.get(fid as usize).map(|f| f.content_blake3)
     }
 
     /// Export live `(rel_path -> (mtime_ns, size_bytes))` manifest without re-walking disk.

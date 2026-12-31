@@ -16,7 +16,7 @@ use crate::graph_pool::{GraphPool, DEFAULT_GRAPH_POOL_CAP};
 use crate::hermetic::global_hermetic_cache;
 use crate::shadow_verify::{ShadowConfig, ShadowDiagnostic, ShadowVerifier};
 use crate::singleflight::global_singleflight_hub;
-use crate::tools::run_checks::{execute_run_checks, RunChecksRequest};
+use crate::tools::run_checks::{execute_run_checks, CheckCommandItem, RunChecksRequest};
 use crate::ContextEngine;
 
 const SHADOW_BRIDGE_TIMEOUT: Duration = Duration::from_millis(250);
@@ -71,6 +71,19 @@ impl DaemonRpcExtension for SpeculativeDaemonExtension {
                         let resp = execute_run_checks(Some(engine), &req);
                         serde_json::to_value(resp).map_err(Into::into)
                     }),
+            ),
+            "broker_run_check" => Some(handle_broker_run_check(params, engine)),
+            "governor_stats" => Some(
+                serde_json::to_value(crate::governor::global_verification_governor().stats())
+                    .map_err(Into::into),
+            ),
+            "warm_runner_stats" => Some(
+                serde_json::to_value(crate::warm_runner::global_warm_runner_pool().stats())
+                    .map_err(Into::into),
+            ),
+            "cargo_batch_stats" => Some(
+                serde_json::to_value(crate::cargo_batch::global_cargo_batch_coordinator().stats())
+                    .map_err(Into::into),
             ),
             "shadow_notify_edit" => {
                 let cwd = params
@@ -150,6 +163,74 @@ impl DaemonRpcExtension for SpeculativeDaemonExtension {
             _ => self.inner.handle(method, params, engine),
         }
     }
+}
+
+fn handle_broker_run_check(params: &Value, engine: &ContextEngine) -> Result<Value> {
+    let command = params
+        .get("command")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| CtxError::InvalidInput("broker_run_check requires 'command'".to_string()))?;
+    let cwd = params
+        .get("cwd")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let fresh = params.get("fresh").and_then(Value::as_bool).unwrap_or(false);
+    let timeout_sec = params.get("timeout_sec").and_then(Value::as_u64);
+    let output_mode = params
+        .get("output_mode")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let before_hits = global_hermetic_cache().stats().hits;
+    let req = RunChecksRequest {
+        cwd: cwd.clone(),
+        commands: vec![CheckCommandItem {
+            id: None,
+            name: None,
+            command: command.to_string(),
+            cwd,
+            timeout_sec,
+            after: Vec::new(),
+            after_any: Vec::new(),
+            reserve_output_bytes: None,
+        }],
+        concurrency: Some(1),
+        timeout_sec,
+        output_mode,
+        max_bytes: None,
+        fresh: Some(fresh),
+        fail_fast: Some(false),
+        session_id: params
+            .get("session_id")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        agent: params.get("agent").and_then(Value::as_str).map(str::to_string),
+        provider: params
+            .get("provider")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        model: params.get("model").and_then(Value::as_str).map(str::to_string),
+    };
+    let resp = execute_run_checks(Some(engine), &req);
+    let after_hits = global_hermetic_cache().stats().hits;
+    let first = resp.results.first();
+    let exit_code = first.map(|r| r.exit_code).unwrap_or(if resp.failed == 0 { 0 } else { 1 });
+    let timed_out = first.map(|r| r.timed_out).unwrap_or(false);
+    let output = first
+        .map(|r| if r.output.is_empty() { resp.text.clone() } else { r.output.clone() })
+        .unwrap_or(resp.text);
+    let ccr_hash = first.and_then(|r| r.ccr_hash.clone());
+    Ok(json!({
+        "exit_code": exit_code,
+        "timed_out": timed_out,
+        "output": output,
+        "cache_hit": after_hits > before_hits,
+        "elapsed_ms": resp.elapsed_ms,
+        "ccr_hash": ccr_hash,
+    }))
 }
 
 /// Non-blocking `PostToolUse` hook bridge to `kite-ctxd` shadow verification.
@@ -321,11 +402,32 @@ mod tests {
             .expect("start daemon with speculative ext");
 
         // Verify stats RPC endpoints respond cleanly.
-        for method in ["shadow_status", "hermetic_stats", "singleflight_stats"] {
+        for method in [
+            "shadow_status",
+            "hermetic_stats",
+            "singleflight_stats",
+            "governor_stats",
+        ] {
             let resp = client::call(&endpoint, method, json!({}), Duration::from_secs(3))
                 .expect("stats rpc");
             assert!(resp.ok, "{method} failed: {resp:?}");
         }
+
+        // Verify broker_run_check executes cleanly and returns structured exit_code/output.
+        let broker_resp = client::call(
+            &endpoint,
+            "broker_run_check",
+            json!({
+                "command": "echo broker-ok",
+                "cwd": ws.path().to_string_lossy(),
+                "fresh": true,
+            }),
+            Duration::from_secs(10),
+        )
+        .expect("broker_run_check rpc");
+        assert!(broker_resp.ok, "broker_run_check failed: {broker_resp:?}");
+        let broker_res = broker_resp.result.expect("broker result");
+        assert_eq!(broker_res["exit_code"].as_i64(), Some(0));
 
         // Snapshot singleflight stats before launching N = 4 concurrent run_checks clients.
         let before = client::call(&endpoint, "singleflight_stats", json!({}), Duration::from_secs(3))

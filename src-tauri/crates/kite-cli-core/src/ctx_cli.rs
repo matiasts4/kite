@@ -340,6 +340,7 @@ fn cmd_exec(args: &[String]) -> i32 {
     };
 
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    if let Some(code) = crate::ctx_cli_broker::try_exec_and_print(&cwd, &command_args, &session, &agent, &provider, &model, no_cache) { return code; }
     let engine_opt = open_engine().ok();
 
     if !no_cache {

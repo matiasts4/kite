@@ -15,10 +15,16 @@
 //! + IOCP overlapped named pipes prevent handle leaks and orphan-pipe deadlocks.
 
 pub mod encoding;
+pub mod job_object;
 
 pub use encoding::{
     decode_bytes_smart, decode_vec_smart, fallback_preference_from_env, format_lossy_warning,
     DecodedText, FallbackPreference,
+};
+pub use job_object::{
+    default_verification_ram_cap_mb, env_job_memory_limit_bytes, query_host_memory,
+    HostMemoryStats, MemoryCapJob, DEFAULT_MAX_VERIFY_RAM_MB, ENV_EXEC_JOB_MEMORY_MB,
+    ENV_VERIFY_MAX_RAM_MB,
 };
 
 use std::path::Path;
@@ -968,6 +974,11 @@ mod windows_impl {
         }
         let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if let Some(mem_bytes) = crate::job_object::env_job_memory_limit_bytes() {
+            info.BasicLimitInformation.LimitFlags |=
+                windows_sys::Win32::System::JobObjects::JOB_OBJECT_LIMIT_JOB_MEMORY;
+            info.JobMemoryLimit = mem_bytes;
+        }
         if SetInformationJobObject(
             h_job,
             JobObjectExtendedLimitInformation,

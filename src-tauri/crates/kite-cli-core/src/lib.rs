@@ -1,6 +1,7 @@
 pub mod audit_telemetry;
 pub mod core_wire;
 pub mod ctx_cli;
+pub mod ctx_cli_broker;
 pub mod ctx_cli_graph;
 pub mod ctx_cli_proxy;
 pub mod ctx_cli_v1;

@@ -229,24 +229,9 @@ pub fn fast_workspace_root(cwd: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Resolve the active worktree/slot root (`git rev-parse --show-toplevel`),
-/// falling back to the canonicalized workspace root or `cwd`.
+/// Resolve the active worktree/slot root in pure Rust (0 `git.exe` spawns).
 pub fn resolve_eval_root(cwd: &Path) -> PathBuf {
-    let work_dir = if cwd.is_file() { cwd.parent().unwrap_or(cwd) } else { cwd };
-    if let Ok(out) = crate::hidden_command("git")
-        .args(["rev-parse", "--show-toplevel"]).current_dir(work_dir)
-        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null())
-        .output()
-    {
-        if out.status.success() {
-            let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !raw.is_empty() {
-                return PathBuf::from(crate::shared_ctx::canonical_workspace_root(Path::new(&raw)));
-            }
-        }
-    }
-    let fallback = fast_workspace_root(work_dir).unwrap_or_else(|| work_dir.to_path_buf());
-    PathBuf::from(crate::shared_ctx::canonical_workspace_root(&fallback))
+    crate::hermetic_v2::resolve_eval_root_fast(cwd)
 }
 
 /// Compute the deterministic dependency-closure fingerprint for `command` in `cwd`.
@@ -280,31 +265,23 @@ pub fn compute_hermetic_closure(pool: &GraphPool, cwd: &Path, command: &str) -> 
         ),
         CheckEcosystem::GoTest => collect_go_closure(&eval_root, cwd, &graph, &target),
     };
-    drop(graph);
-
     let mut closure_files: Vec<String> = files.drain().collect();
     closure_files.sort();
     closure_files.dedup();
 
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(b"hermetic_v1\0");
-    hasher.update(target.canonical_command.as_bytes());
-    hasher.update(b"\0");
-    for var in RELEVANT_ENV_VARS {
-        hasher.update(var.as_bytes());
-        hasher.update(b"=");
-        if let Ok(val) = std::env::var(var) { hasher.update(val.as_bytes()); }
-        hasher.update(b"\0");
-    }
-    for rel in &closure_files {
-        let bytes = read_bytes_cached(&eval_root.join(rel)).unwrap_or_default();
-        hasher.update(rel.as_bytes());
-        hasher.update(b"\0");
-        hasher.update(&(bytes.len() as u64).to_le_bytes());
-        hasher.update(blake3::hash(&bytes).as_bytes());
-    }
+    let (fingerprint, _precision) = crate::hermetic_v2::compute_fingerprint_v2(
+        &graph,
+        &eval_root,
+        cwd,
+        &target,
+        &closure_files,
+        RELEVANT_ENV_VARS,
+        &crate::hermetic_v2::RealEffectHost,
+    );
+    drop(graph);
+
     Some(HermeticClosure {
-        fingerprint: format!("hermetic_v1:{}", hasher.finalize().to_hex()),
+        fingerprint,
         ecosystem: target.ecosystem,
         file_count: closure_files.len(),
         canonical_command: target.canonical_command,

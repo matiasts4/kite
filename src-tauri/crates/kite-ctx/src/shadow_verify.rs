@@ -172,6 +172,10 @@ impl ShadowVerifier {
         if !self.inner.config.enabled || is_shadow_disabled() {
             return None;
         }
+        if !crate::governor::global_verification_governor().allow_shadow_verify() {
+            self.inner.lock_deferred.fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
         let _ = self.inner.pool.notify_file_changed(ws_root, changed_rel_path);
         let plan = plan_minimal_shadow_check(&self.inner.pool, ws_root, changed_rel_path)?;
         let (generation, cancel) = self.register_inflight(&plan);

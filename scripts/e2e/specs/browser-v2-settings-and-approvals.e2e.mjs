@@ -92,15 +92,7 @@ export async function run(ctx) {
     await waitForBootCoverCleared(page);
     await page.setViewportSize({ width: 1366, height: 840 });
 
-    // Switch app locale to Spanish to verify clean localized 2-card Browser Settings.
-    await page.evaluate(() => {
-      localStorage.setItem('kite.locale', 'es');
-      window.dispatchEvent(new Event('storage'));
-    });
-    await page.reload({ waitUntil: 'domcontentloaded' });
-    await waitForBootCoverCleared(page);
-
-    // 1. Open Settings -> Navegador
+    // 1. Open Settings -> Browser / Navegador (zero page.reload so --sabotage=overlay stays active)
     const settingsBtn = page
       .locator('.sidebar__footer button[aria-label="Settings"], .sidebar__footer button[aria-label="Configuración"]')
       .first();
@@ -136,10 +128,10 @@ export async function run(ctx) {
     }
 
     const tabText = await browserTab.innerText();
-    if (!tabText.includes('General') || !tabText.includes('Permisos de agentes')) {
-      throw new Error(`Expected Spanish 2-card Browser Settings headings, got:\n${tabText}`);
+    if (!tabText.includes('General') || !/(Agent permissions|Permisos de agentes)/.test(tabText)) {
+      throw new Error(`Expected 2-card Browser Settings headings, got:\n${tabText}`);
     }
-    if (/Activar navegador de Kite|DevToolsActivePort|Blood|Tu navegador|Live tabs:/i.test(tabText)) {
+    if (/Enable Kite Browser|Activar navegador de Kite|DevToolsActivePort|Blood|Tu navegador|Live tabs:/i.test(tabText)) {
       throw new Error(`Found unexpected retired copy in Browser Settings:\n${tabText}`);
     }
 

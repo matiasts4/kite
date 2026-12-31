@@ -299,8 +299,10 @@ pub fn collect_engine_status() -> BrowserEngineStatus {
     let engine_mode = super::active_engine_mode();
     let agent_engine = super::active_agent_engine();
     let blood_runtime = super::active_blood_runtime_config();
-    let docker_available = detect_docker_available();
-    let wsl_distros = detect_wsl_linux_distros();
+    // Blood Browser is retired from default operation; skip synchronous docker.exe / wsl.exe
+    // probes on every Settings render so status reads complete in <5ms with zero stalls.
+    let docker_available = false;
+    let wsl_distros = Vec::new();
     let native_supported = native_cdp_supported();
     let effective_transport =
         resolve_effective_transport(&blood_runtime, docker_available, &wsl_distros, native_supported);
@@ -331,6 +333,13 @@ pub fn collect_engine_status() -> BrowserEngineStatus {
         .map(|m| m.values().filter(|r| r.discarded).count())
         .unwrap_or(0);
     let chrome_status = crate::browser_chrome_attach::current_chrome_attach_status();
+    let active_last_error = if engine_mode.is_disabled() {
+        None
+    } else if agent_engine.is_local_chrome() {
+        chrome_status.last_error
+    } else {
+        daemon_state.last_error
+    };
 
     BrowserEngineStatus {
         engine_mode,
@@ -347,13 +356,14 @@ pub fn collect_engine_status() -> BrowserEngineStatus {
         native_cdp_supported: native_supported,
         active_webview2_surfaces,
         active_blood_surfaces,
-        last_error: chrome_status.last_error.or(daemon_state.last_error),
+        last_error: active_last_error,
         discarded_surfaces_count,
         chrome_attach_connected: chrome_status.connected,
         chrome_attach_endpoint: chrome_status.endpoint,
         chrome_attach_profile: chrome_status
             .profile_directory
             .or_else(|| local_chrome.profile_directory.clone()),
+        chrome_attach_browser_name: chrome_status.browser_name,
         local_chrome,
     }
 }

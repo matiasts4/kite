@@ -1,6 +1,9 @@
 //! Centralized browser permission & notification hub bridging `kite-browser-core`
 //! approvals to the live Tauri desktop shell, Notification Center, and optional OS alerts.
 
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
+
 use serde_json::{json, Value};
 use tauri::{Emitter, Manager};
 
@@ -8,8 +11,16 @@ use crate::browser_policy::{
     ApprovalKind, ApprovalResolution, BrowserActuationPolicy, PendingBrowserApproval,
 };
 
-#[cfg(test)]
-use std::sync::{Mutex, OnceLock};
+#[derive(Default)]
+struct ApprovalNotificationState {
+    record_ids: HashMap<String, String>,
+    resolved_ids: HashSet<String>,
+}
+
+fn approval_notification_state() -> &'static Mutex<ApprovalNotificationState> {
+    static STATE: OnceLock<Mutex<ApprovalNotificationState>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(ApprovalNotificationState::default()))
+}
 
 #[cfg(test)]
 #[derive(Debug, Clone, PartialEq)]
@@ -132,7 +143,15 @@ pub fn emit_approval_requested(
         let send_os = main_window_unfocused;
 
         std::thread::spawn(move || {
-            let _ = crate::notifications::notifications_report_attention_direct(Some(json!({
+            // Skip posting if the user already resolved this approval before the background thread ran.
+            if approval_notification_state()
+                .lock()
+                .ok()
+                .is_some_and(|st| st.resolved_ids.contains(&approval_id))
+            {
+                return;
+            }
+            let snap = crate::notifications::notifications_report_attention_direct(Some(json!({
                 "payload": {
                     "kind": "needs_input",
                     "source": "codeThread",
@@ -142,6 +161,42 @@ pub fn emit_approval_requested(
                     "body": body,
                 }
             })));
+            let matched_rec_id = snap
+                .get("items")
+                .and_then(Value::as_array)
+                .and_then(|items| {
+                    items
+                        .iter()
+                        .find(|item| {
+                            item.get("sessionId").and_then(Value::as_str)
+                                == Some(approval_id.as_str())
+                        })
+                        .and_then(|item| item.get("id").and_then(Value::as_str))
+                        .map(str::to_string)
+                });
+            if let Some(rec_id) = matched_rec_id {
+                let already_resolved = approval_notification_state()
+                    .lock()
+                    .ok()
+                    .map(|mut st| {
+                        if st.resolved_ids.remove(&approval_id) {
+                            true
+                        } else {
+                            st.record_ids.insert(approval_id.clone(), rec_id.clone());
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if already_resolved {
+                    let _ = crate::notifications::notifications_mark_read_direct(Some(json!({
+                        "recordId": rec_id
+                    })));
+                    let _ = crate::notifications::notifications_mark_reviewed_direct(Some(json!([
+                        rec_id
+                    ])));
+                    return;
+                }
+            }
             if send_os {
                 let _ = crate::notifications::notifications_send_os_direct(Some(json!({
                     "title": title,
@@ -167,6 +222,27 @@ pub fn emit_approval_resolved(
 
     if let Some(handle) = resolve_gui_app_handle(app) {
         let _ = handle.emit("browser:approval-resolved", payload.clone());
+        let record_id = approval_notification_state()
+            .lock()
+            .ok()
+            .and_then(|mut st| {
+                let existing = st.record_ids.remove(approval_id);
+                if existing.is_none() {
+                    if st.resolved_ids.len() > 128 {
+                        st.resolved_ids.clear();
+                    }
+                    st.resolved_ids.insert(approval_id.to_string());
+                }
+                existing
+            });
+        if let Some(rec_id) = record_id {
+            std::thread::spawn(move || {
+                let _ = crate::notifications::notifications_mark_read_direct(Some(json!({
+                    "recordId": rec_id
+                })));
+                let _ = crate::notifications::notifications_mark_reviewed_direct(Some(json!([rec_id])));
+            });
+        }
     }
     payload
 }

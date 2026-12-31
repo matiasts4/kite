@@ -1,5 +1,7 @@
 import React from 'react';
 import type { BrowserEngineMode } from '../../../types';
+import { useMessages } from '../../../lib/i18n';
+import { settingsRuntimeMessages } from '../../../lib/i18n/messages/settingsRuntime';
 
 export interface BrowserDisabledScreenProps {
   busy: boolean;
@@ -10,17 +12,15 @@ export const BrowserDisabledScreen: React.FC<BrowserDisabledScreenProps> = ({
   busy,
   onSelectEngine,
 }) => {
+  const { t } = useMessages(settingsRuntimeMessages);
   return (
     <div
       className="browser-preview-state"
       role="status"
       data-testid="browser-disabled-screen"
     >
-      <strong>Embedded Browser Disabled (0 RAM)</strong>
-      <p>
-        Both WebView2 and Blood Agent Runtime are turned off so no background browser processes
-        consume memory. Re-enable whenever you want to browse or let AI agents inspect pages.
-      </p>
+      <strong>{t('browserDisabledTitle')}</strong>
+      <p>{t('browserDisabledDesc')}</p>
       <div className="browser-settings__engine-actions">
         <button
           type="button"
@@ -29,7 +29,7 @@ export const BrowserDisabledScreen: React.FC<BrowserDisabledScreenProps> = ({
           disabled={busy}
           onClick={() => onSelectEngine('webview2')}
         >
-          Enable Browser (WebView2)
+          {t('browserDisabledEnableBtn')}
         </button>
       </div>
     </div>

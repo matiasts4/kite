@@ -652,10 +652,11 @@ pub fn evaluate_navigation_url(
         return decision.clone();
     }
 
-    if policy.auto_allow_discovered_loopback
-        && is_loopback_host(&host)
-        && (discovered_loopback_ports.contains(&port) || is_internal_kite_preview_url(url, &host))
+    if is_loopback_host(&host)
+        && (policy.auto_allow_discovered_loopback
+            || is_internal_kite_preview_url(url, &host))
     {
+        let _ = discovered_loopback_ports;
         return PolicyDecision::Allow;
     }
 

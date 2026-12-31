@@ -1,25 +1,30 @@
-//! Local Chrome / Chromium / Edge real-profile attach controller over loopback CDP
-//! (`DevToolsActivePort` strictly on `127.0.0.1` — 0 MB extra browser RAM inside Kite).
+//! Local Chromium (Chrome / Brave / Edge) external-browser attach controller over loopback CDP
+//! (`DevToolsActivePort` / `--remote-debugging-port` strictly on `127.0.0.1` — 0 MB extra browser RAM inside Kite).
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kite_browser_core::chrome_profile::{
-    discover_local_chrome_installations, validate_loopback_cdp_url,
-    DiscoveredChromeInstallation,
+    discover_local_chrome_installations, read_devtools_active_port, validate_loopback_cdp_url,
+    ChromeBrowserKind, DiscoveredChromeInstallation,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::Emitter;
 use uuid::Uuid;
 
 use crate::browser_cdp::ExternalWsCdpTransport;
-use crate::persist::body;
+
+#[path = "browser_chrome_attach_ipc.rs"]
+mod ipc;
+pub use ipc::*;
 
 pub const DEFAULT_LOCAL_CHROME_CDP_PORT: u16 = 9222;
 pub const CHROME_IDLE_DETACH_MS: u64 = 30_000;
+pub(super) const CHROME_LAUNCH_POLL_TIMEOUT_MS: u64 = 10_000;
+pub(super) const CHROME_LAUNCH_POLL_STEP_MS: u64 = 250;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -41,23 +46,25 @@ pub struct ChromeAttachStatus {
     pub endpoint: Option<String>,
     pub browser_ws_url: Option<String>,
     pub browser_version: Option<String>,
+    pub browser_name: Option<String>,
     pub profile_directory: Option<String>,
     pub kite_owned_tab_count: usize,
     pub last_error: Option<String>,
 }
 
 #[derive(Default)]
-struct ChromeAttachRegistry {
-    connected: bool,
-    endpoint: Option<String>,
-    browser_ws_url: Option<String>,
-    browser_version: Option<String>,
-    profile_directory: Option<String>,
-    last_error: Option<String>,
-    owned_targets: HashMap<String, ChromeOwnedTarget>,
+pub(super) struct ChromeAttachRegistry {
+    pub(super) connected: bool,
+    pub(super) endpoint: Option<String>,
+    pub(super) browser_ws_url: Option<String>,
+    pub(super) browser_version: Option<String>,
+    pub(super) browser_name: Option<String>,
+    pub(super) profile_directory: Option<String>,
+    pub(super) last_error: Option<String>,
+    pub(super) owned_targets: HashMap<String, ChromeOwnedTarget>,
 }
 
-fn attach_registry() -> &'static Mutex<ChromeAttachRegistry> {
+pub(super) fn attach_registry() -> &'static Mutex<ChromeAttachRegistry> {
     static CELL: OnceLock<Mutex<ChromeAttachRegistry>> = OnceLock::new();
     CELL.get_or_init(|| Mutex::new(ChromeAttachRegistry::default()))
 }
@@ -67,6 +74,12 @@ fn now_epoch_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+pub fn clear_chrome_attach_error() {
+    if let Ok(mut guard) = attach_registry().lock() {
+        guard.last_error = None;
+    }
 }
 
 pub fn is_chrome_surface(surface_id: &str) -> bool {
@@ -86,6 +99,7 @@ pub fn current_chrome_attach_status() -> ChromeAttachStatus {
         endpoint: guard.endpoint.clone(),
         browser_ws_url: guard.browser_ws_url.clone(),
         browser_version: guard.browser_version.clone(),
+        browser_name: guard.browser_name.clone(),
         profile_directory: guard.profile_directory.clone(),
         kite_owned_tab_count: guard.owned_targets.len(),
         last_error: guard.last_error.clone(),
@@ -97,7 +111,6 @@ pub fn should_agents_use_local_chrome() -> bool {
         && crate::blood_browser::active_agent_engine().is_local_chrome()
 }
 
-/// Registers a Kite-owned Chrome target (exposed for tests and open/reuse orchestration).
 pub fn track_kite_owned_chrome_target(target: ChromeOwnedTarget) {
     if let Ok(mut guard) = attach_registry().lock() {
         guard
@@ -106,7 +119,6 @@ pub fn track_kite_owned_chrome_target(target: ChromeOwnedTarget) {
     }
 }
 
-/// Finds an existing reusable Kite-owned Chrome tab for `thread_id` (skipping taken-over tabs).
 pub fn find_reusable_chrome_surface_for_thread(thread_id: Option<&str>) -> Option<ChromeOwnedTarget> {
     let tid = thread_id.map(str::trim).filter(|s| !s.is_empty())?;
     let guard = attach_registry().lock().ok()?;
@@ -118,7 +130,6 @@ pub fn find_reusable_chrome_surface_for_thread(thread_id: Option<&str>) -> Optio
         .cloned()
 }
 
-/// Returns ONLY Kite-owned target IDs (never user-opened Chrome tabs) eligible for cleanup.
 pub fn list_kite_owned_chrome_targets() -> Vec<ChromeOwnedTarget> {
     let Ok(guard) = attach_registry().lock() else {
         return Vec::new();
@@ -126,7 +137,6 @@ pub fn list_kite_owned_chrome_targets() -> Vec<ChromeOwnedTarget> {
     guard.owned_targets.values().cloned().collect()
 }
 
-/// Marks a Kite-owned Chrome tab as yielded to the human user immediately.
 pub fn yield_chrome_target_to_user(surface_id: &str) -> bool {
     let Ok(mut guard) = attach_registry().lock() else {
         return false;
@@ -138,23 +148,28 @@ pub fn yield_chrome_target_to_user(surface_id: &str) -> bool {
     false
 }
 
-/// Removes a Kite-owned target record locally and returns its `(endpoint, target_id)` if tracked.
-pub fn untrack_kite_owned_chrome_target(surface_id: &str) -> Option<(Option<String>, String)> {
+pub fn untrack_kite_owned_chrome_target(
+    surface_id: &str,
+) -> Option<(Option<String>, Option<String>, String)> {
     let mut guard = attach_registry().lock().ok()?;
     let removed = guard.owned_targets.remove(surface_id)?;
-    Some((guard.endpoint.clone(), removed.target_id))
+    Some((
+        guard.endpoint.clone(),
+        guard.browser_ws_url.clone(),
+        removed.target_id,
+    ))
 }
 
 fn target_ws_url_for(surface_id: &str) -> Result<String, String> {
     let guard = attach_registry()
         .lock()
-        .map_err(|_| "Local Chrome attach registry poisoned".to_string())?;
+        .map_err(|_| "External browser registry unavailable".to_string())?;
     let target = guard
         .owned_targets
         .get(surface_id)
-        .ok_or_else(|| format!("Local Chrome surface `{surface_id}` not found"))?;
+        .ok_or_else(|| format!("External browser tab `{surface_id}` not found"))?;
     if target.takeover_requested {
-        return Err("User took over this Local Chrome tab; resume before automating.".to_string());
+        return Err("You are in control of this tab; click Done to resume the agent.".to_string());
     }
     validate_loopback_cdp_url(&target.ws_debugger_url)
 }
@@ -192,43 +207,177 @@ pub async fn call_chrome_surface_cdp_sequence(
     res
 }
 
-async fn probe_loopback_chrome_version(http_base: &str) -> Result<(String, Option<String>), String> {
+pub(super) fn browser_kind_slug(kind: ChromeBrowserKind) -> &'static str {
+    match kind {
+        ChromeBrowserKind::Chrome => "chrome",
+        ChromeBrowserKind::Edge => "edge",
+        ChromeBrowserKind::Brave => "brave",
+        ChromeBrowserKind::Chromium => "chromium",
+    }
+}
+
+pub(super) fn managed_external_profile_dir(app: &tauri::AppHandle, kind_slug: &str) -> PathBuf {
+    let safe_slug: String = kind_slug
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    let folder = if safe_slug.is_empty() {
+        "external-browser".to_string()
+    } else {
+        format!("external-{safe_slug}")
+    };
+    crate::browser_discard::isolated_browser_data_dir(app).join(folder)
+}
+
+pub(super) fn select_matching_installation<'a>(
+    installs: &'a [DiscoveredChromeInstallation],
+    browser_kind: Option<&str>,
+    executable_path: Option<&str>,
+    user_data_dir: Option<&str>,
+) -> Option<&'a DiscoveredChromeInstallation> {
+    let norm_exe = executable_path.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(exe) = norm_exe {
+        if let Some(found) = installs.iter().find(|i| {
+            i.executable_path
+                .as_deref()
+                .is_some_and(|p| p.eq_ignore_ascii_case(exe))
+        }) {
+            return Some(found);
+        }
+    }
+    let norm_kind = browser_kind.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(kind) = norm_kind {
+        if let Some(found) = installs
+            .iter()
+            .find(|i| browser_kind_slug(i.kind).eq_ignore_ascii_case(kind))
+        {
+            return Some(found);
+        }
+    }
+    let norm_dir = user_data_dir.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(dir) = norm_dir {
+        if let Some(found) = installs
+            .iter()
+            .find(|i| i.user_data_dir.eq_ignore_ascii_case(dir))
+        {
+            return Some(found);
+        }
+    }
+    installs
+        .iter()
+        .find(|i| i.executable_path.is_some())
+        .or_else(|| installs.first())
+}
+
+pub(super) fn pick_available_loopback_port(preferred: Option<u16>) -> u16 {
+    if let Some(p) = preferred.filter(|p| *p > 0) {
+        return p;
+    }
+    if TcpListener::bind(("127.0.0.1", DEFAULT_LOCAL_CHROME_CDP_PORT)).is_ok() {
+        return DEFAULT_LOCAL_CHROME_CDP_PORT;
+    }
+    for port in (DEFAULT_LOCAL_CHROME_CDP_PORT + 1)..=(DEFAULT_LOCAL_CHROME_CDP_PORT + 20) {
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+    TcpListener::bind(("127.0.0.1", 0))
+        .and_then(|l| l.local_addr().map(|a| a.port()))
+        .unwrap_or(DEFAULT_LOCAL_CHROME_CDP_PORT)
+}
+
+fn friendly_browser_name_from_version(version_str: &str, fallback: Option<&str>) -> String {
+    if let Some(fb) = fallback.map(str::trim).filter(|s| !s.is_empty()) {
+        return fb.to_string();
+    }
+    let lower = version_str.to_ascii_lowercase();
+    if lower.contains("edg") {
+        "Microsoft Edge".to_string()
+    } else if lower.contains("brave") {
+        "Brave Browser".to_string()
+    } else if lower.contains("chrome") {
+        "Google Chrome".to_string()
+    } else {
+        "Chromium".to_string()
+    }
+}
+
+async fn probe_loopback_chrome_version(
+    http_base: &str,
+    hinted_ws: Option<&str>,
+) -> Result<(String, Option<String>), String> {
     let validated = validate_loopback_cdp_url(http_base)?;
     let version_url = format!("{}/json/version", validated.trim_end_matches('/'));
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_millis(2000))
+        .timeout(Duration::from_millis(1200))
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
-    let resp = client
-        .get(&version_url)
-        .send()
-        .await
-        .map_err(|e| format!("Could not reach Local Chrome CDP at {version_url}: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("Local Chrome CDP returned HTTP {}", resp.status()));
+
+    let http_err = match client.get(&version_url).send().await {
+        Ok(resp) if resp.status().is_success() => {
+            if let Ok(body) = resp.json::<Value>().await {
+                let browser = body
+                    .get("Browser")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Chromium")
+                    .to_string();
+                let ws = body
+                    .get("webSocketDebuggerUrl")
+                    .and_then(Value::as_str)
+                    .and_then(|u| validate_loopback_cdp_url(u).ok())
+                    .or_else(|| hinted_ws.and_then(|u| validate_loopback_cdp_url(u).ok()));
+                return Ok((browser, ws));
+            }
+            "Invalid JSON from /json/version".to_string()
+        }
+        Ok(resp) => format!("HTTP {}", resp.status()),
+        Err(e) => e.to_string(),
+    };
+
+    // Chromium M136+ `inspect/#remote-debugging` may expose direct browser WebSocket
+    // via DevToolsActivePort without serving HTTP `/json/version`.
+    if let Some(ws_raw) = hinted_ws {
+        if let Ok(ws_valid) = validate_loopback_cdp_url(ws_raw) {
+            if let Ok(transport) = ExternalWsCdpTransport::from_ws_url(ws_valid.clone()) {
+                if let Ok(ver) = transport.call_method("Browser.getVersion", json!({}), 1500).await
+                {
+                    let product = ver
+                        .get("product")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Chromium")
+                        .to_string();
+                    return Ok((product, Some(ws_valid)));
+                }
+            }
+        }
     }
-    let body: Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("Invalid JSON from {version_url}: {e}"))?;
-    let browser = body
-        .get("Browser")
-        .and_then(Value::as_str)
-        .unwrap_or("Chrome")
-        .to_string();
-    let ws = body
-        .get("webSocketDebuggerUrl")
-        .and_then(Value::as_str)
-        .and_then(|u| validate_loopback_cdp_url(u).ok());
-    Ok((browser, ws))
+
+    Err(http_err)
 }
 
-/// Discovers an active loopback Chrome CDP endpoint (via `DevToolsActivePort` or explicit port)
-/// and verifies connectivity via `/json/version`.
+fn push_unique_candidate(
+    candidates: &mut Vec<(String, Option<String>, Option<String>)>,
+    http_base: String,
+    ws_url: Option<String>,
+    browser_name: Option<String>,
+) {
+    if !candidates
+        .iter()
+        .any(|(h, w, _)| h == &http_base && w == &ws_url)
+    {
+        candidates.push((http_base, ws_url, browser_name));
+    }
+}
+
+/// Discovers an active loopback Chromium CDP endpoint (prioritizing the selected browser's
+/// `DevToolsActivePort`, any Kite-managed external profile, or explicit port) and verifies connectivity.
 pub async fn connect_local_chrome(
     profile_directory: Option<&str>,
     explicit_port: Option<u16>,
     custom_user_data_dir: Option<&str>,
+    browser_kind: Option<&str>,
+    executable_path: Option<&str>,
+    extra_probe_dirs: &[PathBuf],
 ) -> Result<(ChromeAttachStatus, Vec<DiscoveredChromeInstallation>), String> {
     let custom_dir_path = custom_user_data_dir
         .map(str::trim)
@@ -238,57 +387,97 @@ pub async fn connect_local_chrome(
         discover_local_chrome_installations(custom_dir_path.as_deref())
     })
     .await
-    .map_err(|e| format!("Chrome discovery failed: {e}"))?;
+    .map_err(|e| format!("Could not scan installed browsers: {e}"))?;
 
-    let mut candidates: Vec<(String, Option<String>)> = Vec::new();
+    let selected = select_matching_installation(
+        &installs,
+        browser_kind,
+        executable_path,
+        custom_user_data_dir,
+    );
+    let selected_name = selected.map(|i| i.browser_name.clone());
+
+    let mut candidates: Vec<(String, Option<String>, Option<String>)> = Vec::new();
     if let Some(port) = explicit_port.filter(|p| *p > 0) {
-        candidates.push((format!("http://127.0.0.1:{port}"), None));
+        push_unique_candidate(
+            &mut candidates,
+            format!("http://127.0.0.1:{port}"),
+            None,
+            selected_name.clone(),
+        );
+    }
+    if let Some(inst) = selected {
+        if let Some(ref active) = inst.active_port {
+            push_unique_candidate(
+                &mut candidates,
+                active.http_base_url.clone(),
+                Some(active.ws_url.clone()),
+                Some(inst.browser_name.clone()),
+            );
+        }
+    }
+    for dir in extra_probe_dirs {
+        if let Some(active) = read_devtools_active_port(dir) {
+            push_unique_candidate(
+                &mut candidates,
+                active.http_base_url,
+                Some(active.ws_url),
+                selected_name.clone(),
+            );
+        }
     }
     for inst in &installs {
         if let Some(ref active) = inst.active_port {
-            candidates.push((active.http_base_url.clone(), Some(active.ws_url.clone())));
+            push_unique_candidate(
+                &mut candidates,
+                active.http_base_url.clone(),
+                Some(active.ws_url.clone()),
+                Some(inst.browser_name.clone()),
+            );
         }
     }
-    if candidates.is_empty() {
-        candidates.push((
+    if explicit_port.is_none() {
+        push_unique_candidate(
+            &mut candidates,
             format!("http://127.0.0.1:{DEFAULT_LOCAL_CHROME_CDP_PORT}"),
             None,
-        ));
+            selected_name.clone(),
+        );
     }
 
-    let mut last_err = String::new();
-    for (http_base, hinted_ws) in candidates {
-        match probe_loopback_chrome_version(&http_base).await {
-            Ok((browser_ver, detected_ws)) => {
-                let effective_ws = detected_ws.or(hinted_ws);
-                let resolved_profile = profile_directory
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .or_else(|| {
-                        installs
-                            .first()
-                            .and_then(|i| i.profiles.first())
-                            .map(|p| p.directory.clone())
-                    });
-                if let Ok(mut guard) = attach_registry().lock() {
-                    guard.connected = true;
-                    guard.endpoint = Some(http_base);
-                    guard.browser_ws_url = effective_ws;
-                    guard.browser_version = Some(browser_ver);
-                    guard.profile_directory = resolved_profile;
-                    guard.last_error = None;
-                }
-                return Ok((current_chrome_attach_status(), installs));
+    for (http_base, hinted_ws, hinted_name) in candidates {
+        if let Ok((browser_ver, detected_ws)) =
+            probe_loopback_chrome_version(&http_base, hinted_ws.as_deref()).await
+        {
+            let effective_ws = detected_ws.or(hinted_ws);
+            let resolved_profile = profile_directory
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| {
+                    selected
+                        .and_then(|i| i.profiles.first())
+                        .or_else(|| installs.first().and_then(|i| i.profiles.first()))
+                        .map(|p| p.directory.clone())
+                });
+            let resolved_name =
+                friendly_browser_name_from_version(&browser_ver, hinted_name.as_deref());
+            if let Ok(mut guard) = attach_registry().lock() {
+                guard.connected = true;
+                guard.endpoint = Some(http_base);
+                guard.browser_ws_url = effective_ws;
+                guard.browser_version = Some(browser_ver);
+                guard.browser_name = Some(resolved_name);
+                guard.profile_directory = resolved_profile;
+                guard.last_error = None;
             }
-            Err(err) => {
-                last_err = err;
-            }
+            return Ok((current_chrome_attach_status(), installs));
         }
     }
 
+    let browser_label = selected_name.unwrap_or_else(|| "Chrome / Brave / Edge".to_string());
     let guided = format!(
-        "No live Local Chrome remote-debugging port found on 127.0.0.1 ({last_err}). Enable remote debugging (chrome://inspect/#remote-debugging) or launch Chrome with `--remote-debugging-port=9222`."
+        "Could not find an active debugging session for {browser_label}. Click Connect to open it automatically, or enable remote debugging in your browser."
     );
     if let Ok(mut guard) = attach_registry().lock() {
         guard.connected = false;
@@ -297,17 +486,17 @@ pub async fn connect_local_chrome(
     Err(guided)
 }
 
-/// Launches an installed Chrome executable with a loopback-only `--remote-debugging-port`
-/// and selected `--profile-directory` without flashing any Windows console window.
+/// Launches an installed Chromium executable with a loopback-only `--remote-debugging-port`
+/// and a clean dedicated user-data directory without flashing any Windows console window.
 pub fn launch_local_chrome_with_debug_port(
     executable_path: &str,
     profile_directory: Option<&str>,
     port: u16,
-    isolated_user_data_dir: Option<&PathBuf>,
+    isolated_user_data_dir: Option<&Path>,
 ) -> Result<(), String> {
     let exe = executable_path.trim();
     if exe.is_empty() || !PathBuf::from(exe).exists() {
-        return Err("Chrome executable not found on this machine".to_string());
+        return Err("Selected browser executable was not found on this computer.".to_string());
     }
     let effective_port = if port == 0 {
         DEFAULT_LOCAL_CHROME_CDP_PORT
@@ -317,27 +506,126 @@ pub fn launch_local_chrome_with_debug_port(
     let mut cmd = crate::hidden_exec::hidden_command(exe);
     cmd.arg(format!("--remote-debugging-port={effective_port}"));
     cmd.arg("--remote-debugging-address=127.0.0.1");
+    cmd.arg("--no-first-run");
+    cmd.arg("--no-default-browser-check");
     if let Some(dir) = isolated_user_data_dir {
         let _ = std::fs::create_dir_all(dir);
         cmd.arg(format!("--user-data-dir={}", dir.display()));
     }
-    if let Some(prof) = profile_directory.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(prof) = profile_directory
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
+    {
         cmd.arg(format!("--profile-directory={prof}"));
     }
     cmd.spawn()
         .map(|_| ())
-        .map_err(|e| format!("Failed to launch Local Chrome: {e}"))
+        .map_err(|e| format!("Could not launch browser: {e}"))
 }
 
-/// Opens a new Kite-owned tab in the attached Local Chrome instance or reuses the thread's
-/// existing Kite-owned tab.
+async fn create_chrome_target_via_ws(
+    browser_ws_url: &str,
+    http_endpoint: &str,
+    url: &str,
+) -> Result<(String, String, String), String> {
+    let transport = ExternalWsCdpTransport::from_ws_url(browser_ws_url.to_string())?;
+    let created = transport
+        .call_method("Target.createTarget", json!({ "url": url }), 4000)
+        .await?;
+    let target_id = created
+        .get("targetId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "Target.createTarget returned no targetId".to_string())?
+        .to_string();
+
+    // Derive page WS URL from `/json/list` when available, else standard `/devtools/page/<id>`.
+    let mut page_ws = format!(
+        "ws://{}/devtools/page/{}",
+        http_endpoint
+            .trim_start_matches("http://")
+            .trim_start_matches("https://")
+            .trim_end_matches('/'),
+        target_id
+    );
+    let mut title = String::new();
+    if let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_millis(1500))
+        .build()
+    {
+        let list_url = format!("{}/json/list", http_endpoint.trim_end_matches('/'));
+        if let Ok(resp) = client.get(&list_url).send().await {
+            if let Ok(Value::Array(items)) = resp.json::<Value>().await {
+                if let Some(found) = items
+                    .iter()
+                    .find(|i| i.get("id").and_then(Value::as_str) == Some(target_id.as_str()))
+                {
+                    if let Some(ws) = found.get("webSocketDebuggerUrl").and_then(Value::as_str) {
+                        if let Ok(valid) = validate_loopback_cdp_url(ws) {
+                            page_ws = valid;
+                        }
+                    }
+                    title = found
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                }
+            }
+        }
+    }
+    let validated_ws = validate_loopback_cdp_url(&page_ws)?;
+    Ok((target_id, validated_ws, title))
+}
+
+async fn create_chrome_target_via_http(
+    endpoint: &str,
+    url: &str,
+) -> Result<(String, String, String), String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_millis(4000))
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+    let create_url = format!("{}/json/new?{}", endpoint.trim_end_matches('/'), url);
+    let resp = client
+        .put(&create_url)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to open tab in external browser: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "External browser /json/new returned HTTP {}",
+            resp.status()
+        ));
+    }
+    let body: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid JSON from /json/new: {e}"))?;
+    let target_id = body
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "External browser target missing `id`".to_string())?
+        .to_string();
+    let ws_url = body
+        .get("webSocketDebuggerUrl")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "External browser target missing `webSocketDebuggerUrl`".to_string())?;
+    let validated_ws = validate_loopback_cdp_url(ws_url)?;
+    let title = body
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    Ok((target_id, validated_ws, title))
+}
+
+/// Opens a new Kite-owned tab in the attached external browser or reuses the thread's existing tab.
 pub async fn open_or_reuse_chrome_tab(
     url: &str,
     requested_surface_id: Option<&str>,
     owner_thread_id: Option<&str>,
     new_tab: bool,
 ) -> Result<(ChromeOwnedTarget, bool), String> {
-    // Ensure connected (auto-connect from saved policy if not yet connected)
     if !current_chrome_attach_status().connected {
         let cfg = crate::browser_policy::load_policy_from_disk()
             .map(|p| p.local_chrome)
@@ -346,15 +634,18 @@ pub async fn open_or_reuse_chrome_tab(
             cfg.profile_directory.as_deref(),
             cfg.cdp_port,
             cfg.user_data_dir.as_deref(),
+            cfg.browser_kind.as_deref(),
+            cfg.executable_path.as_deref(),
+            &[],
         )
         .await?;
     }
 
-    let endpoint = current_chrome_attach_status()
+    let status_now = current_chrome_attach_status();
+    let endpoint = status_now
         .endpoint
-        .ok_or_else(|| "Local Chrome endpoint unavailable".to_string())?;
+        .ok_or_else(|| "External browser endpoint unavailable".to_string())?;
 
-    // Check explicit or thread-reusable target
     let reuse_target = requested_surface_id
         .and_then(|sid| {
             attach_registry()
@@ -372,50 +663,33 @@ pub async fn open_or_reuse_chrome_tab(
 
     if let Some(mut existing) = reuse_target {
         if !existing.takeover_requested {
-            let _ = call_chrome_surface_cdp(
+            if call_chrome_surface_cdp(
                 &existing.surface_id,
                 "Page.navigate",
                 json!({ "url": url }),
                 5000,
             )
-            .await?;
-            existing.url = url.to_string();
-            existing.last_active_ms = now_epoch_ms();
-            track_kite_owned_chrome_target(existing.clone());
-            return Ok((existing, true));
+            .await
+            .is_ok()
+            {
+                existing.url = url.to_string();
+                existing.last_active_ms = now_epoch_ms();
+                track_kite_owned_chrome_target(existing.clone());
+                return Ok((existing, true));
+            }
+            // If the user closed the tab externally, drop stale tracking and open a fresh tab.
+            let _ = untrack_kite_owned_chrome_target(&existing.surface_id);
         }
     }
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_millis(4000))
-        .build()
-        .map_err(|e| format!("HTTP client error: {e}"))?;
-    let create_url = format!("{}/json/new?{}", endpoint.trim_end_matches('/'), url);
-    let resp = client
-        .put(&create_url)
-        .send()
-        .await
-        .map_err(|e| format!("Failed to open tab in Local Chrome: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!(
-            "Local Chrome /json/new returned HTTP {}",
-            resp.status()
-        ));
-    }
-    let body: Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("Invalid JSON from Local Chrome /json/new: {e}"))?;
-    let target_id = body
-        .get("id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "Local Chrome target missing `id`".to_string())?
-        .to_string();
-    let ws_url = body
-        .get("webSocketDebuggerUrl")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "Local Chrome target missing `webSocketDebuggerUrl`".to_string())?;
-    let validated_ws = validate_loopback_cdp_url(ws_url)?;
+    let (target_id, validated_ws, title) = if let Some(ref browser_ws) = status_now.browser_ws_url {
+        match create_chrome_target_via_ws(browser_ws, &endpoint, url).await {
+            Ok(res) => res,
+            Err(_) => create_chrome_target_via_http(&endpoint, url).await?,
+        }
+    } else {
+        create_chrome_target_via_http(&endpoint, url).await?
+    };
 
     let surface_id = format!("chrome-tab-{}", Uuid::new_v4());
     let target = ChromeOwnedTarget {
@@ -423,11 +697,7 @@ pub async fn open_or_reuse_chrome_tab(
         target_id,
         ws_debugger_url: validated_ws,
         url: url.to_string(),
-        title: body
-            .get("title")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string(),
+        title,
         owner_thread_id: owner_thread_id.map(str::to_string),
         last_active_ms: now_epoch_ms(),
         takeover_requested: false,
@@ -436,11 +706,28 @@ pub async fn open_or_reuse_chrome_tab(
     Ok((target, false))
 }
 
-/// Closes ONLY a Kite-owned Chrome tab (never touches user tabs).
+/// Closes ONLY a Kite-owned external browser tab (never touches user tabs).
 pub async fn close_kite_owned_chrome_tab(surface_id: &str) -> bool {
-    let Some((endpoint_opt, target_id)) = untrack_kite_owned_chrome_target(surface_id) else {
+    let Some((endpoint_opt, browser_ws_opt, target_id)) =
+        untrack_kite_owned_chrome_target(surface_id)
+    else {
         return false;
     };
+    if let Some(browser_ws) = browser_ws_opt {
+        if let Ok(transport) = ExternalWsCdpTransport::from_ws_url(browser_ws) {
+            if transport
+                .call_method(
+                    "Target.closeTarget",
+                    json!({ "targetId": target_id }),
+                    2000,
+                )
+                .await
+                .is_ok()
+            {
+                return true;
+            }
+        }
+    }
     if let Some(endpoint) = endpoint_opt {
         if let Ok(validated) = validate_loopback_cdp_url(&endpoint) {
             let close_url = format!("{}/json/close/{}", validated.trim_end_matches('/'), target_id);
@@ -455,7 +742,7 @@ pub async fn close_kite_owned_chrome_tab(surface_id: &str) -> bool {
     true
 }
 
-/// Disconnects Local Chrome attach mode and closes ONLY Kite-owned tabs when requested.
+/// Disconnects external browser attach mode and closes ONLY Kite-owned tabs when requested.
 pub async fn disconnect_local_chrome(close_owned_tabs: bool) -> ChromeAttachStatus {
     let owned_ids: Vec<String> = list_kite_owned_chrome_targets()
         .into_iter()
@@ -471,261 +758,13 @@ pub async fn disconnect_local_chrome(close_owned_tabs: bool) -> ChromeAttachStat
         guard.endpoint = None;
         guard.browser_ws_url = None;
         guard.browser_version = None;
+        guard.browser_name = None;
         guard.owned_targets.clear();
         guard.last_error = None;
     }
     current_chrome_attach_status()
 }
 
-/// High-level `open` execution helper for Local Chrome Attach mode (keeps `dispatch_actions.rs` <= 1k lines).
-#[allow(clippy::too_many_arguments)]
-pub async fn try_execute_local_chrome_open(
-    app: Option<&tauri::AppHandle>,
-    url: &str,
-    requested_sid: Option<&str>,
-    dock_owner_thread_id: Option<&str>,
-    new_tab: bool,
-    background: bool,
-    wait_until: &str,
-    wait_timeout_ms: u64,
-    include_snapshot: bool,
-    request: &Value,
-    policy: &crate::browser_policy::BrowserActuationPolicy,
-    session_id: &str,
-    agent: &str,
-    provider: &str,
-    model: &str,
-) -> Option<Value> {
-    let (chrome_tab, reused_chrome) =
-        open_or_reuse_chrome_tab(url, requested_sid, dock_owner_thread_id, new_tab)
-            .await
-            .ok()?;
-    let target = crate::browser_cdp::CdpTarget::LocalChrome(&chrome_tab.surface_id);
-    let _ = crate::browser_cdp::ensure_telemetry_attached(&chrome_tab.surface_id, target).await;
-    let filter_profile = crate::browser_network_filter::resolve_surface_filter_profile(
-        background,
-        &policy.discard_policy,
-    );
-    let _ = crate::browser_network_filter::apply_network_filter_profile(
-        &chrome_tab.surface_id,
-        target,
-        filter_profile,
-    )
-    .await;
-    let ready = crate::browser_cdp::wait_for_navigation_ready(
-        target,
-        &chrome_tab.surface_id,
-        url,
-        wait_until,
-        wait_timeout_ms,
-    )
-    .await;
-    let snapshot = if include_snapshot {
-        let mode_raw = request
-            .get("mode")
-            .and_then(Value::as_str)
-            .unwrap_or("auto");
-        let filter_opts = crate::browser_cdp::SnapshotFilterOptions::from_request(request);
-        crate::browser_cdp::capture_ax_snapshot_with_options(
-            target,
-            &chrome_tab.surface_id,
-            session_id,
-            kite_ctx::browser_cache::BrowserReadMode::from_str_lossy(mode_raw),
-            false,
-            filter_opts,
-            agent,
-            provider,
-            model,
-        )
-        .await
-        .ok()
-    } else {
-        None
-    };
-    crate::browser_cdp::schedule_idle_cdp_detach(app, &chrome_tab.surface_id);
-    Some(json!({
-        "ok": true,
-        "action": "open",
-        "engine": "local_chrome",
-        "surfaceId": chrome_tab.surface_id,
-        "reused": reused_chrome,
-        "isolated": false,
-        "navigatedReady": ready,
-        "snapshot": snapshot,
-        "hostFacts": crate::browser_cdp::build_tab_host_facts(&chrome_tab.surface_id, &chrome_tab.url)
-    }))
-}
-
-// ============================================================================
-// Async Tauri Commands (`no-new-sync-tauri-command` compliant)
-// ============================================================================
-
-#[tauri::command]
-pub async fn discover_local_chrome_profiles(request: Option<Value>) -> Result<Value, String> {
-    let custom_dir = body(&request)
-        .and_then(|r| r.get("userDataDir").and_then(Value::as_str))
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from);
-    let installs = tokio::task::spawn_blocking(move || {
-        discover_local_chrome_installations(custom_dir.as_deref())
-    })
-    .await
-    .map_err(|e| format!("Discovery task failed: {e}"))?;
-    let status = current_chrome_attach_status();
-    Ok(json!({
-        "ok": true,
-        "status": status,
-        "installations": installs,
-    }))
-}
-
-#[tauri::command]
-pub async fn connect_local_chrome_browser(
-    app: tauri::AppHandle,
-    request: Option<Value>,
-) -> Result<Value, String> {
-    let req = body(&request).cloned().unwrap_or_else(|| json!({}));
-    let profile_dir = req
-        .get("profileDirectory")
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    let user_data_dir = req
-        .get("userDataDir")
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    let explicit_port = req
-        .get("cdpPort")
-        .and_then(Value::as_u64)
-        .and_then(|p| u16::try_from(p).ok());
-    let launch_if_needed = req
-        .get("launchIfNeeded")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-
-    let connect_res = connect_local_chrome(
-        profile_dir.as_deref(),
-        explicit_port,
-        user_data_dir.as_deref(),
-    )
-    .await;
-
-    let (status, installs) = match connect_res {
-        Ok(pair) => pair,
-        Err(err) if launch_if_needed => {
-            let installs = tokio::task::spawn_blocking(move || {
-                discover_local_chrome_installations(None)
-            })
-            .await
-            .unwrap_or_default();
-            let exe = installs
-                .iter()
-                .find_map(|i| i.executable_path.clone())
-                .ok_or(err)?;
-            let port = explicit_port.unwrap_or(DEFAULT_LOCAL_CHROME_CDP_PORT);
-            let isolated_dir = crate::browser_discard::isolated_browser_data_dir(&app)
-                .join("local-chrome-debug-profile");
-            launch_local_chrome_with_debug_port(
-                &exe,
-                profile_dir.as_deref(),
-                port,
-                Some(&isolated_dir),
-            )?;
-            tokio::time::sleep(Duration::from_millis(1200)).await;
-            connect_local_chrome(profile_dir.as_deref(), Some(port), None).await?
-        }
-        Err(err) => return Err(err),
-    };
-
-    // Persist local_chrome engine selection cleanly
-    let mut policy = crate::browser_policy::load_policy_from_disk().unwrap_or_default();
-    policy.agent_engine = kite_browser_core::engine::AgentBrowserEngine::LocalChrome;
-    if profile_dir.is_some() {
-        policy.local_chrome.profile_directory = profile_dir;
-    }
-    if explicit_port.is_some() {
-        policy.local_chrome.cdp_port = explicit_port;
-    }
-    let _ = crate::browser_policy::save_policy_to_disk(&policy);
-    crate::browser_cdp::update_cached_browser_policy(policy);
-
-    let engine_status = crate::blood_browser::config::collect_engine_status();
-    let _ = app.emit("browser:engine-changed", engine_status.clone());
-    Ok(json!({
-        "ok": true,
-        "chromeStatus": status,
-        "engineStatus": engine_status,
-        "installations": installs,
-    }))
-}
-
-#[tauri::command]
-pub async fn disconnect_local_chrome_browser(
-    app: tauri::AppHandle,
-    request: Option<Value>,
-) -> Result<Value, String> {
-    let close_owned = body(&request)
-        .and_then(|r| r.get("closeOwnedTabs").and_then(Value::as_bool))
-        .unwrap_or(true);
-    let chrome_status = disconnect_local_chrome(close_owned).await;
-    let engine_status = crate::blood_browser::config::collect_engine_status();
-    let _ = app.emit("browser:engine-changed", engine_status.clone());
-    Ok(json!({
-        "ok": true,
-        "chromeStatus": chrome_status,
-        "engineStatus": engine_status,
-    }))
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tracks_reuses_yields_and_cleans_up_only_kite_owned_targets() {
-        let t1 = ChromeOwnedTarget {
-            surface_id: "chrome-tab-unit-1".to_string(),
-            target_id: "TGT-1".to_string(),
-            ws_debugger_url: "ws://127.0.0.1:9222/devtools/page/TGT-1".to_string(),
-            url: "http://localhost:3000/".to_string(),
-            title: "App".to_string(),
-            owner_thread_id: Some("thread-chrome-a".to_string()),
-            last_active_ms: 1000,
-            takeover_requested: false,
-        };
-        let t2 = ChromeOwnedTarget {
-            surface_id: "chrome-tab-unit-2".to_string(),
-            target_id: "TGT-2".to_string(),
-            ws_debugger_url: "ws://127.0.0.1:9222/devtools/page/TGT-2".to_string(),
-            url: "http://localhost:3000/b".to_string(),
-            title: "App B".to_string(),
-            owner_thread_id: Some("thread-chrome-b".to_string()),
-            last_active_ms: 2000,
-            takeover_requested: false,
-        };
-        track_kite_owned_chrome_target(t1.clone());
-        track_kite_owned_chrome_target(t2.clone());
-
-        assert!(is_chrome_surface("chrome-tab-unit-1"));
-        let reused = find_reusable_chrome_surface_for_thread(Some("thread-chrome-a"))
-            .expect("reusable thread target");
-        assert_eq!(reused.target_id, "TGT-1");
-
-        // Yielding immediately marks takeover and stops automated reuse
-        assert!(yield_chrome_target_to_user("chrome-tab-unit-1"));
-        assert!(find_reusable_chrome_surface_for_thread(Some("thread-chrome-a")).is_none());
-        assert!(target_ws_url_for("chrome-tab-unit-1").is_err());
-
-        // Untracking removes only the requested Kite-owned tab, never others
-        let removed = untrack_kite_owned_chrome_target("chrome-tab-unit-1");
-        assert_eq!(removed.map(|(_, id)| id), Some("TGT-1".to_string()));
-        assert!(untrack_kite_owned_chrome_target("user-non-kite-tab").is_none());
-        assert_eq!(
-            find_reusable_chrome_surface_for_thread(Some("thread-chrome-b"))
-                .map(|t| t.target_id),
-            Some("TGT-2".to_string())
-        );
-
-        let _ = untrack_kite_owned_chrome_target("chrome-tab-unit-2");
-    }
-}
+#[path = "browser_chrome_attach_tests.rs"]
+mod tests;

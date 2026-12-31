@@ -801,6 +801,8 @@ export interface BloodRuntimeConfig {
 }
 
 export interface LocalChromeConfig {
+  browserKind?: string | null;
+  executablePath?: string | null;
   profileDirectory?: string | null;
   userDataDir?: string | null;
   cdpPort?: number | null;
@@ -835,6 +837,7 @@ export interface BrowserEngineStatus {
   chromeAttachConnected?: boolean;
   chromeAttachEndpoint?: string | null;
   chromeAttachProfile?: string | null;
+  chromeAttachBrowserName?: string | null;
   localChrome?: LocalChromeConfig;
 }
 

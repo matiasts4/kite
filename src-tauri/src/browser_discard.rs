@@ -13,9 +13,8 @@ use tauri::{Emitter, Manager};
 use crate::browser::{self, SurfaceRecord};
 
 /// Native Chromium flags applied exclusively to isolated embedded browser child surfaces
-/// so occluded/hidden tabs retain native occlusion throttling and timer clamping.
-pub const ISOLATED_BROWSER_WEBVIEW_ARGS: &str =
-    "--enable-features=CalculateNativeWinOcclusion --background-timer-throttling";
+/// so hidden tabs clamp background timers while keeping offscreen CDP mouse input reliable.
+pub const ISOLATED_BROWSER_WEBVIEW_ARGS: &str = "--background-timer-throttling";
 
 /// Grace window before idle browser dock teardown reclaims any remaining idle browser renderers.
 pub const DOCK_IDLE_TEARDOWN_MS: u64 = 30_000;
@@ -94,22 +93,31 @@ pub fn isolated_browser_data_dir(app: &tauri::AppHandle) -> PathBuf {
     dir
 }
 
-/// Strips main-UI occlusion opt-out flags from an existing WebView2 browser-arguments string
-/// while preserving any unrelated user-configured flags.
+/// Strips main-UI occlusion opt-out and debugging flags from an existing WebView2
+/// browser-arguments string while preserving unrelated flags.
 pub fn strip_occlusion_disable_flags(raw: &str) -> String {
     raw.split_whitespace()
         .filter(|token| {
-            !token.eq_ignore_ascii_case("--disable-backgrounding-occluded-windows")
-                && !token.eq_ignore_ascii_case("--disable-features=CalculateNativeWinOcclusion")
+            let lower = token.to_ascii_lowercase();
+            lower != "--disable-backgrounding-occluded-windows"
+                && lower != "--disable-features=calculateNativeWinOcclusion".to_ascii_lowercase()
+                && lower != "--disable-background-timer-throttling"
+                && lower != "--disable-renderer-backgrounding"
+                && !lower.starts_with("--remote-debugging-port=")
         })
         .collect::<Vec<_>>()
         .join(" ")
 }
 
 /// Called once inside Tauri `.setup(...)` after the main Kite UI WebView2 environment has
-/// initialized so subsequent isolated embedded browser child environments retain Chromium's
-/// native occlusion throttling and background timer clamping.
+/// initialized so subsequent isolated embedded browser child environments:
+/// 1. Honor `.data_directory(isolated_browser_data_dir(app))` instead of being forced onto
+///    the main window's `WEBVIEW2_USER_DATA_FOLDER` (which would fail with `0x8007139f`
+///    `ERROR_INVALID_STATE` when environment browser args differ), and
+/// 2. Retain Chromium's native occlusion throttling and background timer clamping without
+///    attempting to rebind the main window's `--remote-debugging-port`.
 pub fn sanitize_env_for_isolated_browser_surfaces() {
+    std::env::remove_var("WEBVIEW2_USER_DATA_FOLDER");
     if let Ok(existing) = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") {
         let cleaned = strip_occlusion_disable_flags(&existing);
         if cleaned.is_empty() {
@@ -630,7 +638,7 @@ mod tests {
 
     #[test]
     fn strips_occlusion_disable_flags_while_preserving_other_args() {
-        let raw = "--foo=1 --disable-backgrounding-occluded-windows --disable-features=CalculateNativeWinOcclusion --bar=2";
+        let raw = "--foo=1 --remote-debugging-port=9222 --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --disable-features=CalculateNativeWinOcclusion --bar=2";
         assert_eq!(strip_occlusion_disable_flags(raw), "--foo=1 --bar=2");
         assert_eq!(
             strip_occlusion_disable_flags("--disable-backgrounding-occluded-windows"),

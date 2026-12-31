@@ -3068,45 +3068,54 @@ async fn mount_browser_with_url(
     // An event whose URL matches an adjacent entry moves this stack. Command
     // back/forward moves the stack first, then navigates to that entry, so the
     // following event does not push a duplicate.
-    let label = placement.label.clone();
-    let sid_for_load = placement.surface_id.clone();
-    let mut builder = tauri::webview::WebviewBuilder::new(
-        placement.label.clone(),
-        tauri::WebviewUrl::External(url),
-    )
-    .data_directory(crate::browser_discard::isolated_browser_data_dir(app))
-    .additional_browser_args(crate::browser_discard::ISOLATED_BROWSER_WEBVIEW_ARGS)
-    .on_navigation(move |url| {
-        if !child_navigation_allowed(url.as_str()) {
-            return false;
+    let build_child = |isolated_env: bool| {
+        let label = placement.label.clone();
+        let sid_for_load = placement.surface_id.clone();
+        let mut b = tauri::webview::WebviewBuilder::new(
+            placement.label.clone(),
+            tauri::WebviewUrl::External(url.clone()),
+        );
+        if isolated_env {
+            b = b
+                .data_directory(crate::browser_discard::isolated_browser_data_dir(app))
+                .additional_browser_args(crate::browser_discard::ISOLATED_BROWSER_WEBVIEW_ARGS);
         }
-        let _ = record_child_navigation(&label, url.as_str());
-        true
-    })
-    .on_page_load(move |webview, payload| match payload.event() {
-        tauri::webview::PageLoadEvent::Started => record_child_loading(webview.label(), true),
-        tauri::webview::PageLoadEvent::Finished => {
-            let loaded_url = payload.url().as_str();
-            if loaded_url != "about:blank" || surface_expects_blank(webview.label()) {
-                record_child_loading(webview.label(), false);
-                let _ = record_child_navigation(webview.label(), loaded_url);
-                if let Some((sx, sy)) =
-                    crate::browser_discard::take_pending_rehydration_scroll(&sid_for_load)
-                {
-                    let _ = webview.eval(&format!("window.scrollTo({sx:.0}, {sy:.0});"));
+        b = b
+            .on_navigation(move |url| {
+                if !child_navigation_allowed(url.as_str()) {
+                    return false;
                 }
-            }
+                let _ = record_child_navigation(&label, url.as_str());
+                true
+            })
+            .on_page_load(move |webview, payload| match payload.event() {
+                tauri::webview::PageLoadEvent::Started => record_child_loading(webview.label(), true),
+                tauri::webview::PageLoadEvent::Finished => {
+                    let loaded_url = payload.url().as_str();
+                    if loaded_url != "about:blank" || surface_expects_blank(webview.label()) {
+                        record_child_loading(webview.label(), false);
+                        let _ = record_child_navigation(webview.label(), loaded_url);
+                        if let Some((sx, sy)) =
+                            crate::browser_discard::take_pending_rehydration_scroll(&sid_for_load)
+                        {
+                            let _ = webview.eval(&format!("window.scrollTo({sx:.0}, {sy:.0});"));
+                        }
+                    }
+                }
+            });
+        if placement.isolated {
+            b = b.incognito(true);
         }
-    });
-    if placement.isolated {
-        builder = builder.incognito(true);
-    }
+        b
+    };
+    let pos = tauri::LogicalPosition::new(x, y);
+    let size = tauri::LogicalSize::new(width, height);
     window
-        .add_child(
-            builder,
-            tauri::LogicalPosition::new(x, y),
-            tauri::LogicalSize::new(width, height),
-        )
+        .add_child(build_child(true), pos, size)
+        .or_else(|isolated_err| {
+            log_trace(&format!("browser isolated env fallback ({}): {isolated_err}", placement.label));
+            window.add_child(build_child(false), pos, size)
+        })
         .map(|webview| {
             let scale = refresh_main_window_scale_factor(Some(app));
             let cdp_inflight = {

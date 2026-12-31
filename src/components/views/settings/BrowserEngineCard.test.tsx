@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { BrowserEngineCard } from './BrowserEngineCard';
+import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 
 const ipcMocks = vi.hoisted(() => ({
   isTauriEnvironment: vi.fn(() => true),
@@ -47,34 +48,59 @@ const BASE_STATUS = {
   chromeAttachConnected: false,
   chromeAttachEndpoint: null,
   chromeAttachProfile: null,
-  localChrome: { profileDirectory: null, userDataDir: null, cdpPort: null },
+  chromeAttachBrowserName: null,
+  localChrome: {
+    browserKind: null,
+    executablePath: null,
+    profileDirectory: null,
+    userDataDir: null,
+    cdpPort: null,
+  },
   lastError: null,
 };
 
-describe('BrowserEngineCard (Dual-Mode Runtime)', () => {
+describe('BrowserEngineCard (Simplified 3-Mode Localized UI)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    localStorage.clear();
+    resetAppLocaleForTests();
     ipcMocks.isTauriEnvironment.mockReturnValue(true);
     ipcMocks.getBrowserEngineStatus.mockResolvedValue({ ok: true, status: BASE_STATUS });
     ipcMocks.discoverLocalChromeProfiles.mockResolvedValue({
       ok: true,
       installations: [
         {
-          kind: 'chrome',
-          browserName: 'Google Chrome',
-          userDataDir: 'C:\\Users\\Dev\\AppData\\Local\\Google\\Chrome\\User Data',
+          kind: 'edge',
+          browserName: 'Microsoft Edge',
+          userDataDir: 'C:\\Users\\Dev\\AppData\\Local\\Microsoft\\Edge\\User Data',
+          executablePath: 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+          profiles: [{ directory: 'Default', displayName: 'Perfil 1', isDefault: true }],
+        },
+        {
+          kind: 'brave',
+          browserName: 'Brave Browser',
+          userDataDir: 'C:\\Users\\Dev\\AppData\\Local\\BraveSoftware\\Brave-Browser\\User Data',
+          executablePath: 'C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe',
           profiles: [{ directory: 'Default', displayName: 'Personal', isDefault: true }],
         },
       ],
     });
     ipcMocks.connectLocalChromeBrowser.mockResolvedValue({
       ok: true,
+      chromeStatus: {
+        connected: true,
+        browserName: 'Brave Browser',
+        endpoint: 'http://127.0.0.1:9222',
+        profileDirectory: 'Default',
+        kiteOwnedTabCount: 0,
+      },
       engineStatus: {
         ...BASE_STATUS,
         agentEngine: 'local_chrome',
         chromeAttachConnected: true,
         chromeAttachEndpoint: 'http://127.0.0.1:9222',
-        chromeAttachProfile: 'Profile 1',
+        chromeAttachProfile: 'Default',
+        chromeAttachBrowserName: 'Brave Browser',
       },
     });
     ipcMocks.disconnectLocalChromeBrowser.mockResolvedValue({
@@ -83,6 +109,7 @@ describe('BrowserEngineCard (Dual-Mode Runtime)', () => {
         ...BASE_STATUS,
         agentEngine: 'local_chrome',
         chromeAttachConnected: false,
+        chromeAttachBrowserName: null,
       },
     });
     ipcMocks.setBrowserEngineMode.mockImplementation(async (params) => ({
@@ -101,87 +128,76 @@ describe('BrowserEngineCard (Dual-Mode Runtime)', () => {
     }));
   });
 
-  it('defaults to Built-in Isolated mode without retired Blood controls and closes tabs in Off mode', async () => {
+  it('renders clean 3-mode selector in Built-in mode and switches cleanly to Off (0 RAM)', async () => {
     render(<BrowserEngineCard />);
     await waitFor(() => {
-      expect(screen.getByTestId('browser-engine-webview2-count')).toHaveTextContent('Live tabs: 2');
-      expect(screen.getByTestId('browser-engine-discarded-count')).toHaveTextContent('Discarded: 1');
       expect(screen.getByTestId('browser-engine-live-status')).toHaveTextContent(
-        'Built-in Isolated · Active'
+        'Built-in · Active'
+      );
+      expect(screen.getByTestId('browser-engine-live-status')).toHaveTextContent(
+        '2 active tabs · 1 sleeping'
       );
     });
 
+    expect(screen.getByTestId('browser-mode-built_in')).toHaveAttribute('aria-pressed', 'true');
     expect(screen.queryByTestId('browser-agent-engine-blood')).toBeNull();
-    expect(screen.queryByTestId('browser-blood-install-btn')).toBeNull();
-    expect(screen.getByTestId('browser-agent-engine-built_in_isolated')).toHaveAttribute(
-      'aria-pressed',
-      'true'
-    );
 
-    fireEvent.click(screen.getByTestId('browser-engine-mode-disabled'));
+    fireEvent.click(screen.getByTestId('browser-mode-off'));
 
     await waitFor(() => {
       expect(ipcMocks.setBrowserEngineMode).toHaveBeenCalledWith({ engineMode: 'disabled' });
-      expect(screen.getByTestId('browser-engine-webview2-count')).toHaveTextContent('Live tabs: 0');
-      expect(screen.getByTestId('browser-engine-live-status')).toHaveTextContent('Browser Off · 0 RAM');
-      expect(screen.getByTestId('browser-engine-feedback')).toHaveTextContent('Closed 2 live surface(s)');
+      expect(screen.getByTestId('browser-engine-live-status')).toHaveTextContent('Browser off · 0 RAM');
+      expect(screen.getByTestId('browser-engine-feedback')).toHaveTextContent('Closed 2 tab(s)');
     });
   });
 
-  it('switches cleanly to Local Chrome Profile mode and saves loopback profile settings', async () => {
+  it('supports Spanish UI, picks Brave specifically, connects in 1 click with launchIfNeeded=true, and disconnects', async () => {
+    setAppLocale('es');
     render(<BrowserEngineCard />);
     await waitFor(() => {
-      expect(screen.getByTestId('browser-agent-engine-local_chrome')).toBeInTheDocument();
+      expect(screen.getByTestId('browser-mode-external')).toHaveTextContent('Tu navegador');
     });
 
-    fireEvent.click(screen.getByTestId('browser-agent-engine-local_chrome'));
-
-    await waitFor(() => {
-      expect(ipcMocks.setBrowserEngineMode).toHaveBeenCalledWith({ agentEngine: 'local_chrome' });
-      expect(screen.getByTestId('browser-engine-live-status')).toHaveTextContent(
-        'Local Chrome Profile · Standby'
-      );
-    });
-
-    fireEvent.change(screen.getByTestId('browser-local-chrome-profile-input'), {
-      target: { value: 'Profile 1' },
-    });
-    fireEvent.change(screen.getByTestId('browser-local-chrome-port-input'), {
-      target: { value: '9222' },
-    });
-    fireEvent.click(screen.getByTestId('browser-local-chrome-save-btn'));
+    fireEvent.click(screen.getByTestId('browser-mode-external'));
 
     await waitFor(() => {
       expect(ipcMocks.setBrowserEngineMode).toHaveBeenCalledWith({
+        engineMode: 'webview2',
         agentEngine: 'local_chrome',
-        localChrome: {
-          profileDirectory: 'Profile 1',
-          cdpPort: 9222,
-        },
       });
-      expect(screen.getByTestId('browser-engine-feedback')).toHaveTextContent(
-        'Saved Local Chrome profile attach configuration.'
-      );
+      expect(screen.getByTestId('browser-pick-brave')).toHaveTextContent('Brave Browser');
     });
 
+    fireEvent.click(screen.getByTestId('browser-pick-brave'));
+    expect(screen.getByTestId('browser-pick-brave')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('browser-engine-live-status')).toHaveTextContent(
+      'Brave Browser listo para conectar'
+    );
+
     fireEvent.click(screen.getByTestId('browser-local-chrome-connect-btn'));
+
     await waitFor(() => {
       expect(ipcMocks.connectLocalChromeBrowser).toHaveBeenCalledWith({
-        profileDirectory: 'Profile 1',
-        cdpPort: 9222,
-        launchIfNeeded: false,
+        browserKind: 'brave',
+        executablePath: 'C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe',
+        userDataDir: 'C:\\Users\\Dev\\AppData\\Local\\BraveSoftware\\Brave-Browser\\User Data',
+        profileDirectory: 'Default',
+        cdpPort: null,
+        launchIfNeeded: true,
       });
       expect(screen.getByTestId('browser-engine-live-status')).toHaveTextContent(
-        'Local Chrome Profile · Connected'
+        'Conectado a Brave Browser'
       );
-      expect(screen.getByTestId('browser-local-chrome-disconnect-btn')).toBeInTheDocument();
+      expect(screen.getByTestId('browser-local-chrome-disconnect-btn')).toHaveTextContent(
+        'Desconectar'
+      );
     });
 
     fireEvent.click(screen.getByTestId('browser-local-chrome-disconnect-btn'));
     await waitFor(() => {
       expect(ipcMocks.disconnectLocalChromeBrowser).toHaveBeenCalledWith({ closeOwnedTabs: true });
       expect(screen.getByTestId('browser-engine-live-status')).toHaveTextContent(
-        'Local Chrome Profile · Standby'
+        'Brave Browser listo para conectar'
       );
     });
   });

@@ -742,6 +742,7 @@ export interface LocalChromeAttachStatusDto {
   endpoint?: string | null;
   browserWsUrl?: string | null;
   browserVersion?: string | null;
+  browserName?: string | null;
   profileDirectory?: string | null;
   kiteOwnedTabCount: number;
   lastError?: string | null;
@@ -759,6 +760,8 @@ export async function discoverLocalChromeProfiles(params?: {
 }
 
 export async function connectLocalChromeBrowser(params?: {
+  browserKind?: string | null;
+  executablePath?: string | null;
   profileDirectory?: string | null;
   userDataDir?: string | null;
   cdpPort?: number | null;

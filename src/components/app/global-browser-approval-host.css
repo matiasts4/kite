@@ -2,7 +2,7 @@
   position: fixed;
   right: 16px;
   bottom: 42px;
-  z-index: 55;
+  z-index: 10050;
   width: min(400px, calc(100vw - 32px));
   display: flex;
   flex-direction: column;

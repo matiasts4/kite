@@ -1,10 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
-import type {
-  AgentBrowserEngine,
-  BrowserEngineMode,
-  BrowserEngineStatus,
-} from '../../../types';
+import type { BrowserEngineStatus } from '../../../types';
 import {
   connectLocalChromeBrowser,
   disconnectLocalChromeBrowser,
@@ -14,22 +10,16 @@ import {
   setBrowserEngineMode,
   type LocalChromeInstallationDto,
 } from '../../../lib/ipc';
+import { useMessages } from '../../../lib/i18n';
+import { settingsRuntimeMessages } from '../../../lib/i18n/messages/settingsRuntime';
 import { SegmentedIndicator } from '../../ui/SegmentedIndicator';
 
-const ENGINE_OPTIONS: ReadonlyArray<{ id: BrowserEngineMode; label: string }> = [
-  { id: 'webview2', label: 'Active' },
-  { id: 'disabled', label: 'Off (0 RAM)' },
-];
+type UnifiedBrowserChoice = 'built_in' | 'external' | 'off';
 
-type CleanAgentEngine = 'built_in_isolated' | 'local_chrome';
-
-const AGENT_ENGINE_OPTIONS: ReadonlyArray<{ id: CleanAgentEngine; label: string }> = [
-  { id: 'built_in_isolated', label: 'Built-in Isolated' },
-  { id: 'local_chrome', label: 'Local Chrome Profile' },
-];
-
-function normalizeAgentEngine(raw: AgentBrowserEngine | undefined): CleanAgentEngine {
-  return raw === 'local_chrome' ? 'local_chrome' : 'built_in_isolated';
+function resolveUnifiedChoice(status: BrowserEngineStatus): UnifiedBrowserChoice {
+  if (status.engineMode === 'disabled') return 'off';
+  if (status.agentEngine === 'local_chrome') return 'external';
+  return 'built_in';
 }
 
 function formatErrorMessage(err: unknown): string {
@@ -38,58 +28,15 @@ function formatErrorMessage(err: unknown): string {
   return String(err);
 }
 
-type LiveStatusTone = 'running' | 'busy' | 'standby' | 'error' | 'off';
-
-interface LiveStatusInfo {
-  tone: LiveStatusTone;
-  title: string;
-  detail: string;
-}
-
-function getLiveStatus(
-  status: BrowserEngineStatus,
-  error: string | null
-): LiveStatusInfo {
-  const hasError = Boolean(error || status.lastError);
-
-  if (status.engineMode === 'disabled') {
-    return {
-      tone: 'off',
-      title: 'Browser Off · 0 RAM',
-      detail: 'No embedded browser processes running.',
-    };
+function inspectUrlForKind(kind: string | null | undefined): string {
+  switch ((kind || '').toLowerCase()) {
+    case 'brave':
+      return 'brave://inspect/#remote-debugging';
+    case 'edge':
+      return 'edge://inspect/#remote-debugging';
+    default:
+      return 'chrome://inspect/#remote-debugging';
   }
-
-  const normalizedAgent = normalizeAgentEngine(status.agentEngine);
-  if (normalizedAgent === 'local_chrome') {
-    if (status.chromeAttachConnected) {
-      const profile = status.chromeAttachProfile || status.localChrome?.profileDirectory || 'Default';
-      const endpoint = status.chromeAttachEndpoint || '127.0.0.1';
-      return {
-        tone: hasError ? 'error' : 'running',
-        title: 'Local Chrome Profile · Connected',
-        detail: `Attached over loopback CDP (${endpoint}) · Profile: ${profile} · 0 MB extra browser RAM inside Kite.`,
-      };
-    }
-    return {
-      tone: hasError ? 'error' : 'standby',
-      title: 'Local Chrome Profile · Standby',
-      detail:
-        'Connects to your installed Chrome/Chromium profile over loopback DevToolsActivePort (127.0.0.1) on demand.',
-    };
-  }
-
-  const count = status.activeWebview2Surfaces;
-  const discarded = status.discardedSurfacesCount ?? 0;
-  const tabCopy =
-    count === 1 ? '1 live tab' : `${count} live tabs`;
-  const discardCopy =
-    discarded > 0 ? ` · ${discarded} discarded (0 renderer RAM)` : '';
-  return {
-    tone: hasError ? 'error' : count > 0 ? 'running' : 'standby',
-    title: count > 0 ? 'Built-in Isolated · Active' : 'Built-in Isolated · Standby (0 RAM)',
-    detail: `Dedicated WebView2 host profile with native occlusion throttling & automatic tab discarding (${tabCopy}${discardCopy}).`,
-  };
 }
 
 const DEFAULT_STATUS: BrowserEngineStatus = {
@@ -112,27 +59,37 @@ const DEFAULT_STATUS: BrowserEngineStatus = {
   chromeAttachConnected: false,
   chromeAttachEndpoint: null,
   chromeAttachProfile: null,
-  localChrome: { profileDirectory: null, userDataDir: null, cdpPort: null },
+  chromeAttachBrowserName: null,
+  localChrome: {
+    browserKind: null,
+    executablePath: null,
+    profileDirectory: null,
+    userDataDir: null,
+    cdpPort: null,
+  },
 };
 
 export const BrowserEngineCard: React.FC = () => {
+  const { t } = useMessages(settingsRuntimeMessages);
   const [status, setStatus] = useState<BrowserEngineStatus>(DEFAULT_STATUS);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [installs, setInstalls] = useState<LocalChromeInstallationDto[]>([]);
+  const [selectedKind, setSelectedKind] = useState<string>('');
   const [profileDirInput, setProfileDirInput] = useState<string>('');
   const [cdpPortInput, setCdpPortInput] = useState<string>('');
-  const [chromeInstalls, setChromeInstalls] = useState<LocalChromeInstallationDto[]>([]);
+  const [copiedInspect, setCopiedInspect] = useState<boolean>(false);
 
-  const refreshChromeProfiles = useCallback(async () => {
+  const refreshInstalls = useCallback(async () => {
     if (!isTauriEnvironment() || typeof discoverLocalChromeProfiles !== 'function') return;
     try {
       const res = await discoverLocalChromeProfiles();
       if (Array.isArray(res?.installations)) {
-        setChromeInstalls(res.installations);
+        setInstalls(res.installations);
       }
-    } catch (err) {
-      console.warn('[BrowserEngineCard] Failed to discover local Chrome profiles:', err);
+    } catch {
+      /* Ignore discovery errors in non-desktop/test environments. */
     }
   }, []);
 
@@ -142,6 +99,7 @@ export const BrowserEngineCard: React.FC = () => {
       const res = await getBrowserEngineStatus();
       if (res?.status) {
         setStatus(res.status);
+        setSelectedKind(res.status.localChrome?.browserKind ?? '');
         setProfileDirInput(res.status.localChrome?.profileDirectory ?? '');
         setCdpPortInput(
           res.status.localChrome?.cdpPort ? String(res.status.localChrome.cdpPort) : ''
@@ -154,7 +112,7 @@ export const BrowserEngineCard: React.FC = () => {
 
   useEffect(() => {
     void refreshStatus();
-    void refreshChromeProfiles();
+    void refreshInstalls();
     if (!isTauriEnvironment()) return;
     let disposed = false;
     let unlisten: (() => void) | null = null;
@@ -177,25 +135,115 @@ export const BrowserEngineCard: React.FC = () => {
       disposed = true;
       unlisten?.();
     };
-  }, [refreshStatus]);
+  }, [refreshStatus, refreshInstalls]);
 
-  const handleEngineChange = async (mode: BrowserEngineMode) => {
-    if (busyAction || mode === status.engineMode) return;
-    setBusyAction('engine');
+  const selectedInstall = useMemo(() => {
+    if (installs.length === 0) return null;
+    if (selectedKind) {
+      const match = installs.find(
+        (i) => i.kind.toLowerCase() === selectedKind.toLowerCase()
+      );
+      if (match) return match;
+    }
+    return installs.find((i) => Boolean(i.executablePath)) ?? installs[0];
+  }, [installs, selectedKind]);
+
+  const activeChoice = resolveUnifiedChoice(status);
+  const displayBrowserName =
+    status.chromeAttachBrowserName ||
+    selectedInstall?.browserName ||
+    'Chrome / Brave / Edge';
+
+  const modeOptions = useMemo<ReadonlyArray<{ id: UnifiedBrowserChoice; label: string }>>(
+    () => [
+      { id: 'built_in', label: t('browserEngineOptionBuiltin') },
+      { id: 'external', label: t('browserEngineOptionExternal') },
+      { id: 'off', label: t('browserEngineOptionOff') },
+    ],
+    [t]
+  );
+
+  const modeDescription =
+    activeChoice === 'off'
+      ? t('browserEngineModeDescOff')
+      : activeChoice === 'external'
+        ? t('browserEngineModeDescExternal')
+        : t('browserEngineModeDescBuiltin');
+
+  const liveStatus = useMemo(() => {
+    if (activeChoice === 'off') {
+      return {
+        tone: 'off' as const,
+        title: t('browserEngineStatusOffTitle'),
+        detail: t('browserEngineStatusOffDetail'),
+      };
+    }
+    if (activeChoice === 'external') {
+      if (busyAction === 'connect') {
+        return {
+          tone: 'busy' as const,
+          title: t('browserEngineConnectingBtn'),
+          detail: displayBrowserName,
+        };
+      }
+      if (status.chromeAttachConnected) {
+        return {
+          tone: 'running' as const,
+          title: t('browserEngineStatusExternalConnectedTitle', { browser: displayBrowserName }),
+          detail: t('browserEngineStatusExternalConnectedDetail', { browser: displayBrowserName }),
+        };
+      }
+      return {
+        tone: error ? ('error' as const) : ('standby' as const),
+        title: t('browserEngineStatusExternalReadyTitle', { browser: displayBrowserName }),
+        detail: t('browserEngineStatusExternalReadyDetail'),
+      };
+    }
+    const live = status.activeWebview2Surfaces;
+    const sleeping = status.discardedSurfacesCount ?? 0;
+    const detail =
+      live === 0 && sleeping === 0
+        ? t('browserEngineStatusBuiltinDetailIdle')
+        : `${
+            live === 1
+              ? t('browserEngineStatusBuiltinDetailActiveOne')
+              : t('browserEngineStatusBuiltinDetailActiveMany', { count: live })
+          }${
+            sleeping > 0
+              ? t('browserEngineStatusBuiltinDetailDiscarded', { count: sleeping })
+              : ''
+          }`;
+    return {
+      tone: live > 0 ? ('running' as const) : ('standby' as const),
+      title:
+        live > 0
+          ? t('browserEngineStatusBuiltinActiveTitle')
+          : t('browserEngineStatusBuiltinIdleTitle'),
+      detail,
+    };
+  }, [activeChoice, busyAction, displayBrowserName, error, status, t]);
+
+  const handleSelectMode = async (choice: UnifiedBrowserChoice) => {
+    if (busyAction || choice === activeChoice) return;
+    setBusyAction('mode');
     setError(null);
     setFeedback(null);
     try {
-      const res = await setBrowserEngineMode({ engineMode: mode });
+      const payload =
+        choice === 'off'
+          ? ({ engineMode: 'disabled' } as const)
+          : choice === 'external'
+            ? ({ engineMode: 'webview2', agentEngine: 'local_chrome' } as const)
+            : ({ engineMode: 'webview2', agentEngine: 'built_in_isolated' } as const);
+      const res = await setBrowserEngineMode(payload);
       if (res?.status) setStatus(res.status);
-      const closed = res?.closedWebview2Surfaces ?? 0;
-      if (mode === 'disabled') {
-        setFeedback(
-          closed > 0
-            ? `Embedded browser disabled. Closed ${closed} live surface(s) to reclaim memory.`
-            : 'Embedded browser disabled. Zero browser processes active.'
-        );
-      } else {
-        setFeedback('Built-in Isolated Browser enabled.');
+      if (choice === 'off') {
+        const closed = res?.closedWebview2Surfaces ?? 0;
+        if (closed > 0) {
+          setFeedback(t('browserEngineSwitchedOffClosed', { count: closed }));
+        }
+      } else if (choice === 'external') {
+        void refreshInstalls();
       }
     } catch (err) {
       setError(formatErrorMessage(err));
@@ -204,87 +252,44 @@ export const BrowserEngineCard: React.FC = () => {
     }
   };
 
-  const handleAgentEngineChange = async (agentEngine: CleanAgentEngine) => {
-    const currentNormalized = normalizeAgentEngine(status.agentEngine);
-    if (busyAction || agentEngine === currentNormalized) return;
-    setBusyAction('agent');
+  const handlePickBrowser = (inst: LocalChromeInstallationDto) => {
+    setSelectedKind(inst.kind);
+    const defaultProf = inst.profiles.find((p) => p.isDefault)?.directory ?? inst.profiles[0]?.directory ?? '';
+    setProfileDirInput(defaultProf);
     setError(null);
     setFeedback(null);
-    try {
-      const res = await setBrowserEngineMode({ agentEngine });
-      if (res?.status) setStatus(res.status);
-      if (agentEngine === 'local_chrome') {
-        setFeedback(
-          'Switched to Local Chrome Profile mode. Kite will attach over loopback DevToolsActivePort (127.0.0.1).'
-        );
-      } else {
-        setFeedback(
-          'Switched to Built-in Isolated Browser (native occlusion throttling + automatic tab discarding).'
-        );
-      }
-    } catch (err) {
-      setError(formatErrorMessage(err));
-    } finally {
-      setBusyAction(null);
-    }
   };
 
-  const handleSaveLocalChrome = async () => {
-    if (busyAction) return;
-    setBusyAction('chrome');
-    setError(null);
-    setFeedback(null);
-    const trimmedPort = cdpPortInput.trim();
-    const parsedPort = trimmedPort ? Number(trimmedPort) : null;
-    if (
-      trimmedPort &&
-      (!Number.isInteger(parsedPort) || (parsedPort as number) < 1 || (parsedPort as number) > 65535)
-    ) {
-      setError('CDP port must be a valid TCP port (1–65535) on 127.0.0.1.');
-      setBusyAction(null);
-      return;
+  const parsePortInput = (): { ok: true; port: number | null } | { ok: false } => {
+    const trimmed = cdpPortInput.trim();
+    if (!trimmed) return { ok: true, port: null };
+    const parsed = Number(trimmed);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+      setError(t('browserEngineInvalidPortError'));
+      return { ok: false };
     }
-    try {
-      const res = await setBrowserEngineMode({
-        agentEngine: 'local_chrome',
-        localChrome: {
-          profileDirectory: profileDirInput.trim() || null,
-          cdpPort: parsedPort,
-        },
-      });
-      if (res?.status) setStatus(res.status);
-      setFeedback('Saved Local Chrome profile attach configuration.');
-    } catch (err) {
-      setError(formatErrorMessage(err));
-    } finally {
-      setBusyAction(null);
-    }
+    return { ok: true, port: parsed };
   };
 
-  const handleConnectLocalChrome = async (launchIfNeeded = false) => {
+  const handleConnect = async () => {
     if (busyAction) return;
-    setBusyAction('chrome-connect');
     setError(null);
     setFeedback(null);
-    const trimmedPort = cdpPortInput.trim();
-    const parsedPort = trimmedPort ? Number(trimmedPort) : null;
-    if (
-      trimmedPort &&
-      (!Number.isInteger(parsedPort) || (parsedPort as number) < 1 || (parsedPort as number) > 65535)
-    ) {
-      setError('CDP port must be a valid TCP port (1–65535) on 127.0.0.1.');
-      setBusyAction(null);
-      return;
-    }
+    const portCheck = parsePortInput();
+    if (!portCheck.ok) return;
+
+    setBusyAction('connect');
     try {
       const res = await connectLocalChromeBrowser({
+        browserKind: selectedInstall?.kind ?? (selectedKind || null),
+        executablePath: selectedInstall?.executablePath ?? null,
+        userDataDir: selectedInstall?.userDataDir ?? null,
         profileDirectory: profileDirInput.trim() || null,
-        cdpPort: parsedPort,
-        launchIfNeeded,
+        cdpPort: portCheck.port,
+        launchIfNeeded: true,
       });
       if (res?.engineStatus) setStatus(res.engineStatus);
-      if (Array.isArray(res?.installations)) setChromeInstalls(res.installations);
-      setFeedback('Connected to Local Chrome over loopback DevToolsActivePort (127.0.0.1).');
+      if (Array.isArray(res?.installations)) setInstalls(res.installations);
     } catch (err) {
       setError(formatErrorMessage(err));
     } finally {
@@ -292,15 +297,15 @@ export const BrowserEngineCard: React.FC = () => {
     }
   };
 
-  const handleDisconnectLocalChrome = async () => {
+  const handleDisconnect = async () => {
     if (busyAction) return;
-    setBusyAction('chrome-disconnect');
+    setBusyAction('disconnect');
     setError(null);
     setFeedback(null);
     try {
       const res = await disconnectLocalChromeBrowser({ closeOwnedTabs: true });
       if (res?.engineStatus) setStatus(res.engineStatus);
-      setFeedback('Disconnected from Local Chrome and closed Kite-owned tabs.');
+      setFeedback(t('browserEngineDisconnectedNotice'));
     } catch (err) {
       setError(formatErrorMessage(err));
     } finally {
@@ -308,46 +313,69 @@ export const BrowserEngineCard: React.FC = () => {
     }
   };
 
-  const activeAgentMode = normalizeAgentEngine(status.agentEngine);
-  const discoveredProfiles = chromeInstalls.flatMap((inst) =>
-    inst.profiles.map((prof) => ({
-      key: `${inst.browserName}:${prof.directory}`,
-      browserName: inst.browserName,
-      ...prof,
-    }))
-  );
-  const liveStatus = getLiveStatus(status, error);
-  const showLocalChromeConfig =
-    status.engineMode !== 'disabled' && activeAgentMode === 'local_chrome';
+  const handleSaveAdvanced = async () => {
+    if (busyAction) return;
+    setError(null);
+    setFeedback(null);
+    const portCheck = parsePortInput();
+    if (!portCheck.ok) return;
+
+    setBusyAction('save');
+    try {
+      const res = await setBrowserEngineMode({
+        engineMode: 'webview2',
+        agentEngine: 'local_chrome',
+        localChrome: {
+          browserKind: selectedInstall?.kind ?? (selectedKind || null),
+          executablePath: selectedInstall?.executablePath ?? null,
+          userDataDir: selectedInstall?.userDataDir ?? null,
+          profileDirectory: profileDirInput.trim() || null,
+          cdpPort: portCheck.port,
+        },
+      });
+      if (res?.status) setStatus(res.status);
+      setFeedback(t('browserEngineSavedNotice'));
+    } catch (err) {
+      setError(formatErrorMessage(err));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const inspectUrl = inspectUrlForKind(selectedInstall?.kind ?? selectedKind);
+  const handleCopyInspectUrl = () => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(inspectUrl).catch(() => undefined);
+    }
+    setCopiedInspect(true);
+    window.setTimeout(() => setCopiedInspect(false), 1800);
+  };
 
   return (
     <section className="settings-group" aria-labelledby="settings-browser-engine-title">
       <h2 id="settings-browser-engine-title" className="settings-group__title">
-        Browser Runtime
+        {t('browserEngineGroupTitle')}
       </h2>
       <div className="ui-card" data-testid="browser-engine-card">
         <div className="ui-card__row settings-row">
           <div className="settings-row__copy">
-            <h3 className="settings-row__title">Embedded browser</h3>
-            <p>
-              Keep the isolated browser ready on demand, or switch Off to close all browser
-              surfaces and reclaim 100% of browser memory.
-            </p>
+            <h3 className="settings-row__title">{t('browserEngineModeTitle')}</h3>
+            <p>{modeDescription}</p>
           </div>
           <div className="settings-row__control">
-            <fieldset aria-label="Embedded browser state" className="ui-segmented">
-              {ENGINE_OPTIONS.map((opt) => (
+            <fieldset aria-label={t('browserEngineModeTitle')} className="ui-segmented">
+              {modeOptions.map((opt) => (
                 <button
                   key={opt.id}
                   type="button"
-                  aria-pressed={status.engineMode === opt.id}
+                  aria-pressed={activeChoice === opt.id}
                   className="ui-segmented__item"
-                  data-testid={`browser-engine-mode-${opt.id}`}
+                  data-testid={`browser-mode-${opt.id}`}
                   disabled={busyAction !== null}
-                  onClick={() => void handleEngineChange(opt.id)}
+                  onClick={() => void handleSelectMode(opt.id)}
                 >
-                  {status.engineMode === opt.id && (
-                    <SegmentedIndicator group="settings-browser-engine-mode" />
+                  {activeChoice === opt.id && (
+                    <SegmentedIndicator group="settings-browser-unified-mode" />
                   )}
                   <span>{opt.label}</span>
                 </button>
@@ -355,39 +383,6 @@ export const BrowserEngineCard: React.FC = () => {
             </fieldset>
           </div>
         </div>
-
-        {status.engineMode !== 'disabled' && (
-          <div className="ui-card__row settings-row">
-            <div className="settings-row__copy">
-              <h3 className="settings-row__title">Browser mode</h3>
-              <p>
-                Choose <strong>Built-in Isolated</strong> for a fast, aggressively discarded
-                embedded WebView2 runtime, or <strong>Local Chrome Profile</strong> to attach to
-                your installed Chrome over loopback CDP with zero extra RAM inside Kite.
-              </p>
-            </div>
-            <div className="settings-row__control">
-              <fieldset aria-label="Browser execution mode" className="ui-segmented">
-                {AGENT_ENGINE_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    aria-pressed={activeAgentMode === opt.id}
-                    className="ui-segmented__item"
-                    data-testid={`browser-agent-engine-${opt.id}`}
-                    disabled={busyAction !== null}
-                    onClick={() => void handleAgentEngineChange(opt.id)}
-                  >
-                    {activeAgentMode === opt.id && (
-                      <SegmentedIndicator group="settings-browser-agent-engine" />
-                    )}
-                    <span>{opt.label}</span>
-                  </button>
-                ))}
-              </fieldset>
-            </div>
-          </div>
-        )}
 
         <div className="ui-card__row browser-settings__live-row">
           <div
@@ -407,127 +402,146 @@ export const BrowserEngineCard: React.FC = () => {
           </div>
         </div>
 
-        <div className="ui-card__row settings-row browser-settings__engine-meta">
-          <div className="browser-settings__chips">
-            <span
-              className={`browser-settings__badge ${
-                status.activeWebview2Surfaces === 0
-                  ? 'browser-settings__badge--allow'
-                  : 'browser-settings__badge--ask'
-              }`}
-              data-testid="browser-engine-webview2-count"
-            >
-              Live tabs: {status.activeWebview2Surfaces}
-            </span>
-            <span
-              className="browser-settings__badge browser-settings__badge--allow"
-              data-testid="browser-engine-discarded-count"
-            >
-              Discarded: {status.discardedSurfacesCount ?? 0}
-            </span>
-            <span
-              className={`browser-settings__badge ${
-                status.chromeAttachConnected
-                  ? 'browser-settings__badge--allow'
-                  : 'browser-settings__badge--ask'
-              }`}
-              data-testid="browser-engine-chrome-state"
-            >
-              Local Chrome: {status.chromeAttachConnected ? 'Connected' : 'Standby'}
-            </span>
-          </div>
-        </div>
-
-        {showLocalChromeConfig && (
+        {activeChoice === 'external' && (
           <div className="ui-card__row settings-row settings-row--stacked">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">Local Chrome Profile &amp; Loopback Port</h3>
-              <p>
-                Auto-discovers <code>DevToolsActivePort</code> strictly on <code>127.0.0.1</code>.
-                Optionally pin a Chrome profile directory (e.g. <code>Default</code>,{' '}
-                <code>Profile 1</code>) or explicit loopback debugging port.
-              </p>
+              <h3 className="settings-row__title">{t('browserEnginePickTitle')}</h3>
+              <p>{t('browserEnginePickDesc')}</p>
             </div>
-            <div className="browser-settings__rule-form">
-              <input
-                type="text"
-                className="ui-field browser-settings__input"
-                aria-label="Chrome profile directory"
-                data-testid="browser-local-chrome-profile-input"
-                placeholder="Profile directory (e.g. Default)"
-                value={profileDirInput}
-                disabled={busyAction !== null}
-                onChange={(e) => setProfileDirInput(e.target.value)}
-              />
-              <input
-                type="text"
-                className="ui-field browser-settings__input"
-                aria-label="Loopback CDP port"
-                data-testid="browser-local-chrome-port-input"
-                placeholder="Port (auto DevToolsActivePort)"
-                value={cdpPortInput}
-                disabled={busyAction !== null}
-                onChange={(e) => setCdpPortInput(e.target.value)}
-              />
-              <button
-                type="button"
-                className="primary-button browser-settings__action-btn"
-                data-testid="browser-local-chrome-connect-btn"
-                disabled={busyAction !== null}
-                onClick={() => void handleConnectLocalChrome(false)}
-              >
-                {busyAction === 'chrome-connect'
-                  ? 'Connecting...'
-                  : status.chromeAttachConnected
-                    ? 'Reconnect Chrome'
-                    : 'Connect to Local Chrome'}
-              </button>
-              {status.chromeAttachConnected && (
-                <button
-                  type="button"
-                  className="secondary-button browser-settings__action-btn"
-                  data-testid="browser-local-chrome-disconnect-btn"
-                  disabled={busyAction !== null}
-                  onClick={() => void handleDisconnectLocalChrome()}
-                >
-                  Disconnect
-                </button>
-              )}
-              <button
-                type="button"
-                className="secondary-button browser-settings__action-btn"
-                data-testid="browser-local-chrome-save-btn"
-                disabled={busyAction !== null}
-                onClick={() => void handleSaveLocalChrome()}
-              >
-                Save Chrome Config
-              </button>
-            </div>
-            {discoveredProfiles.length > 0 && (
-              <div className="browser-settings__chips" data-testid="browser-local-chrome-profiles">
-                {discoveredProfiles.map((prof) => (
-                  <button
-                    key={prof.key}
-                    type="button"
-                    className="browser-settings__chip"
-                    onClick={() => setProfileDirInput(prof.directory)}
-                  >
-                    {prof.browserName} · {prof.displayName} ({prof.directory})
-                  </button>
-                ))}
+
+            {installs.length === 0 ? (
+              <p className="browser-settings__empty">{t('browserEngineNoDetected')}</p>
+            ) : (
+              <div className="browser-settings__browser-row" data-testid="browser-local-chrome-profiles">
+                <div className="browser-settings__browser-list">
+                  {installs.map((inst) => {
+                    const isSelected = selectedInstall?.kind === inst.kind;
+                    return (
+                      <button
+                        key={inst.kind}
+                        type="button"
+                        aria-pressed={isSelected}
+                        className={`browser-settings__browser-btn${
+                          isSelected ? ' browser-settings__browser-btn--selected' : ''
+                        }`}
+                        data-testid={`browser-pick-${inst.kind}`}
+                        disabled={busyAction !== null}
+                        onClick={() => handlePickBrowser(inst)}
+                      >
+                        {inst.browserName}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="browser-settings__engine-actions">
+                  {status.chromeAttachConnected ? (
+                    <button
+                      type="button"
+                      className="secondary-button browser-settings__action-btn"
+                      data-testid="browser-local-chrome-disconnect-btn"
+                      disabled={busyAction !== null}
+                      onClick={() => void handleDisconnect()}
+                    >
+                      {t('browserEngineDisconnectBtn')}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="primary-button browser-settings__action-btn"
+                      data-testid="browser-local-chrome-connect-btn"
+                      disabled={busyAction !== null}
+                      onClick={() => void handleConnect()}
+                    >
+                      {busyAction === 'connect'
+                        ? t('browserEngineConnectingBtn')
+                        : t('browserEngineConnectBtn')}
+                    </button>
+                  )}
+                </div>
               </div>
             )}
+
+            <details className="browser-settings__advanced" data-testid="browser-external-advanced">
+              <summary className="browser-settings__advanced-summary">
+                {t('browserEngineAdvancedSummary')}
+              </summary>
+              <div className="browser-settings__advanced-body">
+                {selectedInstall && selectedInstall.profiles.length > 1 && (
+                  <div className="browser-settings__chips">
+                    {selectedInstall.profiles.map((prof) => (
+                      <button
+                        key={prof.directory}
+                        type="button"
+                        className="browser-settings__chip"
+                        onClick={() => setProfileDirInput(prof.directory)}
+                      >
+                        {prof.displayName} ({prof.directory})
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <div className="browser-settings__rule-form">
+                  <input
+                    type="text"
+                    className="ui-field browser-settings__input"
+                    aria-label={t('browserEngineAdvancedProfileLabel')}
+                    data-testid="browser-local-chrome-profile-input"
+                    placeholder={t('browserEngineAdvancedProfilePlaceholder')}
+                    value={profileDirInput}
+                    disabled={busyAction !== null}
+                    onChange={(e) => setProfileDirInput(e.target.value)}
+                  />
+                  <input
+                    type="text"
+                    className="ui-field browser-settings__input browser-settings__input--compact"
+                    aria-label={t('browserEngineAdvancedPortLabel')}
+                    data-testid="browser-local-chrome-port-input"
+                    placeholder={t('browserEngineAdvancedPortPlaceholder')}
+                    value={cdpPortInput}
+                    disabled={busyAction !== null}
+                    onChange={(e) => setCdpPortInput(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="secondary-button browser-settings__action-btn"
+                    data-testid="browser-local-chrome-save-btn"
+                    disabled={busyAction !== null}
+                    onClick={() => void handleSaveAdvanced()}
+                  >
+                    {t('browserEngineAdvancedSaveBtn')}
+                  </button>
+                </div>
+
+                <div className="browser-settings__tip-row">
+                  <span className="browser-settings__tip-text">
+                    {t('browserEngineExistingSessionTip', {
+                      browser: displayBrowserName,
+                      url: inspectUrl,
+                    })}
+                  </span>
+                  <button
+                    type="button"
+                    className="secondary-button browser-settings__rm-btn"
+                    onClick={handleCopyInspectUrl}
+                  >
+                    {copiedInspect ? t('browserEngineCopiedUrlBtn') : t('browserEngineCopyUrlBtn')}
+                  </button>
+                </div>
+              </div>
+            </details>
           </div>
         )}
 
-        {(error || status.lastError) && (
+        {error && (
           <div className="ui-card__row">
             <div className="browser-settings__banner browser-settings__banner--error" role="alert">
-              <span>{error || status.lastError}</span>
+              <span>{error}</span>
             </div>
           </div>
         )}
-        {feedback && (
+        {feedback && !error && (
           <div className="ui-card__row">
             <div
               className="browser-settings__banner"

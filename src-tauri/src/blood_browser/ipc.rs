@@ -84,6 +84,20 @@ pub async fn set_browser_engine_mode(
         }
 
         if let Some(lc_obj) = req.get("localChrome").and_then(Value::as_object) {
+            if let Some(kind) = lc_obj.get("browserKind") {
+                policy.local_chrome.browser_kind = kind
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+            }
+            if let Some(exe) = lc_obj.get("executablePath") {
+                policy.local_chrome.executable_path = exe
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+            }
             if let Some(prof) = lc_obj.get("profileDirectory") {
                 policy.local_chrome.profile_directory = prof
                     .as_str()
@@ -102,6 +116,9 @@ pub async fn set_browser_engine_mode(
                 policy.local_chrome.cdp_port = port.as_u64().and_then(|p| u16::try_from(p).ok());
             }
         }
+
+        // Clear any stale external-browser connection error on explicit mode/config change.
+        crate::browser_chrome_attach::clear_chrome_attach_error();
 
         crate::browser_policy::save_policy_to_disk(&policy)?;
         crate::browser_cdp::update_cached_browser_policy(policy.clone());

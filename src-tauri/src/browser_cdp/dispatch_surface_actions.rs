@@ -93,6 +93,20 @@ pub(super) async fn execute_surface_browser_action(
     } else {
         None
     };
+    // Wake offscreen compositor visibility during input-driven actions on hidden WebView2 tabs
+    // so isolated backgrounded renderers never drop or defer CDP Input.dispatchMouseEvent/KeyEvent.
+    let _offscreen_input_vis = if matches!(action, "act" | "batch" | "replay")
+        && !browser::is_surface_visible(&sid)
+    {
+        match (app, webview_opt.as_ref()) {
+            (Some(app_handle), Some(wv)) => {
+                Some(browser::acquire_offscreen_capture_visibility(app_handle, &sid, wv))
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
 
     let thread_id = request
         .get("threadId")

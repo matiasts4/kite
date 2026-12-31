@@ -250,15 +250,16 @@ fn auto_allows_discovered_loopback_ports_only_when_enabled() {
         );
     }
 
-    // Undiscovered loopback ports require explicit per-port approval (no blind loopback wildcard).
-    assert!(matches!(
+    // Custom loopback ports (e.g., dev servers or fast fail-fast unreachable ports) are allowed
+    // when `auto_allow_discovered_loopback` is enabled and no explicit Deny/Ask rule matches.
+    assert_eq!(
         evaluate_navigation_url("http://localhost:9876/", &policy, &discovered),
-        PolicyDecision::Ask { ref rule_hint, .. } if rule_hint == "localhost:9876"
-    ));
-    assert!(matches!(
+        PolicyDecision::Allow
+    );
+    assert_eq!(
         evaluate_navigation_url("http://127.0.0.1:8081/", &policy, &[]),
-        PolicyDecision::Ask { ref rule_hint, .. } if rule_hint == "127.0.0.1:8081"
-    ));
+        PolicyDecision::Allow
+    );
 
     // External URLs still ask for approval by default.
     assert!(matches!(

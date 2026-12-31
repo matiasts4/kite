@@ -112,10 +112,14 @@ impl AgentBrowserEngine {
     }
 }
 
-/// Persisted Local Chrome profile attach preferences inside [`crate::policy::BrowserActuationPolicy`].
+/// Persisted external Chromium browser (Chrome / Brave / Edge) attach preferences inside [`crate::policy::BrowserActuationPolicy`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalChromeConfig {
+    #[serde(default)]
+    pub browser_kind: Option<String>,
+    #[serde(default)]
+    pub executable_path: Option<String>,
     #[serde(default)]
     pub profile_directory: Option<String>,
     #[serde(default)]
@@ -252,6 +256,8 @@ pub struct BrowserEngineStatus {
     pub chrome_attach_endpoint: Option<String>,
     #[serde(default)]
     pub chrome_attach_profile: Option<String>,
+    #[serde(default)]
+    pub chrome_attach_browser_name: Option<String>,
     #[serde(default)]
     pub local_chrome: LocalChromeConfig,
 }

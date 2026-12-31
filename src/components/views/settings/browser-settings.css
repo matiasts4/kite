@@ -263,3 +263,95 @@
   gap: 8px;
   flex-wrap: wrap;
 }
+
+.browser-settings__browser-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  flex-wrap: wrap;
+}
+
+.browser-settings__browser-list {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.browser-settings__browser-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--vl-control-md, 32px);
+  padding: 0 12px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--panel-stroke);
+  background: var(--chip-fill);
+  color: var(--text-primary);
+  font-size: var(--text-row, 12px);
+  font-weight: var(--weight-medium, 500);
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.browser-settings__browser-btn:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--panel-stroke));
+}
+
+.browser-settings__browser-btn--selected {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, var(--chip-fill));
+  color: var(--text-primary);
+}
+
+.browser-settings__input--compact {
+  flex: 0 1 120px;
+  min-width: 100px;
+}
+
+.browser-settings__advanced {
+  width: 100%;
+  border-top: 1px solid var(--panel-stroke);
+  padding-top: 10px;
+  margin-top: 2px;
+}
+
+.browser-settings__advanced-summary {
+  cursor: pointer;
+  font-size: var(--text-caption, 11px);
+  color: var(--text-secondary);
+  user-select: none;
+  list-style: none;
+}
+
+.browser-settings__advanced-summary::-webkit-details-marker {
+  display: none;
+}
+
+.browser-settings__advanced-summary:hover {
+  color: var(--text-primary);
+}
+
+.browser-settings__advanced-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 10px;
+}
+
+.browser-settings__tip-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.browser-settings__tip-text {
+  font-size: var(--text-caption, 11px);
+  color: var(--text-secondary);
+  line-height: 1.4;
+  flex: 1 1 260px;
+}

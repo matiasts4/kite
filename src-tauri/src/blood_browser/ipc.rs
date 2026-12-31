@@ -83,7 +83,28 @@ pub async fn set_browser_engine_mode(
                 .map(str::to_string);
         }
 
+        if let Some(lc_obj) = req.get("localChrome").and_then(Value::as_object) {
+            if let Some(prof) = lc_obj.get("profileDirectory") {
+                policy.local_chrome.profile_directory = prof
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+            }
+            if let Some(dir) = lc_obj.get("userDataDir") {
+                policy.local_chrome.user_data_dir = dir
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+            }
+            if let Some(port) = lc_obj.get("cdpPort") {
+                policy.local_chrome.cdp_port = port.as_u64().and_then(|p| u16::try_from(p).ok());
+            }
+        }
+
         crate::browser_policy::save_policy_to_disk(&policy)?;
+        crate::browser_cdp::update_cached_browser_policy(policy.clone());
         super::daemon::clear_auto_install_cooldown();
 
         // Zero-RAM guarantee: disabling the browser immediately tears down all WebView2 child

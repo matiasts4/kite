@@ -363,6 +363,11 @@ pub struct SurfaceRecord {
     pub favicon_url: Option<String>,
     pub dark_background: bool,
     pub engine: String,
+    pub discarded: bool,
+    pub discarded_at_ms: Option<u64>,
+    pub saved_scroll_x: f64,
+    pub saved_scroll_y: f64,
+    pub discard_thumbnail_data_url: Option<String>,
 }
 
 pub fn surfaces() -> &'static Mutex<HashMap<String, SurfaceRecord>> {
@@ -467,6 +472,8 @@ pub fn surface_view(record: &SurfaceRecord) -> Value {
         "spawnedPopups": record.spawned_popups,
         "faviconUrl": record.favicon_url,
         "suspended": record.suspended,
+        "discarded": record.discarded,
+        "discardThumbnailDataUrl": record.discard_thumbnail_data_url,
         "engine": record.engine
     })
 }
@@ -834,9 +841,14 @@ pub fn open_surface(request: &Value) -> Result<SurfacePlacement, String> {
         engine: request
             .get("engine")
             .and_then(Value::as_str)
-            .filter(|s| matches!(*s, "webview2" | "blood"))
+            .filter(|s| matches!(*s, "webview2" | "blood" | "local_chrome"))
             .unwrap_or("webview2")
             .to_string(),
+        discarded: false,
+        discarded_at_ms: None,
+        saved_scroll_x: 0.0,
+        saved_scroll_y: 0.0,
+        discard_thumbnail_data_url: None,
     };
     let placement = placement_of(&record);
     surfaces().lock().unwrap().insert(surface_id, record);
@@ -1145,35 +1157,13 @@ fn take_inactive_browser_surface_labels(
     active_workspace_id: Option<&str>,
     active_surface_id: Option<&str>,
 ) -> Vec<String> {
-    let normalized_ws = active_workspace_id.map(str::trim).filter(|s| !s.is_empty());
-    let mut map = surfaces().lock().unwrap();
-    let mut labels = Vec::new();
-    for record in map.values_mut() {
-        if active_surface_id.is_some_and(|sid| sid == record.surface_id) {
-            continue;
-        }
-        // Protect active background agent tabs and all thread-owned surfaces from eviction.
-        if record.agent_active || record.paused_for_auth || record.owner_thread_id.is_some() {
-            continue;
-        }
-        let same_workspace = match (normalized_ws, record.workspace_id.as_deref()) {
-            (Some(active_ws), Some(rec_ws)) => active_ws == rec_ws,
-            (None, None) => active_surface_id.is_none(),
-            _ => false,
-        };
-        if !same_workspace {
-            if record.visible || record.loading {
-                record.visible = false;
-                record.loading = false;
-                record.revision = record.revision.saturating_add(1);
-            }
-            labels.push(record.label.clone());
-        }
-    }
-    labels
+    crate::browser_discard::take_inactive_browser_surface_labels(
+        active_workspace_id,
+        active_surface_id,
+    )
 }
 
-const LOW_MEMORY_TRIM_DELAY_MS: u64 = 10_000;
+const LOW_MEMORY_TRIM_DELAY_MS: u64 = 1_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum MemoryTargetAction {
@@ -1512,6 +1502,8 @@ impl Drop for SurfaceCdpLease {
         if should_hide_and_suspend {
             set_webview_controller_visible(&self.webview, false, true);
             sync_webview_suspension_lifecycle(&self.app, &self.surface_id, &self.webview, true);
+            sync_webview_memory_usage_target_level(&self.app, &self.surface_id, &self.webview, true);
+            crate::browser_discard::schedule_surface_idle_discard(&self.app, &self.surface_id);
         }
     }
 }
@@ -1729,6 +1721,8 @@ fn hide_other_visible_surfaces_except(
             let (px, py, pw, ph) = offscreen_bounds_for(rw, rh);
             apply_webview_bounds(Some(app), &sid, &webview, px, py, pw, ph);
             sync_webview_suspension_lifecycle(app, &sid, &webview, true);
+            sync_webview_memory_usage_target_level(app, &sid, &webview, true);
+            crate::browser_discard::schedule_surface_idle_discard(app, &sid);
             hidden += 1;
         }
     }
@@ -2457,7 +2451,14 @@ pub fn open_popup_surface_for_parent(
 
     if is_agent_controlled {
         let policy = crate::browser_policy::load_policy_from_disk().unwrap_or_default();
-        let decision = crate::browser_policy::evaluate_navigation_url(&stored_url, &policy, &[]);
+        let open_ports: Vec<u16> = all_open_surface_urls()
+            .into_iter()
+            .filter_map(|u| crate::browser_policy::parse_origin_and_port(&u))
+            .filter(|(_, h, _)| crate::browser_policy::is_loopback_host(h))
+            .map(|(_, _, p)| p)
+            .collect();
+        let decision =
+            crate::browser_policy::evaluate_navigation_url(&stored_url, &policy, &open_ports);
         match decision {
             crate::browser_policy::PolicyDecision::Allow => {}
             crate::browser_policy::PolicyDecision::Ask { rule_hint, .. }
@@ -2825,15 +2826,21 @@ fn configure_child_webview_native(
                         } else {
                             let _ = unsafe { args.SetCancel(true) };
                             let _ = unsafe { args.SetHandled(true) };
-                            let (pending, _rx) = crate::browser_policy::enqueue_approval(
-                                crate::browser_policy::ApprovalKind::Download,
-                                &dl_uri,
-                                &rule_hint,
-                                &reason,
-                                Some(&sid_for_dl),
-                                owner_thread_id.as_deref(),
-                            );
-                            let _ = app_for_dl.emit("browser:approval-requested", &pending);
+                            let (pending, _rx, created_new) =
+                                crate::browser_policy::enqueue_approval_coalesced(
+                                    crate::browser_policy::ApprovalKind::Download,
+                                    &dl_uri,
+                                    &rule_hint,
+                                    &reason,
+                                    Some(&sid_for_dl),
+                                    owner_thread_id.as_deref(),
+                                );
+                            if created_new {
+                                crate::browser_approval_hub::emit_approval_requested(
+                                    Some(&app_for_dl),
+                                    &pending,
+                                );
+                            }
                             let _ = app_for_dl.emit(
                                 "browser:download-event",
                                 json!({
@@ -2998,6 +3005,8 @@ async fn mount_browser_with_url(
         return Err(ERR_DISABLED.to_string());
     }
     if placement.visible {
+        crate::browser_discard::cancel_dock_idle_teardown();
+        let _ = crate::browser_discard::prepare_surface_for_rehydration(&placement.surface_id);
         hide_other_visible_surfaces_except(app, Some(&placement.surface_id));
     }
     if placement.owner_thread_id.is_none() {
@@ -3060,10 +3069,13 @@ async fn mount_browser_with_url(
     // back/forward moves the stack first, then navigates to that entry, so the
     // following event does not push a duplicate.
     let label = placement.label.clone();
+    let sid_for_load = placement.surface_id.clone();
     let mut builder = tauri::webview::WebviewBuilder::new(
         placement.label.clone(),
         tauri::WebviewUrl::External(url),
     )
+    .data_directory(crate::browser_discard::isolated_browser_data_dir(app))
+    .additional_browser_args(crate::browser_discard::ISOLATED_BROWSER_WEBVIEW_ARGS)
     .on_navigation(move |url| {
         if !child_navigation_allowed(url.as_str()) {
             return false;
@@ -3071,13 +3083,18 @@ async fn mount_browser_with_url(
         let _ = record_child_navigation(&label, url.as_str());
         true
     })
-    .on_page_load(|webview, payload| match payload.event() {
+    .on_page_load(move |webview, payload| match payload.event() {
         tauri::webview::PageLoadEvent::Started => record_child_loading(webview.label(), true),
         tauri::webview::PageLoadEvent::Finished => {
             let loaded_url = payload.url().as_str();
             if loaded_url != "about:blank" || surface_expects_blank(webview.label()) {
                 record_child_loading(webview.label(), false);
                 let _ = record_child_navigation(webview.label(), loaded_url);
+                if let Some((sx, sy)) =
+                    crate::browser_discard::take_pending_rehydration_scroll(&sid_for_load)
+                {
+                    let _ = webview.eval(&format!("window.scrollTo({sx:.0}, {sy:.0});"));
+                }
             }
         }
     });
@@ -3116,6 +3133,16 @@ async fn mount_browser_with_url(
                 &webview,
                 !is_actively_visible,
             );
+            sync_webview_memory_usage_target_level(
+                app,
+                &placement.surface_id,
+                &webview,
+                !is_actively_visible,
+            );
+            if !is_actively_visible {
+                crate::browser_discard::schedule_surface_idle_discard(app, &placement.surface_id);
+            }
+            crate::browser_discard::enforce_live_tab_caps_async(app, Some(&placement.surface_id));
         })
         .map_err(|err| {
             log_trace(&format!("browser webview {} failed: {err}", placement.label));
@@ -3233,6 +3260,14 @@ pub async fn update_browser_surface_presentation(
             );
             if !is_actively_visible {
                 sync_webview_suspension_lifecycle(&app, &placement.surface_id, &webview, true);
+                sync_webview_memory_usage_target_level(&app, &placement.surface_id, &webview, true);
+                crate::browser_discard::schedule_surface_idle_discard(&app, &placement.surface_id);
+                crate::browser_discard::schedule_dock_idle_teardown(&app);
+            } else {
+                crate::browser_discard::cancel_dock_idle_teardown();
+                sync_webview_memory_usage_target_level(&app, &placement.surface_id, &webview, false);
+                crate::browser_network_filter::sync_surface_filter_for_visibility(&app, &placement.surface_id, false);
+                crate::browser_discard::enforce_live_tab_caps_async(&app, Some(&placement.surface_id));
             }
             if is_actively_visible {
                 #[cfg(windows)]
@@ -3698,6 +3733,7 @@ pub fn resume_agent_control(
 
 pub fn close_surface_by_id(app: &tauri::AppHandle, surface_id: &str) -> Result<bool, String> {
     crate::browser_cdp::clear_surface_cdp_state(surface_id);
+    crate::browser_network_filter::clear_surface_filter_state(surface_id);
     crate::blood_browser::session::close_blood_surface(surface_id);
     let removed = surfaces().lock().unwrap().remove(surface_id);
     if let Some(record) = removed {
@@ -3708,6 +3744,7 @@ pub fn close_surface_by_id(app: &tauri::AppHandle, surface_id: &str) -> Result<b
             "browser:surface-closed",
             json!({ "surfaceId": surface_id }),
         );
+        crate::browser_discard::schedule_dock_idle_teardown(app);
         Ok(true)
     } else {
         Ok(false)
@@ -3758,37 +3795,14 @@ fn select_lru_agent_eviction_ids(
     max_live: usize,
     protect_surface_id: Option<&str>,
 ) -> Vec<String> {
-    let cap = max_live.max(1);
-    let total_agent = map.values().filter(|r| r.owner_kind == "agent").count();
-    if total_agent < cap {
-        return Vec::new();
-    }
-    let needed = (total_agent - cap) + 1;
-    let mut candidates: Vec<(&String, u64)> = map
-        .values()
-        .filter(|r| {
-            r.owner_kind == "agent"
-                && !r.visible
-                && r.cdp_inflight_count == 0
-                && !r.paused_for_auth
-                && !r.takeover_requested
-                && protect_surface_id.is_none_or(|pid| pid != r.surface_id)
-        })
-        .map(|r| (&r.surface_id, r.last_active_ms))
-        .collect();
-    candidates.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(b.0)));
-    candidates
-        .into_iter()
-        .take(needed)
-        .map(|(sid, _)| sid.clone())
-        .collect()
+    crate::browser_discard::select_lru_agent_eviction_ids(map, max_live, protect_surface_id)
 }
 
 fn evict_excess_agent_surfaces_before_open(
     app: &tauri::AppHandle,
     protect_surface_id: Option<&str>,
 ) -> usize {
-    let max_live = max_live_agent_surfaces();
+    let max_live = crate::browser_discard::TabDiscardConfig::active().max_live_agent_tabs;
     let to_evict = {
         let map = surfaces().lock().unwrap();
         select_lru_agent_eviction_ids(&map, max_live, protect_surface_id)
@@ -4433,13 +4447,15 @@ pub fn resolve_browser_approval(
 
     let (approval, policy) =
         crate::browser_policy::resolve_pending_approval(approval_id, decision, persist_deny)?;
-    let payload = json!({
-        "ok": true,
-        "decision": decision,
-        "approval": approval,
-        "policy": policy
-    });
-    let _ = app.emit("browser:approval-resolved", payload.clone());
+    crate::browser_cdp::update_cached_browser_policy(policy.clone());
+    let payload = crate::browser_approval_hub::emit_approval_resolved(
+        Some(&app),
+        &approval.id,
+        Some(decision),
+        false,
+        Some(&approval),
+        Some(&policy),
+    );
     Ok(payload)
 }
 
@@ -4557,7 +4573,10 @@ pub fn update_browser_policy(
         }
     }
 
+    crate::browser_discard::apply_discard_policy_patch(&mut policy, req);
+
     crate::browser_policy::save_policy_to_disk(&policy)?;
+    crate::browser_cdp::update_cached_browser_policy(policy.clone());
     let _ = app.emit("browser:policy-updated", policy.clone());
     Ok(json!({ "ok": true, "policy": policy }))
 }
@@ -5234,12 +5253,19 @@ mod tests {
         }))
         .unwrap();
 
-        // Thread-owned surfaces must never be evicted by workspace switching.
+        // Settled (non-active) thread-owned surfaces ARE now eligible for cross-workspace eviction
+        // instead of hoarding WebView2 renderers forever; actively executing ones stay protected.
         let evicted = take_inactive_browser_surface_labels(Some("ws-beta"), Some(sid_b));
-        assert!(!evicted.contains(&p_a.label));
+        assert!(evicted.contains(&p_a.label));
         assert!(!evicted.contains(&p_b.label));
 
-        // Revealing thread B parks thread A offscreen (visible = false) while keeping A alive in surfaces().
+        // Mark thread A visible again and verify parking parks it offscreen while keeping metadata.
+        {
+            let mut map = surfaces().lock().unwrap();
+            if let Some(rec) = map.get_mut(sid_a) {
+                rec.visible = true;
+            }
+        }
         let parked = take_other_visible_surface_targets(Some(sid_b));
         assert!(parked.iter().any(|(sid, _, _, _)| sid == sid_a));
         assert!(!parked.iter().any(|(sid, _, _, _)| sid == sid_b));

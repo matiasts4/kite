@@ -1,13 +1,22 @@
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
 use std::str::FromStr;
-use std::sync::{Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
-use uuid::Uuid;
+use std::sync::OnceLock;
+
+pub use crate::policy_approvals::{
+    cancel_pending_approval, cancel_pending_approval_if_orphaned, canonical_domain_rule_hint,
+    consume_session_approval, enqueue_approval, enqueue_approval_coalesced,
+    find_highest_priority_rule, is_apex_www_pair, is_session_approved, list_pending_approvals,
+    match_rule_specificity, resolve_pending_approval, rule_matches, strip_www_apex,
+    RuleSpecificity, ALLOW_ONCE_TTL,
+};
+#[cfg(test)]
+pub use crate::policy_approvals::{
+    clear_approval_registry_for_tests, expire_allow_once_for_tests,
+};
 
 const MAX_URL_LENGTH: usize = 2048;
 
@@ -125,7 +134,9 @@ fn default_true() -> bool {
     true
 }
 
-use crate::engine::{AgentBrowserEngine, BloodRuntimeConfig, BrowserEngineMode};
+use crate::engine::{
+    AgentBrowserEngine, BloodRuntimeConfig, BrowserEngineMode, LocalChromeConfig, TabDiscardPolicy,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -150,6 +161,10 @@ pub struct BrowserActuationPolicy {
     pub agent_engine: AgentBrowserEngine,
     #[serde(default)]
     pub blood_runtime: BloodRuntimeConfig,
+    #[serde(default)]
+    pub local_chrome: LocalChromeConfig,
+    #[serde(default)]
+    pub discard_policy: TabDiscardPolicy,
 }
 
 impl Default for BrowserActuationPolicy {
@@ -163,8 +178,10 @@ impl Default for BrowserActuationPolicy {
             download_rules: Vec::new(),
             download_dir: None,
             engine_mode: BrowserEngineMode::Webview2,
-            agent_engine: AgentBrowserEngine::Blood,
+            agent_engine: AgentBrowserEngine::BuiltInIsolated,
             blood_runtime: BloodRuntimeConfig::default(),
+            local_chrome: LocalChromeConfig::default(),
+            discard_policy: TabDiscardPolicy::default(),
         }
     }
 }
@@ -283,7 +300,7 @@ fn parse_host_and_port(authority: &str, scheme: &str) -> Option<(String, u16)> {
     Some((normalized_host, port))
 }
 
-fn parse_valid_port(port_str: &str) -> Option<u16> {
+pub(crate) fn parse_valid_port(port_str: &str) -> Option<u16> {
     if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -294,7 +311,7 @@ fn parse_valid_port(port_str: &str) -> Option<u16> {
     Some(port)
 }
 
-fn normalize_host(host: &str) -> String {
+pub(crate) fn normalize_host(host: &str) -> String {
     host.trim()
         .trim_start_matches('[')
         .trim_end_matches(']')
@@ -575,119 +592,8 @@ fn sensitive_pause_reason(kind: SensitivePageKind, host: &str) -> String {
     }
 }
 
-fn is_sensitive_google_subdomain(host: &str) -> bool {
+pub(crate) fn is_sensitive_google_subdomain(host: &str) -> bool {
     SENSITIVE_GOOGLE_SUBDOMAINS.iter().any(|d| *d == host)
-}
-
-#[derive(Debug)]
-struct ParsedRulePattern {
-    scheme: Option<String>,
-    wildcard_subdomains: bool,
-    host: String,
-    port: Option<u16>,
-}
-
-fn parse_rule_pattern(pattern: &str) -> Option<ParsedRulePattern> {
-    let mut raw = pattern.trim().to_ascii_lowercase();
-    if raw.is_empty() {
-        return None;
-    }
-
-    let scheme = if let Some(rest) = raw.strip_prefix("https://") {
-        raw = rest.to_string();
-        Some("https".to_string())
-    } else if let Some(rest) = raw.strip_prefix("http://") {
-        raw = rest.to_string();
-        Some("http".to_string())
-    } else {
-        None
-    };
-
-    let authority = raw.split(['/', '?', '#']).next().unwrap_or("").trim();
-    if authority.is_empty() {
-        return None;
-    }
-
-    let (wildcard_subdomains, host_port) = if let Some(rest) = authority.strip_prefix("*.") {
-        (true, rest)
-    } else {
-        (false, authority)
-    };
-
-    let (host, port) = if let Some(after_bracket) = host_port.strip_prefix('[') {
-        let close = after_bracket.find(']')?;
-        let ipv6 = normalize_host(&after_bracket[..close]);
-        let rem = &after_bracket[close + 1..];
-        let port = if rem.is_empty() {
-            None
-        } else if let Some(p) = rem.strip_prefix(':') {
-            Some(parse_valid_port(p)?)
-        } else {
-            return None;
-        };
-        (ipv6, port)
-    } else if host_port.matches(':').count() == 1 {
-        let mut parts = host_port.split(':');
-        let h = normalize_host(parts.next()?);
-        let p = parse_valid_port(parts.next()?)?;
-        (h, Some(p))
-    } else if host_port.contains(':') {
-        // Bare IPv6 literal without brackets (e.g. `::1`)
-        let ipv6 = Ipv6Addr::from_str(host_port).ok()?;
-        (ipv6.to_string(), None)
-    } else {
-        (normalize_host(host_port), None)
-    };
-
-    if host.is_empty() {
-        return None;
-    }
-
-    Some(ParsedRulePattern {
-        scheme,
-        wildcard_subdomains,
-        host,
-        port,
-    })
-}
-
-fn rule_matches(rule_pattern: &str, scheme: &str, host: &str, port: u16) -> bool {
-    let Some(parsed) = parse_rule_pattern(rule_pattern) else {
-        return false;
-    };
-
-    if let Some(ref req_scheme) = parsed.scheme {
-        if req_scheme != scheme {
-            return false;
-        }
-    }
-
-    if let Some(req_port) = parsed.port {
-        if req_port != port {
-            return false;
-        }
-    }
-
-    // Strict per-port / exact-host isolation for loopback hosts unless wildcarded (`*.localhost`).
-    if is_loopback_host(&parsed.host) || is_loopback_host(host) {
-        if parsed.wildcard_subdomains {
-            return host.ends_with(&format!(".{}", parsed.host));
-        }
-        return host == parsed.host;
-    }
-
-    // General google.com / cloud.google.com rules must NEVER grant access to sensitive subdomains.
-    let is_general_google = (parsed.host == "google.com" || parsed.host == "cloud.google.com")
-        && is_sensitive_google_subdomain(host);
-    if is_general_google {
-        return false;
-    }
-
-    if parsed.wildcard_subdomains {
-        host.ends_with(&format!(".{}", parsed.host))
-    } else {
-        host == parsed.host || host.ends_with(&format!(".{}", parsed.host))
-    }
 }
 
 fn format_rule_hint(host: &str, port: u16, scheme: &str) -> String {
@@ -704,45 +610,24 @@ fn format_rule_hint(host: &str, port: u16, scheme: &str) -> String {
     }
 }
 
-fn find_highest_priority_rule<'a>(
-    rules: &'a [DomainRule],
-    scheme: &str,
-    host: &str,
-    port: u16,
-) -> Option<&'a PolicyDecision> {
-    let mut matched_ask: Option<&PolicyDecision> = None;
-    let mut matched_allow: Option<&PolicyDecision> = None;
-
-    for rule in rules {
-        if !rule_matches(&rule.pattern, scheme, host, port) {
-            continue;
-        }
-        match &rule.decision {
-            PolicyDecision::Deny { .. } => return Some(&rule.decision),
-            PolicyDecision::Ask { .. } => {
-                if matched_ask.is_none() {
-                    matched_ask = Some(&rule.decision);
-                }
-            }
-            PolicyDecision::Allow => {
-                if matched_allow.is_none() {
-                    matched_allow = Some(&rule.decision);
-                }
-            }
-            PolicyDecision::PauseForUser { .. } => {}
-        }
-    }
-
-    matched_ask.or(matched_allow)
+fn is_internal_kite_preview_url(url: &str, host: &str) -> bool {
+    is_loopback_host(host) && url.contains("/__kite_preview/")
 }
 
 /// Evaluates whether agent navigation to `url` is allowed, needs confirmation, pauses for user auth, or is denied.
-/// Precedence: SSRF/invalid -> explicit Deny -> PauseForUser (always on OAuth/SSO/payment/CAPTCHA) ->
-/// explicit Ask -> explicit Allow -> discovered loopback auto-allow -> default Ask.
+///
+/// Precedence:
+/// 1. SSRF / invalid scheme -> always `Deny`
+/// 2. Sensitive auth/payment/CAPTCHA pages -> always `PauseForUser`
+/// 3. Explicit matching rules ranked by specificity: exact `host:port` > exact `host` >
+///    apex/`www.` pair > parent domain > subdomain wildcard (`*.example.com`) > global wildcard (`*`).
+///    At equal specificity, `Deny` > `Ask` > `Allow`.
+/// 4. Safe opt-in auto-allow for active workspace discovered dev ports (plus internal Kite preview server).
+/// 5. Default `Ask` with normalized per-port/domain `rule_hint`.
 pub fn evaluate_navigation_url(
     url: &str,
     policy: &BrowserActuationPolicy,
-    _discovered_loopback_ports: &[u16],
+    discovered_loopback_ports: &[u16],
 ) -> PolicyDecision {
     if is_ssrf_or_metadata_target(url) {
         return PolicyDecision::Deny {
@@ -756,13 +641,6 @@ pub fn evaluate_navigation_url(
         };
     };
 
-    let matched_rule = find_highest_priority_rule(&policy.rules, &scheme, &host, port);
-    if let Some(PolicyDecision::Deny { reason }) = matched_rule {
-        return PolicyDecision::Deny {
-            reason: reason.clone(),
-        };
-    }
-
     if let Some(kind) = detect_sensitive_page(url, None, None) {
         return PolicyDecision::PauseForUser {
             kind,
@@ -770,11 +648,14 @@ pub fn evaluate_navigation_url(
         };
     }
 
-    if let Some(decision) = matched_rule {
+    if let Some(decision) = find_highest_priority_rule(&policy.rules, &scheme, &host, port) {
         return decision.clone();
     }
 
-    if policy.auto_allow_discovered_loopback && is_loopback_host(&host) {
+    if policy.auto_allow_discovered_loopback
+        && is_loopback_host(&host)
+        && (discovered_loopback_ports.contains(&port) || is_internal_kite_preview_url(url, &host))
+    {
         return PolicyDecision::Allow;
     }
 
@@ -1208,194 +1089,6 @@ pub fn remove_download_rule(policy: &mut BrowserActuationPolicy, pattern: &str) 
     policy
         .download_rules
         .retain(|r| normalize_rule_pattern(&r.pattern) != normalized);
-}
-
-struct PendingApprovalEntry {
-    meta: PendingBrowserApproval,
-    sender: Option<tokio::sync::oneshot::Sender<ApprovalResolution>>,
-}
-
-#[derive(Default)]
-struct BrowserApprovalRegistry {
-    pending: HashMap<String, PendingApprovalEntry>,
-    allow_once_keys: HashSet<(ApprovalKind, String)>,
-}
-
-fn approval_registry() -> &'static Mutex<BrowserApprovalRegistry> {
-    static CELL: OnceLock<Mutex<BrowserApprovalRegistry>> = OnceLock::new();
-    CELL.get_or_init(|| Mutex::new(BrowserApprovalRegistry::default()))
-}
-
-fn now_epoch_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-/// Checks if a single-session approval was already granted via `AllowOnce`.
-pub fn is_session_approved(kind: ApprovalKind, rule_hint: &str) -> bool {
-    let normalized = normalize_rule_pattern(rule_hint);
-    let Ok(guard) = approval_registry().lock() else {
-        return false;
-    };
-    guard.allow_once_keys.contains(&(kind, normalized))
-}
-
-/// Registers a pending interactive browser approval and returns a `oneshot::Receiver`
-/// notified when the user clicks Allow Once, Allow Domain, or Deny.
-pub fn enqueue_approval(
-    kind: ApprovalKind,
-    url: &str,
-    rule_hint: &str,
-    reason: &str,
-    surface_id: Option<&str>,
-    thread_id: Option<&str>,
-) -> (
-    PendingBrowserApproval,
-    tokio::sync::oneshot::Receiver<ApprovalResolution>,
-) {
-    let id = format!("bapr-{}", Uuid::new_v4());
-    let meta = PendingBrowserApproval {
-        id: id.clone(),
-        kind,
-        url: url.to_string(),
-        rule_hint: normalize_rule_pattern(rule_hint),
-        reason: reason.to_string(),
-        surface_id: surface_id.map(str::to_string),
-        thread_id: thread_id.map(str::to_string),
-        created_at_ms: now_epoch_ms(),
-    };
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    if let Ok(mut guard) = approval_registry().lock() {
-        guard.pending.insert(
-            id,
-            PendingApprovalEntry {
-                meta: meta.clone(),
-                sender: Some(tx),
-            },
-        );
-    }
-    (meta, rx)
-}
-
-/// Lists currently pending browser approvals ordered oldest-first.
-pub fn list_pending_approvals() -> Vec<PendingBrowserApproval> {
-    let Ok(guard) = approval_registry().lock() else {
-        return Vec::new();
-    };
-    let mut items: Vec<PendingBrowserApproval> =
-        guard.pending.values().map(|e| e.meta.clone()).collect();
-    items.sort_by_key(|a| a.created_at_ms);
-    items
-}
-
-/// Removes an unresolved approval (for example after timeout).
-pub fn cancel_pending_approval(id: &str) -> Option<PendingBrowserApproval> {
-    let Ok(mut guard) = approval_registry().lock() else {
-        return None;
-    };
-    guard.pending.remove(id).map(|e| e.meta)
-}
-
-/// Resolves a pending browser approval (`AllowOnce`, `AllowDomain`, or `Deny`),
-/// updating in-memory session keys or persistent `~/.kite/browser_policy.json`
-/// and notifying any waiting tool invocation.
-pub fn resolve_pending_approval(
-    id: &str,
-    decision: ApprovalResolution,
-    persist_deny: bool,
-) -> Result<(PendingBrowserApproval, BrowserActuationPolicy), String> {
-    let entry = {
-        let mut guard = approval_registry()
-            .lock()
-            .map_err(|_| "browser approval registry poisoned".to_string())?;
-        let removed = guard
-            .pending
-            .remove(id)
-            .ok_or_else(|| format!("browser approval `{id}` not found or already resolved"))?;
-        if decision == ApprovalResolution::AllowOnce {
-            guard
-                .allow_once_keys
-                .insert((removed.meta.kind, removed.meta.rule_hint.clone()));
-        }
-        removed
-    };
-
-    let mut policy = load_policy_from_disk().unwrap_or_default();
-    match decision {
-        ApprovalResolution::AllowOnce => {}
-        ApprovalResolution::AllowDomain => {
-            let mut should_save = true;
-            match entry.meta.kind {
-                ApprovalKind::Navigation => {
-                    add_or_update_rule(&mut policy, &entry.meta.rule_hint, PolicyDecision::Allow);
-                }
-                ApprovalKind::JsEval => {
-                    allow_js_eval_for_domain(&mut policy, &entry.meta.rule_hint);
-                }
-                ApprovalKind::Download => {
-                    let hint = normalize_rule_pattern(&entry.meta.rule_hint);
-                    if hint.starts_with("blob:") || hint.starts_with("data:") {
-                        if let Ok(mut guard) = approval_registry().lock() {
-                            guard.allow_once_keys.insert((ApprovalKind::Download, hint));
-                        }
-                        should_save = false;
-                    } else {
-                        add_or_update_download_rule(
-                            &mut policy,
-                            &entry.meta.rule_hint,
-                            PolicyDecision::Allow,
-                        );
-                    }
-                }
-            }
-            if should_save {
-                save_policy_to_disk(&policy)?;
-            }
-        }
-        ApprovalResolution::Deny => {
-            if persist_deny {
-                match entry.meta.kind {
-                    ApprovalKind::Navigation => {
-                        add_or_update_rule(
-                            &mut policy,
-                            &entry.meta.rule_hint,
-                            PolicyDecision::Deny {
-                                reason: "Denied by user".to_string(),
-                            },
-                        );
-                        save_policy_to_disk(&policy)?;
-                    }
-                    ApprovalKind::Download => {
-                        add_or_update_download_rule(
-                            &mut policy,
-                            &entry.meta.rule_hint,
-                            PolicyDecision::Deny {
-                                reason: "Download denied by user".to_string(),
-                            },
-                        );
-                        save_policy_to_disk(&policy)?;
-                    }
-                    ApprovalKind::JsEval => {}
-                }
-            }
-        }
-    }
-
-    if let Some(sender) = entry.sender {
-        let _ = sender.send(decision);
-    }
-
-    Ok((entry.meta, policy))
-}
-
-#[cfg(test)]
-pub fn clear_approval_registry_for_tests() {
-    if let Ok(mut guard) = approval_registry().lock() {
-        guard.pending.clear();
-        guard.allow_once_keys.clear();
-    }
 }
 
 #[cfg(test)]

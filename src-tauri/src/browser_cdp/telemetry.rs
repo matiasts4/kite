@@ -427,6 +427,31 @@ pub(super) fn browser_policy_cache() -> &'static Mutex<Option<CachedBrowserPolic
     CACHE.get_or_init(|| Mutex::new(None))
 }
 
+/// Immediately replaces the in-memory browser policy cache after an interactive
+/// approval (`Allow Domain`) or Settings update so the very next navigation never
+/// observes a stale cache window.
+pub fn update_cached_browser_policy(policy: browser_policy::BrowserActuationPolicy) {
+    let path = browser_policy::policy_file_path();
+    let file_sig = std::fs::metadata(&path)
+        .ok()
+        .and_then(|meta| Some((meta.len(), meta.modified().ok()?)));
+    if let Ok(mut guard) = browser_policy_cache().lock() {
+        *guard = Some(CachedBrowserPolicy {
+            path,
+            file_sig,
+            cached_at: Instant::now(),
+            policy,
+        });
+    }
+}
+
+/// Drops the in-memory browser policy cache so the next check reloads from disk.
+pub fn invalidate_browser_policy_cache() {
+    if let Ok(mut guard) = browser_policy_cache().lock() {
+        *guard = None;
+    }
+}
+
 pub(super) fn cached_browser_policy() -> browser_policy::BrowserActuationPolicy {
     let path = browser_policy::policy_file_path();
     let file_sig = std::fs::metadata(&path)

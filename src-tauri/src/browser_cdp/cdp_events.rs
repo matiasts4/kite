@@ -24,9 +24,13 @@ pub async fn ensure_telemetry_attached<'a>(
 ) -> Result<(), String> {
     let target = target.into();
     let webview = match target {
-        CdpTarget::Blood(_) => return enable_external_cdp_domains(surface_id, target).await,
+        CdpTarget::Blood(_) | CdpTarget::LocalChrome(_) => {
+            touch_surface_cdp_activity(surface_id);
+            return enable_external_cdp_domains(surface_id, target).await;
+        }
         CdpTarget::WebView2(wv) => wv,
     };
+    touch_surface_cdp_activity(surface_id);
     if explicit_external_cdp_url().is_some() || explicit_auto_launch_enabled() {
         return enable_external_cdp_domains(surface_id, CdpTarget::WebView2(webview)).await;
     }
@@ -213,12 +217,30 @@ pub fn ingest_cdp_event(surface_id: &str, event_name: &str, payload: &Value) {
                 .lock()
                 .ok()
                 .and_then(|m| m.get(surface_id).cloned());
-            if expected
-                .as_deref()
-                .is_some_and(|nonce| !nonce.is_empty() && raw_arg == format!("stop:{nonce}"))
-            {
-                let app = browser::cached_app_handle();
-                let _ = browser::request_agent_takeover(surface_id, app.as_ref());
+            if let Some(nonce) = expected.as_deref().filter(|n| !n.is_empty()) {
+                let is_takeover = raw_arg == format!("stop:{nonce}")
+                    || raw_arg == format!("takeover:{nonce}")
+                    || raw_arg == format!("pause:{nonce}");
+                let is_resume =
+                    raw_arg == format!("resume:{nonce}") || raw_arg == format!("done:{nonce}");
+                let is_detach = raw_arg == format!("detach:{nonce}");
+                if is_takeover || is_detach {
+                    notify_surface_takeover(surface_id);
+                    let _ = crate::browser_chrome_attach::yield_chrome_target_to_user(surface_id);
+                    let app = browser::cached_app_handle();
+                    let _ = browser::request_agent_takeover(surface_id, app.as_ref());
+                    if is_detach {
+                        if let Some(handle) = app {
+                            let sid = surface_id.to_string();
+                            tauri::async_runtime::spawn(async move {
+                                clear_live_agent_overlay(&handle, &sid).await;
+                            });
+                        }
+                    }
+                } else if is_resume {
+                    let app = browser::cached_app_handle();
+                    let _ = browser::resume_agent_control(surface_id, None, app.as_ref());
+                }
             }
         } else if binding_name == "__kiteElementPicker" {
             let raw_arg = payload.get("payload").and_then(Value::as_str).unwrap_or("");

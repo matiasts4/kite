@@ -324,6 +324,14 @@ pub fn collect_engine_status() -> BrowserEngineStatus {
     let daemon_state = super::daemon::current_daemon_snapshot();
     let (active_webview2_surfaces, active_blood_surfaces) = super::session::count_surfaces_by_engine();
 
+    let policy = crate::browser_policy::load_policy_from_disk().unwrap_or_default();
+    let local_chrome = policy.local_chrome;
+    let discarded_surfaces_count = crate::browser::surfaces()
+        .lock()
+        .map(|m| m.values().filter(|r| r.discarded).count())
+        .unwrap_or(0);
+    let chrome_status = crate::browser_chrome_attach::current_chrome_attach_status();
+
     BrowserEngineStatus {
         engine_mode,
         agent_engine,
@@ -339,7 +347,14 @@ pub fn collect_engine_status() -> BrowserEngineStatus {
         native_cdp_supported: native_supported,
         active_webview2_surfaces,
         active_blood_surfaces,
-        last_error: daemon_state.last_error,
+        last_error: chrome_status.last_error.or(daemon_state.last_error),
+        discarded_surfaces_count,
+        chrome_attach_connected: chrome_status.connected,
+        chrome_attach_endpoint: chrome_status.endpoint,
+        chrome_attach_profile: chrome_status
+            .profile_directory
+            .or_else(|| local_chrome.profile_directory.clone()),
+        local_chrome,
     }
 }
 

@@ -50,21 +50,30 @@ pub(super) async fn execute_surface_browser_action(
     }
 
     let is_blood = crate::blood_browser::session::is_blood_surface(&sid);
-    let webview_opt = if is_blood {
+    let is_chrome = crate::browser_chrome_attach::is_chrome_surface(&sid);
+    let webview_opt = if is_blood || is_chrome {
         None
     } else {
         let Some(app_handle) = app else {
             return json!({ "ok": false, "error": "gui_unavailable: Kite Code desktop app must be running" });
         };
-        let Some(webview) = browser::webview_for_surface(app_handle, &sid) else {
-            return json!({ "ok": false, "error": format!("browser_not_found: no live webview for `{sid}`") });
+        let webview = match browser::webview_for_surface(app_handle, &sid) {
+            Some(wv) => wv,
+            None => match crate::browser_discard::rehydrate_discarded_surface(app_handle, &sid).await {
+                Some(wv) => wv,
+                None => {
+                    return json!({ "ok": false, "error": format!("browser_not_found: no live webview for `{sid}`") });
+                }
+            },
         };
         Some(webview)
     };
     let target = match webview_opt.as_ref() {
         Some(wv) => CdpTarget::WebView2(wv),
+        None if is_chrome => CdpTarget::LocalChrome(&sid),
         None => CdpTarget::Blood(&sid),
     };
+    touch_surface_cdp_activity(&sid);
 
     // Acquire global CDP concurrency slot and RAII surface wake/re-suspend lease
     // for heavy WebView2 actions. `eval` acquires both AFTER policy approval so
@@ -733,6 +742,12 @@ pub(super) async fn execute_surface_browser_action(
         _ => json!({ "ok": false, "error": format!("Unsupported action `{action}`") }),
     };
 
+    schedule_idle_cdp_detach(app, &sid);
+    if is_chrome {
+        if let Some(obj) = response.as_object_mut() {
+            obj.entry("engine".to_string()).or_insert_with(|| json!("local_chrome"));
+        }
+    }
     if is_blood {
         if matches!(action, "act" | "batch" | "replay" | "emulate") {
             crate::blood_browser::session::notify_blood_surface_mutated(app, &sid);

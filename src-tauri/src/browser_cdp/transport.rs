@@ -243,10 +243,12 @@ pub enum CdpBackend<'a> {
     ExternalWs(ExternalWsCdpTransport, std::marker::PhantomData<&'a ()>),
 }
 
-/// Unified CDP execution target across native WebView2 child surfaces and managed Blood Browser tabs.
+/// Unified CDP execution target across native WebView2 child surfaces, Local Chrome
+/// profile tabs, and legacy Blood surfaces.
 #[derive(Clone, Copy)]
 pub enum CdpTarget<'a> {
     WebView2(&'a tauri::Webview),
+    LocalChrome(&'a str),
     Blood(&'a str),
 }
 
@@ -613,6 +615,12 @@ pub async fn call_cdp<'a>(
                 transport.call_method(method, params, timeout_ms).await
             }
         },
+        CdpTarget::LocalChrome(surface_id) => {
+            crate::browser_chrome_attach::call_chrome_surface_cdp(
+                surface_id, method, params, timeout_ms,
+            )
+            .await
+        }
         CdpTarget::Blood(surface_id) => {
             crate::blood_browser::session::call_surface_cdp(surface_id, method, params, timeout_ms)
                 .await
@@ -723,6 +731,12 @@ pub async fn call_cdp_sequence_on_sta<'a>(
             }
             CdpBackend::ExternalWs(transport, _) => transport.call_sequence(calls, timeout_ms).await,
         },
+        CdpTarget::LocalChrome(surface_id) => {
+            crate::browser_chrome_attach::call_chrome_surface_cdp_sequence(
+                surface_id, calls, timeout_ms,
+            )
+            .await
+        }
         CdpTarget::Blood(surface_id) => {
             crate::blood_browser::session::call_surface_cdp_sequence(surface_id, calls, timeout_ms)
                 .await
@@ -869,5 +883,113 @@ pub(super) async fn call_webview2_sequence_on_sta(
             })
         })
         .collect())
+}
+
+// ============================================================================
+// Idle CDP Auto-Detach / Transparent Re-Attach (30s Inactivity)
+// ============================================================================
+
+pub const IDLE_CDP_DETACH_MS: u64 = 30_000;
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SurfaceCdpActivity {
+    pub last_activity_ms: u64,
+    pub gen: u64,
+}
+
+fn cdp_activity_map() -> &'static Mutex<HashMap<String, SurfaceCdpActivity>> {
+    static CELL: OnceLock<Mutex<HashMap<String, SurfaceCdpActivity>>> = OnceLock::new();
+    CELL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cdp_now_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Records CDP tool activity on `surface_id`, returning the monotonic generation used
+/// to cancel pending idle auto-detach timers.
+pub fn touch_surface_cdp_activity(surface_id: &str) -> u64 {
+    let now = cdp_now_epoch_ms();
+    if let Ok(mut map) = cdp_activity_map().lock() {
+        let entry = map.entry(surface_id.to_string()).or_insert(SurfaceCdpActivity {
+            last_activity_ms: now,
+            gen: 0,
+        });
+        entry.last_activity_ms = now;
+        entry.gen = entry.gen.saturating_add(1);
+        return entry.gen;
+    }
+    0
+}
+
+/// Returns `true` when `surface_id` has been idle for at least `idle_ms` and is currently attached.
+pub fn is_surface_cdp_idle_for_detach(surface_id: &str, now_ms: u64, idle_ms: u64) -> bool {
+    let attached = telemetry_map()
+        .lock()
+        .ok()
+        .and_then(|m| m.get(surface_id).map(|s| s.attached))
+        .unwrap_or(false);
+    if !attached {
+        return false;
+    }
+    cdp_activity_map()
+        .lock()
+        .ok()
+        .and_then(|m| m.get(surface_id).copied())
+        .is_some_and(|act| now_ms.saturating_sub(act.last_activity_ms) >= idle_ms)
+}
+
+/// Flips telemetry attachment state to `false` so the next CDP tool call re-attaches transparently.
+pub fn mark_surface_cdp_detached(surface_id: &str) -> bool {
+    if let Ok(mut map) = telemetry_map().lock() {
+        if let Some(entry) = map.get_mut(surface_id) {
+            if entry.attached {
+                entry.attached = false;
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Schedules automatic CDP domain detachment after 30s of zero agent tool activity.
+pub fn schedule_idle_cdp_detach(app: Option<&tauri::AppHandle>, surface_id: &str) {
+    let expected_gen = touch_surface_cdp_activity(surface_id);
+    let sid = surface_id.to_string();
+    let app_opt = app
+        .cloned()
+        .or_else(crate::browser::cached_app_handle)
+        .or_else(|| crate::get_app_handle().cloned());
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(IDLE_CDP_DETACH_MS)).await;
+        let still_idle = cdp_activity_map()
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&sid).copied())
+            .is_some_and(|act| act.gen == expected_gen);
+        if !still_idle {
+            return;
+        }
+        if !mark_surface_cdp_detached(&sid) {
+            return;
+        }
+        let disable_calls = vec![
+            ("Page.disable", json!({})),
+            ("Network.disable", json!({})),
+            ("Runtime.disable", json!({})),
+            ("DOM.disable", json!({})),
+            ("Accessibility.disable", json!({})),
+        ];
+        if crate::browser_chrome_attach::is_chrome_surface(&sid) {
+            let _ = call_cdp_sequence_on_sta(CdpTarget::LocalChrome(&sid), disable_calls, 1500).await;
+        } else if let Some(ref handle) = app_opt {
+            if let Some(wv) = crate::browser::webview_for_surface(handle, &sid) {
+                let _ = call_cdp_sequence_on_sta(CdpTarget::WebView2(&wv), disable_calls, 1500).await;
+            }
+        }
+    });
 }
 

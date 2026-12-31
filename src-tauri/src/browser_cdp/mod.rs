@@ -55,14 +55,16 @@ pub use screenshot::{capture_screenshot, capture_screenshot_with_options, Screen
 pub use snapshot::{capture_ax_snapshot, capture_ax_snapshot_with_options};
 pub use telemetry::{
     browser_capture_visual_sight, browser_find_in_page, build_browser_agent_step_payload,
-    clear_surface_cdp_state, get_browser_diagnostics, nav_wait_state, notify_surface_takeover,
-    snapshot_diagnostics, AxSnapshotIndex, ConsoleEntry, IndexedAxRef, NavWaitState, NetworkEntry,
+    clear_surface_cdp_state, get_browser_diagnostics, invalidate_browser_policy_cache,
+    nav_wait_state, notify_surface_takeover, snapshot_diagnostics, update_cached_browser_policy,
+    AxSnapshotIndex, ConsoleEntry, IndexedAxRef, NavWaitState, NetworkEntry,
     SnapshotFilterOptions, TabTelemetryState,
 };
 pub use transport::{
-    call_cdp, call_cdp_sequence_on_sta, normalize_cdp_endpoint, pick_cdp_page_target,
-    shutdown_managed_headless_chromium, CdpBackend, CdpEndpoint, CdpTarget, CdpTransport,
-    ExternalWsCdpTransport,
+    call_cdp, call_cdp_sequence_on_sta, is_surface_cdp_idle_for_detach, mark_surface_cdp_detached,
+    normalize_cdp_endpoint, pick_cdp_page_target, schedule_idle_cdp_detach,
+    shutdown_managed_headless_chromium, touch_surface_cdp_activity, CdpBackend, CdpEndpoint,
+    CdpTarget, CdpTransport, ExternalWsCdpTransport, IDLE_CDP_DETACH_MS,
 };
 #[cfg(windows)]
 pub use transport::WebView2CdpTransport;

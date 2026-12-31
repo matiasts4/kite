@@ -26,7 +26,7 @@ pub fn active_engine_mode() -> BrowserEngineMode {
         .unwrap_or_default()
 }
 
-/// Returns the persisted AI agent browser engine (`blood` default, or `webview2`).
+/// Returns the persisted AI agent browser engine (`built_in_isolated` default, or `local_chrome`).
 pub fn active_agent_engine() -> AgentBrowserEngine {
     if let Ok(raw) = std::env::var("KITE_AGENT_BROWSER_ENGINE") {
         if let Some(engine) = AgentBrowserEngine::parse_lossy(&raw) {
@@ -56,9 +56,9 @@ pub fn is_browser_disabled() -> bool {
     active_engine_mode().is_disabled()
 }
 
-/// True when AI agents (`kite_browser`) should prefer Blood Browser (with WebView2 fallback).
+/// Blood Browser is retired as an automatic agent runtime.
 pub fn should_agents_use_blood() -> bool {
-    !is_browser_disabled() && active_agent_engine().is_blood()
+    false
 }
 
 /// Cleanly stops any managed Blood Browser process or Docker container (safe on exit).

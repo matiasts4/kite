@@ -1,5 +1,6 @@
 use super::*;
 use std::sync::Mutex;
+use uuid::Uuid;
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
@@ -231,8 +232,9 @@ fn pauses_for_user_on_sensitive_pages_even_when_domain_allowed() {
 }
 
 #[test]
-fn auto_allows_all_loopback_urls_when_enabled() {
+fn auto_allows_discovered_loopback_ports_only_when_enabled() {
     let policy = BrowserActuationPolicy::default();
+    let discovered = [5173, 9000, 8080, 3000, 8443];
     for url in [
         "http://localhost:5173/",
         "http://localhost:9000/preview.html",
@@ -242,20 +244,38 @@ fn auto_allows_all_loopback_urls_when_enabled() {
         "https://localhost:8443/app",
     ] {
         assert_eq!(
-            evaluate_navigation_url(url, &policy, &[]),
+            evaluate_navigation_url(url, &policy, &discovered),
             PolicyDecision::Allow,
-            "expected loopback URL to be allowed by default: {url}"
+            "expected discovered loopback URL to be allowed: {url}"
         );
     }
 
+    // Undiscovered loopback ports require explicit per-port approval (no blind loopback wildcard).
+    assert!(matches!(
+        evaluate_navigation_url("http://localhost:9876/", &policy, &discovered),
+        PolicyDecision::Ask { ref rule_hint, .. } if rule_hint == "localhost:9876"
+    ));
+    assert!(matches!(
+        evaluate_navigation_url("http://127.0.0.1:8081/", &policy, &[]),
+        PolicyDecision::Ask { ref rule_hint, .. } if rule_hint == "127.0.0.1:8081"
+    ));
+
     // External URLs still ask for approval by default.
     assert!(matches!(
-        evaluate_navigation_url("https://example.com/", &policy, &[]),
+        evaluate_navigation_url("https://example.com/", &policy, &discovered),
         PolicyDecision::Ask { .. }
     ));
 
-    // Explicit Deny / Ask rules and sensitive-page pauses still win over loopback auto-allow.
+    // Explicit Deny / Ask rules and sensitive-page pauses still win over discovered loopback auto-allow.
     let mut restricted = policy.clone();
+    add_or_update_rule(
+        &mut restricted,
+        "localhost:5173",
+        PolicyDecision::Ask {
+            reason: "Confirm port 5173".to_string(),
+            rule_hint: "localhost:5173".to_string(),
+        },
+    );
     add_or_update_rule(
         &mut restricted,
         "localhost:9999",
@@ -264,11 +284,15 @@ fn auto_allows_all_loopback_urls_when_enabled() {
         },
     );
     assert!(matches!(
-        evaluate_navigation_url("http://localhost:9999/", &restricted, &[]),
+        evaluate_navigation_url("http://localhost:5173/", &restricted, &[5173]),
+        PolicyDecision::Ask { .. }
+    ));
+    assert!(matches!(
+        evaluate_navigation_url("http://localhost:9999/", &restricted, &[9999]),
         PolicyDecision::Deny { .. }
     ));
     assert!(matches!(
-        evaluate_navigation_url("http://localhost:5173/oauth/authorize?client_id=x", &policy, &[]),
+        evaluate_navigation_url("http://localhost:5173/oauth/authorize?client_id=x", &policy, &[5173]),
         PolicyDecision::PauseForUser {
             kind: SensitivePageKind::SignIn,
             ..
@@ -578,6 +602,225 @@ fn download_policy_blocks_executables_gates_blob_data_and_honors_rules() {
         evaluate_download_request("https://evil.example.com/a.pdf", "a.pdf", false, &policy),
         PolicyDecision::Deny { .. }
     ));
+
+    clear_approval_registry_for_tests();
+    std::env::remove_var("KITE_BROWSER_POLICY_PATH");
+    let _ = fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn specificity_ranking_lets_specific_allow_beat_wildcard_ask_and_breaks_ties_deny_ask_allow() {
+    let mut policy = BrowserActuationPolicy {
+        auto_allow_discovered_loopback: false,
+        ..Default::default()
+    };
+    // Global wildcard Ask + subdomain wildcard Ask
+    policy.rules.push(DomainRule {
+        pattern: "*".to_string(),
+        decision: PolicyDecision::Ask {
+            reason: "Global ask".to_string(),
+            rule_hint: "*".to_string(),
+        },
+    });
+    policy.rules.push(DomainRule {
+        pattern: "*.example.com".to_string(),
+        decision: PolicyDecision::Ask {
+            reason: "Subdomain ask".to_string(),
+            rule_hint: "*.example.com".to_string(),
+        },
+    });
+    // Specific Allow rules MUST beat less-specific Ask rules
+    add_or_update_rule(&mut policy, "staging.example.com", PolicyDecision::Allow);
+    add_or_update_rule(&mut policy, "docs.org", PolicyDecision::Allow);
+    add_or_update_rule(&mut policy, "localhost:3000", PolicyDecision::Allow);
+    policy.rules.push(DomainRule {
+        pattern: "localhost".to_string(),
+        decision: PolicyDecision::Ask {
+            reason: "Bare localhost ask".to_string(),
+            rule_hint: "localhost".to_string(),
+        },
+    });
+
+    // Specific host beats *.example.com Ask and * Ask
+    assert_eq!(
+        evaluate_navigation_url("https://staging.example.com/dashboard", &policy, &[]),
+        PolicyDecision::Allow
+    );
+    // Sibling subdomain still falls back to *.example.com Ask
+    assert!(matches!(
+        evaluate_navigation_url("https://beta.example.com/", &policy, &[]),
+        PolicyDecision::Ask { ref reason, .. } if reason == "Subdomain ask"
+    ));
+    // Apex domain Allow beats global * Ask on both apex and www.
+    assert_eq!(
+        evaluate_navigation_url("https://docs.org/", &policy, &[]),
+        PolicyDecision::Allow
+    );
+    assert_eq!(
+        evaluate_navigation_url("https://www.docs.org/guide", &policy, &[]),
+        PolicyDecision::Allow
+    );
+    // Exact host:port Allow beats bare localhost Ask, while other port still asks
+    assert_eq!(
+        evaluate_navigation_url("http://localhost:3000/app", &policy, &[]),
+        PolicyDecision::Allow
+    );
+    assert!(matches!(
+        evaluate_navigation_url("http://localhost:8080/admin", &policy, &[]),
+        PolicyDecision::Ask { ref reason, .. } if reason == "Bare localhost ask"
+    ));
+
+    // Equal specificity: Deny > Ask > Allow
+    let tie_policy = BrowserActuationPolicy {
+        rules: vec![
+            DomainRule {
+                pattern: "tie.example.net".to_string(),
+                decision: PolicyDecision::Allow,
+            },
+            DomainRule {
+                pattern: "tie.example.net".to_string(),
+                decision: PolicyDecision::Ask {
+                    reason: "Ask tie".to_string(),
+                    rule_hint: "tie.example.net".to_string(),
+                },
+            },
+        ],
+        ..Default::default()
+    };
+    assert!(matches!(
+        evaluate_navigation_url("https://tie.example.net/", &tie_policy, &[]),
+        PolicyDecision::Ask { .. }
+    ));
+
+    let mut deny_tie = tie_policy;
+    deny_tie.rules.push(DomainRule {
+        pattern: "tie.example.net".to_string(),
+        decision: PolicyDecision::Deny {
+            reason: "Deny tie".to_string(),
+        },
+    });
+    assert!(matches!(
+        evaluate_navigation_url("https://tie.example.net/", &deny_tie, &[]),
+        PolicyDecision::Deny { .. }
+    ));
+}
+
+#[test]
+fn allow_domain_canonicalizes_apex_www_and_coalesces_concurrent_waiters() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_approval_registry_for_tests();
+    let temp_dir = std::env::temp_dir().join(format!("kite-bpol-coalesce-{}", Uuid::new_v4()));
+    let policy_path = temp_dir.join("browser_policy.json");
+    std::env::set_var("KITE_BROWSER_POLICY_PATH", &policy_path);
+
+    // 1. Concurrent requests for example.com and www.example.com coalesce onto ONE approval ID
+    let (meta1, mut rx1, created1) = enqueue_approval_coalesced(
+        ApprovalKind::Navigation,
+        "https://www.example.com/",
+        "www.example.com",
+        "Approve www.example.com",
+        Some("tab-1"),
+        Some("t-1"),
+    );
+    let (meta2, mut rx2, created2) = enqueue_approval_coalesced(
+        ApprovalKind::Navigation,
+        "https://example.com/home",
+        "example.com",
+        "Approve example.com",
+        Some("tab-2"),
+        Some("t-2"),
+    );
+    assert!(created1);
+    assert!(!created2);
+    assert_eq!(meta1.id, meta2.id);
+    assert_eq!(list_pending_approvals().len(), 1);
+
+    // Resolving AllowDomain wakes BOTH waiters and covers both apex & www. redirects
+    let (_, policy_after) =
+        resolve_pending_approval(&meta1.id, ApprovalResolution::AllowDomain, false)
+            .expect("resolve allow domain");
+    assert_eq!(rx1.try_recv().unwrap(), ApprovalResolution::AllowDomain);
+    assert_eq!(rx2.try_recv().unwrap(), ApprovalResolution::AllowDomain);
+    assert_eq!(
+        evaluate_navigation_url("https://example.com/redirected", &policy_after, &[]),
+        PolicyDecision::Allow
+    );
+    assert_eq!(
+        evaluate_navigation_url("https://www.example.com/redirected", &policy_after, &[]),
+        PolicyDecision::Allow
+    );
+    assert_eq!(
+        evaluate_navigation_url("http://example.com/", &policy_after, &[]),
+        PolicyDecision::Allow
+    );
+    // Persisted on disk for subsequent fresh loads
+    let reloaded = load_policy_from_disk().expect("reload from disk");
+    assert_eq!(
+        evaluate_navigation_url("https://example.com/next", &reloaded, &[]),
+        PolicyDecision::Allow
+    );
+
+    // 2. Orphaned waiter cancellation preserves active sibling waiters until the last drops
+    let (m_a, rx_a, c_a) = enqueue_approval_coalesced(
+        ApprovalKind::Navigation,
+        "https://slow.example.org/",
+        "slow.example.org",
+        "Slow approval",
+        None,
+        None,
+    );
+    let (m_b, rx_b, c_b) = enqueue_approval_coalesced(
+        ApprovalKind::Navigation,
+        "https://slow.example.org/2",
+        "slow.example.org",
+        "Slow approval",
+        None,
+        None,
+    );
+    assert!(c_a && !c_b && m_a.id == m_b.id);
+    drop(rx_a);
+    // Waiter B is still alive, so entry must stay pending
+    assert!(cancel_pending_approval_if_orphaned(&m_a.id).is_none());
+    assert_eq!(list_pending_approvals().len(), 1);
+    drop(rx_b);
+    // Now zero live waiters remain -> entry is removed and returned for resolved broadcast
+    let removed = cancel_pending_approval_if_orphaned(&m_a.id);
+    assert_eq!(removed.as_ref().map(|m| m.id.as_str()), Some(m_a.id.as_str()));
+    assert!(list_pending_approvals().is_empty());
+
+    // 3. AllowOnce covers immediate www/apex redirect hop and expires cleanly without leaking forever
+    let (once_meta, mut once_rx, _) = enqueue_approval_coalesced(
+        ApprovalKind::Navigation,
+        "https://one-shot.example.io/",
+        "one-shot.example.io",
+        "Allow once",
+        None,
+        None,
+    );
+    resolve_pending_approval(&once_meta.id, ApprovalResolution::AllowOnce, false)
+        .expect("allow once");
+    assert_eq!(once_rx.try_recv().unwrap(), ApprovalResolution::AllowOnce);
+    assert!(is_session_approved(ApprovalKind::Navigation, "one-shot.example.io"));
+    assert!(is_session_approved(ApprovalKind::Navigation, "www.one-shot.example.io"));
+    assert!(consume_session_approval(ApprovalKind::Navigation, "www.one-shot.example.io"));
+    assert!(consume_session_approval(ApprovalKind::Navigation, "one-shot.example.io"));
+    // Exhausted after immediate redirect hop uses
+    assert!(!is_session_approved(ApprovalKind::Navigation, "one-shot.example.io"));
+
+    // Also verify TTL expiration
+    let (once_meta2, _, _) = enqueue_approval_coalesced(
+        ApprovalKind::Navigation,
+        "https://ttl.example.io/",
+        "ttl.example.io",
+        "Allow once ttl",
+        None,
+        None,
+    );
+    resolve_pending_approval(&once_meta2.id, ApprovalResolution::AllowOnce, false)
+        .expect("allow once ttl");
+    assert!(is_session_approved(ApprovalKind::Navigation, "ttl.example.io"));
+    expire_allow_once_for_tests(ApprovalKind::Navigation, "ttl.example.io");
+    assert!(!is_session_approved(ApprovalKind::Navigation, "ttl.example.io"));
 
     clear_approval_registry_for_tests();
     std::env::remove_var("KITE_BROWSER_POLICY_PATH");

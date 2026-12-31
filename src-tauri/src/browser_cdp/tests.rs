@@ -337,6 +337,57 @@ fn verifies_runtime_binding_stop_nonce_triggers_takeover_only_on_match() {
     );
     assert!(browser::is_agent_takeover_requested(sid));
 
+    // Resume (`resume:<nonce>` / `done:<nonce>`) restores agent control cleanly.
+    ingest_cdp_event(
+        sid,
+        "Runtime.bindingCalled",
+        &json!({ "name": "__kiteAgentControl", "payload": format!("resume:{nonce}") }),
+    );
+    assert!(!browser::is_agent_takeover_requested(sid));
+
+    // Instant Esc / viewport-click takeover (`takeover:<nonce>`) pauses & cancels pending waits.
+    ingest_cdp_event(
+        sid,
+        "Runtime.bindingCalled",
+        &json!({ "name": "__kiteAgentControl", "payload": format!("takeover:{nonce}") }),
+    );
+    assert!(browser::is_agent_takeover_requested(sid));
+
+    // Detach (`detach:<nonce>`) keeps agent disengaged cleanly.
+    ingest_cdp_event(
+        sid,
+        "Runtime.bindingCalled",
+        &json!({ "name": "__kiteAgentControl", "payload": format!("detach:{nonce}") }),
+    );
+    assert!(browser::is_agent_takeover_requested(sid));
+
+    clear_surface_cdp_state(sid);
+}
+
+#[test]
+fn idle_cdp_auto_detach_state_machine_detaches_after_inactivity_and_reattaches() {
+    let sid = "idle-cdp-detach-test";
+    clear_surface_cdp_state(sid);
+    {
+        let mut map = telemetry_map().lock().unwrap();
+        map.entry(sid.to_string()).or_default().attached = true;
+    }
+    touch_surface_cdp_activity(sid);
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    // Immediately after activity -> NOT idle
+    assert!(!is_surface_cdp_idle_for_detach(sid, now + 5_000, IDLE_CDP_DETACH_MS));
+    // After 30s inactivity -> eligible for auto-detach
+    assert!(is_surface_cdp_idle_for_detach(sid, now + IDLE_CDP_DETACH_MS + 100, IDLE_CDP_DETACH_MS));
+
+    assert!(mark_surface_cdp_detached(sid));
+    // Already detached -> idempotent false
+    assert!(!mark_surface_cdp_detached(sid));
+    assert!(!is_surface_cdp_idle_for_detach(sid, now + IDLE_CDP_DETACH_MS + 100, IDLE_CDP_DETACH_MS));
+
     clear_surface_cdp_state(sid);
 }
 

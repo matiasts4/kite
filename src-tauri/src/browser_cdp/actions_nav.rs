@@ -10,9 +10,8 @@ use crate::browser_cdp_dom::{
     build_fused_actionability_and_box_script, parse_actionability_result, parse_key_combo,
 };
 use crate::browser_policy::{
-    self, cancel_pending_approval, enqueue_approval,
-    is_session_approved, ApprovalKind,
-    ApprovalResolution,
+    self, cancel_pending_approval_if_orphaned, consume_session_approval,
+    enqueue_approval_coalesced, ApprovalKind, ApprovalResolution,
 };
 #[allow(unused_imports)]
 use super::*;
@@ -50,6 +49,19 @@ pub async fn set_viewport_emulation<'a>(
         )
         .await
         .map(|_| ()),
+        CdpTarget::LocalChrome(surface_id) => call_cdp(
+            CdpTarget::LocalChrome(surface_id),
+            "Emulation.setDeviceMetricsOverride",
+            json!({
+                "width": width.clamp(320, 3840),
+                "height": height.clamp(240, 2160),
+                "deviceScaleFactor": 0,
+                "mobile": mobile,
+            }),
+            4000,
+        )
+        .await
+        .map(|_| ()),
     }
 }
 
@@ -63,7 +75,7 @@ pub(super) async fn await_policy_approval(
     thread_id: Option<&str>,
     request: &Value,
 ) -> Result<(), Value> {
-    if is_session_approved(kind, rule_hint) {
+    if consume_session_approval(kind, rule_hint) {
         return Ok(());
     }
 
@@ -73,14 +85,26 @@ pub(super) async fn await_policy_approval(
         .and_then(Value::as_bool)
         .unwrap_or(true);
 
-    let (meta, rx) = enqueue_approval(kind, url, rule_hint, reason, surface_id, thread_id);
-    if let Some(app_handle) = app {
-        let _ = tauri::Emitter::emit(app_handle, "browser:approval-requested", &meta);
+    let effective_app = crate::browser_approval_hub::resolve_gui_app_handle(app);
+    let (meta, rx, created_new) =
+        enqueue_approval_coalesced(kind, url, rule_hint, reason, surface_id, thread_id);
+    if created_new {
+        crate::browser_approval_hub::emit_approval_requested(effective_app.as_ref(), &meta);
     }
 
-    if app.is_none() || !wait_for_approval {
-        if app.is_none() {
-            cancel_pending_approval(&meta.id);
+    if effective_app.is_none() || !wait_for_approval {
+        if effective_app.is_none() {
+            drop(rx);
+            if let Some(removed) = cancel_pending_approval_if_orphaned(&meta.id) {
+                crate::browser_approval_hub::emit_approval_resolved(
+                    None,
+                    &removed.id,
+                    None,
+                    false,
+                    Some(&removed),
+                    None,
+                );
+            }
         }
         return Err(json!({
             "ok": false,
@@ -89,7 +113,7 @@ pub(super) async fn await_policy_approval(
             "approvalId": meta.id,
             "kind": kind,
             "reason": reason,
-            "ruleHint": rule_hint
+            "ruleHint": meta.rule_hint
         }));
     }
 
@@ -106,10 +130,19 @@ pub(super) async fn await_policy_approval(
             "ok": false,
             "blocked": true,
             "decision": "deny",
-            "reason": format!("User denied browser action on {rule_hint}")
+            "reason": format!("User denied browser action on {}", meta.rule_hint)
         })),
         Ok(Err(_)) | Err(_) => {
-            cancel_pending_approval(&meta.id);
+            if let Some(removed) = cancel_pending_approval_if_orphaned(&meta.id) {
+                crate::browser_approval_hub::emit_approval_resolved(
+                    effective_app.as_ref(),
+                    &removed.id,
+                    None,
+                    true,
+                    Some(&removed),
+                    None,
+                );
+            }
             Err(json!({
                 "ok": false,
                 "requiresApproval": true,
@@ -117,7 +150,7 @@ pub(super) async fn await_policy_approval(
                 "decision": "ask",
                 "approvalId": meta.id,
                 "reason": reason,
-                "ruleHint": rule_hint
+                "ruleHint": meta.rule_hint
             }))
         }
     }

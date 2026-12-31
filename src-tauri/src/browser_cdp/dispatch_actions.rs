@@ -205,7 +205,8 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
             };
             let url = normalized_url.as_str();
             let policy = cached_browser_policy();
-            match evaluate_navigation_url(url, &policy, &[]) {
+            let discovered_ports = discovered_local_ports_for_url(url).await;
+            match evaluate_navigation_url(url, &policy, &discovered_ports) {
                 PolicyDecision::Allow => {}
                 PolicyDecision::Deny { reason } => {
                     if let Some(sid) = explicit_surface_id(request) {
@@ -300,19 +301,42 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                     browser::surface_loading_state(sid).map(|(_, seq, prev_url)| (seq, prev_url))
                 });
 
-            let requested_is_existing_webview2 = requested_sid.as_deref().is_some_and(|sid| {
-                !crate::blood_browser::session::is_blood_surface(sid)
-                    && browser::surfaces()
-                        .lock()
-                        .map(|m| m.contains_key(sid))
-                        .unwrap_or(false)
-            });
             let requested_is_blood = requested_sid
                 .as_deref()
                 .is_some_and(crate::blood_browser::session::is_blood_surface);
-            let try_blood = requested_is_blood
-                || (!requested_is_existing_webview2
-                    && crate::blood_browser::should_agents_use_blood());
+            // Blood Browser default is retired; never auto-bootstrap Blood on normal agent `open`.
+            let try_blood = requested_is_blood;
+
+            let requested_is_chrome = requested_sid
+                .as_deref()
+                .is_some_and(crate::browser_chrome_attach::is_chrome_surface);
+            if requested_is_chrome
+                || (!isolated
+                    && !requested_is_blood
+                    && crate::browser_chrome_attach::should_agents_use_local_chrome())
+            {
+                if let Some(resp) = crate::browser_chrome_attach::try_execute_local_chrome_open(
+                    app,
+                    url,
+                    requested_sid.as_deref(),
+                    dock_owner_thread_id.as_deref(),
+                    new_tab,
+                    background,
+                    wait_until,
+                    wait_timeout_ms,
+                    include_snapshot,
+                    request,
+                    &policy,
+                    session_id,
+                    agent,
+                    provider,
+                    model,
+                )
+                .await
+                {
+                    return resp;
+                }
+            }
 
             let _cdp_permit = browser_cdp_concurrency_semaphore().acquire().await.ok();
             let mut blood_fallback_reason: Option<String> = None;
@@ -563,6 +587,17 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                         &webview,
                     );
                     let _ = ensure_telemetry_attached(&placement.surface_id, &webview).await;
+                    let filter_profile = crate::browser_network_filter::resolve_surface_filter_profile(
+                        background || !actually_revealed,
+                        &policy.discard_policy,
+                    );
+                    let _ = crate::browser_network_filter::apply_network_filter_profile(
+                        &placement.surface_id,
+                        &webview,
+                        filter_profile,
+                    )
+                    .await;
+                    schedule_idle_cdp_detach(Some(app_handle), &placement.surface_id);
                     let explicit_viewport =
                         request.get("width").is_some() || request.get("height").is_some();
                     let needs_fallback_bg_viewport = !explicit_viewport
@@ -768,6 +803,11 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                 return json!({ "ok": false, "error": "surfaceId / tab_id is required" });
             };
             clear_surface_cdp_state(&sid);
+            crate::browser_network_filter::clear_surface_filter_state(&sid);
+            if crate::browser_chrome_attach::is_chrome_surface(&sid) {
+                let _ = crate::browser_chrome_attach::close_kite_owned_chrome_tab(&sid).await;
+                return json!({ "ok": true, "action": "close", "surfaceId": sid, "closed": true });
+            }
             if let Ok(engine) = crate::context_monitor::shared_context_engine() {
                 let _ = engine.browser_cache().invalidate_tab(session_id, &sid);
             }

@@ -670,6 +670,13 @@
   border-radius: var(--control-radius, 8px);
   border: 1px solid var(--separator);
   background: var(--pane);
+  overflow: hidden;
+}
+
+.craft-lab__argos-zoom--wide {
+  width: auto;
+  min-width: 112px;
+  padding: 0 12px;
 }
 
 .craft-lab__argos-zoom-inner {
@@ -678,6 +685,10 @@
   justify-content: center;
   transform: scale(2);
   transform-origin: center;
+}
+
+.craft-lab__argos-zoom-inner--chip {
+  transform: scale(1.4);
 }
 
 .craft-lab__argos-zoom--btn {

@@ -52,10 +52,16 @@ export const ThreadChangedFilesHudChip: React.FC<ThreadChangedFilesHudChipProps>
 
   const formattedFiles = useMemo(
     () =>
-      files.map((file) => ({
-        file,
-        display: formatDisplayPath(file.path, workspaceName),
-      })),
+      files.map((file) => {
+        const display = formatDisplayPath(file.path, workspaceName);
+        const normalized = display.replace(/\\/g, '/');
+        const slashIdx = normalized.lastIndexOf('/');
+        return {
+          file,
+          dir: slashIdx >= 0 ? normalized.slice(0, slashIdx) : '',
+          name: slashIdx >= 0 ? normalized.slice(slashIdx + 1) : normalized,
+        };
+      }),
     [files, workspaceName],
   );
 
@@ -249,7 +255,7 @@ export const ThreadChangedFilesHudChip: React.FC<ThreadChangedFilesHudChipProps>
           style={popoverStyle}
         >
           <ul className="thread-hud-changes__list scroll-quiet">
-            {formattedFiles.map(({ file, display }) => (
+            {formattedFiles.map(({ file, dir, name }) => (
               <li key={file.path} className="thread-hud-changes__item">
                 <button
                   type="button"
@@ -258,7 +264,14 @@ export const ThreadChangedFilesHudChip: React.FC<ThreadChangedFilesHudChipProps>
                   title={file.path}
                 >
                   <FileCodeIcon size={12} className="thread-hud-changes__file-icon" />
-                  <span className="thread-hud-changes__file-path">{display}</span>
+                  <span className="thread-hud-changes__file-path">
+                    {dir ? (
+                      <span className="thread-hud-changes__file-dir">
+                        <bdi>{dir}/</bdi>
+                      </span>
+                    ) : null}
+                    <span className="thread-hud-changes__file-name">{name}</span>
+                  </span>
                   <DiffStatLabel additions={file.additions} deletions={file.deletions} />
                 </button>
               </li>

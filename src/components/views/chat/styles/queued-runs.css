@@ -18,7 +18,10 @@
 
 .kite-composer-shell[data-top-fused='true'] .kite-composer-top-strip-wrap--queued .queued-runs {
   border-radius: var(--card-radius, 12px) var(--card-radius, 12px) 0 0;
-  border-color: var(--glass-border, var(--chat-composer-outline, var(--vl-stroke)));
+  border-color: var(
+    --glass-border,
+    var(--chat-composer-outline, var(--vl-stroke, var(--separator)))
+  );
   border-bottom: none;
   background: var(
     --glass-composer-strip-bg,
@@ -36,7 +39,7 @@
     --glass-composer-strip-bg,
     color-mix(in srgb, var(--pane) 88%, transparent)
   );
-  border-color: var(--glass-border, var(--vl-stroke));
+  border-color: var(--glass-border, var(--vl-stroke, var(--separator)));
 }
 
 .kite-composer-shell[data-top-fused='true'] .kite-composer-main {
@@ -51,7 +54,7 @@
   border-color: color-mix(
     in srgb,
     var(--accent) 45%,
-    var(--glass-border, var(--vl-stroke))
+    var(--glass-border, var(--vl-stroke, var(--separator)))
   );
 }
 
@@ -62,7 +65,7 @@
 .queued-runs {
   width: 100%;
   border-radius: var(--card-radius, 12px);
-  border: 1px solid var(--control-stroke, var(--glass-border, var(--vl-stroke)));
+  border: 1px solid var(--control-stroke, var(--glass-border, var(--vl-stroke, var(--separator))));
   background:
     linear-gradient(
       180deg,

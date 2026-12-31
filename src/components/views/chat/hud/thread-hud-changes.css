@@ -239,12 +239,38 @@
 .thread-hud-changes__file-path {
   flex: 1 1 auto;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  display: flex;
+  align-items: baseline;
   white-space: nowrap;
+  overflow: hidden;
   font-family: var(--font-mono, monospace);
   font-size: var(--text-meta, 11px);
   color: inherit;
+}
+
+.thread-hud-changes__file-dir {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  color: var(--text-tertiary, var(--text-faint));
+}
+
+.thread-hud-changes__file-dir > bdi {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.thread-hud-changes__file-name {
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+  font-weight: var(--weight-medium, 500);
 }
 
 /* Wide docked top-right HUD (>= 880px): stacks directly above Tasks with shared card width */

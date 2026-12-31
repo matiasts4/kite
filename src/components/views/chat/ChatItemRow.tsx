@@ -407,7 +407,7 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
         disabled={pinBusy}
         onClick={() => void handleTogglePin()}
       >
-        <Pin size={13} strokeWidth={1.75} aria-hidden="true" />
+        <Pin size={11} strokeWidth={1.65} aria-hidden="true" />
         <span className="sr-only">{isPinned ? t('pinnedMessage') : t('pinMessage')}</span>
       </button>
     ) : null;
@@ -587,7 +587,7 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
               setTimeout(() => setCopiedUser(false), 1500);
             }}
           >
-            {copiedUser ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
+            {copiedUser ? <CheckIcon size={11} /> : <CopyIcon size={11} />}
             <span className="sr-only">{copiedUser ? t('copied') : t('copy')}</span>
           </button>
           {pinActionButton}
@@ -612,7 +612,7 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
                 });
               }}
             >
-              <PencilIcon size={13} />
+              <PencilIcon size={11} />
               <span className="sr-only">{t('editFromHere')}</span>
             </button>
           )}
@@ -641,7 +641,7 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
                     });
                 }}
               >
-                <PencilIcon size={12} />
+                <PencilIcon size={11} />
                 <span>{t('rewindKeepFiles')}</span>
               </button>
               <button
@@ -669,7 +669,7 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
                     });
                 }}
               >
-                <FileCodeIcon size={12} />
+                <FileCodeIcon size={11} />
                 <span>{t('restoreFilesToo')}</span>
               </button>
               {restoreError ? <p role="alert">{restoreError}</p> : null}
@@ -894,7 +894,7 @@ const ChatItemRowInner: React.FC<ChatItemRowProps> = ({
                 setTimeout(() => setCopiedAssistant(false), 1500);
               }}
             >
-              {copiedAssistant ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
+              {copiedAssistant ? <CheckIcon size={11} /> : <CopyIcon size={11} />}
               <span className="sr-only">{copiedAssistant ? t('copied') : t('copy')}</span>
             </button>
             {pinActionButton}

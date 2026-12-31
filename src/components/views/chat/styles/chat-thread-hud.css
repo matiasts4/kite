@@ -281,7 +281,7 @@
 }
 
 /* ==========================================================================
-   In-Thread Connected Execution Timeline (TaskListTimelineRow + Spine)
+   In-Thread Calm Execution Timeline (TaskListTimelineRow + Spine)
    ========================================================================== */
 
 .chat-task-row {
@@ -289,46 +289,35 @@
   flex-direction: column;
   width: 100%;
   min-width: 0;
-  margin: 10px 0;
-  border: 1px solid var(--control-stroke, var(--vl-stroke, var(--separator)));
+  margin: 8px 0;
+  border: 1px solid var(--separator);
   border-radius: var(--card-radius, 12px);
-  background:
-    linear-gradient(
-      180deg,
-      color-mix(in srgb, var(--text-primary) 2.5%, transparent) 0%,
-      transparent 48%
-    ),
-    var(--glass-elevated-bg, var(--composer, var(--pane)));
-  box-shadow:
-    inset 0 1px 0 color-mix(in srgb, var(--text-primary) 7%, transparent),
-    0 6px 20px -14px rgba(0, 0, 0, 0.55);
+  background: var(--glass-elevated-bg, var(--composer, var(--pane)));
   overflow: hidden;
   box-sizing: border-box;
-  transition:
-    border-color var(--duration-ink, 120ms) var(--ease-ink, ease),
-    box-shadow var(--duration-ink, 120ms) var(--ease-ink, ease);
+  transition: border-color var(--duration-ink, 120ms) var(--ease-ink, ease);
 }
 
 .chat-task-row:hover,
 .chat-task-row--expanded {
-  border-color: var(--vl-stroke-strong, var(--control-stroke));
+  border-color: var(--control-stroke, var(--vl-stroke-strong));
 }
 
 .chat-task-row__trigger {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   width: 100%;
   min-width: 0;
-  min-height: 46px;
-  padding: 10px 14px 12px;
+  min-height: 38px;
+  padding: 8px 12px 9px;
   border: 0;
   border-radius: 0;
   background: transparent;
   color: var(--text-primary);
   font-family: inherit;
-  font-size: 13px;
+  font-size: 12.5px;
   line-height: 1.35;
   text-align: left;
   cursor: pointer;
@@ -336,7 +325,7 @@
 }
 
 .chat-task-row__trigger:hover {
-  background: color-mix(in srgb, var(--hover-fill) 55%, transparent);
+  background: color-mix(in srgb, var(--hover-fill) 50%, transparent);
 }
 
 .chat-task-row__trigger:focus-visible {
@@ -344,38 +333,41 @@
   outline-offset: -2px;
 }
 
-/* Live SVG Circular Progress Gauge */
+/* Crisp SVG Circular Progress Dial (calm, no pulse halo) */
 .chat-task-row__dial {
   position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 20px;
+  height: 20px;
   flex: none;
 }
 
 .chat-task-row__ring {
   position: absolute;
-  inset: 1px;
+  inset: 0;
   display: block;
 }
 
 .chat-task-row__ring-track {
-  stroke: color-mix(in srgb, var(--text-primary) 12%, transparent);
+  stroke: color-mix(in srgb, var(--text-primary) 13%, transparent);
 }
 
 .chat-task-row__ring-fill {
-  stroke: var(--accent);
-  transition: stroke-dashoffset 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  stroke: var(--text-primary);
+  opacity: 0.72;
+  transition: stroke-dashoffset 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .chat-task-row--done .chat-task-row__ring-fill {
   stroke: var(--status-running);
+  opacity: 1;
 }
 
 .chat-task-row--failed .chat-task-row__ring-fill {
   stroke: var(--status-failed);
+  opacity: 1;
 }
 
 .chat-task-row__icon {
@@ -396,24 +388,10 @@
 }
 
 .chat-task-row__live-core {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
   border-radius: var(--pill-radius, 9999px);
-  background: var(--accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 24%, transparent);
-  animation: chat-task-core-pulse 1.8s ease-in-out infinite;
-}
-
-@keyframes chat-task-core-pulse {
-  0%,
-  100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.55;
-    transform: scale(0.84);
-  }
+  background: var(--text-primary);
 }
 
 .chat-task-row__copy {
@@ -421,7 +399,7 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 2px;
 }
 
 .chat-task-row__headline {
@@ -430,40 +408,9 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text-primary);
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: var(--weight-medium, 500);
   letter-spacing: -0.005em;
-}
-
-/* Segmented mini step-meter inside header */
-.chat-task-row__segments {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  max-width: 168px;
-}
-
-.chat-task-row__seg {
-  flex: 1 1 0;
-  min-width: 10px;
-  max-width: 24px;
-  height: 3px;
-  border-radius: var(--pill-radius, 9999px);
-  background: color-mix(in srgb, var(--text-primary) 12%, transparent);
-  transition: background-color 180ms ease;
-}
-
-.chat-task-row__seg--completed,
-.chat-task-row__seg--skipped {
-  background: var(--status-running);
-}
-
-.chat-task-row__seg--in_progress {
-  background: var(--accent);
-}
-
-.chat-task-row__seg--failed {
-  background: var(--status-failed);
 }
 
 .chat-task-row__trailing {
@@ -474,24 +421,17 @@
 }
 
 .chat-task-row__count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 3px 8px;
-  border-radius: var(--vl-radius-sm, 6px);
-  border: 1px solid var(--separator);
-  background: var(--glass-field-bg, var(--block-fill));
   font-family: var(--font-mono, monospace);
   font-size: 11px;
   font-weight: var(--weight-medium, 500);
   font-variant-numeric: tabular-nums;
   line-height: 1;
-  color: var(--text-primary);
+  color: var(--text-tertiary, var(--text-secondary));
   white-space: nowrap;
 }
 
 .chat-task-row__toggle-label {
-  font-size: var(--text-meta, 11.5px);
+  font-size: 11px;
   font-weight: var(--weight-medium, 500);
   color: var(--text-tertiary, var(--text-faint));
   white-space: nowrap;
@@ -505,7 +445,7 @@
 .chat-task-row__chevron {
   flex: none;
   color: var(--text-tertiary);
-  transition: transform var(--duration-state, 180ms) var(--ease-snappy, ease);
+  transition: transform var(--duration-state, 160ms) var(--ease-snappy, ease);
 }
 
 .chat-task-row__chevron--open {
@@ -513,29 +453,29 @@
   color: var(--text-primary);
 }
 
-/* Recessed Timeline Well */
+/* Calm Timeline Body */
 .chat-task-row__full {
-  padding: 12px 14px 14px;
+  padding: 10px 12px 11px;
   border-top: 1px solid var(--separator);
-  background: color-mix(in srgb, var(--background) 42%, var(--pane));
+  background: color-mix(in srgb, var(--background) 34%, var(--pane));
 }
 
 .chat-task-row__explanation {
-  margin: 0 0 10px;
+  margin: 0 0 8px;
   padding: 0 2px;
   color: var(--text-secondary);
   font-size: 12px;
   line-height: 1.45;
 }
 
-/* Connected Vertical Timeline Spine */
+/* Quiet Connected Vertical Timeline Spine */
 .chat-task-checklist--timeline {
   gap: 0;
 }
 
 .chat-task-timeline__step {
   display: grid;
-  grid-template-columns: 24px minmax(0, 1fr);
+  grid-template-columns: 20px minmax(0, 1fr);
   gap: 10px;
   padding: 0;
   border-radius: 0;
@@ -554,8 +494,8 @@
   position: absolute;
   left: 50%;
   transform: translateX(-50%);
-  width: 1.5px;
-  background: color-mix(in srgb, var(--text-primary) 13%, transparent);
+  width: 1px;
+  background: color-mix(in srgb, var(--text-primary) 12%, transparent);
 }
 
 .chat-task-timeline__stem--top {
@@ -569,7 +509,7 @@
 }
 
 .chat-task-timeline__stem--done {
-  background: color-mix(in srgb, var(--status-running) 48%, transparent);
+  background: color-mix(in srgb, var(--status-running) 38%, transparent);
 }
 
 .chat-task-timeline__node {
@@ -581,7 +521,7 @@
   width: 18px;
   height: 18px;
   border-radius: var(--pill-radius, 9999px);
-  border: 1.5px solid color-mix(in srgb, var(--text-primary) 18%, transparent);
+  border: 1.25px solid color-mix(in srgb, var(--text-primary) 18%, transparent);
   background: var(--pane, var(--background));
   color: var(--text-tertiary);
   box-sizing: border-box;
@@ -589,20 +529,19 @@
 }
 
 .chat-task-timeline__node--completed {
-  border-color: color-mix(in srgb, var(--status-running) 45%, transparent);
-  background: color-mix(in srgb, var(--status-running) 16%, var(--pane));
+  border-color: color-mix(in srgb, var(--status-running) 46%, transparent);
+  background: color-mix(in srgb, var(--status-running) 14%, var(--pane));
   color: var(--status-running);
 }
 
 .chat-task-timeline__node--in_progress {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 16%, var(--pane));
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
+  border-color: color-mix(in srgb, var(--text-primary) 58%, transparent);
+  background: var(--pane, var(--background));
 }
 
 .chat-task-timeline__node--failed {
-  border-color: color-mix(in srgb, var(--status-failed) 55%, transparent);
-  background: color-mix(in srgb, var(--status-failed) 16%, var(--pane));
+  border-color: color-mix(in srgb, var(--status-failed) 52%, transparent);
+  background: color-mix(in srgb, var(--status-failed) 15%, var(--pane));
   color: var(--status-failed);
 }
 
@@ -611,107 +550,72 @@
   color: var(--text-faint);
 }
 
-.chat-task-timeline__pulse-core {
+.chat-task-timeline__active-core {
   width: 6px;
   height: 6px;
   border-radius: var(--pill-radius, 9999px);
-  background: var(--accent);
-  animation: chat-task-core-pulse 1.6s ease-in-out infinite;
+  background: var(--text-primary);
 }
 
 .chat-task-timeline__pending-dot {
   width: 4px;
   height: 4px;
   border-radius: var(--pill-radius, 9999px);
-  background: color-mix(in srgb, var(--text-primary) 24%, transparent);
+  background: color-mix(in srgb, var(--text-primary) 22%, transparent);
 }
 
 .chat-task-timeline__plate {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
-  margin: 3px 0;
-  padding: 7px 11px;
-  border-radius: var(--control-radius, 8px);
-  border: 1px solid transparent;
-  font-size: 13px;
+  margin: 1px 0;
+  padding: 5px 8px;
+  border-radius: var(--vl-radius-sm, 6px);
+  border: 0;
+  font-size: 12.5px;
   line-height: 1.4;
   color: var(--text-secondary);
-  transition:
-    background-color 140ms ease,
-    border-color 140ms ease;
 }
 
 .chat-task-checklist__index {
   flex: none;
   font-family: var(--font-mono, monospace);
-  font-size: 11px;
+  font-size: 10.5px;
   font-variant-numeric: tabular-nums;
   color: var(--text-tertiary, var(--text-faint));
   user-select: none;
 }
 
-/* Completed: calm legible history without harsh strikethrough clutter */
+/* Completed: calm legible history without harsh clutter */
 .chat-task-checklist__item--completed .chat-task-timeline__plate {
-  color: var(--text-secondary);
-  opacity: 0.78;
+  color: var(--text-tertiary, var(--text-secondary));
 }
 
 .chat-task-checklist__item--skipped .chat-task-timeline__plate {
   color: var(--text-faint);
-  opacity: 0.65;
 }
 
-/* Active step spotlight: tactile raised instrument plate */
+/* Active step: pure typographic clarity (no heavy card box, no glow, no badge) */
 .chat-task-checklist__item--in_progress .chat-task-timeline__plate {
-  border-color: color-mix(in srgb, var(--accent) 34%, var(--separator));
-  background:
-    linear-gradient(
-      180deg,
-      color-mix(in srgb, var(--accent) 10%, var(--composer)) 0%,
-      color-mix(in srgb, var(--accent) 4%, var(--pane)) 100%
-    );
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text-primary) 8%, transparent);
+  background: color-mix(in srgb, var(--text-primary) 4%, transparent);
   color: var(--text-primary);
   font-weight: var(--weight-medium, 500);
 }
 
 .chat-task-checklist__item--in_progress .chat-task-checklist__index {
-  color: var(--accent);
+  color: var(--text-secondary);
 }
 
-/* Failed step plate */
+/* Failed step: clean restrained typography */
 .chat-task-checklist__item--failed .chat-task-timeline__plate {
-  border-color: color-mix(in srgb, var(--status-failed) 38%, var(--separator));
-  background: color-mix(in srgb, var(--status-failed) 9%, var(--pane));
+  background: color-mix(in srgb, var(--status-failed) 7%, transparent);
   color: var(--text-primary);
   font-weight: var(--weight-medium, 500);
 }
 
 .chat-task-checklist__item--failed .chat-task-checklist__index {
   color: var(--status-failed);
-}
-
-.chat-task-timeline__state {
-  flex: none;
-  padding: 2px 7px;
-  border-radius: var(--vl-radius-xs, 4px);
-  font-family: var(--font-mono, monospace);
-  font-size: 10.5px;
-  font-weight: var(--weight-medium, 500);
-  line-height: 1.2;
-  white-space: nowrap;
-}
-
-.chat-task-timeline__state--in_progress {
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  color: var(--accent);
-}
-
-.chat-task-timeline__state--failed {
-  background: var(--danger-fill);
-  color: var(--danger-ink, var(--status-failed));
 }
 
 /* ── Container-Query Responsiveness (`chat-thread` on `.chat-surface--thread`) ── */

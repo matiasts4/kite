@@ -489,7 +489,7 @@ export const ChatApprovalCard: React.FC<ChatApprovalCardProps> = ({
                 onClick={() => handleChooseDecision('allowOnce')}
                 className="chat-approval-card__allow-btn chat-approval-card__allow-btn--solo"
               >
-                <Check size={13} strokeWidth={2.4} aria-hidden="true" />
+                <Check size={11} strokeWidth={2.5} aria-hidden="true" />
                 <span>{allowLabel || t('approveOnce')}</span>
               </button>
               {canAllowAllRiskyCommands ? (
@@ -501,7 +501,7 @@ export const ChatApprovalCard: React.FC<ChatApprovalCardProps> = ({
                   onClick={() => handleChooseDecision('allowRiskyCommandsForSession')}
                   className="chat-approval-card__allow-all-btn"
                 >
-                  <CheckCheck size={13} strokeWidth={2.2} aria-hidden="true" />
+                  <CheckCheck size={11} strokeWidth={2.2} aria-hidden="true" />
                   <span>{t('allowAllCommandsInChat')}</span>
                 </button>
               ) : null}
@@ -514,7 +514,7 @@ export const ChatApprovalCard: React.FC<ChatApprovalCardProps> = ({
                 onClick={() => handleChooseDecision('allowOnce')}
                 className="chat-approval-card__allow-btn"
               >
-                <Check size={13} strokeWidth={2.4} aria-hidden="true" />
+                <Check size={11} strokeWidth={2.5} aria-hidden="true" />
                 <span>{allowLabel || t('allow')}</span>
               </button>
               <button
@@ -528,7 +528,7 @@ export const ChatApprovalCard: React.FC<ChatApprovalCardProps> = ({
                 className="chat-approval-card__split-caret"
                 onClick={() => setScopeMenuOpen((prev) => !prev)}
               >
-                <ChevronDown size={13} aria-hidden="true" />
+                <ChevronDown size={11} aria-hidden="true" />
               </button>
             </div>
           )}

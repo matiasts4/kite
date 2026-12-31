@@ -220,7 +220,7 @@ export const ChatPlanPanel: React.FC<ChatPlanPanelProps> = ({
                 disabled={isBusy}
                 onClick={() => setFormMode((m) => (m === 'revise' ? null : 'revise'))}
               >
-                <RefreshCw size={12} aria-hidden="true" />
+                <RefreshCw size={11} aria-hidden="true" />
                 <span>{t('revise')}</span>
               </button>
 
@@ -234,7 +234,7 @@ export const ChatPlanPanel: React.FC<ChatPlanPanelProps> = ({
                   title={t('delegateOddTitle')}
                   onClick={() => setShowSubagentMenu((v) => !v)}
                 >
-                  <Sparkles size={12} aria-hidden="true" />
+                  <Sparkles size={11} aria-hidden="true" />
                   <span>{t('delegateOddBtn')}</span>
                 </button>
                 {showSubagentMenu ? (
@@ -285,7 +285,7 @@ export const ChatPlanPanel: React.FC<ChatPlanPanelProps> = ({
                 onClick={handleCopy}
                 title={copied ? t('copied') : t('copy')}
               >
-                {copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+                {copied ? <Check size={11} aria-hidden="true" /> : <Copy size={11} aria-hidden="true" />}
                 <span>{copied ? t('copied') : t('copy')}</span>
               </button>
               <button
@@ -311,7 +311,7 @@ export const ChatPlanPanel: React.FC<ChatPlanPanelProps> = ({
                 })
               }
             >
-              <Play size={12} strokeWidth={2.4} aria-hidden="true" />
+              <Play size={11} strokeWidth={2.4} aria-hidden="true" />
               <span>{isSubmitting ? t('startingEllipsis') : t('implement')}</span>
             </button>
           </footer>

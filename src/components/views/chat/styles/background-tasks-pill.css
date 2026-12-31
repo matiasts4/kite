@@ -1,42 +1,36 @@
 /* ==========================================================================
-   Kite Code — Composer-Docked Background Process Rail & Live Console Popover
-   Full-width flush instrument strip replacing the stubby standalone pill.
-   Adheres strictly to AGENTS.md §1 (4-tier radii) & §2 (26px/28px controls).
+   Kite Code — Ultra-Compact Background Process Whisper Tab & Console Popover
+   Minimal vertical and horizontal footprint above the composer: hugs content
+   with a calm 5px status dot, inline command preview, and live elapsed clock.
    ========================================================================== */
 
 .bg-tasks-strip {
   width: 100%;
   max-width: var(--chat-content-max-width, 46rem);
-  margin: 0 auto 6px;
+  margin: 0 auto 4px;
   padding: 0 1rem;
   box-sizing: border-box;
   display: flex;
   align-items: center;
 }
 
-/* Flush full-width instrument rail above composer */
+/* Whisper-thin auto-width inline tab (smaller and calmer than the old oval pill) */
 .bg-tasks-pill {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  width: 100%;
-  height: var(--control-row, 28px);
-  padding: 0 10px;
-  border-radius: var(--control-radius, 8px);
+  gap: 6px;
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  padding: 3px 8px 3px 7px;
+  border-radius: var(--vl-radius-sm, 6px);
   border: 1px solid var(--separator, var(--vl-stroke));
-  background:
-    linear-gradient(
-      180deg,
-      color-mix(in srgb, var(--text-primary) 2.5%, transparent) 0%,
-      transparent 100%
-    ),
-    color-mix(in srgb, var(--glass-elevated-bg, var(--composer)) 86%, var(--pane));
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text-primary) 6%, transparent);
+  background: color-mix(in srgb, var(--text-primary) 3%, transparent);
   color: var(--text-secondary);
   font-family: inherit;
-  font-size: var(--text-meta, 11.5px);
+  font-size: 11px;
   font-weight: var(--weight-medium, 500);
-  line-height: 1;
+  line-height: 1.2;
   cursor: pointer;
   user-select: none;
   outline: none;
@@ -49,7 +43,7 @@
 }
 
 .bg-tasks-pill--waiting {
-  border-color: color-mix(in srgb, var(--warning) 34%, var(--separator));
+  border-color: color-mix(in srgb, var(--warning) 32%, var(--separator));
 }
 
 .bg-tasks-pill:hover,
@@ -64,65 +58,16 @@
   outline-offset: -2px;
 }
 
-/* Live 3-bar activity telemetry equalizer */
-.bg-tasks-pill__eq {
-  display: inline-flex;
-  align-items: flex-end;
-  justify-content: center;
-  gap: 2px;
-  width: 12px;
-  height: 11px;
-  flex-shrink: 0;
-  background: transparent;
-}
-
-.bg-tasks-pill__eq > i {
-  display: block;
-  width: 2px;
-  border-radius: var(--pill-radius, 9999px);
-  background: var(--status-running);
-  transform-origin: bottom;
-}
-
-.bg-tasks-pill__eq > i:nth-child(1) {
+.bg-tasks-pill__dot {
+  width: 5px;
   height: 5px;
+  border-radius: var(--pill-radius, 9999px);
+  flex-shrink: 0;
+  background: var(--status-running);
 }
 
-.bg-tasks-pill__eq > i:nth-child(2) {
-  height: 10px;
-}
-
-.bg-tasks-pill__eq > i:nth-child(3) {
-  height: 7px;
-}
-
-.bg-tasks-pill__dot--running > i:nth-child(1) {
-  animation: bg-tasks-eq 1.1s ease-in-out infinite 0s;
-}
-
-.bg-tasks-pill__dot--running > i:nth-child(2) {
-  animation: bg-tasks-eq 1.1s ease-in-out infinite 0.22s;
-}
-
-.bg-tasks-pill__dot--running > i:nth-child(3) {
-  animation: bg-tasks-eq 1.1s ease-in-out infinite 0.44s;
-}
-
-.bg-tasks-pill__dot--waiting > i {
+.bg-tasks-pill__dot--waiting {
   background: var(--warning);
-  height: 6px;
-}
-
-@keyframes bg-tasks-eq {
-  0%,
-  100% {
-    transform: scaleY(0.45);
-    opacity: 0.7;
-  }
-  50% {
-    transform: scaleY(1);
-    opacity: 1;
-  }
 }
 
 .bg-tasks-pill__label {
@@ -136,11 +81,14 @@
 .bg-tasks-pill__lead {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  flex: 1 1 auto;
+  gap: 5px;
   min-width: 0;
-  padding-left: 8px;
-  border-left: 1px solid var(--separator);
+  max-width: 240px;
+}
+
+.bg-tasks-pill__sep {
+  color: var(--text-tertiary, var(--text-faint));
+  flex: none;
 }
 
 .bg-tasks-pill__lead-name {
@@ -148,16 +96,13 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--text-secondary);
+  color: var(--text-tertiary, var(--text-secondary));
   font-family: var(--font-mono, monospace);
-  font-size: 11px;
+  font-size: 10.5px;
 }
 
 .bg-tasks-pill__extra {
   flex: none;
-  padding: 1px 5px;
-  border-radius: var(--vl-radius-xs, 4px);
-  background: var(--chip-fill);
   color: var(--text-tertiary, var(--text-secondary));
   font-family: var(--font-mono, monospace);
   font-size: 10px;
@@ -168,20 +113,19 @@
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  margin-left: auto;
+  gap: 6px;
 }
 
 .bg-tasks-pill__waiting {
   display: inline-flex;
   align-items: center;
-  padding: 2px 6px;
+  padding: 1px 5px;
   border-radius: var(--vl-radius-xs, 4px);
   background: var(--warning-tint);
   color: var(--warning-text, var(--warning));
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: var(--weight-medium, 500);
-  line-height: 1.1;
+  line-height: 1.15;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -189,14 +133,14 @@
 .bg-tasks-pill__clock {
   color: var(--text-tertiary, var(--text-secondary));
   font-family: var(--font-mono, monospace);
-  font-size: 11px;
+  font-size: 10.5px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
 .bg-tasks-pill__chevron {
   flex-shrink: 0;
-  opacity: 0.72;
+  opacity: 0.65;
   transform: rotate(180deg);
   transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -206,23 +150,23 @@
   opacity: 1;
 }
 
-/* Self-contained Fixed Upward Console Popover */
+/* Compact Self-Contained Fixed Upward Console Popover */
 .bg-tasks-popover {
   position: fixed;
   z-index: 1000;
-  width: 384px;
-  max-width: min(384px, calc(100vw - 24px));
-  padding: 8px;
+  width: 340px;
+  max-width: min(340px, calc(100vw - 24px));
+  padding: 6px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
   overflow: hidden;
   border-radius: var(--card-radius, 12px);
   border: 1px solid var(--control-stroke, var(--glass-border, var(--vl-stroke)));
   background: var(--glass-popover-bg, var(--menu-plate, var(--pane)));
   box-shadow:
-    inset 0 1px 0 color-mix(in srgb, var(--text-primary) 8%, transparent),
-    var(--vl-shadow-overlay, 0 20px 48px -14px rgba(0, 0, 0, 0.72));
+    inset 0 1px 0 color-mix(in srgb, var(--text-primary) 7%, transparent),
+    var(--vl-shadow-overlay, 0 16px 36px -14px rgba(0, 0, 0, 0.7));
   color: var(--text-primary);
   box-sizing: border-box;
 }
@@ -231,8 +175,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 2px 4px 6px;
+  gap: 6px;
+  padding: 2px 4px 5px;
   border-bottom: 1px solid var(--separator, var(--vl-stroke));
   flex-shrink: 0;
 }
@@ -245,9 +189,9 @@
 }
 
 .bg-tasks-popover__title {
-  font-size: 12.5px;
+  font-size: 11.5px;
   font-weight: var(--weight-semibold, 600);
-  color: var(--text-primary);
+  color: var(--text-secondary);
   white-space: nowrap;
 }
 
@@ -255,31 +199,31 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 1px 6px;
+  padding: 1px 5px;
   border-radius: var(--vl-radius-xs, 4px);
   background: var(--chip-fill);
-  color: var(--text-secondary);
+  color: var(--text-tertiary, var(--text-secondary));
   font-family: var(--font-mono, monospace);
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: var(--weight-medium, 500);
   font-variant-numeric: tabular-nums;
 }
 
 .bg-tasks-popover__error {
-  padding: 6px 8px;
+  padding: 5px 7px;
   border-radius: var(--vl-radius-sm, 6px);
   border: 1px solid var(--danger-fill-hover);
   background: var(--danger-fill);
   color: var(--danger-ink, var(--status-failed));
-  font-size: var(--text-meta, 11.5px);
+  font-size: 11px;
   line-height: 1.35;
 }
 
 .bg-tasks-popover__list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  max-height: 224px;
+  gap: 3px;
+  max-height: 210px;
   overflow-y: auto;
   overscroll-behavior: contain;
   padding-right: 1px;
@@ -288,11 +232,11 @@
 .bg-tasks-row {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px 10px;
+  gap: 4px;
+  padding: 6px 8px;
   border-radius: var(--control-radius, 8px);
   border: 1px solid var(--separator);
-  background: color-mix(in srgb, var(--background) 38%, var(--pane));
+  background: color-mix(in srgb, var(--background) 34%, var(--pane));
   box-sizing: border-box;
   transition:
     background-color 0.12s ease,
@@ -300,34 +244,34 @@
 }
 
 .bg-tasks-row:hover {
-  background: color-mix(in srgb, var(--hover-fill) 70%, var(--pane));
+  background: color-mix(in srgb, var(--hover-fill) 65%, var(--pane));
   border-color: var(--control-stroke, var(--vl-stroke-strong));
 }
 
 .bg-tasks-row__main {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
   min-width: 0;
 }
 
 .bg-tasks-row__top {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   min-width: 0;
 }
 
 .bg-tasks-row__kind {
   display: inline-flex;
   align-items: center;
-  padding: 2px 6px;
+  padding: 1px 5px;
   border-radius: var(--vl-radius-xs, 4px);
   background: var(--chip-fill);
   border: 1px solid var(--separator);
-  color: var(--text-secondary);
+  color: var(--text-tertiary, var(--text-secondary));
   font-family: var(--font-mono, monospace);
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: var(--weight-medium, 500);
   line-height: 1.2;
   white-space: nowrap;
@@ -335,8 +279,7 @@
 }
 
 .bg-tasks-row__kind--teammate {
-  color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+  color: var(--text-primary);
 }
 
 .bg-tasks-row__title {
@@ -346,7 +289,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text-primary);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: var(--weight-medium, 500);
 }
 
@@ -361,10 +304,10 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: var(--vl-control-sm, 26px);
-  height: var(--vl-control-sm, 26px);
-  padding: 0;
-  border-radius: var(--vl-radius-sm, 6px);
+  width: auto;
+  height: auto;
+  padding: 4px;
+  border-radius: var(--vl-radius-xs, 4px);
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
@@ -383,9 +326,9 @@
 }
 
 .bg-tasks-row__action--active {
-  background: var(--accent-tint);
-  border-color: var(--accent-tint-strong);
-  color: var(--accent);
+  background: var(--selected-fill);
+  border-color: var(--control-stroke);
+  color: var(--text-primary);
 }
 
 .bg-tasks-row__action--danger:hover:not(:disabled) {
@@ -409,7 +352,7 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--text-secondary);
 }
 
@@ -421,8 +364,8 @@
 }
 
 .bg-tasks-row__status-dot {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
   border-radius: var(--pill-radius, 9999px);
   flex-shrink: 0;
   background: var(--status-idle);
@@ -449,15 +392,15 @@
 
 .bg-tasks-row__output {
   margin: 0;
-  padding: 8px 10px;
+  padding: 6px 8px;
   border-radius: var(--vl-radius-sm, 6px);
   border: 1px solid var(--separator);
   background: var(--glass-terminal-bg, var(--terminal-canvas));
   color: var(--text-secondary);
   font-family: var(--font-mono, monospace);
-  font-size: 11.5px;
+  font-size: 11px;
   line-height: 1.45;
-  max-height: 96px;
+  max-height: 88px;
   overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -479,14 +422,14 @@
   justify-content: center;
   gap: 5px;
   width: 100%;
-  height: var(--control-row, 28px);
-  padding: 0 10px;
-  border-radius: var(--control-radius, 8px);
-  border: 1px solid color-mix(in srgb, var(--status-failed) 30%, transparent);
+  height: var(--vl-control-sm, 26px);
+  padding: 0 9px;
+  border-radius: var(--vl-radius-sm, 6px);
+  border: 1px solid color-mix(in srgb, var(--status-failed) 28%, transparent);
   background: var(--danger-fill);
   color: var(--danger-ink, var(--status-failed));
   font-family: inherit;
-  font-size: var(--text-meta, 11.5px);
+  font-size: 11px;
   font-weight: var(--weight-medium, 500);
   cursor: pointer;
   transition:
@@ -509,9 +452,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .bg-tasks-pill__dot--running > i {
-    animation: none;
-  }
   .bg-tasks-pill__chevron {
     transition: none;
   }

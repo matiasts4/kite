@@ -49,40 +49,40 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 10px 10px 6px 14px;
+  padding: 7px 8px 5px 11px;
   box-sizing: border-box;
 }
 
 .queued-runs--collapsed .queued-runs__header {
-  padding-top: 8px;
-  padding-bottom: 8px;
+  padding-top: 6px;
+  padding-bottom: 6px;
 }
 
 .queued-runs__heading {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
   flex: 1 1 auto;
 }
 
 .queued-runs__title {
-  font-size: var(--text-caption, 12px);
+  font-size: 11.5px;
   font-weight: var(--weight-medium, 500);
-  line-height: 18px;
+  line-height: 16px;
   color: color-mix(in srgb, var(--text-primary) 86%, transparent);
   white-space: nowrap;
   flex-shrink: 0;
 }
 
 .queued-runs__count {
-  min-width: 18px;
-  height: 18px;
+  min-width: 16px;
+  height: 16px;
   padding: 0 5px;
   border-radius: var(--pill-radius, 9999px);
   background: var(--chip-fill);
   color: var(--text-secondary);
-  font-size: var(--text-badge, 10.5px);
+  font-size: 10px;
   font-weight: var(--weight-medium, 500);
   line-height: 1;
   font-variant-numeric: tabular-nums;
@@ -94,8 +94,8 @@
 }
 
 .queued-runs__subtitle {
-  font-size: var(--text-caption, 12px);
-  line-height: 18px;
+  font-size: 11.5px;
+  line-height: 16px;
   color: var(--text-tertiary, var(--text-secondary));
   overflow: hidden;
   text-overflow: ellipsis;
@@ -106,20 +106,21 @@
 .queued-runs__header-controls {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   flex-shrink: 0;
 }
 
 .queued-runs__more-btn {
   appearance: none;
-  height: var(--vl-control-sm, 26px);
-  padding: 0 8px;
-  border-radius: var(--control-radius, 8px);
+  height: auto;
+  padding: 3px 6px;
+  border-radius: var(--vl-radius-xs, 4px);
   border: 0;
   background: transparent;
   color: var(--text-secondary);
   font-family: inherit;
-  font-size: var(--text-meta, 11.5px);
+  font-size: 11px;
+  line-height: 1.1;
   font-weight: var(--weight-medium, 500);
   cursor: pointer;
   white-space: nowrap;
@@ -140,10 +141,10 @@
 
 .queued-runs__collapse-btn {
   appearance: none;
-  width: var(--vl-control-sm, 26px);
-  height: var(--vl-control-sm, 26px);
-  padding: 0;
-  border-radius: var(--control-radius, 8px);
+  width: auto;
+  height: auto;
+  padding: 4px;
+  border-radius: var(--vl-radius-xs, 4px);
   border: 0;
   background: transparent;
   color: var(--text-secondary);
@@ -171,11 +172,11 @@
 .queued-runs__list {
   list-style: none;
   margin: 0;
-  padding: 0 8px 8px;
+  padding: 0 6px 6px;
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  max-height: min(216px, 30vh);
+  gap: 1px;
+  max-height: min(200px, 28vh);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -183,10 +184,10 @@
 .queued-runs__row {
   display: flex;
   align-items: center;
-  gap: 10px;
-  min-height: 32px;
-  padding: 4px 4px 4px 8px;
-  border-radius: var(--control-radius, 8px);
+  gap: 8px;
+  min-height: 26px;
+  padding: 3px 4px 3px 6px;
+  border-radius: var(--vl-radius-sm, 6px);
   box-sizing: border-box;
   transition: background-color var(--duration-ink, 120ms) var(--ease-ink, ease);
 }
@@ -228,9 +229,9 @@
 .queued-runs__text {
   margin: 0;
   color: var(--text-primary);
-  font-size: var(--text-row, 13px);
+  font-size: 12px;
   font-weight: var(--weight-medium, 500);
-  line-height: 20px;
+  line-height: 17px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -316,10 +317,10 @@
 
 .queued-runs__action {
   appearance: none;
-  width: var(--vl-control-sm, 26px);
-  height: var(--vl-control-sm, 26px);
-  padding: 0;
-  border-radius: var(--control-radius, 8px);
+  width: auto;
+  height: auto;
+  padding: 4px;
+  border-radius: var(--vl-radius-xs, 4px);
   border: 0;
   background: transparent;
   color: var(--text-secondary);
@@ -349,8 +350,8 @@
 }
 
 .queued-runs__action--send:hover {
-  background: var(--accent-tint);
-  color: var(--accent);
+  background: var(--hover-fill);
+  color: var(--text-primary);
 }
 
 .queued-runs__action--danger:hover {
@@ -360,9 +361,10 @@
 
 .queued-runs__action--cancel {
   width: auto;
-  padding: 0 8px;
+  padding: 3px 7px;
   font-family: inherit;
-  font-size: var(--text-meta, 11.5px);
+  font-size: 11px;
+  line-height: 1.1;
   font-weight: var(--weight-medium, 500);
   white-space: nowrap;
 }

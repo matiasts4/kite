@@ -256,7 +256,7 @@ export function ThreadErrorBanner({
               </span>
               {isNetwork ? (
                 <ChevronDown
-                  size={12}
+                  size={11}
                   className={`thread-error-banner__chevron${open ? ' thread-error-banner__chevron--open' : ''}`}
                   aria-hidden="true"
                 />
@@ -269,7 +269,7 @@ export function ThreadErrorBanner({
               className="thread-error-banner__btn thread-error-banner__btn--primary"
               onClick={onResume}
             >
-              <RotateCcw size={12} strokeWidth={2} aria-hidden="true" />
+              <RotateCcw size={11} strokeWidth={2} aria-hidden="true" />
               <span>{isEs ? 'Reintentar' : 'Retry'}</span>
             </button>
           ) : null}
@@ -308,7 +308,7 @@ export function ThreadErrorBanner({
             aria-label={t('dismiss')}
             onClick={onDismiss}
           >
-            <X size={13} strokeWidth={2} aria-hidden="true" />
+            <X size={12} strokeWidth={2} aria-hidden="true" />
           </button>
         </div>
       </div>

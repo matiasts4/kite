@@ -51,8 +51,8 @@ interface BackgroundTasksUpdatedPayload {
   waitingCount?: number;
 }
 
-const POPOVER_WIDTH = 384;
-const POPOVER_HEIGHT = 284;
+const POPOVER_WIDTH = 340;
+const POPOVER_HEIGHT = 260;
 const EMPTY_SNAPSHOT: BackgroundTasksSnapshot = { tasks: [], activeCount: 0, waitingCount: 0 };
 
 const KIND_LABEL_KEY: Record<BackgroundTaskKind, BackgroundTasksMessageKey> = {
@@ -411,16 +411,13 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
         aria-label={t('ariaToggleLabel')}
         onClick={() => setOpen((prev) => !prev)}
       >
-        <span className={`bg-tasks-pill__eq bg-tasks-pill__dot bg-tasks-pill__dot--${dotVariant}`} aria-hidden="true">
-          <i />
-          <i />
-          <i />
-        </span>
+        <span className={`bg-tasks-pill__dot bg-tasks-pill__dot--${dotVariant}`} aria-hidden="true" />
 
         <span className="bg-tasks-pill__label">{pillLabel}</span>
 
         {!open && leadTaskTitle ? (
           <span className="bg-tasks-pill__lead" title={leadTaskTitle}>
+            <span className="bg-tasks-pill__sep" aria-hidden="true">·</span>
             <span className="bg-tasks-pill__lead-name">{leadTaskTitle}</span>
             {extraCount > 0 ? (
               <span className="bg-tasks-pill__extra">+{extraCount}</span>
@@ -442,7 +439,7 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
             />
           ) : null}
           <ChevronDownIcon
-            size={11}
+            size={10}
             className={`bg-tasks-pill__chevron${open ? ' bg-tasks-pill__chevron--open' : ''}`}
           />
         </span>

@@ -1,9 +1,9 @@
 import React, { useId, useMemo, useState } from 'react';
 import {
-  AlertCircle,
   Check,
   ChevronRight,
   ListTodo,
+  X,
 } from 'lucide-react';
 import {
   summarizeTaskListProgress,
@@ -18,7 +18,7 @@ export interface TaskListTimelineRowProps {
   defaultExpanded?: boolean;
 }
 
-const RING_RADIUS = 8;
+const RING_RADIUS = 7.5;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
 export const TaskListTimelineRow: React.FC<TaskListTimelineRowProps> = ({
@@ -73,8 +73,6 @@ export const TaskListTimelineRow: React.FC<TaskListTimelineRowProps> = ({
     total: progress.total,
   });
 
-  const showSegments = list.tasks.length > 0 && list.tasks.length <= 12;
-
   return (
     <div
       className={`chat-task-row chat-task-row--${tone}${expanded ? ' chat-task-row--expanded' : ''}`}
@@ -95,33 +93,33 @@ export const TaskListTimelineRow: React.FC<TaskListTimelineRowProps> = ({
         <span className="chat-task-row__dial" aria-hidden="true">
           <svg
             className="chat-task-row__ring"
-            width="22"
-            height="22"
-            viewBox="0 0 22 22"
+            width="20"
+            height="20"
+            viewBox="0 0 20 20"
             fill="none"
           >
             <circle
               className="chat-task-row__ring-track"
-              cx="11"
-              cy="11"
+              cx="10"
+              cy="10"
               r={RING_RADIUS}
-              strokeWidth="2"
+              strokeWidth="1.75"
             />
             <circle
               className="chat-task-row__ring-fill"
-              cx="11"
-              cy="11"
+              cx="10"
+              cy="10"
               r={RING_RADIUS}
-              strokeWidth="2"
+              strokeWidth="1.75"
               strokeDasharray={RING_CIRCUMFERENCE}
               strokeDashoffset={strokeDashoffset}
               strokeLinecap="round"
-              transform="rotate(-90 11 11)"
+              transform="rotate(-90 10 10)"
             />
           </svg>
           <span className="chat-task-row__icon">
             {tone === 'failed' ? (
-              <AlertCircle size={10} strokeWidth={2.4} />
+              <X size={10} strokeWidth={2.6} />
             ) : tone === 'done' ? (
               <Check size={10} strokeWidth={2.6} />
             ) : tone === 'active' ? (
@@ -134,16 +132,6 @@ export const TaskListTimelineRow: React.FC<TaskListTimelineRowProps> = ({
 
         <span className="chat-task-row__copy">
           <span className="chat-task-row__headline">{headline}</span>
-          {showSegments ? (
-            <span className="chat-task-row__segments" aria-hidden="true">
-              {list.tasks.map((task, idx) => (
-                <span
-                  key={task.taskId ?? idx}
-                  className={`chat-task-row__seg chat-task-row__seg--${task.status}`}
-                />
-              ))}
-            </span>
-          ) : null}
         </span>
 
         <span className="chat-task-row__trailing">
@@ -158,7 +146,7 @@ export const TaskListTimelineRow: React.FC<TaskListTimelineRowProps> = ({
             {expanded ? t('tasksHideFullList') : t('tasksShowFullList')}
           </span>
           <ChevronRight
-            size={13}
+            size={12}
             strokeWidth={2}
             className={`chat-task-row__chevron${expanded ? ' chat-task-row__chevron--open' : ''}`}
             aria-hidden="true"

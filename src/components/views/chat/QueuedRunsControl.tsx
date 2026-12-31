@@ -85,7 +85,7 @@ export function QueuedRunsControl({
             onClick={() => setCollapsed((v) => !v)}
           >
             <ChevronDownIcon
-              size={13}
+              size={11}
               strokeWidth={1.75}
               className={`queued-runs__chevron${collapsed ? ' queued-runs__chevron--collapsed' : ''}`}
             />
@@ -149,7 +149,7 @@ export function QueuedRunsControl({
                       title={t('sendNow')}
                       onClick={() => onSendNow(row.id)}
                     >
-                      <ArrowRightIcon size={14} strokeWidth={1.7} />
+                      <ArrowRightIcon size={12} strokeWidth={1.7} />
                     </button>
                   )}
                   {isEditing && onCancelEdit ? (
@@ -169,7 +169,7 @@ export function QueuedRunsControl({
                       title={t('editQueuedMessageTitle')}
                       onClick={() => onEdit(row.id)}
                     >
-                      <PencilIcon size={13} strokeWidth={1.7} />
+                      <PencilIcon size={11} strokeWidth={1.7} />
                     </button>
                   )}
                   <button
@@ -179,7 +179,7 @@ export function QueuedRunsControl({
                     title={t('removeQueuedMessageTitle')}
                     onClick={() => onRemove(row.id)}
                   >
-                    <TrashIcon size={13} strokeWidth={1.7} />
+                    <TrashIcon size={11} strokeWidth={1.7} />
                   </button>
                 </div>
               </li>

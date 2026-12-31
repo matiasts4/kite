@@ -98,7 +98,7 @@ export const ChatErrorCard: React.FC<ChatErrorCardProps> = ({
                 data-testid="chat-error-retry-btn"
                 onClick={onRetry}
               >
-                <RotateCcw size={12} strokeWidth={2} aria-hidden="true" />
+                <RotateCcw size={11} strokeWidth={2} aria-hidden="true" />
                 <span>{retryLabel || (isEs ? 'Reintentar' : 'Retry')}</span>
               </button>
             ) : null}
@@ -121,7 +121,7 @@ export const ChatErrorCard: React.FC<ChatErrorCardProps> = ({
                       : 'Technical details'}
                 </span>
                 <ChevronDown
-                  size={12}
+                  size={11}
                   className={`chat-error-card__chevron${detailsOpen ? ' chat-error-card__chevron--open' : ''}`}
                   aria-hidden="true"
                 />

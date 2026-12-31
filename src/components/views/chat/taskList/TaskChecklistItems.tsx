@@ -7,6 +7,7 @@ import {
   CircleDot,
   CircleMinus,
   Minus,
+  X,
 } from 'lucide-react';
 import type { TaskListStatus } from '../../../../types';
 import type { NormalizedTask } from './taskListModel';
@@ -34,13 +35,13 @@ export const TaskStatusGlyph: React.FC<{
 const TimelineNodeGlyph: React.FC<{ status: TaskListStatus }> = ({ status }) => {
   switch (status) {
     case 'completed':
-      return <Check size={10} strokeWidth={2.75} aria-hidden="true" />;
+      return <Check size={11} strokeWidth={2.6} aria-hidden="true" />;
     case 'in_progress':
-      return <span className="chat-task-timeline__pulse-core" aria-hidden="true" />;
+      return <span className="chat-task-timeline__active-core" aria-hidden="true" />;
     case 'failed':
-      return <AlertCircle size={11} strokeWidth={2.4} aria-hidden="true" />;
+      return <X size={11} strokeWidth={2.6} aria-hidden="true" />;
     case 'skipped':
-      return <Minus size={10} strokeWidth={2.4} aria-hidden="true" />;
+      return <Minus size={11} strokeWidth={2.4} aria-hidden="true" />;
     default:
       return <span className="chat-task-timeline__pending-dot" aria-hidden="true" />;
   }
@@ -117,13 +118,6 @@ export const TaskChecklistItems: React.FC<{
                 <span className="chat-task-checklist__label" title={task.content}>
                   {displayLabel}
                 </span>
-                {task.status === 'in_progress' || task.status === 'failed' ? (
-                  <span
-                    className={`chat-task-timeline__state chat-task-timeline__state--${task.status}`}
-                  >
-                    {statusLabel(task.status)}
-                  </span>
-                ) : null}
               </div>
             </li>
           );

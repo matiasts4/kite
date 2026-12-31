@@ -11,6 +11,54 @@
   margin-bottom: 8px;
 }
 
+/* Flush fusion with ComposerSurface.Main (0px vertical gap, single continuous card silhouette) */
+.kite-composer-shell[data-top-fused='true'] .kite-composer-top-strip-wrap--queued {
+  margin-bottom: 0;
+}
+
+.kite-composer-shell[data-top-fused='true'] .kite-composer-top-strip-wrap--queued .queued-runs {
+  border-radius: var(--card-radius, 12px) var(--card-radius, 12px) 0 0;
+  border-color: var(--glass-border, var(--chat-composer-outline, var(--vl-stroke)));
+  border-bottom: none;
+  background: var(
+    --glass-composer-strip-bg,
+    color-mix(in srgb, var(--pane) 84%, transparent)
+  );
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text-primary) 5%, transparent);
+  transition: border-color 0.15s ease;
+}
+
+[data-theme='light']
+  .kite-composer-shell[data-top-fused='true']
+  .kite-composer-top-strip-wrap--queued
+  .queued-runs {
+  background: var(
+    --glass-composer-strip-bg,
+    color-mix(in srgb, var(--pane) 88%, transparent)
+  );
+  border-color: var(--glass-border, var(--vl-stroke));
+}
+
+.kite-composer-shell[data-top-fused='true'] .kite-composer-main {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+  border-top-color: var(--separator, var(--glass-border, var(--vl-stroke)));
+}
+
+.kite-composer-shell[data-top-fused='true']:focus-within
+  .kite-composer-top-strip-wrap--queued
+  .queued-runs {
+  border-color: color-mix(
+    in srgb,
+    var(--accent) 45%,
+    var(--glass-border, var(--vl-stroke))
+  );
+}
+
+.kite-composer-shell[data-top-fused='true'] .kite-composer-main:focus-within {
+  border-top-color: var(--separator, var(--glass-border, var(--vl-stroke)));
+}
+
 .queued-runs {
   width: 100%;
   border-radius: var(--card-radius, 12px);

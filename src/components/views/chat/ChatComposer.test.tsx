@@ -1296,6 +1296,7 @@ describe('ChatComposer - Behavioral Tests', () => {
     const queueRegion = screen.getByRole('region', { name: 'Queued messages' });
     expect(shell).not.toBeNull();
     expect(mainCard).not.toBeNull();
+    expect(shell).toHaveAttribute('data-top-fused', 'true');
     expect(shell!.contains(queueRegion)).toBe(true);
     expect(queueRegion).toHaveAttribute('data-slot', 'queued-runs-card');
     expect(queueRegion.compareDocumentPosition(mainCard!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
@@ -1309,6 +1310,7 @@ describe('ChatComposer - Behavioral Tests', () => {
         queuedRunsSlot={queuedNode}
       />,
     );
+    expect(shell).not.toHaveAttribute('data-top-fused', 'true');
     const changedFilesStrip = shell!.querySelector('[data-slot="composer-top-strip"]');
     expect(changedFilesStrip).not.toBeNull();
     expect(changedFilesStrip!.getAttribute('aria-label')).toBe('1 changed file');

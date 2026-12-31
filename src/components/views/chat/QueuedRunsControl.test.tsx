@@ -165,6 +165,12 @@ describe('QueuedRunsControl', () => {
     expect(queuedCss).toMatch(/\.queued-runs__count\b/);
     expect(queuedCss).toMatch(/var\(--card-radius/);
     expect(queuedCss).toMatch(/var\(--control-radius/);
+    // Fuses flush onto .kite-composer-main with zero vertical gap and flattened meeting seam
+    expect(queuedCss).toMatch(/\.kite-composer-shell\[data-top-fused=['"]true['"]\]/);
+    expect(queuedCss).toMatch(/margin-bottom:\s*0\s*;/);
+    expect(queuedCss).toMatch(/border-bottom:\s*(?:none|0)\s*;/);
+    expect(queuedCss).toMatch(/border-top-left-radius:\s*0\s*;/);
+    expect(queuedCss).toMatch(/border-top-right-radius:\s*0\s*;/);
 
     // Legacy dashed rules must be removed from chat-core.css
     expect(chatCoreCss).not.toMatch(/\.queued-runs\b/);

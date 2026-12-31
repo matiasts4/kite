@@ -1424,9 +1424,12 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     }
   };
 
+  const isTopFused = Boolean(queuedRunsSlot) && changedFiles.length === 0;
+
   return (
     <div
       className="kite-composer-shell"
+      data-top-fused={isTopFused ? 'true' : undefined}
       style={{ boxSizing: 'border-box' }}
     >
       <ComposerTopDock

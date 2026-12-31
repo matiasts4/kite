@@ -680,8 +680,7 @@ export async function run(ctx) {
   if (
     !restMetrics.insideShell ||
     restMetrics.widthDiffPx > 2 ||
-    restMetrics.gapPx < 4 ||
-    restMetrics.gapPx > 14 ||
+    Math.abs(restMetrics.gapPx) > 1 ||
     restMetrics.borderTopStyle !== 'solid' ||
     restMetrics.titleTransform === 'uppercase' ||
     restMetrics.countText !== '2' ||
@@ -690,7 +689,7 @@ export async function run(ctx) {
     restMetrics.restActionsOpacity < 0.5 ||
     restMetrics.rowCount !== 2
   ) {
-    throw new Error(`Minimalist QueuedRunsControl card contract failed: ${JSON.stringify(restMetrics)}`);
+    throw new Error(`Fused QueuedRunsControl card contract failed: ${JSON.stringify(restMetrics)}`);
   }
 
   // Verify collapse/expand chevron folds and unfolds queued list cleanly

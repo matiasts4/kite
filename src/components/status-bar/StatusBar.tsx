@@ -394,6 +394,9 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(({
                   data-active={operatorVisible ? 'true' : 'false'}
                   aria-hidden="true"
                 />
+                <span className="kite-statusbar-operator-btn__label" aria-hidden="true">
+                  Argos
+                </span>
               </button>
             )}
 

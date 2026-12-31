@@ -332,28 +332,45 @@ html[data-statusbar-visible='true'] {
   color: var(--text-primary);
 }
 
-/* Right-cluster assistant aperture glyph & notification bell */
+/* Right-cluster native Argos status chip (Option B) & notification bell */
 .kite-statusbar-operator-btn {
   justify-content: center;
-  min-width: 24px;
-  padding: 0 5px;
+  gap: 5px;
+  min-width: 0;
+  padding: 0 6px;
   color: var(--text-secondary);
 }
 .kite-statusbar-operator-btn:hover {
   color: var(--text-primary);
 }
+.kite-statusbar-operator-btn.kite-statusbar-btn--active {
+  background: color-mix(in srgb, var(--text-primary) 9%, transparent);
+  color: var(--text-primary);
+}
 .kite-statusbar-operator-btn .zed-mini-orb {
-  width: 11px;
-  height: 11px;
+  width: 5px;
+  height: 5px;
+  border: 0;
+  border-radius: var(--pill-radius);
+  background: var(--text-tertiary, var(--text-secondary));
   box-shadow: none;
+  transform: none;
+}
+.kite-statusbar-operator-btn:hover .zed-mini-orb {
+  transform: none;
+  background: var(--text-secondary);
 }
 .kite-statusbar-operator-btn .zed-mini-orb[data-active='true'] {
+  border: 0;
+  background: var(--status-running);
   box-shadow: none;
+  transform: none;
 }
-.kite-statusbar-operator-btn:hover .zed-mini-orb { transform: scale(1.08); }
-.kite-statusbar-operator-btn:hover .zed-mini-orb::after {
-  opacity: 1;
-  border-color: color-mix(in srgb, var(--accent) 62%, var(--text-primary));
+.kite-statusbar-operator-btn__label {
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: -0.005em;
 }
 .kite-statusbar-notif-btn { gap: 4px; padding: 0 5px; }
 .kite-statusbar-notif-btn .kite-statusbar-notif-badge {
@@ -601,7 +618,7 @@ html[data-statusbar-visible='true'] {
   .kite-statusbar__right-cluster,
   .kite-statusbar__zone--telemetry { gap: 2px; }
   .kite-statusbar-btn { padding: 0 4px; gap: 4px; }
-  .kite-statusbar-operator-btn { min-width: 20px; padding: 0 4px; }
+  .kite-statusbar-operator-btn { min-width: 0; padding: 0 5px; gap: 4px; }
   .kite-statusbar-quota-item__reset { display: none; }
   .kite-statusbar__sep { margin: 0 2px; }
 }

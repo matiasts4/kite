@@ -532,6 +532,7 @@ describe('StatusBar suite', () => {
     expect(operatorBtn.getAttribute('aria-pressed')).toBe('true');
     expect(operatorBtn.getAttribute('aria-keyshortcuts')).toBe('Control+Shift+K');
     expect(operatorBtn.querySelector('.zed-mini-orb')?.getAttribute('data-active')).toBe('true');
+    expect(operatorBtn.textContent).toContain('Argos');
     fireEvent.click(operatorBtn);
     expect(onToggleOperator).toHaveBeenCalledTimes(1);
 

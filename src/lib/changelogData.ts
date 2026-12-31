@@ -23,6 +23,46 @@ export type {
 /** Official historical and current releases for Kite Code Desktop */
 export const KITE_RELEASES: RawReleaseNote[] = [
   {
+    version: '0.1.171',
+    tag: 'v0.1.171',
+    date: 'Dec 30, 2026',
+    title: 'Thread Surface Craft, Hybrid Browser Mode & State Reliability',
+    items: [
+      {
+        kind: 'added',
+        description: 'Add Hybrid Browser Mode pairing native WebView2 human tabs with automatic Blood Browser agent tabs, unified CdpTarget parity, and auto-install lifecycle',
+      },
+      {
+        kind: 'added',
+        description: 'Unify GitBranchMenu across top thread header and composer context strip with bounded search, inline branch creation, and anchored portal positioning',
+      },
+      {
+        kind: 'added',
+        description: 'Upgrade thread tasks timeline and HUD with segmented progress pips and settings-configured AgentStatusIndicator',
+      },
+      {
+        kind: 'added',
+        description: 'Add human-friendly network and connection-drop error translation with collapsible diagnostics in ChatErrorCard and ThreadErrorBanner',
+      },
+      {
+        kind: 'changed',
+        description: 'Refine prompt hover action rail, rewind popover, minimal BackgroundTasksPill trigger, Approval card controls, Agent Questions, Proposed Plan sheet, and sibling mini-actions',
+      },
+      {
+        kind: 'changed',
+        description: 'Replace glossy blue Argos orb with native StatusBar chip, remove redundant top header model pill, and tighten left sidebar max width',
+      },
+      {
+        kind: 'fixed',
+        description: 'Clear Needs you sidebar status immediately after approval or user-input resolution and acknowledge Failed status on thread open for local and remote threads',
+      },
+      {
+        kind: 'fixed',
+        description: 'Restore live WebView2 resize, clean browser surface teardown on tab close, and prevent premature dismissal of portaled branch menus',
+      },
+    ],
+  },
+  {
     version: '0.1.170',
     tag: 'v0.1.170',
     date: 'Dec 30, 2026',

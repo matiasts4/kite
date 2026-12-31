@@ -6,6 +6,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.1.171] - 2026-12-31
+
+> Thread Surface Craft, Hybrid Browser Mode & State Reliability
+
+### Added
+- Add Hybrid Browser Mode pairing native WebView2 human tabs with automatic Blood Browser agent tabs, unified CdpTarget parity, and auto-install lifecycle
+- Unify GitBranchMenu across top thread header and composer context strip with bounded search, inline branch creation, and anchored portal positioning
+- Upgrade thread tasks timeline and HUD with segmented progress pips and settings-configured AgentStatusIndicator
+- Add human-friendly network and connection-drop error translation with collapsible diagnostics in ChatErrorCard and ThreadErrorBanner
+
+### Changed
+- Refine prompt hover action rail, rewind popover, minimal BackgroundTasksPill trigger, Approval card controls, Agent Questions, Proposed Plan sheet, and sibling mini-actions
+- Replace glossy blue Argos orb with native StatusBar chip, remove redundant top header model pill, and tighten left sidebar max width
+
+### Fixed
+- Clear Needs you sidebar status immediately after approval or user-input resolution and acknowledge Failed status on thread open for local and remote threads
+- Restore live WebView2 resize, clean browser surface teardown on tab close, and prevent premature dismissal of portaled branch menus
+
+---
+
 ## [0.1.170] - 2026-12-30
 
 > Desktop-Mobile LAN, Daemon Gateway Proxy & DHCP Auto-Discovery

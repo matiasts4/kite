@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowRight, Check, HelpCircle, Paperclip, Send } from 'lucide-react';
+import { ArrowRight, Check, CornerDownLeft, Paperclip } from 'lucide-react';
 import { useMessages } from '../../../lib/i18n/react';
 import { chatComposerToolsMessages } from '../../../lib/i18n/messages/chatComposerTools';
 import './styles/pending-user-input.css';
@@ -91,41 +91,49 @@ export function ComposerPendingUserInputPanel({
 
   const activeMultiSelections = selectedMulti[question.id] ?? [];
   const hasFooter = Boolean(question.allowAttachments || question.multiSelect);
+  const progressPct = questions.length > 0 ? Math.round(((index + 1) / questions.length) * 100) : 100;
 
   return (
     <section
       className="pending-input-card"
       data-testid="composer-pending-user-input"
       aria-label={t('agentQuestionAria')}
+      style={{ '--question-progress': `${progressPct}%` } as React.CSSProperties}
     >
+      <div className="pending-input-card__rail" aria-hidden="true">
+        <span className="pending-input-card__rail-fill" />
+      </div>
+
       <header className="pending-input-card__head">
-        <div className="pending-input-card__title-group">
-          <span className="pending-input-card__icon-tile" aria-hidden="true">
-            <HelpCircle size={13} strokeWidth={1.85} className="pending-input-card__icon" />
-          </span>
-          <h3 className="pending-input-card__heading">{question.header}</h3>
-        </div>
-        <div className="pending-input-card__progress">
-          {questions.length > 1 ? (
-            <span className="pending-input-card__bars" aria-hidden="true">
-              {questions.map((q, qIdx) => (
-                <span
-                  key={q.id}
-                  className={`pending-input-card__bar${
-                    qIdx < index
-                      ? ' pending-input-card__bar--done'
-                      : qIdx === index
-                        ? ' pending-input-card__bar--current'
-                        : ''
-                  }`}
-                />
-              ))}
+        <div className="pending-input-card__meta-row">
+          <div className="pending-input-card__progress">
+            {questions.length > 1 ? (
+              <span className="pending-input-card__bars" aria-hidden="true">
+                {questions.map((q, qIdx) => (
+                  <span
+                    key={q.id}
+                    className={`pending-input-card__bar${
+                      qIdx < index
+                        ? ' pending-input-card__bar--done'
+                        : qIdx === index
+                          ? ' pending-input-card__bar--current'
+                          : ''
+                    }`}
+                  />
+                ))}
+              </span>
+            ) : null}
+            <p className="pending-input-card__step">
+              {t('stepOfTotal', { current: index + 1, total: questions.length })}
+            </p>
+          </div>
+          {!question.multiSelect ? (
+            <span className="pending-input-card__hotkey-hint" aria-hidden="true">
+              1–{question.options.length}
             </span>
           ) : null}
-          <p className="pending-input-card__step">
-            {t('stepOfTotal', { current: index + 1, total: questions.length })}
-          </p>
         </div>
+        <h3 className="pending-input-card__heading">{question.header}</h3>
       </header>
 
       <ul className="pending-input-card__options">
@@ -147,11 +155,13 @@ export function ComposerPendingUserInputPanel({
                   {optionIndex + 1}
                 </kbd>
                 <span className="pending-input-card__option-label">{option}</span>
-                {isSelected ? (
-                  <Check size={14} strokeWidth={2.2} className="pending-input-card__option-check" aria-hidden="true" />
-                ) : (
-                  <ArrowRight size={13} strokeWidth={1.75} className="pending-input-card__option-arrow" aria-hidden="true" />
-                )}
+                <span className="pending-input-card__option-indicator" aria-hidden="true">
+                  {isSelected ? (
+                    <Check size={13} strokeWidth={2.5} className="pending-input-card__option-check" />
+                  ) : (
+                    <ArrowRight size={13} strokeWidth={1.9} className="pending-input-card__option-arrow" />
+                  )}
+                </span>
               </button>
             </li>
           );
@@ -175,8 +185,8 @@ export function ComposerPendingUserInputPanel({
                 className="pending-input-card__btn pending-input-card__btn--primary pending-input-card__btn--inline"
                 disabled={!custom.trim()}
               >
-                <Send size={12} aria-hidden="true" />
                 <span>{t('sendAnswerLabel')}</span>
+                <CornerDownLeft size={11} strokeWidth={2.2} aria-hidden="true" />
               </button>
             ) : null}
           </div>

@@ -13,13 +13,15 @@ mod viewport_helpers;
 pub use viewport_helpers::*;
 #[path = "browser_dpi.rs"]
 mod dpi_helpers;
+#[path = "browser_live_resize.rs"]
+mod live_resize;
+use live_resize::*;
 
 /// Error codes returned to the UI. A rejected command is shown as an honest
 /// error state; no surface or page data is ever fabricated for a missing id.
 pub const ERR_INVALID: &str = "browser_invalid_request";
 pub const ERR_NOT_FOUND: &str = "browser_not_found";
 pub const ERR_UNAVAILABLE: &str = "browser_unavailable";
-pub const ERR_DISABLED: &str = "browser_disabled";
 
 const MAX_URL_LENGTH: usize = 2048;
 const MAX_BOUNDS_VALUE: f64 = 32768.0;
@@ -27,7 +29,7 @@ const MIN_ZOOM_FACTOR: f64 = 0.5;
 const MAX_ZOOM_FACTOR: f64 = 2.5;
 const ZOOM_STEP: f64 = 0.1;
 const AGENT_SUSPEND_DELAY_MS: u64 = 60_000;
-const USER_SUSPEND_DELAY_MS: u64 = 30_000;
+const USER_SUSPEND_DELAY_MS: u64 = 5_000;
 const DEFAULT_MAX_LIVE_AGENT_SURFACES: usize = 4;
 /// Parked position for a hidden child webview (matches the UI's hide contract).
 const OFFSCREEN: (f64, f64, f64, f64) = (-10000.0, -10000.0, 1.0, 1.0);
@@ -186,6 +188,7 @@ struct PendingWin32Bounds {
     height: f64,
     notify_parent_pos: bool,
     needs_resume: bool,
+    dragging: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -349,6 +352,8 @@ pub struct SurfaceRecord {
     pub spawned_popups: Vec<String>,
     pub applied_position: Option<(f64, f64)>,
     pub applied_size: Option<(f64, f64)>,
+    pub applied_controller_size: Option<(i32, i32)>,
+    pub last_controller_resize_ms: u64,
     pub applied_scale: Option<f64>,
     pub applied_cutouts: Option<Vec<PhysicalCutoutRect>>,
     pub suspended: bool,
@@ -362,6 +367,7 @@ pub struct SurfaceRecord {
     pub bounds_seq: u64,
     pub favicon_url: Option<String>,
     pub dark_background: bool,
+    pub page_bg_color: Option<String>,
     pub engine: String,
     pub discarded: bool,
     pub discarded_at_ms: Option<u64>,
@@ -474,6 +480,7 @@ pub fn surface_view(record: &SurfaceRecord) -> Value {
         "suspended": record.suspended,
         "discarded": record.discarded,
         "discardThumbnailDataUrl": record.discard_thumbnail_data_url,
+        "pageBgColor": record.page_bg_color,
         "engine": record.engine
     })
 }
@@ -820,6 +827,8 @@ pub fn open_surface(request: &Value) -> Result<SurfacePlacement, String> {
         spawned_popups: Vec::new(),
         applied_position: None,
         applied_size: None,
+        applied_controller_size: None,
+        last_controller_resize_ms: 0,
         applied_scale: None,
         applied_cutouts: None,
         suspended: false,
@@ -833,12 +842,8 @@ pub fn open_surface(request: &Value) -> Result<SurfacePlacement, String> {
         bounds_seq: 0,
         favicon_url: None,
         dark_background,
-        engine: request
-            .get("engine")
-            .and_then(Value::as_str)
-            .filter(|s| matches!(*s, "webview2" | "blood" | "local_chrome"))
-            .unwrap_or("webview2")
-            .to_string(),
+        page_bg_color: None,
+        engine: "webview2".to_string(),
         discarded: false,
         discarded_at_ms: None,
         saved_scroll_x: 0.0,
@@ -1880,6 +1885,7 @@ fn apply_webview_bounds_with_resume(
         None,
         true,
         needs_resume,
+        false,
     );
 }
 
@@ -1905,6 +1911,7 @@ fn apply_webview_bounds_coalesced(
         expected_seq,
         notify_parent_pos,
         false,
+        false,
     );
 }
 
@@ -1920,6 +1927,7 @@ fn apply_webview_bounds_coalesced_inner(
     _expected_seq: Option<u64>,
     notify_parent_pos: bool,
     needs_resume: bool,
+    dragging: bool,
 ) {
     #[cfg(windows)]
     {
@@ -1937,6 +1945,10 @@ fn apply_webview_bounds_coalesced_inner(
                         || record
                             .pending_bounds
                             .is_some_and(|pending| pending.needs_resume);
+                    let merged_dragging = dragging
+                        && record
+                            .pending_bounds
+                            .is_none_or(|pending| pending.dragging);
                     record.pending_bounds = Some(PendingWin32Bounds {
                         x,
                         y,
@@ -1944,6 +1956,7 @@ fn apply_webview_bounds_coalesced_inner(
                         height,
                         notify_parent_pos: merged_notify,
                         needs_resume: merged_resume,
+                        dragging: merged_dragging,
                     });
                     if record.bounds_dispatch_pending {
                         false
@@ -1968,9 +1981,22 @@ fn apply_webview_bounds_coalesced_inner(
             height,
             notify_parent_pos,
             needs_resume,
+            dragging,
         };
         let dispatched = webview.with_webview(move |platform_wv| {
-            let (target, prev_pos, prev_size, prev_scale, prev_cutouts, cdp_inflight, target_zoom, prev_zoom) = {
+            let (
+                target,
+                prev_pos,
+                prev_size,
+                prev_ctrl_size,
+                last_ctrl_ms,
+                current_seq,
+                prev_scale,
+                prev_cutouts,
+                cdp_inflight,
+                target_zoom,
+                prev_zoom,
+            ) = {
                 let mut map = surfaces().lock().unwrap();
                 match map.get_mut(&sid_owned) {
                     Some(record) => {
@@ -1980,6 +2006,9 @@ fn apply_webview_bounds_coalesced_inner(
                             taken,
                             record.applied_position,
                             record.applied_size,
+                            record.applied_controller_size,
+                            record.last_controller_resize_ms,
+                            record.bounds_seq,
                             record.applied_scale,
                             record.applied_cutouts.clone(),
                             record.cdp_inflight_count,
@@ -1987,7 +2016,7 @@ fn apply_webview_bounds_coalesced_inner(
                             record.applied_zoom,
                         )
                     }
-                    None => (fallback_target, None, None, None, None, 0, 1.0, None),
+                    None => (fallback_target, None, None, None, 0, 0, None, None, 0, 1.0, None),
                 }
             };
 
@@ -2056,8 +2085,13 @@ fn apply_webview_bounds_coalesced_inner(
             let visibility_changed = prev_pos.is_none() || prev_onscreen != onscreen;
             let zoom_changed = prev_zoom.is_none_or(|pz| (pz - target_zoom).abs() > 1e-4);
 
+            let now_ms = now_epoch_ms();
+            let ctrl_mismatch = prev_ctrl_size
+                .is_some_and(|(cw, ch)| cw != geom.hwnd_width || ch != geom.hwnd_height);
+
             if !moved
                 && !resized
+                && !ctrl_mismatch
                 && !scale_changed
                 && !cutouts_changed
                 && !visibility_changed
@@ -2068,14 +2102,28 @@ fn apply_webview_bounds_coalesced_inner(
                 return;
             }
 
+            let resize_ops = plan_win32_drag_resize(
+                target.dragging,
+                onscreen,
+                moved,
+                resized,
+                scale_changed,
+                visibility_changed,
+                target.notify_parent_pos,
+                geom.bring_to_front,
+                geom.hwnd_width,
+                geom.hwnd_height,
+                prev_ctrl_size,
+                now_ms.saturating_sub(last_ctrl_ms),
+            );
             let expanding = prev_geom.is_some_and(|pg| {
-                geom.hwnd_width > pg.hwnd_width || geom.hwnd_height > pg.hwnd_height
+                resize_ops.hwnd_w > pg.hwnd_width || resize_ops.hwnd_h > pg.hwnd_height
             });
             let local_rect = RECT {
-                left: geom.controller_left,
-                top: geom.controller_top,
-                right: geom.controller_right,
-                bottom: geom.controller_bottom,
+                left: 0,
+                top: 0,
+                right: resize_ops.ctrl_w,
+                bottom: resize_ops.ctrl_h,
             };
             let controller = platform_wv.controller();
             if onscreen && target.needs_resume {
@@ -2104,36 +2152,23 @@ fn apply_webview_bounds_coalesced_inner(
                     base_flags
                 };
 
-                if moved || resized || scale_changed || geom.bring_to_front {
+                if resize_ops.update_hwnd || resize_ops.update_controller {
+                    let move_hwnd = || unsafe {
+                        let _ = win32_passthrough::set_window_pos(
+                            child_hwnd, insert_after, geom.hwnd_x, geom.hwnd_y,
+                            resize_ops.hwnd_w, resize_ops.hwnd_h, flags,
+                        );
+                    };
                     if expanding {
-                        // Expanding: grow child HWND first so WebView2 never clips during SetBounds.
-                        unsafe {
-                            let _ = win32_passthrough::set_window_pos(
-                                child_hwnd,
-                                insert_after,
-                                geom.hwnd_x,
-                                geom.hwnd_y,
-                                geom.hwnd_width,
-                                geom.hwnd_height,
-                                flags,
-                            );
-                        }
-                        let _ = unsafe { controller.SetBounds(local_rect) };
+                        if resize_ops.update_hwnd { move_hwnd(); }
+                        if resize_ops.update_controller { let _ = unsafe { controller.SetBounds(local_rect) }; }
                     } else {
-                        // Shrinking or same size: shrink controller first, then child HWND.
-                        let _ = unsafe { controller.SetBounds(local_rect) };
-                        unsafe {
-                            let _ = win32_passthrough::set_window_pos(
-                                child_hwnd,
-                                insert_after,
-                                geom.hwnd_x,
-                                geom.hwnd_y,
-                                geom.hwnd_width,
-                                geom.hwnd_height,
-                                flags,
-                            );
-                        }
+                        if resize_ops.update_controller { let _ = unsafe { controller.SetBounds(local_rect) }; }
+                        if resize_ops.update_hwnd { move_hwnd(); }
                     }
+                }
+                if let Some(wait_ms) = resize_ops.defer_trailing_ms {
+                    schedule_deferred_drag_settle(app_owned.clone(), sid_owned.clone(), current_seq, wait_ms);
                 }
 
                 if cutouts_changed {
@@ -2216,8 +2251,14 @@ fn apply_webview_bounds_coalesced_inner(
             // Record applied state only after Win32 positioning actually executed.
             if let Ok(mut map) = surfaces().lock() {
                 if let Some(record) = map.get_mut(&sid_owned) {
-                    record.applied_position = Some((target.x, target.y));
-                    record.applied_size = Some((target.width, target.height));
+                    if !has_child_hwnd || resize_ops.update_hwnd || visibility_changed {
+                        record.applied_position = Some((target.x, target.y));
+                        record.applied_size = Some((target.width, target.height));
+                    }
+                    if !has_child_hwnd || resize_ops.update_controller {
+                        record.applied_controller_size = Some((resize_ops.ctrl_w, resize_ops.ctrl_h));
+                        record.last_controller_resize_ms = now_ms;
+                    }
                     record.applied_scale = Some(scale);
                     record.applied_cutouts = Some(local_cutouts);
                     record.applied_zoom = Some(target_zoom);
@@ -3002,9 +3043,6 @@ async fn mount_browser_with_url(
     initial_url_override: Option<&str>,
 ) -> Result<(), String> {
     remember_app_handle(app);
-    if crate::blood_browser::is_browser_disabled() {
-        return Err(ERR_DISABLED.to_string());
-    }
     if placement.visible {
         crate::browser_discard::cancel_dock_idle_teardown();
         let _ = crate::browser_discard::prepare_surface_for_rehydration(&placement.surface_id);
@@ -3075,6 +3113,7 @@ async fn mount_browser_with_url(
     let build_child = || {
         let label = placement.label.clone();
         let sid_for_load = placement.surface_id.clone();
+        let app_for_load = app.clone();
         let mut b = tauri::webview::WebviewBuilder::new(
             placement.label.clone(),
             tauri::WebviewUrl::External(url.clone()),
@@ -3098,6 +3137,13 @@ async fn mount_browser_with_url(
                             crate::browser_discard::take_pending_rehydration_scroll(&sid_for_load)
                         {
                             let _ = webview.eval(&format!("window.scrollTo({sx:.0}, {sy:.0});"));
+                        }
+                        if loaded_url != "about:blank" {
+                            spawn_sync_surface_page_bg(
+                                app_for_load.clone(),
+                                sid_for_load.clone(),
+                                webview.clone(),
+                            );
                         }
                     }
                 }
@@ -3162,26 +3208,8 @@ async fn mount_browser_with_url(
 
 #[tauri::command]
 pub async fn create_browser_surface(app: tauri::AppHandle, request: Option<Value>) -> Result<Value, String> {
-    if crate::blood_browser::is_browser_disabled() {
-        return Err(ERR_DISABLED.to_string());
-    }
     let req = body(&request).ok_or_else(|| ERR_INVALID.to_string())?;
     let placement = open_surface(req)?;
-    if crate::blood_browser::session::is_blood_surface(&placement.surface_id) {
-        if let Err(err) = crate::blood_browser::session::open_blood_surface(
-            Some(&app),
-            &placement.surface_id,
-            &placement.url,
-            placement.width.max(320.0) as u32,
-            placement.height.max(240.0) as u32,
-        )
-        .await
-        {
-            surfaces().lock().unwrap().remove(&placement.surface_id);
-            return Err(err);
-        }
-        return Ok(surfaces().lock().unwrap().get(&placement.surface_id).map(surface_view).unwrap_or(placement.view));
-    }
     if let Err(err) = mount_browser(&app, &placement).await {
         if let Some(surface_id) = placement.view.get("surfaceId").and_then(Value::as_str) {
             surfaces().lock().unwrap().remove(surface_id);
@@ -3195,15 +3223,6 @@ pub async fn create_browser_surface(app: tauri::AppHandle, request: Option<Value
 pub async fn navigate_browser_surface(app: tauri::AppHandle, request: Option<Value>) -> Result<Value, String> {
     let req = body(&request).ok_or_else(|| ERR_INVALID.to_string())?;
     let placement = navigate_surface(req)?;
-    if crate::blood_browser::session::is_blood_surface(&placement.surface_id) {
-        let _ = crate::blood_browser::session::navigate_blood_surface(
-            Some(&app),
-            &placement.surface_id,
-            &placement.url,
-        )
-        .await?;
-        return Ok(surfaces().lock().unwrap().get(&placement.surface_id).map(surface_view).unwrap_or(placement.view));
-    }
     match app.get_webview(&placement.label) {
         Some(webview) => {
             wake_surface_if_suspended(&placement.surface_id, &webview);
@@ -3227,12 +3246,6 @@ pub async fn update_browser_surface_presentation(
 ) -> Result<Value, String> {
     let req = body(&request).ok_or_else(|| ERR_INVALID.to_string())?;
     let placement = present_surface(req)?;
-    if crate::blood_browser::session::is_blood_surface(&placement.surface_id) {
-        if placement.visible {
-            hide_other_visible_surfaces_except(&app, Some(&placement.surface_id));
-        }
-        return Ok(placement.view);
-    }
     if placement.visible {
         hide_other_visible_surfaces_except(&app, Some(&placement.surface_id));
         if placement.owner_thread_id.is_none() {
@@ -3309,12 +3322,10 @@ pub fn resize_browser_surface_bounds(
     let req = body(&request).ok_or_else(|| ERR_INVALID.to_string())?;
     let (sid, label, x, y, width, height, can_show, expected_bounds_seq) =
         update_surface_bounds_fast(req)?;
-    if crate::blood_browser::session::is_blood_surface(&sid) {
-        return Ok(json!({ "ok": true }));
-    }
+    let dragging = req.get("dragging").and_then(Value::as_bool).unwrap_or(false);
     if can_show && !is_browser_globally_occluded() {
         if let Some(webview) = app.get_webview(&label) {
-            apply_webview_bounds_coalesced(
+            apply_webview_bounds_coalesced_inner(
                 Some(&app),
                 &sid,
                 &webview,
@@ -3324,6 +3335,8 @@ pub fn resize_browser_surface_bounds(
                 height.max(1.0),
                 Some(expected_bounds_seq),
                 false,
+                false,
+                dragging,
             );
         }
     }
@@ -3346,17 +3359,6 @@ pub async fn control_browser_surface(app: tauri::AppHandle, request: Option<Valu
     if action == "openExternal" {
         let _ = app.opener().open_url(&placement.url, None::<&str>);
         return Ok(placement.view);
-    }
-    if crate::blood_browser::session::is_blood_surface(&placement.surface_id) {
-        let _ = crate::blood_browser::session::control_blood_surface(
-            Some(&app),
-            &placement.surface_id,
-            &action,
-        )
-        .await;
-        let fresh = surfaces().lock().unwrap().get(&placement.surface_id).map(surface_view).unwrap_or(placement.view);
-        let _ = app.emit("browser:surface-updated", fresh.clone());
-        return Ok(fresh);
     }
     if action == "resetViewport" {
         if let Some(webview) = app.get_webview(&placement.label) {
@@ -3466,7 +3468,6 @@ pub async fn close_browser_surface(app: tauri::AppHandle, request: Option<Value>
     let target_sid = target_ids(req).ok().map(|(sid, _)| sid);
     if let Some(sid) = target_sid.as_deref() {
         crate::browser_cdp::clear_surface_cdp_state(sid);
-        crate::blood_browser::session::close_blood_surface(sid);
     }
     if let Some(label) = close_surface(req)? {
         if let Some(webview) = app.get_webview(&label) {
@@ -3744,7 +3745,6 @@ pub fn resume_agent_control(
 pub fn close_surface_by_id(app: &tauri::AppHandle, surface_id: &str) -> Result<bool, String> {
     crate::browser_cdp::clear_surface_cdp_state(surface_id);
     crate::browser_network_filter::clear_surface_filter_state(surface_id);
-    crate::blood_browser::session::close_blood_surface(surface_id);
     let removed = surfaces().lock().unwrap().remove(surface_id);
     if let Some(record) = removed {
         if let Some(webview) = app.get_webview(&record.label) {
@@ -3902,9 +3902,6 @@ pub async fn capture_browser_surface_screenshot(
     let surface_id = required_str(req, "surfaceId")?;
     let format = req.get("format").and_then(Value::as_str).unwrap_or("png");
     let quality = req.get("quality").and_then(Value::as_u64).unwrap_or(82) as u8;
-    if crate::blood_browser::session::is_blood_surface(surface_id) {
-        return crate::blood_browser::session::capture_blood_frame(surface_id, format, quality).await;
-    }
     let wv = webview_for_surface(&app, surface_id).ok_or_else(|| ERR_NOT_FOUND.to_string())?;
     let record_cost = req
         .get("recordCost")

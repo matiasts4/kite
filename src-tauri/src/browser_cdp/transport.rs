@@ -243,13 +243,10 @@ pub enum CdpBackend<'a> {
     ExternalWs(ExternalWsCdpTransport, std::marker::PhantomData<&'a ()>),
 }
 
-/// Unified CDP execution target across native WebView2 child surfaces, Local Chrome
-/// profile tabs, and legacy Blood surfaces.
+/// Unified CDP execution target for native WebView2 child surfaces.
 #[derive(Clone, Copy)]
 pub enum CdpTarget<'a> {
     WebView2(&'a tauri::Webview),
-    LocalChrome(&'a str),
-    Blood(&'a str),
 }
 
 impl<'a> From<&'a tauri::Webview> for CdpTarget<'a> {
@@ -615,16 +612,6 @@ pub async fn call_cdp<'a>(
                 transport.call_method(method, params, timeout_ms).await
             }
         },
-        CdpTarget::LocalChrome(surface_id) => {
-            crate::browser_chrome_attach::call_chrome_surface_cdp(
-                surface_id, method, params, timeout_ms,
-            )
-            .await
-        }
-        CdpTarget::Blood(surface_id) => {
-            crate::blood_browser::session::call_surface_cdp(surface_id, method, params, timeout_ms)
-                .await
-        }
     }
 }
 
@@ -731,16 +718,6 @@ pub async fn call_cdp_sequence_on_sta<'a>(
             }
             CdpBackend::ExternalWs(transport, _) => transport.call_sequence(calls, timeout_ms).await,
         },
-        CdpTarget::LocalChrome(surface_id) => {
-            crate::browser_chrome_attach::call_chrome_surface_cdp_sequence(
-                surface_id, calls, timeout_ms,
-            )
-            .await
-        }
-        CdpTarget::Blood(surface_id) => {
-            crate::blood_browser::session::call_surface_cdp_sequence(surface_id, calls, timeout_ms)
-                .await
-        }
     }
 }
 
@@ -983,9 +960,7 @@ pub fn schedule_idle_cdp_detach(app: Option<&tauri::AppHandle>, surface_id: &str
             ("DOM.disable", json!({})),
             ("Accessibility.disable", json!({})),
         ];
-        if crate::browser_chrome_attach::is_chrome_surface(&sid) {
-            let _ = call_cdp_sequence_on_sta(CdpTarget::LocalChrome(&sid), disable_calls, 1500).await;
-        } else if let Some(ref handle) = app_opt {
+        if let Some(ref handle) = app_opt {
             if let Some(wv) = crate::browser::webview_for_surface(handle, &sid) {
                 let _ = call_cdp_sequence_on_sta(CdpTarget::WebView2(&wv), disable_calls, 1500).await;
             }

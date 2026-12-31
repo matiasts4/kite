@@ -26,17 +26,8 @@ pub async fn set_viewport_emulation<'a>(
     height: u32,
     mobile: bool,
 ) -> Result<(), String> {
-    match target.into() {
-        CdpTarget::Blood(surface_id) => {
-            crate::blood_browser::session::set_blood_viewport_metrics(
-                surface_id,
-                width.clamp(320, 3840),
-                height.clamp(240, 2160),
-                None,
-            )
-            .await
-        }
-        CdpTarget::WebView2(webview) => call_cdp(
+    let CdpTarget::WebView2(webview) = target.into();
+    call_cdp(
             webview,
             "Emulation.setDeviceMetricsOverride",
             json!({
@@ -48,21 +39,7 @@ pub async fn set_viewport_emulation<'a>(
             4000,
         )
         .await
-        .map(|_| ()),
-        CdpTarget::LocalChrome(surface_id) => call_cdp(
-            CdpTarget::LocalChrome(surface_id),
-            "Emulation.setDeviceMetricsOverride",
-            json!({
-                "width": width.clamp(320, 3840),
-                "height": height.clamp(240, 2160),
-                "deviceScaleFactor": 0,
-                "mobile": mobile,
-            }),
-            4000,
-        )
-        .await
-        .map(|_| ()),
-    }
+        .map(|_| ())
 }
 
 pub(super) async fn await_policy_approval(

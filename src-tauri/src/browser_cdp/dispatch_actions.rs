@@ -96,15 +96,6 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
         .and_then(Value::as_str)
         .unwrap_or("webview2-cdp");
 
-    if crate::blood_browser::is_browser_disabled()
-        && !matches!(action.as_str(), "discover" | "tabs" | "cost" | "recipes")
-    {
-        return json!({
-            "ok": false,
-            "error": "browser_disabled: embedded browser is disabled in Settings -> Browser."
-        });
-    }
-
     match action.as_str() {
         "discover" => {
             let extra_ports: Vec<u16> = request
@@ -301,270 +292,12 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                     browser::surface_loading_state(sid).map(|(_, seq, prev_url)| (seq, prev_url))
                 });
 
-            let requested_is_blood = requested_sid
-                .as_deref()
-                .is_some_and(crate::blood_browser::session::is_blood_surface);
-            // Blood Browser default is retired; never auto-bootstrap Blood on normal agent `open`.
-            let try_blood = requested_is_blood;
-
-            let requested_is_chrome = requested_sid
-                .as_deref()
-                .is_some_and(crate::browser_chrome_attach::is_chrome_surface);
-            if requested_is_chrome
-                || (!isolated
-                    && !requested_is_blood
-                    && crate::browser_chrome_attach::should_agents_use_local_chrome())
-            {
-                if let Some(resp) = crate::browser_chrome_attach::try_execute_local_chrome_open(
-                    app,
-                    url,
-                    requested_sid.as_deref(),
-                    dock_owner_thread_id.as_deref(),
-                    new_tab,
-                    background,
-                    wait_until,
-                    wait_timeout_ms,
-                    include_snapshot,
-                    request,
-                    &policy,
-                    session_id,
-                    agent,
-                    provider,
-                    model,
-                )
-                .await
-                {
-                    return resp;
-                }
-            }
-
             let _cdp_permit = browser_cdp_concurrency_semaphore().acquire().await.ok();
-            let mut blood_fallback_reason: Option<String> = None;
-
-            if try_blood {
-                let reuse_blood_sid = if requested_is_blood {
-                    requested_sid.clone()
-                } else {
-                    candidate_reuse_sid
-                        .as_deref()
-                        .filter(|sid| crate::blood_browser::session::is_blood_surface(sid))
-                        .map(str::to_string)
-                };
-                let w = request
-                    .get("width")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(DEFAULT_EMULATED_WIDTH as u64) as u32;
-                let h = request
-                    .get("height")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(DEFAULT_EMULATED_HEIGHT as u64) as u32;
-                match crate::blood_browser::session::open_or_navigate_blood_agent_surface(
-                    app,
-                    reuse_blood_sid.as_deref(),
-                    requested_sid.as_deref(),
-                    url,
-                    ws_id,
-                    dock_owner_thread_id.as_deref(),
-                    creator_thread_id,
-                    !background,
-                    isolated,
-                    w,
-                    h,
-                )
-                .await
-                {
-                    Ok((placement, actually_revealed, reused_existing)) => {
-                        let target = CdpTarget::Blood(&placement.surface_id);
-                        let _ = ensure_telemetry_attached(&placement.surface_id, target).await;
-                        if request.get("width").is_some() || request.get("height").is_some() {
-                            let mobile = request
-                                .get("mobile")
-                                .and_then(Value::as_bool)
-                                .unwrap_or(w <= 500);
-                            browser::set_surface_emulated_viewport(
-                                app,
-                                &placement.surface_id,
-                                Some((w, h, mobile)),
-                            );
-                        }
-                        let readiness = wait_for_navigation_ready_detailed(
-                            target,
-                            &placement.surface_id,
-                            url,
-                            wait_until,
-                            wait_timeout_ms,
-                            prior_nav_state.clone(),
-                        )
-                        .await;
-                        let navigated_ready = readiness.ready;
-                        if quiet_overlay {
-                            let _ = call_cdp(
-                                target,
-                                "Runtime.evaluate",
-                                json!({ "expression": REMOVE_LIVE_AGENT_OVERLAY_JS }),
-                                1500,
-                            )
-                            .await;
-                        } else if !background
-                            && actually_revealed
-                            && !browser::is_agent_takeover_requested(&placement.surface_id)
-                        {
-                            ensure_live_agent_lock_overlay_for_webview(
-                                target,
-                                &placement.surface_id,
-                                None,
-                            )
-                            .await;
-                        }
-                        let (live_url, live_title) = read_page_meta(target).await;
-                        if !live_title.trim().is_empty() {
-                            browser::update_surface_title(&placement.surface_id, &live_title);
-                        }
-                        if !browser::is_agent_takeover_requested(&placement.surface_id) {
-                            browser::set_browser_surface_agent_state(
-                                &placement.surface_id,
-                                false,
-                                None,
-                            );
-                        }
-                        let effective_url = if live_url.is_empty() {
-                            placement.url.clone()
-                        } else {
-                            live_url
-                        };
-                        let origin = extract_origin(&effective_url);
-                        let route = canonicalize_route(&effective_url);
-                        let engine_opt = crate::context_monitor::shared_context_engine().ok();
-                        let available_recipes = engine_opt
-                            .as_ref()
-                            .and_then(|engine| {
-                                engine
-                                    .browser_recipes()
-                                    .list_matching_recipes(&origin, &route)
-                                    .ok()
-                            })
-                            .unwrap_or_default();
-                        let origin_atlas = engine_opt
-                            .as_deref()
-                            .and_then(|engine| read_origin_atlas(engine, &origin));
-                        let snapshot = if include_snapshot {
-                            let mode_raw = request
-                                .get("mode")
-                                .and_then(Value::as_str)
-                                .unwrap_or("auto");
-                            let filter_opts = SnapshotFilterOptions::from_request(request);
-                            strip_nested_host_facts(
-                                capture_ax_snapshot_with_options(
-                                    target,
-                                    &placement.surface_id,
-                                    session_id,
-                                    BrowserReadMode::from_str_lossy(mode_raw),
-                                    false,
-                                    filter_opts,
-                                    agent,
-                                    provider,
-                                    model,
-                                )
-                                .await
-                                .ok(),
-                            )
-                        } else {
-                            None
-                        };
-                        crate::blood_browser::session::notify_blood_surface_mutated(
-                            app,
-                            &placement.surface_id,
-                        );
-                        let refreshed_view = browser::list_surface_views(ws_id)
-                            .into_iter()
-                            .find(|v| {
-                                v.get("surfaceId").and_then(Value::as_str)
-                                    == Some(placement.surface_id.as_str())
-                            })
-                            .unwrap_or(placement.view);
-                        let mut open_resp = json!({
-                            "ok": true,
-                            "action": "open",
-                            "engine": "blood",
-                            "surfaceId": placement.surface_id,
-                            "reused": reused_existing,
-                            "isolated": placement.isolated,
-                            "revealed": actually_revealed,
-                            "navigatedReady": navigated_ready,
-                            "surface": refreshed_view,
-                            "availableRecipes": available_recipes,
-                            "snapshot": snapshot,
-                            "hostFacts": build_tab_host_facts(&placement.surface_id, &effective_url)
-                        });
-                        if !navigated_ready {
-                            if let Some(obj) = open_resp.as_object_mut() {
-                                obj.insert(
-                                    "readinessDiagnostics".to_string(),
-                                    json!({
-                                        "readyState": readiness.ready_state,
-                                        "inFlightCount": readiness.in_flight_count,
-                                        "elapsedMs": readiness.elapsed_ms,
-                                        "extendedForLocalhost": readiness.extended_for_localhost,
-                                    }),
-                                );
-                            }
-                        }
-                        if let Some(nav_err) =
-                            browser::surface_navigation_error(&placement.surface_id)
-                        {
-                            let is_local = nav_err.is_localhost;
-                            if let Some(obj) = open_resp.as_object_mut() {
-                                obj.insert("navigationError".to_string(), json!(nav_err));
-                            }
-                            if is_local {
-                                let open_urls = browser::all_open_surface_urls();
-                                let discovered: Vec<String> =
-                                    tokio::task::spawn_blocking(move || {
-                                        browser_discovery::discover_local_servers(
-                                            &[],
-                                            &[],
-                                            &open_urls,
-                                        )
-                                        .into_iter()
-                                        .filter(|s| s.reachable)
-                                        .map(|s| s.url)
-                                        .collect()
-                                    })
-                                    .await
-                                    .unwrap_or_default();
-                                if !discovered.is_empty() {
-                                    if let Some(obj) = open_resp.as_object_mut() {
-                                        obj.insert(
-                                            "discoveredServers".to_string(),
-                                            json!(discovered),
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                        if let (Some(atlas), Some(obj)) = (origin_atlas, open_resp.as_object_mut())
-                        {
-                            obj.insert("originAtlas".to_string(), atlas);
-                        }
-                        return open_resp;
-                    }
-                    Err(err) => {
-                        crate::logger::log_trace(&format!(
-                            "[blood-browser] agent open fallback to WebView2: {err}"
-                        ));
-                        blood_fallback_reason = Some(err);
-                    }
-                }
-            }
 
             let Some(app_handle) = app else {
-                let err = blood_fallback_reason.unwrap_or_else(|| {
-                    "gui_unavailable: Kite Code desktop window must be running to open embedded browser tabs."
-                        .to_string()
-                });
                 return json!({
                     "ok": false,
-                    "error": err
+                    "error": "gui_unavailable: Kite Code desktop window must be running to open embedded browser tabs."
                 });
             };
             match browser::open_or_navigate_agent_surface_for_creator(
@@ -784,15 +517,6 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
                     if let (Some(atlas), Some(obj)) = (origin_atlas, open_resp.as_object_mut()) {
                         obj.insert("originAtlas".to_string(), atlas);
                     }
-                    if let (Some(reason), Some(obj)) =
-                        (blood_fallback_reason, open_resp.as_object_mut())
-                    {
-                        obj.insert("engine".to_string(), json!("webview2"));
-                        obj.insert(
-                            "engineFallback".to_string(),
-                            json!({ "from": "blood", "to": "webview2", "reason": reason }),
-                        );
-                    }
                     open_resp
                 }
                 Err(err) => json!({ "ok": false, "error": err }),
@@ -804,20 +528,13 @@ pub async fn execute_browser_action(app: Option<&tauri::AppHandle>, request: &Va
             };
             clear_surface_cdp_state(&sid);
             crate::browser_network_filter::clear_surface_filter_state(&sid);
-            if crate::browser_chrome_attach::is_chrome_surface(&sid) {
-                let _ = crate::browser_chrome_attach::close_kite_owned_chrome_tab(&sid).await;
-                return json!({ "ok": true, "action": "close", "surfaceId": sid, "closed": true });
-            }
             if let Ok(engine) = crate::context_monitor::shared_context_engine() {
                 let _ = engine.browser_cache().invalidate_tab(session_id, &sid);
             }
             if let Some(app_handle) = app {
                 let _ = browser::close_surface_by_id(app_handle, &sid);
-            } else {
-                crate::blood_browser::session::close_blood_surface(&sid);
-                if let Ok(mut map) = browser::surfaces().lock() {
-                    map.remove(&sid);
-                }
+            } else if let Ok(mut map) = browser::surfaces().lock() {
+                map.remove(&sid);
             }
             json!({ "ok": true, "action": "close", "surfaceId": sid, "closed": true })
         }

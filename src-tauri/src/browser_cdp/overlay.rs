@@ -207,12 +207,6 @@ pub async fn ensure_live_agent_lock_overlay(
     surface_id: &str,
     label: Option<&str>,
 ) {
-    if crate::blood_browser::session::is_blood_surface(surface_id) {
-        ensure_live_agent_lock_overlay_for_webview(CdpTarget::Blood(surface_id), surface_id, label)
-            .await;
-        crate::blood_browser::session::notify_blood_surface_mutated(Some(app), surface_id);
-        return;
-    }
     if let Some(webview) = browser::webview_for_surface(app, surface_id) {
         ensure_live_agent_lock_overlay_for_webview(&webview, surface_id, label).await;
     }
@@ -250,27 +244,6 @@ pub async fn clear_live_agent_overlay(app: &tauri::AppHandle, surface_id: &str) 
         .and_then(|mut m| m.remove(surface_id));
     if let Ok(mut m) = overlay_stop_nonce_map().lock() {
         m.remove(surface_id);
-    }
-    if crate::blood_browser::session::is_blood_surface(surface_id) {
-        let target = CdpTarget::Blood(surface_id);
-        let _ = call_cdp(
-            target,
-            "Runtime.evaluate",
-            json!({ "expression": REMOVE_LIVE_AGENT_OVERLAY_JS }),
-            1500,
-        )
-        .await;
-        if let Some(id) = script_id {
-            let _ = call_cdp(
-                target,
-                "Page.removeScriptToEvaluateOnNewDocument",
-                json!({ "identifier": id }),
-                1500,
-            )
-            .await;
-        }
-        crate::blood_browser::session::notify_blood_surface_mutated(Some(app), surface_id);
-        return;
     }
     if let Some(webview) = browser::webview_for_surface(app, surface_id) {
         let _ = call_cdp(
@@ -357,8 +330,7 @@ pub(super) async fn animate_agent_cursor_for_step(
     trigger_ripple: bool,
     quiet_overlay: bool,
 ) {
-    let watched = browser::is_surface_attached_visible(surface_id)
-        || crate::blood_browser::session::is_blood_surface_watched(surface_id);
+    let watched = browser::is_surface_attached_visible(surface_id);
     if quiet_overlay || !watched {
         return;
     }
@@ -380,10 +352,7 @@ pub(super) async fn animate_agent_cursor_for_step(
         1500,
     )
     .await;
-    if target_point.is_some()
-        && (browser::is_surface_visible(surface_id)
-            || crate::blood_browser::session::is_blood_surface_watched(surface_id))
-    {
+    if target_point.is_some() && browser::is_surface_visible(surface_id) {
         tokio::time::sleep(Duration::from_millis(35)).await;
     }
 }

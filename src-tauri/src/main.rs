@@ -40,7 +40,7 @@ pub mod chat_attachments;
 pub mod chat_commands;
 pub use kite_browser_core::android_policy;
 pub mod android_qa; pub mod mobile_emulator;
-pub mod browser; pub mod blood_browser; pub mod browser_approval_hub; pub mod browser_chrome_attach; pub mod browser_discard; pub mod browser_network_filter; pub mod browser_profiles;
+pub mod browser; pub mod browser_approval_hub; pub mod browser_discard; pub mod browser_network_filter; pub mod browser_profiles;
 pub use kite_browser_core::policy as browser_policy;
 pub use kite_browser_core::discovery as browser_discovery;
 pub use kite_browser_core::cdp_dom as browser_cdp_dom;
@@ -837,7 +837,6 @@ fn main() {
             resolve_browser_approval,
             get_browser_policy,
             update_browser_policy,
-            blood_browser::ipc::get_browser_engine_status, blood_browser::ipc::set_browser_engine_mode, blood_browser::ipc::install_blood_browser_runtime, blood_browser::ipc::start_blood_browser_runtime, blood_browser::ipc::stop_blood_browser_runtime, blood_browser::ipc::dispatch_blood_browser_input, blood_browser::ipc::capture_blood_browser_frame, browser_chrome_attach::discover_local_chrome_profiles, browser_chrome_attach::connect_local_chrome_browser, browser_chrome_attach::disconnect_local_chrome_browser,
             clear_browser_session_data,
             browser_profiles::list_browser_profiles,
             browser_profiles::register_browser_profile,
@@ -1490,7 +1489,7 @@ fn main() {
                 log_trace(&format!("App ExitRequested with code: {:?}, exiting cleanly", code));
                 crate::audio_ducking::restore_audio_immediate();
                 crate::voice_audio::offline_stt::shutdown_warm_whisper_server();
-                crate::browser_cdp::shutdown_managed_headless_chromium(); crate::blood_browser::shutdown_blood_browser_runtime();
+                crate::browser_cdp::shutdown_managed_headless_chromium();
                 crate::plugin_runtime::shutdown_plugin_runtime(); crate::services_hub_ipc::shutdown_all_managed_services(); crate::android_grpc_stream::shutdown_all_android_streams(); crate::mobile_emulator::shutdown_all_mobile_emulators();
                 crate::remote::shutdown_remote_node_sessions();
                 crate::remote::shutdown_remote_gateway();
@@ -1505,7 +1504,7 @@ fn main() {
                 log_trace("App RunEvent::Exit, detaching GUI from persistent core");
                 crate::audio_ducking::restore_audio_immediate();
                 crate::voice_audio::offline_stt::shutdown_warm_whisper_server();
-                crate::browser_cdp::shutdown_managed_headless_chromium(); crate::blood_browser::shutdown_blood_browser_runtime();
+                crate::browser_cdp::shutdown_managed_headless_chromium();
                 crate::plugin_runtime::shutdown_plugin_runtime(); crate::services_hub_ipc::shutdown_all_managed_services(); crate::android_grpc_stream::shutdown_all_android_streams(); crate::mobile_emulator::shutdown_all_mobile_emulators();
                 crate::remote::shutdown_remote_node_sessions();
                 crate::remote::shutdown_remote_gateway();

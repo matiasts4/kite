@@ -109,9 +109,7 @@ pub async fn execute_batch<'a>(
                 1500,
             )
             .await;
-        } else if browser::is_surface_attached_visible(surface_id)
-            || crate::blood_browser::session::is_blood_surface_watched(surface_id)
-        {
+        } else if browser::is_surface_attached_visible(surface_id) {
             ensure_live_overlay_navigation_persistence(webview, surface_id).await;
         }
 

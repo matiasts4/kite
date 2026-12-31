@@ -397,3 +397,67 @@ fn dpi_rasterization_sync_reconciles_offscreen_1x_on_high_dpi_and_skips_matching
     // Uninitialized/failed read (0.0) syncs to valid window scale.
     assert_eq!(dpi_helpers::should_sync_rasterization_scale(0.0, 1.25, false), Some(1.25));
 }
+
+#[test]
+fn win32_drag_resize_planner_decouples_inward_clip_throttles_outward_and_locks_release() {
+    // 1. Inward shrink during active drag inside 95ms window clips HWND immediately
+    // without calling controller.SetBounds (zero YouTube relayout or DXGI swapchain churn).
+    let inward = plan_win32_drag_resize(
+        true, true, true, true, false, false, false, false, 640, 720, Some((700, 720)), 16,
+    );
+    assert!(inward.update_hwnd);
+    assert_eq!((inward.hwnd_w, inward.hwnd_h), (640, 720));
+    assert!(!inward.update_controller);
+    assert_eq!((inward.ctrl_w, inward.ctrl_h), (700, 720));
+    assert!(inward.defer_trailing_ms.is_some());
+
+    // 2. Once >= 95ms elapsed, inward shrink updates both HWND and controller.SetBounds.
+    let inward_due = plan_win32_drag_resize(
+        true, true, true, true, false, false, false, false, 620, 720, Some((700, 720)), 100,
+    );
+    assert!(inward_due.update_hwnd);
+    assert!(inward_due.update_controller);
+    assert_eq!((inward_due.ctrl_w, inward_due.ctrl_h), (620, 720));
+    assert_eq!(inward_due.defer_trailing_ms, None);
+
+    // 3. Small outward expand inside 55ms window defers BOTH HWND & controller so Win32 never
+    // exposes unpainted blank strips wider than WebView2's controller bounds.
+    let outward_wait = plan_win32_drag_resize(
+        true, true, true, true, false, false, false, false, 730, 720, Some((700, 720)), 16,
+    );
+    assert!(!outward_wait.update_hwnd);
+    assert!(!outward_wait.update_controller);
+    assert!(outward_wait.defer_trailing_ms.is_some());
+
+    // 4. Outward expand after >= 55ms (or jump >= 96px) updates both HWND and controller cleanly.
+    let outward_due = plan_win32_drag_resize(
+        true, true, true, true, false, false, false, false, 730, 720, Some((700, 720)), 60,
+    );
+    assert!(outward_due.update_hwnd);
+    assert!(outward_due.update_controller);
+    assert_eq!((outward_due.hwnd_w, outward_due.ctrl_w), (730, 730));
+
+    let outward_jump = plan_win32_drag_resize(
+        true, true, true, true, false, false, false, false, 810, 720, Some((700, 720)), 10,
+    );
+    assert!(outward_jump.update_hwnd);
+    assert!(outward_jump.update_controller);
+    assert_eq!(outward_jump.ctrl_w, 810);
+
+    // 5. Pointer release (dragging = false) always locks exact 1:1 final pixel bounds.
+    let settle = plan_win32_drag_resize(
+        false, true, false, false, false, false, false, false, 640, 720, Some((700, 720)), 10,
+    );
+    assert!(settle.update_controller);
+    assert_eq!((settle.ctrl_w, settle.ctrl_h), (640, 720));
+    assert_eq!(settle.defer_trailing_ms, None);
+}
+
+#[test]
+fn css_rgb_color_parser_accepts_opaque_colors_and_rejects_transparent() {
+    assert_eq!(parse_css_rgb_color("rgb(15, 15, 15)"), Some((15, 15, 15)));
+    assert_eq!(parse_css_rgb_color("rgba(255, 255, 255, 1)"), Some((255, 255, 255)));
+    assert_eq!(parse_css_rgb_color("rgba(18, 20, 24, 0.95)"), Some((18, 20, 24)));
+    assert_eq!(parse_css_rgb_color("rgba(0, 0, 0, 0)"), None);
+    assert_eq!(parse_css_rgb_color("transparent"), None);
+}

@@ -1,8 +1,7 @@
-//! True WebView2 tab discarding, bounded live-renderer caps, isolated browser
-//! host environment helpers, scroll/thumbnail preservation, and idle dock teardown.
+//! True WebView2 tab discarding, bounded live-renderer caps, audio-playback protection,
+//! scroll/thumbnail preservation, and idle dock teardown.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -11,10 +10,6 @@ use serde_json::{json, Value};
 use tauri::{Emitter, Manager};
 
 use crate::browser::{self, SurfaceRecord};
-
-/// Native Chromium flags applied exclusively to isolated embedded browser child surfaces
-/// so hidden tabs clamp background timers while keeping offscreen CDP mouse input reliable.
-pub const ISOLATED_BROWSER_WEBVIEW_ARGS: &str = "--background-timer-throttling";
 
 /// Grace window before idle browser dock teardown reclaims any remaining idle browser renderers.
 pub const DOCK_IDLE_TEARDOWN_MS: u64 = 30_000;
@@ -73,59 +68,45 @@ fn now_epoch_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Resolves the dedicated isolated WebView2 user-data directory (`<appData>/browser-host-profile`)
-/// decoupled from the main Kite UI WebView2 environment.
-pub fn isolated_browser_data_dir(app: &tauri::AppHandle) -> PathBuf {
-    let base = app
-        .path()
-        .app_local_data_dir()
-        .ok()
-        .or_else(|| app.path().app_data_dir().ok())
-        .unwrap_or_else(|| {
-            std::env::var("USERPROFILE")
-                .or_else(|_| std::env::var("HOME"))
-                .map(PathBuf::from)
-                .unwrap_or_else(|_| std::env::temp_dir())
-                .join(".kite")
-        });
-    let dir = base.join("browser-host-profile");
-    let _ = std::fs::create_dir_all(&dir);
-    dir
-}
+/// Checks whether a live child WebView2 is currently playing unmuted audio (e.g. background
+/// YouTube music/video) so aggressive tab discarding never interrupts active playback.
+#[cfg(windows)]
+async fn is_webview_playing_unmuted_audio(webview: &tauri::Webview) -> bool {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_8;
+    use windows::core::{BOOL, Interface};
 
-/// Strips main-UI occlusion opt-out and debugging flags from an existing WebView2
-/// browser-arguments string while preserving unrelated flags.
-pub fn strip_occlusion_disable_flags(raw: &str) -> String {
-    raw.split_whitespace()
-        .filter(|token| {
-            let lower = token.to_ascii_lowercase();
-            lower != "--disable-backgrounding-occluded-windows"
-                && lower != "--disable-features=calculateNativeWinOcclusion".to_ascii_lowercase()
-                && lower != "--disable-background-timer-throttling"
-                && lower != "--disable-renderer-backgrounding"
-                && !lower.starts_with("--remote-debugging-port=")
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// Called once inside Tauri `.setup(...)` after the main Kite UI WebView2 environment has
-/// initialized so subsequent isolated embedded browser child environments:
-/// 1. Honor `.data_directory(isolated_browser_data_dir(app))` instead of being forced onto
-///    the main window's `WEBVIEW2_USER_DATA_FOLDER` (which would fail with `0x8007139f`
-///    `ERROR_INVALID_STATE` when environment browser args differ), and
-/// 2. Retain Chromium's native occlusion throttling and background timer clamping without
-///    attempting to rebind the main window's `--remote-debugging-port`.
-pub fn sanitize_env_for_isolated_browser_surfaces() {
-    std::env::remove_var("WEBVIEW2_USER_DATA_FOLDER");
-    if let Ok(existing) = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") {
-        let cleaned = strip_occlusion_disable_flags(&existing);
-        if cleaned.is_empty() {
-            std::env::remove_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS");
-        } else {
-            std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", cleaned);
+    let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
+    let tx_cell = std::sync::Mutex::new(Some(tx));
+    let dispatched = webview.with_webview(move |platform_wv| {
+        let mut active_audio = false;
+        if let Ok(core) = unsafe { platform_wv.controller().CoreWebView2() } {
+            if let Ok(core8) = core.cast::<ICoreWebView2_8>() {
+                let mut playing = BOOL(0);
+                let mut muted = BOOL(0);
+                let _ = unsafe { core8.IsDocumentPlayingAudio(&mut playing) };
+                let _ = unsafe { core8.IsMuted(&mut muted) };
+                active_audio = playing.as_bool() && !muted.as_bool();
+            }
         }
+        if let Ok(mut guard) = tx_cell.lock() {
+            if let Some(sender) = guard.take() {
+                let _ = sender.send(active_audio);
+            }
+        }
+    });
+    if dispatched.is_err() {
+        return false;
     }
+    tokio::time::timeout(Duration::from_millis(120), rx)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or(false)
+}
+
+#[cfg(not(windows))]
+async fn is_webview_playing_unmuted_audio(_webview: &tauri::Webview) -> bool {
+    false
 }
 
 /// Determines whether `record` must NOT be discarded right now.
@@ -310,6 +291,9 @@ pub async fn discard_surface_live(app: &tauri::AppHandle, surface_id: &str) -> b
     let mut thumbnail: Option<String> = None;
 
     if let Some(webview) = app.get_webview(&label) {
+        if is_webview_playing_unmuted_audio(&webview).await {
+            return false;
+        }
         if let Ok(val) = crate::browser_cdp::call_cdp(
             &webview,
             "Runtime.evaluate",
@@ -637,13 +621,12 @@ mod tests {
     }
 
     #[test]
-    fn strips_occlusion_disable_flags_while_preserving_other_args() {
-        let raw = "--foo=1 --remote-debugging-port=9222 --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --disable-features=CalculateNativeWinOcclusion --bar=2";
-        assert_eq!(strip_occlusion_disable_flags(raw), "--foo=1 --bar=2");
-        assert_eq!(
-            strip_occlusion_disable_flags("--disable-backgrounding-occluded-windows"),
-            ""
-        );
+    fn default_discard_policy_aggressively_sleeps_background_user_tabs() {
+        let cfg = TabDiscardConfig::default();
+        assert_eq!(cfg.max_live_user_tabs, 1);
+        assert_eq!(cfg.user_idle_discard_ms, 25_000);
+        assert_eq!(cfg.max_live_agent_tabs, 2);
+        assert_eq!(cfg.agent_idle_discard_ms, 15_000);
     }
 
     #[test]

@@ -22,14 +22,7 @@ pub async fn ensure_telemetry_attached<'a>(
     surface_id: &str,
     target: impl Into<CdpTarget<'a>>,
 ) -> Result<(), String> {
-    let target = target.into();
-    let webview = match target {
-        CdpTarget::Blood(_) | CdpTarget::LocalChrome(_) => {
-            touch_surface_cdp_activity(surface_id);
-            return enable_external_cdp_domains(surface_id, target).await;
-        }
-        CdpTarget::WebView2(wv) => wv,
-    };
+    let CdpTarget::WebView2(webview) = target.into();
     touch_surface_cdp_activity(surface_id);
     if explicit_external_cdp_url().is_some() || explicit_auto_launch_enabled() {
         return enable_external_cdp_domains(surface_id, CdpTarget::WebView2(webview)).await;
@@ -226,7 +219,6 @@ pub fn ingest_cdp_event(surface_id: &str, event_name: &str, payload: &Value) {
                 let is_detach = raw_arg == format!("detach:{nonce}");
                 if is_takeover || is_detach {
                     notify_surface_takeover(surface_id);
-                    let _ = crate::browser_chrome_attach::yield_chrome_target_to_user(surface_id);
                     let app = browser::cached_app_handle();
                     let _ = browser::request_agent_takeover(surface_id, app.as_ref());
                     if is_detach {

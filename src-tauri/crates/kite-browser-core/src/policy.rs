@@ -134,9 +134,7 @@ fn default_true() -> bool {
     true
 }
 
-use crate::engine::{
-    AgentBrowserEngine, BloodRuntimeConfig, BrowserEngineMode, LocalChromeConfig, TabDiscardPolicy,
-};
+use crate::engine::TabDiscardPolicy;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -156,14 +154,6 @@ pub struct BrowserActuationPolicy {
     #[serde(default)]
     pub download_dir: Option<String>,
     #[serde(default)]
-    pub engine_mode: BrowserEngineMode,
-    #[serde(default)]
-    pub agent_engine: AgentBrowserEngine,
-    #[serde(default)]
-    pub blood_runtime: BloodRuntimeConfig,
-    #[serde(default)]
-    pub local_chrome: LocalChromeConfig,
-    #[serde(default)]
     pub discard_policy: TabDiscardPolicy,
 }
 
@@ -177,10 +167,6 @@ impl Default for BrowserActuationPolicy {
             allow_cross_origin_iframes: false,
             download_rules: Vec::new(),
             download_dir: None,
-            engine_mode: BrowserEngineMode::Webview2,
-            agent_engine: AgentBrowserEngine::BuiltInIsolated,
-            blood_runtime: BloodRuntimeConfig::default(),
-            local_chrome: LocalChromeConfig::default(),
             discard_policy: TabDiscardPolicy::default(),
         }
     }

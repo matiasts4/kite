@@ -206,51 +206,8 @@ section.chat-approval-card .chat-approval-card__module-pill {
 .chat-approval-card__head-tools {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 3px;
   flex: 0 0 auto;
-}
-
-.chat-approval-card__placement-seg {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px;
-  border-radius: var(--vl-radius-sm, 6px);
-  border: 1px solid var(--separator);
-  background: var(--glass-field-bg, var(--block-fill));
-}
-
-.chat-approval-card__seg-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  height: auto;
-  min-height: 0;
-  padding: 3px 6px;
-  border-radius: var(--vl-radius-xs, 4px);
-  border: 0;
-  background: transparent;
-  color: var(--text-tertiary, var(--text-secondary));
-  font-size: 10.5px;
-  line-height: 1.1;
-  font-weight: var(--weight-medium, 500);
-  cursor: pointer;
-  white-space: nowrap;
-  transition:
-    background-color var(--duration-ink) var(--ease-ink),
-    color var(--duration-ink) var(--ease-ink);
-}
-
-.chat-approval-card__seg-btn:hover {
-  color: var(--text-primary);
-}
-
-.chat-approval-card__seg-btn--active {
-  background: var(--glass-elevated-bg, var(--pane));
-  color: var(--text-primary);
-  box-shadow:
-    inset 0 1px 0 color-mix(in srgb, var(--text-primary) 7%, transparent),
-    0 1px 2px rgba(0, 0, 0, 0.25);
 }
 
 .chat-approval-card__tool-btn {
@@ -260,13 +217,13 @@ section.chat-approval-card .chat-approval-card__module-pill {
   gap: 3px;
   height: auto;
   min-height: 0;
-  padding: 3px 6px;
+  padding: 4px;
   border-radius: var(--vl-radius-xs, 4px);
   border: 1px solid transparent;
   background: transparent;
-  color: var(--text-secondary);
+  color: var(--text-tertiary, var(--text-secondary));
   font-size: 10.5px;
-  line-height: 1.1;
+  line-height: 1;
   font-weight: var(--weight-medium, 500);
   cursor: pointer;
   white-space: nowrap;
@@ -288,7 +245,6 @@ section.chat-approval-card .chat-approval-card__module-pill {
 }
 
 .chat-approval-card__tool-btn:focus-visible,
-.chat-approval-card__seg-btn:focus-visible,
 .chat-approval-card__preview-trigger:focus-visible,
 .chat-approval-card__copy-btn:focus-visible,
 .chat-approval-card__allow-btn:focus-visible,
@@ -404,14 +360,14 @@ section.chat-approval-card .chat-approval-card__impact {
   justify-content: space-between;
   gap: 10px;
   width: 100%;
-  height: var(--vl-control-md, 32px);
-  min-height: var(--vl-control-md, 32px);
-  padding: 0 12px;
-  border-radius: var(--control-radius, 8px);
+  height: var(--control-row, 28px);
+  min-height: var(--control-row, 28px);
+  padding: 0 10px;
+  border-radius: var(--vl-radius-sm, 6px);
   border: 1px solid var(--separator);
   background: var(--glass-terminal-bg, var(--terminal-canvas, var(--block-fill)));
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: 11.5px;
   text-align: left;
   cursor: pointer;
   min-width: 0;
@@ -789,27 +745,28 @@ section.chat-approval-card.chat-approval-card--panel .chat-approval-card__scope-
 }
 
 .chat-approval-card__deny-btn {
-  border: 1px solid var(--control-stroke, var(--vl-stroke));
-  background: var(--glass-elevated-bg, var(--composer));
-  color: var(--text-primary);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text-primary) 5%, transparent);
+  border: 1px solid var(--separator);
+  background: color-mix(in srgb, var(--text-primary) 3.5%, transparent);
+  color: var(--text-secondary);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text-primary) 4%, transparent);
 }
 
 .chat-approval-card__deny-btn:hover:not(:disabled) {
-  background: var(--hover-fill);
-  border-color: var(--vl-stroke-strong);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+  border-color: var(--control-stroke, var(--vl-stroke-strong));
+  color: var(--text-primary);
 }
 
 .chat-approval-card__stop-btn {
   border: 1px solid transparent;
   background: transparent;
-  color: var(--text-secondary);
+  color: var(--text-tertiary, var(--text-secondary));
 }
 
 .chat-approval-card__stop-btn:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--status-failed) 34%, transparent);
-  background: var(--danger-fill);
-  color: var(--danger-ink, var(--status-failed));
+  border-color: var(--separator);
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  color: color-mix(in srgb, var(--status-failed) 78%, var(--text-primary));
 }
 
 .chat-approval-card__deny-btn:disabled,
@@ -935,6 +892,21 @@ section.chat-approval-card.chat-approval-card--panel .chat-approval-card__scope-
 .chat-approval-slim__btn--ghost {
   border-color: transparent;
   color: var(--text-secondary);
+}
+
+.chat-approval-slim__btn--icon {
+  height: auto;
+  min-height: 0;
+  padding: 5px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-tertiary, var(--text-secondary));
+}
+
+.chat-approval-slim__btn--icon:hover:not(:disabled) {
+  border-color: var(--separator);
+  background: var(--hover-fill);
+  color: var(--text-primary);
 }
 
 @media (max-width: 560px) {

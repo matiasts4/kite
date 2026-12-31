@@ -3,7 +3,6 @@ import {
   AlertCircle,
   CheckCircle2,
   ChevronDown,
-  CircleDot,
   ListTodo,
 } from 'lucide-react';
 import {
@@ -11,6 +10,7 @@ import {
   type NormalizedTaskList,
 } from '../taskList/taskListModel';
 import { TaskChecklistItems } from '../taskList/TaskChecklistItems';
+import { AgentStatusIndicator } from '../../../ui/AgentStatusIndicator';
 import { useMessages } from '../../../../lib/i18n';
 import { chatViewCoreMessages } from '../../../../lib/i18n/messages/chatViewCore';
 
@@ -30,7 +30,7 @@ const MAX_DOCKED_BODY_HEIGHT_PX = 420;
 export const ThreadTasksHudChip: React.FC<ThreadTasksHudChipProps> = ({
   threadId,
   taskList,
-  running = false,
+  running: _running = false,
   onOpenChange,
 }) => {
   const { t } = useMessages(chatViewCoreMessages);
@@ -218,7 +218,7 @@ export const ThreadTasksHudChip: React.FC<ThreadTasksHudChipProps> = ({
         }}
       >
         <span
-          className={`thread-hud-tasks__glyph${running && tone === 'active' ? ' thread-hud-tasks__glyph--pulse' : ''}`}
+          className="thread-hud-tasks__glyph"
           aria-hidden="true"
         >
           {tone === 'failed' ? (
@@ -226,7 +226,7 @@ export const ThreadTasksHudChip: React.FC<ThreadTasksHudChipProps> = ({
           ) : tone === 'done' ? (
             <CheckCircle2 size={13} strokeWidth={2} />
           ) : tone === 'active' ? (
-            <CircleDot size={13} strokeWidth={2.1} />
+            <AgentStatusIndicator status="running" size={12} />
           ) : (
             <ListTodo size={13} strokeWidth={2} />
           )}

@@ -80,6 +80,8 @@ describe('TaskListTimelineRow & ChatItemRow integration', () => {
     // Strictly 1 calm collapsed line — zero multi-line diff clutter hanging below
     expect(screen.queryByTestId('chat-task-row-diffs')).toBeNull();
     expect(row.querySelector('.chat-task-row__headline')?.textContent).toBe('Building HUD');
+    // Uses the shared settings-configured AgentStatusIndicator for active state
+    expect(row.querySelectorAll('[data-testid="agent-status-indicator"][data-status="running"]').length).toBeGreaterThanOrEqual(1);
 
     // Expand full task list inline
     const trigger = row.querySelector('button.chat-task-row__trigger') as HTMLButtonElement;
@@ -92,6 +94,7 @@ describe('TaskListTimelineRow & ChatItemRow integration', () => {
     expect(fullPanel.textContent).toContain('Parse events');
     expect(fullPanel.textContent).toContain('Building HUD');
     expect(fullPanel.textContent).toContain('Run E2E');
+    expect(fullPanel.querySelector('[data-testid="agent-status-indicator"][data-status="running"]')).toBeTruthy();
 
     // Live update within the same lifecycle -> stable rowKey keeps drawer open and updates tone/count/headline
     const proj3 = projectThreadTaskLists([user, t1, t2, t3]);

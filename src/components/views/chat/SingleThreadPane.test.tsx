@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { describe, expect, it, vi } from 'vitest';
 import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n/core';
 import { SingleThreadPane } from './SingleThreadPane';
+import { setApprovalPlacement } from './approvalPlacement';
 import { toast } from '../../../lib/toast';
 import { composeRewoundPrompt, changedFilesForTurn } from './pane/threadTurnHelpers';
 import {
@@ -599,13 +600,23 @@ describe('SingleThreadPane component', () => {
     expect(screen.getByText('First queued message')).toBeInTheDocument();
   });
 
-  it('toasts generic process failures instead of docking a banner', () => {
-    const thread = createThread({
+  it('toasts generic process failures instead of docking a banner, and docks human-friendly network drop banners', () => {
+    vi.mocked(toast.error).mockClear();
+    const genericThread = createThread({
+      turnFailure: { kind: 'processError', message: 'Provider exited unexpectedly with code 1' },
+    });
+    const { rerender } = render(createElement(SingleThreadPane, { thread: genericThread, ...defaultProps }));
+    expect(toast.error).toHaveBeenCalledWith('Thread error', 'Provider exited unexpectedly with code 1');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    vi.mocked(toast.error).mockClear();
+    const networkThread = createThread({
+      id: 'thread-net-1',
       turnFailure: { kind: 'processError', message: 'API error: dial tcp failed' },
     });
-    render(createElement(SingleThreadPane, { thread, ...defaultProps }));
-    expect(toast.error).toHaveBeenCalledWith('Thread error', 'API error: dial tcp failed');
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    rerender(createElement(SingleThreadPane, { thread: networkThread, ...defaultProps }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Connection interrupted');
+    expect(toast.error).not.toHaveBeenCalled();
   });
 
   it('docks usage-limit failures above the composer without a toast', () => {
@@ -1454,9 +1465,12 @@ describe('SingleThreadPane component', () => {
     const card = screen.getByTestId('chat-approval-card');
     expect(inlineSlot.contains(card)).toBe(true);
     expect(card).toHaveAttribute('data-approval-variant', 'inline');
+    expect(screen.queryByTestId('chat-approval-placement-toggle')).not.toBeInTheDocument();
 
-    // Switch to docked placement live
-    fireEvent.click(screen.getByTestId('chat-approval-placement-toggle'));
+    // Switch to docked placement live via approvalPlacement preference store
+    act(() => {
+      setApprovalPlacement('docked');
+    });
     expect(window.localStorage.getItem('kite:approval-placement')).toBe('docked');
     expect(screen.queryByTestId('thread-inline-approval-slot')).not.toBeInTheDocument();
 
@@ -1465,7 +1479,9 @@ describe('SingleThreadPane component', () => {
     expect(container.querySelector('.kite-composer-shell')?.contains(dockedCard)).toBe(true);
 
     // Switch back inline
-    fireEvent.click(screen.getByTestId('chat-approval-placement-toggle'));
+    act(() => {
+      setApprovalPlacement('inline');
+    });
     expect(window.localStorage.getItem('kite:approval-placement')).toBe('inline');
     expect(screen.getByTestId('thread-inline-approval-slot')).toBeInTheDocument();
 

@@ -93,8 +93,7 @@ describe('ChatApprovalCard', () => {
     expect(onDecision).toHaveBeenLastCalledWith('denyAndStop', 'req-1');
   });
 
-  it('starts compact in docked mode with 1-line preview and supports minimize/expand plus placement switch', () => {
-    const onChangePlacement = vi.fn();
+  it('starts compact in docked mode with 1-line preview and supports icon-only minimize/expand without Inline/Dock header clutter', () => {
     render(
       <ChatApprovalCard
         approval={makeApproval({
@@ -105,11 +104,12 @@ describe('ChatApprovalCard', () => {
         })}
         variant="docked"
         placement="docked"
-        onChangePlacement={onChangePlacement}
+        onChangePlacement={vi.fn()}
         onDecision={vi.fn()}
       />,
     );
 
+    expect(screen.queryByTestId('chat-approval-placement-toggle')).not.toBeInTheDocument();
     expect(screen.queryByTestId('chat-approval-detail')).not.toBeInTheDocument();
     const preview = screen.getByTestId('chat-approval-detail-preview');
     expect(preview).toHaveTextContent('cargo check --manifest-path src-tauri/Cargo.toml');
@@ -117,14 +117,14 @@ describe('ChatApprovalCard', () => {
     fireEvent.click(preview);
     expect(screen.getByTestId('chat-approval-detail')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByTestId('chat-approval-placement-toggle'));
-    expect(onChangePlacement).toHaveBeenCalledWith('inline');
-
     fireEvent.click(screen.getByTestId('chat-approval-minimize'));
     expect(screen.getByTestId('chat-approval-minimized')).toBeInTheDocument();
     expect(screen.queryByTestId('chat-approval-card')).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByTestId('chat-approval-expand'));
+    const expandBtn = screen.getByTestId('chat-approval-expand');
+    expect(expandBtn).toHaveAttribute('aria-label', 'Expand approval');
+    expect(expandBtn.textContent?.trim()).toBe('');
+    fireEvent.click(expandBtn);
     expect(screen.getByTestId('chat-approval-card')).toBeInTheDocument();
   });
 

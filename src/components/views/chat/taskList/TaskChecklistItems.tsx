@@ -4,25 +4,33 @@ import {
   Check,
   CheckCircle2,
   Circle,
-  CircleDot,
   CircleMinus,
   Minus,
   X,
 } from 'lucide-react';
 import type { TaskListStatus } from '../../../../types';
 import type { NormalizedTask } from './taskListModel';
+import { AgentStatusIndicator } from '../../../ui/AgentStatusIndicator';
+import type { AgentActivityIndicatorStyle } from '../../../../lib/kitePrefs';
 import { useMessages } from '../../../../lib/i18n';
 import { chatViewCoreMessages } from '../../../../lib/i18n/messages/chatViewCore';
 
 export const TaskStatusGlyph: React.FC<{
   status: TaskListStatus;
   size?: number;
-}> = ({ status, size = 13 }) => {
+  indicatorVariant?: AgentActivityIndicatorStyle;
+}> = ({ status, size = 13, indicatorVariant }) => {
   switch (status) {
     case 'completed':
       return <CheckCircle2 size={size} strokeWidth={2} aria-hidden="true" />;
     case 'in_progress':
-      return <CircleDot size={size} strokeWidth={2.1} aria-hidden="true" />;
+      return (
+        <AgentStatusIndicator
+          status="running"
+          size={size}
+          variant={indicatorVariant}
+        />
+      );
     case 'skipped':
       return <CircleMinus size={size} strokeWidth={2} aria-hidden="true" />;
     case 'failed':
@@ -32,16 +40,25 @@ export const TaskStatusGlyph: React.FC<{
   }
 };
 
-const TimelineNodeGlyph: React.FC<{ status: TaskListStatus }> = ({ status }) => {
+const TimelineNodeGlyph: React.FC<{
+  status: TaskListStatus;
+  indicatorVariant?: AgentActivityIndicatorStyle;
+}> = ({ status, indicatorVariant }) => {
   switch (status) {
     case 'completed':
-      return <Check size={11} strokeWidth={2.6} aria-hidden="true" />;
+      return <Check size={10} strokeWidth={2.7} aria-hidden="true" />;
     case 'in_progress':
-      return <span className="chat-task-timeline__active-core" aria-hidden="true" />;
+      return (
+        <AgentStatusIndicator
+          status="running"
+          size={11}
+          variant={indicatorVariant}
+        />
+      );
     case 'failed':
-      return <X size={11} strokeWidth={2.6} aria-hidden="true" />;
+      return <X size={10} strokeWidth={2.7} aria-hidden="true" />;
     case 'skipped':
-      return <Minus size={11} strokeWidth={2.4} aria-hidden="true" />;
+      return <Minus size={10} strokeWidth={2.4} aria-hidden="true" />;
     default:
       return <span className="chat-task-timeline__pending-dot" aria-hidden="true" />;
   }
@@ -51,7 +68,8 @@ export const TaskChecklistItems: React.FC<{
   tasks: readonly NormalizedTask[];
   compact?: boolean;
   numbered?: boolean;
-}> = ({ tasks, compact = false, numbered = false }) => {
+  indicatorVariant?: AgentActivityIndicatorStyle;
+}> = ({ tasks, compact = false, numbered = false, indicatorVariant }) => {
   const { t } = useMessages(chatViewCoreMessages);
 
   const statusLabel = (status: TaskListStatus): string => {
@@ -100,7 +118,7 @@ export const TaskChecklistItems: React.FC<{
                   className={`chat-task-timeline__node chat-task-timeline__node--${task.status}`}
                   title={statusLabel(task.status)}
                 >
-                  <TimelineNodeGlyph status={task.status} />
+                  <TimelineNodeGlyph status={task.status} indicatorVariant={indicatorVariant} />
                 </span>
                 {!isLast ? (
                   <span
@@ -145,7 +163,11 @@ export const TaskChecklistItems: React.FC<{
               title={statusLabel(task.status)}
               aria-label={statusLabel(task.status)}
             >
-              <TaskStatusGlyph status={task.status} size={compact ? 12 : 14} />
+              <TaskStatusGlyph
+                status={task.status}
+                size={compact ? 12 : 14}
+                indicatorVariant={indicatorVariant}
+              />
             </span>
             <span className="chat-task-checklist__label" title={task.content}>
               {displayLabel}

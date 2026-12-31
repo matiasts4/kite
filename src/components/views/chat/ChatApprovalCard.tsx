@@ -11,10 +11,7 @@ import {
   Copy,
   FileDiff,
   Globe,
-  Maximize2,
-  MessageSquareText,
   Minimize2,
-  PanelBottom,
   ShieldAlert,
   ShieldCheck,
   Terminal,
@@ -100,8 +97,6 @@ export const ChatApprovalCard: React.FC<ChatApprovalCardProps> = ({
   denyLabel,
   variant = 'inline',
   flushTop = false,
-  placement,
-  onChangePlacement,
   onDecision,
 }) => {
   const { locale, t } = useMessages(chatViewCoreMessages);
@@ -176,8 +171,6 @@ export const ChatApprovalCard: React.FC<ChatApprovalCardProps> = ({
     };
   }, [scopeMenuOpen]);
 
-  const activePlacement: ApprovalPlacement =
-    placement ?? (variant === 'docked' ? 'docked' : 'inline');
   const decidingBadgeText = approval.decidingLabel || approval.decidingLayer;
   const hasWhyStrip = Boolean(
     approval.decisionReason || decidingBadgeText || approval.providerClampNotice,
@@ -255,13 +248,13 @@ export const ChatApprovalCard: React.FC<ChatApprovalCardProps> = ({
           </button>
           <button
             type="button"
-            className="chat-approval-slim__btn chat-approval-slim__btn--ghost"
+            className="chat-approval-slim__btn chat-approval-slim__btn--icon"
             aria-label={t('expandApprovalAria')}
+            title={t('expand')}
             data-testid="chat-approval-expand"
             onClick={() => setMinimized(false)}
           >
-            <Maximize2 size={12} aria-hidden="true" />
-            <span>{t('expand')}</span>
+            <ChevronUp size={13} strokeWidth={2} aria-hidden="true" />
           </button>
         </div>
       </motion.section>
@@ -312,57 +305,19 @@ export const ChatApprovalCard: React.FC<ChatApprovalCardProps> = ({
             {approval.detail ? (
               <button
                 type="button"
-                className="chat-approval-card__tool-btn"
+                className="chat-approval-card__tool-btn chat-approval-card__tool-btn--icon"
                 aria-expanded={detailsExpanded}
+                aria-label={detailsExpanded ? t('hide') : isDiff ? t('diff') : t('details')}
+                title={detailsExpanded ? t('hide') : isDiff ? t('diff') : t('details')}
                 data-testid="chat-approval-details-toggle"
                 onClick={() => setDetailsExpanded((prev) => !prev)}
               >
-                <span>{detailsExpanded ? t('hide') : isDiff ? t('diff') : t('details')}</span>
                 {detailsExpanded ? (
-                  <ChevronUp size={12} aria-hidden="true" />
+                  <ChevronUp size={13} strokeWidth={2} aria-hidden="true" />
                 ) : (
-                  <ChevronDown size={12} aria-hidden="true" />
+                  <ChevronDown size={13} strokeWidth={2} aria-hidden="true" />
                 )}
               </button>
-            ) : null}
-
-            {onChangePlacement && variant !== 'panel' ? (
-              <div
-                className="chat-approval-card__placement-seg"
-                role="group"
-                aria-label={t('approvalPlacementAria')}
-              >
-                <button
-                  type="button"
-                  className={`chat-approval-card__seg-btn${
-                    activePlacement === 'inline' ? ' chat-approval-card__seg-btn--active' : ''
-                  }`}
-                  aria-pressed={activePlacement === 'inline'}
-                  data-testid={
-                    activePlacement === 'docked' ? 'chat-approval-placement-toggle' : undefined
-                  }
-                  title={t('placementInlineTitle')}
-                  onClick={() => onChangePlacement('inline')}
-                >
-                  <MessageSquareText size={11} aria-hidden="true" />
-                  <span>{t('placementInline')}</span>
-                </button>
-                <button
-                  type="button"
-                  className={`chat-approval-card__seg-btn${
-                    activePlacement === 'docked' ? ' chat-approval-card__seg-btn--active' : ''
-                  }`}
-                  aria-pressed={activePlacement === 'docked'}
-                  data-testid={
-                    activePlacement === 'inline' ? 'chat-approval-placement-toggle' : undefined
-                  }
-                  title={t('placementDockTitle')}
-                  onClick={() => onChangePlacement('docked')}
-                >
-                  <PanelBottom size={11} aria-hidden="true" />
-                  <span>{t('placementDock')}</span>
-                </button>
-              </div>
             ) : null}
 
             {variant === 'docked' ? (
@@ -374,7 +329,7 @@ export const ChatApprovalCard: React.FC<ChatApprovalCardProps> = ({
                 data-testid="chat-approval-minimize"
                 onClick={() => setMinimized(true)}
               >
-                <Minimize2 size={12} aria-hidden="true" />
+                <Minimize2 size={12} strokeWidth={2} aria-hidden="true" />
               </button>
             ) : null}
           </div>
@@ -469,9 +424,8 @@ export const ChatApprovalCard: React.FC<ChatApprovalCardProps> = ({
                 <span className="chat-approval-card__preview-code">
                   {summarizeDetailPreview(approval.detail, isDiff, locale)}
                 </span>
-                <span className="chat-approval-card__preview-cue">
-                  <span>{isDiff ? t('viewDiff') : t('inspect')}</span>
-                  <ChevronDown size={12} aria-hidden="true" />
+                <span className="chat-approval-card__preview-cue" aria-hidden="true">
+                  <ChevronDown size={12} strokeWidth={2} />
                 </span>
               </button>
             )

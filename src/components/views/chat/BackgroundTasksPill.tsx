@@ -395,9 +395,6 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
 
   const dotVariant = waitingCount > 0 ? 'waiting' : 'running';
   const pillLabel = t(activeCount === 1 ? 'pillOne' : 'pillMany', { count: activeCount });
-  const leadTask = visibleTasks[0];
-  const leadTaskTitle = leadTask?.title?.trim() || '';
-  const extraCount = activeCount > 1 ? activeCount - 1 : 0;
 
   return (
     <div className={className ? `bg-tasks-strip ${className}` : 'bg-tasks-strip'}>
@@ -412,37 +409,14 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
         onClick={() => setOpen((prev) => !prev)}
       >
         <span className={`bg-tasks-pill__dot bg-tasks-pill__dot--${dotVariant}`} aria-hidden="true" />
-
         <span className="bg-tasks-pill__label">{pillLabel}</span>
-
-        {!open && leadTaskTitle ? (
-          <span className="bg-tasks-pill__lead" title={leadTaskTitle}>
-            <span className="bg-tasks-pill__sep" aria-hidden="true">·</span>
-            <span className="bg-tasks-pill__lead-name">{leadTaskTitle}</span>
-            {extraCount > 0 ? (
-              <span className="bg-tasks-pill__extra">+{extraCount}</span>
-            ) : null}
-          </span>
-        ) : null}
-
-        <span className="bg-tasks-pill__right">
-          {waitingCount > 0 && (
-            <span className="bg-tasks-pill__waiting">{t('waitingBadge', { waiting: waitingCount })}</span>
-          )}
-          {leadTask && leadTask.startedAtUnixMs > 0 ? (
-            <LiveElapsedClock
-              running={true}
-              startedAtUnixMs={leadTask.startedAtUnixMs}
-              completedAtUnixMs={null}
-              idleLabel=""
-              className="bg-tasks-pill__clock"
-            />
-          ) : null}
-          <ChevronDownIcon
-            size={10}
-            className={`bg-tasks-pill__chevron${open ? ' bg-tasks-pill__chevron--open' : ''}`}
-          />
-        </span>
+        {waitingCount > 0 && (
+          <span className="bg-tasks-pill__waiting">{t('waitingBadge', { waiting: waitingCount })}</span>
+        )}
+        <ChevronDownIcon
+          size={9}
+          className={`bg-tasks-pill__chevron${open ? ' bg-tasks-pill__chevron--open' : ''}`}
+        />
       </button>
 
       {open &&

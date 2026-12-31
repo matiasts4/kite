@@ -10,20 +10,24 @@ import {
   type TaskListTimelineEntry,
 } from './taskListModel';
 import { TaskChecklistItems } from './TaskChecklistItems';
+import { AgentStatusIndicator } from '../../../ui/AgentStatusIndicator';
+import type { AgentActivityIndicatorStyle } from '../../../../lib/kitePrefs';
 import { useMessages } from '../../../../lib/i18n';
 import { chatViewCoreMessages } from '../../../../lib/i18n/messages/chatViewCore';
 
 export interface TaskListTimelineRowProps {
   entry: TaskListTimelineEntry;
   defaultExpanded?: boolean;
+  /** Optional preview override; defaults to the user's configured Settings indicator. */
+  indicatorVariant?: AgentActivityIndicatorStyle;
 }
 
-const RING_RADIUS = 7.5;
-const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+const MAX_SEGMENT_PIPS = 10;
 
 export const TaskListTimelineRow: React.FC<TaskListTimelineRowProps> = ({
   entry,
   defaultExpanded = false,
+  indicatorVariant,
 }) => {
   const { t } = useMessages(chatViewCoreMessages);
   const [expanded, setExpanded] = useState(defaultExpanded);
@@ -34,7 +38,6 @@ export const TaskListTimelineRow: React.FC<TaskListTimelineRowProps> = ({
   const doneCount = progress.completed + progress.skipped;
   const progressPct =
     progress.total > 0 ? Math.min(100, Math.round((doneCount / progress.total) * 100)) : 0;
-  const strokeDashoffset = RING_CIRCUMFERENCE * (1 - progressPct / 100);
 
   const tone =
     progress.failed > 0
@@ -73,6 +76,8 @@ export const TaskListTimelineRow: React.FC<TaskListTimelineRowProps> = ({
     total: progress.total,
   });
 
+  const showSegments = list.tasks.length > 0 && list.tasks.length <= MAX_SEGMENT_PIPS;
+
   return (
     <div
       className={`chat-task-row chat-task-row--${tone}${expanded ? ' chat-task-row--expanded' : ''}`}
@@ -90,44 +95,24 @@ export const TaskListTimelineRow: React.FC<TaskListTimelineRowProps> = ({
         title={`${t('tasksTitle')} · ${doneCount}/${progress.total} · ${headline}`}
         onClick={() => setExpanded((prev) => !prev)}
       >
-        <span className="chat-task-row__dial" aria-hidden="true">
-          <svg
-            className="chat-task-row__ring"
-            width="20"
-            height="20"
-            viewBox="0 0 20 20"
-            fill="none"
-          >
-            <circle
-              className="chat-task-row__ring-track"
-              cx="10"
-              cy="10"
-              r={RING_RADIUS}
-              strokeWidth="1.75"
+        <span className={`chat-task-row__lead-glyph chat-task-row__lead-glyph--${tone}`} aria-hidden="true">
+          {tone === 'active' ? (
+            <AgentStatusIndicator
+              status="running"
+              size={13}
+              variant={indicatorVariant}
             />
-            <circle
-              className="chat-task-row__ring-fill"
-              cx="10"
-              cy="10"
-              r={RING_RADIUS}
-              strokeWidth="1.75"
-              strokeDasharray={RING_CIRCUMFERENCE}
-              strokeDashoffset={strokeDashoffset}
-              strokeLinecap="round"
-              transform="rotate(-90 10 10)"
-            />
-          </svg>
-          <span className="chat-task-row__icon">
-            {tone === 'failed' ? (
-              <X size={10} strokeWidth={2.6} />
-            ) : tone === 'done' ? (
-              <Check size={10} strokeWidth={2.6} />
-            ) : tone === 'active' ? (
-              <span className="chat-task-row__live-core" />
-            ) : (
-              <ListTodo size={10} strokeWidth={2} />
-            )}
-          </span>
+          ) : tone === 'done' ? (
+            <span className="chat-task-row__badge-icon chat-task-row__badge-icon--done">
+              <Check size={10} strokeWidth={2.7} />
+            </span>
+          ) : tone === 'failed' ? (
+            <span className="chat-task-row__badge-icon chat-task-row__badge-icon--failed">
+              <X size={10} strokeWidth={2.7} />
+            </span>
+          ) : (
+            <ListTodo size={13} strokeWidth={1.9} />
+          )}
         </span>
 
         <span className="chat-task-row__copy">
@@ -135,6 +120,16 @@ export const TaskListTimelineRow: React.FC<TaskListTimelineRowProps> = ({
         </span>
 
         <span className="chat-task-row__trailing">
+          {showSegments ? (
+            <span className="chat-task-row__segments" aria-hidden="true">
+              {list.tasks.map((task, idx) => (
+                <span
+                  key={task.taskId ? `${task.taskId}-${idx}` : idx}
+                  className={`chat-task-row__seg chat-task-row__seg--${task.status}`}
+                />
+              ))}
+            </span>
+          ) : null}
           <span
             className="chat-task-row__count"
             data-testid="chat-task-row-count"
@@ -146,16 +141,18 @@ export const TaskListTimelineRow: React.FC<TaskListTimelineRowProps> = ({
             {expanded ? t('tasksHideFullList') : t('tasksShowFullList')}
           </span>
           <ChevronRight
-            size={12}
+            size={11}
             strokeWidth={2}
             className={`chat-task-row__chevron${expanded ? ' chat-task-row__chevron--open' : ''}`}
             aria-hidden="true"
           />
         </span>
 
-        <span className="chat-task-row__progress-track" aria-hidden="true">
-          <span className="chat-task-row__progress-fill" />
-        </span>
+        {!showSegments ? (
+          <span className="chat-task-row__progress-track" aria-hidden="true">
+            <span className="chat-task-row__progress-fill" />
+          </span>
+        ) : null}
       </button>
 
       <div
@@ -168,7 +165,7 @@ export const TaskListTimelineRow: React.FC<TaskListTimelineRowProps> = ({
             {list.explanation ? (
               <p className="chat-task-row__explanation">{list.explanation}</p>
             ) : null}
-            <TaskChecklistItems tasks={list.tasks} numbered />
+            <TaskChecklistItems tasks={list.tasks} numbered indicatorVariant={indicatorVariant} />
           </div>
         </div>
       </div>

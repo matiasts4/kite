@@ -180,6 +180,10 @@ describe('BackgroundTasksPill', () => {
     expect(pill).toHaveTextContent('2 background tasks');
     expect(pill).toHaveTextContent('1 waiting');
     expect(pill.querySelector('.bg-tasks-pill__dot--waiting')).not.toBeNull();
+    // Minimal trigger: omits inline task title preview and elapsed clock on the pill itself
+    expect(pill.querySelector('.bg-tasks-pill__lead')).toBeNull();
+    expect(pill.querySelector('.bg-tasks-pill__clock')).toBeNull();
+    expect(pill.textContent).not.toContain('npm run dev');
 
     await act(async () => {
       setAppLocale('es');

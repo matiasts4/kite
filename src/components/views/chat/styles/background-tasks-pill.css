@@ -1,36 +1,36 @@
 /* ==========================================================================
-   Kite Code — Ultra-Compact Background Process Whisper Tab & Console Popover
-   Minimal vertical and horizontal footprint above the composer: hugs content
-   with a calm 5px status dot, inline command preview, and live elapsed clock.
+   Kite Code — Minimal Background Process Whisper Tab & Console Popover
+   Minimal vertical and horizontal footprint above the composer: quiet status
+   dot + count label + chevron only, anchoring the compact process popover.
    ========================================================================== */
 
 .bg-tasks-strip {
   width: 100%;
   max-width: var(--chat-content-max-width, 46rem);
-  margin: 0 auto 4px;
+  margin: 0 auto 3px;
   padding: 0 1rem;
   box-sizing: border-box;
   display: flex;
   align-items: center;
 }
 
-/* Whisper-thin auto-width inline tab (smaller and calmer than the old oval pill) */
+/* Minimal compact whisper tab (smaller, quieter, zero inline clutter) */
 .bg-tasks-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   width: auto;
   max-width: 100%;
   height: auto;
-  padding: 3px 8px 3px 7px;
+  padding: 2px 7px 2px 6px;
   border-radius: var(--vl-radius-sm, 6px);
   border: 1px solid var(--separator, var(--vl-stroke));
-  background: color-mix(in srgb, var(--text-primary) 3%, transparent);
+  background: color-mix(in srgb, var(--text-primary) 2.5%, transparent);
   color: var(--text-secondary);
   font-family: inherit;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: var(--weight-medium, 500);
-  line-height: 1.2;
+  line-height: 1.15;
   cursor: pointer;
   user-select: none;
   outline: none;
@@ -72,75 +72,29 @@
 
 .bg-tasks-pill__label {
   flex: none;
-  color: var(--text-primary);
+  color: inherit;
   font-weight: var(--weight-medium, 500);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-}
-
-.bg-tasks-pill__lead {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  max-width: 240px;
-}
-
-.bg-tasks-pill__sep {
-  color: var(--text-tertiary, var(--text-faint));
-  flex: none;
-}
-
-.bg-tasks-pill__lead-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-tertiary, var(--text-secondary));
-  font-family: var(--font-mono, monospace);
-  font-size: 10.5px;
-}
-
-.bg-tasks-pill__extra {
-  flex: none;
-  color: var(--text-tertiary, var(--text-secondary));
-  font-family: var(--font-mono, monospace);
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
-}
-
-.bg-tasks-pill__right {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
 }
 
 .bg-tasks-pill__waiting {
   display: inline-flex;
   align-items: center;
-  padding: 1px 5px;
+  padding: 1px 4px;
   border-radius: var(--vl-radius-xs, 4px);
   background: var(--warning-tint);
   color: var(--warning-text, var(--warning));
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: var(--weight-medium, 500);
-  line-height: 1.15;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.bg-tasks-pill__clock {
-  color: var(--text-tertiary, var(--text-secondary));
-  font-family: var(--font-mono, monospace);
-  font-size: 10.5px;
+  line-height: 1.1;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
 .bg-tasks-pill__chevron {
   flex-shrink: 0;
-  opacity: 0.65;
+  opacity: 0.6;
   transform: rotate(180deg);
   transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }

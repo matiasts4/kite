@@ -5,6 +5,7 @@ import { resetAppLocaleForTests, setAppLocale } from '../../../lib/i18n';
 import { MotionProvider } from '../../../motion/standard/context';
 import { toast } from '../../../lib/toast';
 import { AgentChatSurface, INITIAL_VISIBLE_AGENT_ROWS } from './AgentChatShell';
+import { setApprovalPlacement } from '../chat/approvalPlacement';
 import type { ExtendedChatThread } from '../chat/types';
 import * as ipc from '../../../lib/ipc';
 import * as ipcCore from '../../../lib/ipc/core';
@@ -244,14 +245,14 @@ describe('AgentChatSurface thread transitions', () => {
     expect(screen.getByText('Follow-up after current task')).toBeInTheDocument();
   });
 
-  it('toasts generic process failures once per occurrence in Agent Chat', () => {
+  it('toasts generic process failures once per occurrence in Agent Chat and docks network drop banners', () => {
     vi.mocked(toast.error).mockClear();
     const failedThread: ExtendedChatThread = {
       ...createAgentThread('agent-err-t1', 'Failed Tab'),
       updatedAtUnixMs: 5000,
       turnFailure: {
         kind: 'processError',
-        message: 'API error (attempt 5): dial tcp: lookup daily-cloudcode-pa.googleapis.com: no such host',
+        message: 'Provider process exited with status 1: unexpected payload',
       },
     };
     const { unmount } = render(
@@ -1633,12 +1634,15 @@ describe('AgentChatSurface inline proactive briefing', () => {
       }),
     );
 
-    // Inline approval lives inside the scrollable transcript
+    // Inline approval lives inside the scrollable transcript without header Inline/Dock clutter
     const inlineSlot = screen.getByTestId('agent-inline-approval-slot');
     expect(inlineSlot.contains(screen.getByTestId('chat-approval-card'))).toBe(true);
+    expect(screen.queryByTestId('chat-approval-placement-toggle')).not.toBeInTheDocument();
 
-    // Toggle to docked placement above composer
-    fireEvent.click(screen.getByTestId('chat-approval-placement-toggle'));
+    // Switch to docked placement above composer via approvalPlacement store
+    act(() => {
+      setApprovalPlacement('docked');
+    });
     expect(screen.queryByTestId('agent-inline-approval-slot')).not.toBeInTheDocument();
     expect(
       container.querySelector('.kite-composer-shell')?.contains(screen.getByTestId('chat-approval-card')),

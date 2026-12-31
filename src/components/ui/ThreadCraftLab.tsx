@@ -95,7 +95,7 @@ export const ThreadCraftLab: React.FC = () => {
   const [forceHover, setForceHover] = useState(true);
   const [hoverReceipt, setHoverReceipt] = useState<string | null>(null);
   const [branches, setBranches] = useState<string[]>(LAB_BRANCHES);
-  const [currentBranch, setCurrentBranch] = useState('feat/blood-browser');
+  const [currentBranch, setCurrentBranch] = useState('feat/unified-browser');
   const [taskMode, setTaskMode] = useState<'active' | 'done' | 'failed'>('active');
   const [taskIndicatorPreview, setTaskIndicatorPreview] = useState<'settings' | AgentActivityIndicatorStyle>('settings');
   const [bgMode, setBgMode] = useState<'single' | 'multi'>('single');
@@ -522,7 +522,7 @@ export const ThreadCraftLab: React.FC = () => {
         beforeNote="Redundant model badge cluttering top bar"
         before={
           <div className="legacy-header-bar">
-            <strong>kite · feat/blood-browser · Thread title</strong>
+            <strong>kite · feat/unified-browser · Thread title</strong>
             <span className="legacy-model-pill">Gemini Neon</span>
           </div>
         }

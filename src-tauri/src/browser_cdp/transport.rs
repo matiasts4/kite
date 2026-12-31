@@ -700,8 +700,7 @@ pub(super) async fn call_webview2_in_process_cdp(
 }
 
 /// Executes a sequence of CDP calls inside ONE `webview.with_webview` Win32 STA dispatch on Windows,
-/// pipelined over a single WebSocket batch for `ExternalWsCdpTransport`, or sequentially over a
-/// persistent Blood Browser WebSocket session.
+/// or pipelined over a single WebSocket batch for `ExternalWsCdpTransport`.
 pub async fn call_cdp_sequence_on_sta<'a>(
     target: impl Into<CdpTarget<'a>>,
     calls: Vec<(&str, Value)>,

@@ -9,7 +9,7 @@ import type { QueuedRunRow } from '../views/chat/QueuedRunsControl';
 
 export const LAB_BRANCHES: string[] = [
   'main',
-  'feat/blood-browser',
+  'feat/unified-browser',
   'feat/thread-surface-craft',
   'feat/canto-tokens-v2',
   'feat/remote-node-sync',
@@ -198,9 +198,9 @@ export const LAB_APPROVALS: Record<'command' | 'sensitive' | 'diff', ApprovalReq
     id: 'apr-sens-1',
     toolName: 'run_command',
     title: 'Push verified branch to remote origin',
-    detail: 'git push origin feat/blood-browser',
+    detail: 'git push origin feat/unified-browser',
     risk: 'externalWrite',
-    impact: 'Publishes local commits to remote repository origin/feat/blood-browser.',
+    impact: 'Publishes local commits to remote repository origin/feat/unified-browser.',
     sensitiveGate: {
       matchedModules: ['git-remote-write'],
       allowRiskyCommandsForSession: true,

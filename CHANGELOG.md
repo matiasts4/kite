@@ -8,10 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.1.171] - 2026-12-31
 
-> Thread Surface Craft, Hybrid Browser Mode & State Reliability
+> Thread Surface Craft, Unified Browser & State Reliability
 
 ### Added
-- Add Hybrid Browser Mode pairing native WebView2 human tabs with automatic Blood Browser agent tabs, unified CdpTarget parity, and auto-install lifecycle
+- Unify Kite Browser onto a shared WebView2 runtime with default tracker blocking, automatic floating overlay cutouts, decoupled live drag resize, audio-safe tab discarding, and global domain approval prompts
 - Unify GitBranchMenu across top thread header and composer context strip with bounded search, inline branch creation, and anchored portal positioning
 - Upgrade thread tasks timeline and HUD with segmented progress pips and settings-configured AgentStatusIndicator
 - Add human-friendly network and connection-drop error translation with collapsible diagnostics in ChatErrorCard and ThreadErrorBanner

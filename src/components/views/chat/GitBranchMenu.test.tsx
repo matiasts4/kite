@@ -4,7 +4,7 @@ import { GitBranchMenu } from './GitBranchMenu';
 
 const SAMPLE_BRANCHES = [
   'main',
-  'feat/blood-browser',
+  'feat/unified-browser',
   'feat/thread-craft',
   'fix/approval-refresh',
   'fix/network-errors',
@@ -15,7 +15,7 @@ describe('GitBranchMenu', () => {
     const onSelectBranch = vi.fn();
     render(
       <GitBranchMenu
-        currentBranch="feat/blood-browser"
+        currentBranch="feat/unified-browser"
         branches={SAMPLE_BRANCHES}
         portal={false}
         onSelectBranch={onSelectBranch}
@@ -23,7 +23,7 @@ describe('GitBranchMenu', () => {
     );
 
     const trigger = screen.getByTestId('git-branch-menu-trigger');
-    expect(trigger).toHaveTextContent('feat/blood-browser');
+    expect(trigger).toHaveTextContent('feat/unified-browser');
     fireEvent.click(trigger);
 
     const dialog = screen.getByTestId('git-branch-menu-popover');

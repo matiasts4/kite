@@ -11,7 +11,7 @@ import { prepareFakeDriverSandbox } from '../fake-driver/setup.mjs';
 export const meta = {
   id: 'BROWSER-V2-SETTINGS-APPROVALS-01',
   title:
-    'Verify unified single-mode Kite Browser Settings (master switch, default-on tracker/media guards, zero jargon) and GlobalBrowserApprovalHost with BrowserView unmounted',
+    'Verify streamlined 2-card Kite Browser Settings (General + Agent permissions + collapsed Advanced, zero engine-switch clutter) and GlobalBrowserApprovalHost with BrowserView unmounted',
 };
 
 export const launchOptions = {
@@ -26,7 +26,7 @@ const TEST_PAGE_HTML = `<!doctype html>
     <meta charset="utf-8" />
     <title>Kite Unified Browser Target</title>
   </head>
-  <body>
+  <body style="background-color: rgb(250, 250, 250);">
     <main>
       <h1>Kite Unified Browser Target</h1>
       <button id="ok-btn" type="button">Confirm Action</button>
@@ -92,7 +92,7 @@ export async function run(ctx) {
     await waitForBootCoverCleared(page);
     await page.setViewportSize({ width: 1366, height: 840 });
 
-    // Switch app locale to Spanish to verify clean localized unified Browser Settings.
+    // Switch app locale to Spanish to verify clean localized 2-card Browser Settings.
     await page.evaluate(() => {
       localStorage.setItem('kite.locale', 'es');
       window.dispatchEvent(new Event('storage'));
@@ -114,71 +114,62 @@ export async function run(ctx) {
     await assertVisibleAndClickableRect(browserNavBtn, 'Settings nav tab "browser"');
     await browserNavBtn.click();
 
-    const engineCard = dialog.locator('[data-testid="browser-engine-card"]');
-    await engineCard.waitFor({ state: 'visible', timeout: 10_000 });
+    const browserTab = dialog.locator('[data-testid="settings-browser-tab"]');
+    await browserTab.waitFor({ state: 'visible', timeout: 10_000 });
 
-    // Verify single unified master switch and zero legacy 3-mode / Chrome attach / Blood jargon
-    const masterSwitch = engineCard.locator('[data-testid="browser-master-switch"]');
-    await assertVisibleAndClickableRect(masterSwitch, 'Unified Kite Browser master switch');
-    if ((await masterSwitch.getAttribute('aria-checked')) !== 'true') {
-      throw new Error('Expected unified Kite Browser master switch to be enabled by default.');
+    // Verify clean 2-card layout with zero legacy engine switch / jargon clutter
+    const generalCard = browserTab.locator('[data-testid="browser-general-card"]');
+    const permissionsCard = browserTab.locator('[data-testid="browser-permissions-card"]');
+    const advancedDetails = browserTab.locator('[data-testid="browser-advanced-settings"]');
+    await generalCard.waitFor({ state: 'visible', timeout: 8_000 });
+    await permissionsCard.waitFor({ state: 'visible', timeout: 8_000 });
+    await advancedDetails.waitFor({ state: 'visible', timeout: 8_000 });
+
+    if ((await browserTab.locator('[data-testid="browser-master-switch"]').count()) !== 0) {
+      throw new Error('Retired browser-master-switch should be removed from Browser Settings.');
     }
-    if ((await engineCard.locator('[data-testid="browser-mode-external"]').count()) !== 0) {
-      throw new Error('Legacy external browser mode selector should not exist in unified Settings.');
+    if ((await browserTab.locator('[data-testid="browser-setting-agent-media-switch"]').count()) !== 0) {
+      throw new Error('Automatic agent media saving switch should not clutter Browser Settings.');
+    }
+    if ((await advancedDetails.getAttribute('open')) !== null) {
+      throw new Error('Advanced options disclosure should start collapsed by default.');
     }
 
-    const cardText = await engineCard.innerText();
-    if (!cardText.includes('Activar navegador de Kite') || !cardText.includes('Listo')) {
-      throw new Error(`Expected Spanish unified Kite Browser copy, got:\n${cardText}`);
+    const tabText = await browserTab.innerText();
+    if (!tabText.includes('General') || !tabText.includes('Permisos de agentes')) {
+      throw new Error(`Expected Spanish 2-card Browser Settings headings, got:\n${tabText}`);
     }
-    if (/DevToolsActivePort|Blood|Tu navegador|loopback|Live tabs:/i.test(cardText)) {
-      throw new Error(`Found unexpected legacy/jargon copy in unified BrowserEngineCard:\n${cardText}`);
+    if (/Activar navegador de Kite|DevToolsActivePort|Blood|Tu navegador|Live tabs:/i.test(tabText)) {
+      throw new Error(`Found unexpected retired copy in Browser Settings:\n${tabText}`);
     }
 
-    // Verify default-on ad/tracker blocking and hidden agent media saving switches
-    const trackersSwitch = dialog.locator('[data-testid="browser-setting-block-trackers-switch"]');
-    const agentMediaSwitch = dialog.locator('[data-testid="browser-setting-agent-media-switch"]');
+    // Verify default-on ad/tracker blocking switch
+    const trackersSwitch = generalCard.locator('[data-testid="browser-setting-block-trackers-switch"]');
     await assertVisibleAndClickableRect(trackersSwitch, 'Block ads & trackers switch');
-    await assertVisibleAndClickableRect(agentMediaSwitch, 'Hidden agent media switch');
     if ((await trackersSwitch.getAttribute('aria-checked')) !== 'true') {
       throw new Error('Expected block ads and trackers switch to default to ON.');
     }
-    if ((await agentMediaSwitch.getAttribute('aria-checked')) !== 'true') {
-      throw new Error('Expected hidden agent media switch to default to ON.');
+
+    await assertNoHorizontalOverflow(page, 'Settings Clean Browser 1366x840');
+    await captureArtifactScreenshot(page, artifactsDir, '01-settings-clean-browser-es-1366x840');
+
+    // 2. Expand Advanced disclosure to verify secondary controls stay clean and accessible
+    await advancedDetails.locator('summary').click();
+    await page.waitForTimeout(140);
+    if ((await advancedDetails.getAttribute('open')) === null) {
+      throw new Error('Expected Advanced options disclosure to expand on click.');
     }
+    await assertNoHorizontalOverflow(page, 'Settings Clean Browser Advanced 1366x840');
+    await captureArtifactScreenshot(page, artifactsDir, '02-settings-clean-browser-advanced-1366x840');
 
-    await assertNoHorizontalOverflow(page, 'Settings Unified Browser 1366x840');
-    await captureArtifactScreenshot(page, artifactsDir, '01-settings-unified-browser-es-1366x840');
-
-    // 2. Toggle master switch OFF (0 RAM) and back ON cleanly
-    await masterSwitch.click();
-    await page.waitForFunction(
-      () =>
-        document
-          .querySelector('[data-testid="browser-engine-live-status"]')
-          ?.textContent?.includes('0 RAM'),
-      null,
-      { timeout: 8_000 }
-    );
-    await captureArtifactScreenshot(page, artifactsDir, '02-settings-unified-browser-off-1366x840');
-
-    await masterSwitch.click();
-    await page.waitForFunction(
-      () =>
-        document
-          .querySelector('[data-testid="browser-engine-live-status"]')
-          ?.textContent?.includes('Listo'),
-      null,
-      { timeout: 8_000 }
-    );
-
-    // 3. Compact layout check at 960x680 inside Settings -> Navegador
+    // Collapse back and test compact 960x680 layout
+    await advancedDetails.locator('summary').click();
     await page.setViewportSize({ width: 960, height: 680 });
     await page.waitForTimeout(180);
-    await assertNoHorizontalOverflow(page, 'Settings Unified Browser 960x680');
-    await captureArtifactScreenshot(page, artifactsDir, '03-settings-unified-browser-compact-960x680');
+    await assertNoHorizontalOverflow(page, 'Settings Clean Browser 960x680');
+    await captureArtifactScreenshot(page, artifactsDir, '03-settings-clean-browser-compact-960x680');
 
-    // 4. Close Settings dialog so BrowserView is COMPLETELY unmounted.
+    // 3. Close Settings dialog so BrowserView is COMPLETELY unmounted.
     await page.setViewportSize({ width: 1366, height: 840 });
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'hidden', timeout: 8_000 });
@@ -188,7 +179,7 @@ export async function run(ctx) {
       throw new Error(`Expected BrowserView to be unmounted for global approval test, found ${browserViewMounted}`);
     }
 
-    // 5. Test GlobalBrowserApprovalHost with BrowserView CLOSED + real unified shared-env open + AX snapshot!
+    // 4. Test GlobalBrowserApprovalHost with BrowserView CLOSED + real unified shared-env open + AX snapshot!
     await invokeTauri(page, 'update_browser_policy', { autoAllowDiscoveredLoopback: false });
 
     const pendingOpenPromise = invokeTauri(page, 'browser_agent_action', {

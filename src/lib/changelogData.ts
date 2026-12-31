@@ -26,11 +26,11 @@ export const KITE_RELEASES: RawReleaseNote[] = [
     version: '0.1.171',
     tag: 'v0.1.171',
     date: 'Dec 30, 2026',
-    title: 'Thread Surface Craft, Hybrid Browser Mode & State Reliability',
+    title: 'Thread Surface Craft, Unified Browser & State Reliability',
     items: [
       {
         kind: 'added',
-        description: 'Add Hybrid Browser Mode pairing native WebView2 human tabs with automatic Blood Browser agent tabs, unified CdpTarget parity, and auto-install lifecycle',
+        description: 'Unify Kite Browser onto a shared WebView2 runtime with default tracker blocking, automatic floating overlay cutouts, audio-safe tab discarding, and global domain approval prompts',
       },
       {
         kind: 'added',

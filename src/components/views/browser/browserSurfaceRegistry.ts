@@ -288,7 +288,7 @@ export function hideAllBrowserSurfaces(hostFilter?: BrowserSurfaceHostKind): voi
 }
 
 export interface CloseBrowserScopeOptions {
-  /** Keep actively executing headless Blood agent tabs alive when only closing a UI viewer pane. */
+  /** Keep actively executing background agent tabs alive when only closing a UI viewer pane. */
   preserveActiveAgents?: boolean;
 }
 
@@ -300,8 +300,7 @@ function isPreservedActiveAgentSurface(
     options?.preserveActiveAgents &&
       surface &&
       surface.ownerKind === 'agent' &&
-      surface.agentActive &&
-      surface.engine === 'blood'
+      surface.agentActive
   );
 }
 

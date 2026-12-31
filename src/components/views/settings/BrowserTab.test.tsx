@@ -168,7 +168,7 @@ describe('Settings BrowserTab', () => {
     fireEvent.click(linksSwitch);
     expect(linksSwitch).toHaveAttribute('aria-checked', 'false');
 
-    // Toggle default-on ad/tracker blocking & hidden agent media blocking
+    // Toggle default-on ad/tracker blocking (hidden agent media saving is automatic with no toggle)
     const trackersSwitch = screen.getByTestId('browser-setting-block-trackers-switch');
     expect(trackersSwitch).toHaveAttribute('aria-checked', 'true');
     fireEvent.click(trackersSwitch);
@@ -177,15 +177,8 @@ describe('Settings BrowserTab', () => {
         discardPolicy: { blockTrackersInHumanTabs: false },
       });
     });
-
-    const agentMediaSwitch = screen.getByTestId('browser-setting-agent-media-switch');
-    expect(agentMediaSwitch).toHaveAttribute('aria-checked', 'true');
-    fireEvent.click(agentMediaSwitch);
-    await waitFor(() => {
-      expect(ipcMocks.updateBrowserPolicy).toHaveBeenCalledWith({
-        discardPolicy: { blockMediaInAgentTabs: false },
-      });
-    });
+    expect(screen.queryByTestId('browser-master-switch')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('browser-setting-agent-media-switch')).not.toBeInTheDocument();
 
     // Change default HTML file open action
     expect(screen.getByTestId('browser-html-target-preview')).toHaveAttribute('aria-pressed', 'true');
@@ -209,6 +202,11 @@ describe('Settings BrowserTab', () => {
         addAllowRule: 'staging.example.com',
       });
     });
+
+    // Expand collapsed Advanced options to verify download rules
+    const advancedDetails = screen.getByTestId('browser-advanced-settings');
+    expect(advancedDetails).not.toHaveAttribute('open');
+    fireEvent.click(advancedDetails.querySelector('summary')!);
 
     // Add download allow rule
     fireEvent.change(screen.getByTestId('browser-download-rule-input'), {
@@ -237,7 +235,7 @@ describe('Settings BrowserTab', () => {
     const { container, unmount } = render(<BrowserTab />);
 
     const switches = container.querySelectorAll('button[role="switch"].ui-switch');
-    expect(switches).toHaveLength(6);
+    expect(switches).toHaveLength(4);
     switches.forEach((sw) => {
       expect(sw.querySelector('.ui-switch__knob')).not.toBeNull();
     });
@@ -275,20 +273,20 @@ describe('Settings BrowserTab', () => {
     await waitFor(() => {
       expect(ipcMocks.getBrowserPolicy).toHaveBeenCalledTimes(1);
     });
-    expect(screen.getByText('Behavior & links')).toBeInTheDocument();
-    expect(screen.getByText('Domain rules (navigation & actuation)')).toBeInTheDocument();
+    expect(screen.getByText('General')).toBeInTheDocument();
+    expect(screen.getByText('Agent permissions')).toBeInTheDocument();
 
     act(() => {
       setAppLocale('es');
     });
 
-    expect(screen.getByText('Comportamiento y enlaces')).toBeInTheDocument();
-    expect(screen.getByText('Reglas de dominios (navegación y actuación)')).toBeInTheDocument();
+    expect(screen.getByText('General')).toBeInTheDocument();
+    expect(screen.getByText('Permisos de agentes')).toBeInTheDocument();
 
     act(() => {
       setAppLocale('en');
     });
 
-    expect(screen.getByText('Behavior & links')).toBeInTheDocument();
+    expect(screen.getByText('Agent permissions')).toBeInTheDocument();
   });
 });

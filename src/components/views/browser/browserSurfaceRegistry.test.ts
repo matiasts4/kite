@@ -343,7 +343,7 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
     }
   });
 
-  it('defers outward expansion by 1 paint-commit frame, streams continuously on drag, shrinks immediately, and clamps reversals', async () => {
+  it('defers outward expansion by 2 paint-commit frames (>=18ms), streams continuously on drag, shrinks immediately, and clamps reversals', async () => {
     const { BrowserSurfaceSession } = await import('./browserSurfaceSession');
     const { boundsExpandOutward, intersectBoundsInward, measureBrowserAnchor, DEFAULT_BROWSER_VIEWPORT } =
       await import('./browserGeometry');
@@ -438,28 +438,38 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
 
       session.setLiveDragging(true);
 
-      // 1. Expanding left waits 1 paint frame before moving child HWND outward (0 sync calls, pushed on rAF 1).
+      // 1. Expanding left waits 2 paint frames (>=18ms) before moving child HWND outward so parent divider paints first.
       currentBounds = { x: 760, y: 100, width: 606, height: 700 };
       session.refreshPresentation();
       // Same-frame ResizeObserver duplicate coalesces without accelerating or duplicating.
       session.refreshPresentation();
       expect(resizeBounds).not.toHaveBeenCalled();
 
-      // Frame 1: x=760 matures and pushes cleanly once parent divider paints; user keeps dragging to x=720.
+      // Frame 1: x=760 still waiting for 2nd frame; user keeps dragging to x=720.
+      flushNextFrame();
+      expect(resizeBounds).not.toHaveBeenCalled();
+      currentBounds = { x: 720, y: 100, width: 646, height: 700 };
+      session.refreshPresentation();
+      expect(resizeBounds).not.toHaveBeenCalled();
+
+      // Frame 2: x=760 matures cleanly (2 frames / 33.4ms >= 18ms) and pushes with dragging: true.
       flushNextFrame();
       expect(resizeBounds).toHaveBeenCalledTimes(1);
       expect(resizeBounds).toHaveBeenLastCalledWith(
-        expect.objectContaining({ bounds: expect.objectContaining({ x: 760, width: 606 }) })
+        expect.objectContaining({
+          bounds: expect.objectContaining({ x: 760, width: 606 }),
+          dragging: true,
+        })
       );
-      currentBounds = { x: 720, y: 100, width: 646, height: 700 };
-      session.refreshPresentation();
-      expect(resizeBounds).toHaveBeenCalledTimes(1);
 
-      // Frame 2: x=720 matures and flushes smoothly without ever freezing during continuous drag.
+      // Frame 3: x=720 matures and flushes smoothly without ever freezing during continuous drag.
       flushNextFrame();
       expect(resizeBounds).toHaveBeenCalledTimes(2);
       expect(resizeBounds).toHaveBeenLastCalledWith(
-        expect.objectContaining({ bounds: expect.objectContaining({ x: 720, width: 646 }) })
+        expect.objectContaining({
+          bounds: expect.objectContaining({ x: 720, width: 646 }),
+          dragging: true,
+        })
       );
 
       // 2. Shrinking right applies synchronously (0-frame lag).
@@ -468,7 +478,10 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
       session.refreshPresentation();
       expect(resizeBounds).toHaveBeenCalledTimes(1);
       expect(resizeBounds).toHaveBeenLastCalledWith(
-        expect.objectContaining({ bounds: expect.objectContaining({ x: 790, width: 576 }) })
+        expect.objectContaining({
+          bounds: expect.objectContaining({ x: 790, width: 576 }),
+          dragging: true,
+        })
       );
 
       // 3. Reversing direction mid-expand clamps/cancels stale wider bounds so they never overshoot.
@@ -477,7 +490,7 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
       session.refreshPresentation();
       expect(resizeBounds).not.toHaveBeenCalled();
 
-      // User reverses and shrinks back past x=790 to x=820 before Frame 1 fires.
+      // User reverses and shrinks back past x=790 to x=820 before Frame 2 fires.
       currentBounds = { x: 820, y: 100, width: 546, height: 700 };
       session.refreshPresentation();
       expect(resizeBounds).toHaveBeenCalledTimes(1);
@@ -485,10 +498,11 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
         expect.objectContaining({ bounds: expect.objectContaining({ x: 820, width: 546 }) })
       );
       flushNextFrame();
+      flushNextFrame();
       // Stale x=700 must never fire after reversal.
       expect(resizeBounds).toHaveBeenCalledTimes(1);
 
-      // 4. Simultaneous vertical shrink + horizontal expand shrinks vertically immediately and defers horizontal expand by 1 frame.
+      // 4. Simultaneous vertical shrink + horizontal expand shrinks vertically immediately and defers horizontal expand by 2 frames.
       resizeBounds.mockClear();
       currentBounds = { x: 760, y: 120, width: 606, height: 680 };
       session.refreshPresentation();
@@ -496,6 +510,8 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
       expect(resizeBounds).toHaveBeenLastCalledWith(
         expect.objectContaining({ bounds: expect.objectContaining({ x: 820, y: 120, width: 546, height: 680 }) })
       );
+      flushNextFrame();
+      expect(resizeBounds).toHaveBeenCalledTimes(1);
       flushNextFrame();
       expect(resizeBounds).toHaveBeenCalledTimes(2);
       expect(resizeBounds).toHaveBeenLastCalledWith(
@@ -508,6 +524,7 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
       session.refreshPresentation();
       await session.setOccluded(true);
       flushNextFrame();
+      flushNextFrame();
       expect(resizeBounds).not.toHaveBeenCalled();
     } finally {
       globalThis.requestAnimationFrame = prevRaf;
@@ -515,7 +532,7 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
     }
   });
 
-  it('prevents same-frame rAF clobbering/decrement and flushes outward expand in 1 frame on 60Hz and 120Hz displays', async () => {
+  it('prevents same-frame rAF clobbering/decrement and respects 2-frame + 18ms paint floor on 60Hz and 120Hz displays', async () => {
     const { BrowserSurfaceSession } = await import('./browserSurfaceSession');
     const prevRaf = globalThis.requestAnimationFrame;
     const prevCancelRaf = globalThis.cancelAnimationFrame;
@@ -578,24 +595,29 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
       currentBounds = { x: 720, y: 100, width: 646, height: 700 };
       session.refreshPresentation();
       // Now expandRafId runs in Frame 1 with rafTime=1016.7:
-      // - x=760 (enqueued at 1001ms) matures cleanly after 1 full frame;
-      // - x=720 (enqueued at 1017.2ms >= 1016.7) is protected by the same-frame guard and stays queued.
+      // - x=760 (enqueued at 1001ms) decrements 2 -> 1 (not yet ready);
+      // - x=720 (enqueued at 1017.2ms >= 1016.7) is protected by the same-frame guard and stays at 2.
       runRafAt(1016.7);
+      expect(resizeBounds).not.toHaveBeenCalled();
+
+      // Frame 2 (vsync 1033.4): x=760 matures cleanly after 2 full frames (32.4ms >= 18ms).
+      clockMs = 1033.6;
+      runRafAt(1033.4);
       expect(resizeBounds).toHaveBeenCalledTimes(1);
       expect(resizeBounds).toHaveBeenLastCalledWith(
         expect.objectContaining({ bounds: expect.objectContaining({ x: 760, width: 606 }) })
       );
 
-      // Frame 2 (vsync 1033.4): x=720 matures after 1 full future frame without being clobbered.
-      clockMs = 1033.6;
-      runRafAt(1033.4);
+      // Frame 3 (vsync 1050.1): x=720 matures cleanly after 2 full future frames without being clobbered.
+      clockMs = 1050.3;
+      runRafAt(1050.1);
       expect(resizeBounds).toHaveBeenCalledTimes(2);
       expect(resizeBounds).toHaveBeenLastCalledWith(
         expect.objectContaining({ bounds: expect.objectContaining({ x: 720, width: 646 }) })
       );
 
       // Case B: High-refresh-rate 120Hz monitor (8.33ms per frame).
-      // Flushes on Frame 1 (1 rAF, 0ms extra floor) for crisp zero-trailing drag response.
+      // 2 frames = 16.66ms (< 18ms floor) -> waits for Frame 3 (~25ms >= 18ms) so parent DWM paints first.
       resizeBounds.mockClear();
       clockMs = 2000.5;
       currentBounds = { x: 680, y: 100, width: 686, height: 700 };
@@ -604,6 +626,14 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
 
       clockMs = 2008.5;
       runRafAt(2008.33);
+      expect(resizeBounds).not.toHaveBeenCalled();
+
+      clockMs = 2016.8;
+      runRafAt(2016.66);
+      expect(resizeBounds).not.toHaveBeenCalled();
+
+      clockMs = 2025.2;
+      runRafAt(2025.0);
       expect(resizeBounds).toHaveBeenCalledTimes(1);
       expect(resizeBounds).toHaveBeenLastCalledWith(
         expect.objectContaining({ bounds: expect.objectContaining({ x: 680, width: 686 }) })
@@ -619,7 +649,7 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
     const session = new BrowserSurfaceSession(
       { workspaceId: 'ws-1', paneId: 'pane-1', descriptorId: 'desc-err', ownerThreadId: null },
       {
-        create: vi.fn(async () => Promise.reject('blood_not_installed: Click Install Blood Browser first.')),
+        create: vi.fn(async () => Promise.reject('browser_unavailable: Failed to attach native WebView2 child surface.')),
         navigate: vi.fn(),
         control: vi.fn(),
         read: vi.fn(),
@@ -633,7 +663,7 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
     const ok = await session.openAddress('https://example.com');
     expect(ok).toBe(false);
     expect(session.getSnapshot().phase).toBe('error');
-    expect(session.getSnapshot().error).toBe('blood_not_installed: Click Install Blood Browser first.');
+    expect(session.getSnapshot().error).toBe('browser_unavailable: Failed to attach native WebView2 child surface.');
   });
 
   it('plumbs proportional device zoom through resizeBounds/present and recovers when live resizeBounds fails', async () => {
@@ -885,7 +915,7 @@ describe('closeBrowserScopeSurfaces multi-tab & thread:none teardown', () => {
     }
   });
 
-  it('closes WebView2 and idle Blood surfaces while optionally preserving active headless Blood agents', async () => {
+  it('closes user and idle agent surfaces while optionally preserving active background agents', async () => {
     const ipc = await import('../../../lib/ipc');
     const isTauriSpy = vi.spyOn(ipc, 'isTauriEnvironment').mockReturnValue(true);
     const threadSurfaces = [
@@ -897,20 +927,20 @@ describe('closeBrowserScopeSurfaces multi-tab & thread:none teardown', () => {
         engine: 'webview2',
       }),
       makeSurface({
-        surfaceId: 'surf-blood-idle',
-        descriptorId: 'desc-blood-idle',
+        surfaceId: 'surf-agent-idle',
+        descriptorId: 'desc-agent-idle',
         ownerThreadId: 't-1',
         ownerKind: 'agent',
         agentActive: false,
-        engine: 'blood',
+        engine: 'webview2',
       }),
       makeSurface({
-        surfaceId: 'surf-blood-running',
-        descriptorId: 'desc-blood-running',
+        surfaceId: 'surf-agent-running',
+        descriptorId: 'desc-agent-running',
         ownerThreadId: 't-1',
         ownerKind: 'agent',
         agentActive: true,
-        engine: 'blood',
+        engine: 'webview2',
       }),
     ];
     const listSpy = vi.spyOn(ipc, 'listBrowserSurfaces').mockResolvedValue({
@@ -923,12 +953,12 @@ describe('closeBrowserScopeSurfaces multi-tab & thread:none teardown', () => {
       await closeBrowserScopeSurfaces('ws-1', 'thread:t-1', { preserveActiveAgents: true });
 
       expect(closeSpy).toHaveBeenCalledWith('surf-human-video', 'desc-human-video');
-      expect(closeSpy).toHaveBeenCalledWith('surf-blood-idle', 'desc-blood-idle');
-      expect(closeSpy).not.toHaveBeenCalledWith('surf-blood-running', 'desc-blood-running');
+      expect(closeSpy).toHaveBeenCalledWith('surf-agent-idle', 'desc-agent-idle');
+      expect(closeSpy).not.toHaveBeenCalledWith('surf-agent-running', 'desc-agent-running');
 
       closeSpy.mockClear();
       await closeBrowserScopeSurfaces('ws-1', 'thread:t-1');
-      expect(closeSpy).toHaveBeenCalledWith('surf-blood-running', 'desc-blood-running');
+      expect(closeSpy).toHaveBeenCalledWith('surf-agent-running', 'desc-agent-running');
     } finally {
       isTauriSpy.mockRestore();
       listSpy.mockRestore();

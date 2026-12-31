@@ -179,7 +179,8 @@ export interface BrowserSurfaceView {
   suspended?: boolean;
   discarded?: boolean;
   discardThumbnailDataUrl?: string | null;
-  engine?: 'webview2' | 'local_chrome' | 'blood' | string;
+  pageBgColor?: string | null;
+  engine?: 'webview2' | string;
 }
 
 export interface SubagentMeta {
@@ -787,27 +788,6 @@ export interface BrowserDomainRule {
   decision: unknown;
 }
 
-export type BrowserEngineMode = 'webview2' | 'disabled';
-
-export type AgentBrowserEngine = 'built_in_isolated' | 'local_chrome' | 'webview2' | 'blood';
-
-export type BloodTransportMode = 'auto' | 'native' | 'wsl' | 'docker' | 'external';
-
-export interface BloodRuntimeConfig {
-  transport: BloodTransportMode;
-  binaryPath?: string | null;
-  externalCdpUrl?: string | null;
-  wslDistro?: string | null;
-}
-
-export interface LocalChromeConfig {
-  browserKind?: string | null;
-  executablePath?: string | null;
-  profileDirectory?: string | null;
-  userDataDir?: string | null;
-  cdpPort?: number | null;
-}
-
 export interface TabDiscardPolicy {
   maxLiveUserTabs: number;
   maxLiveAgentTabs: number;
@@ -815,30 +795,6 @@ export interface TabDiscardPolicy {
   userDiscardIdleSecs: number;
   blockMediaInAgentTabs: boolean;
   blockTrackersInHumanTabs: boolean;
-}
-
-export interface BrowserEngineStatus {
-  engineMode: BrowserEngineMode;
-  agentEngine: AgentBrowserEngine;
-  bloodRuntime: BloodRuntimeConfig;
-  effectiveTransport: BloodTransportMode | null;
-  bloodInstalled: boolean;
-  bloodBinaryPath: string | null;
-  bloodVersion: string | null;
-  bloodRunning: boolean;
-  bloodCdpUrl: string | null;
-  dockerAvailable: boolean;
-  wslDistros: string[];
-  nativeCdpSupported: boolean;
-  activeWebview2Surfaces: number;
-  activeBloodSurfaces: number;
-  lastError: string | null;
-  discardedSurfacesCount?: number;
-  chromeAttachConnected?: boolean;
-  chromeAttachEndpoint?: string | null;
-  chromeAttachProfile?: string | null;
-  chromeAttachBrowserName?: string | null;
-  localChrome?: LocalChromeConfig;
 }
 
 export interface BrowserActuationPolicy {
@@ -849,10 +805,6 @@ export interface BrowserActuationPolicy {
   allowCrossOriginIframes: boolean;
   downloadRules?: BrowserDomainRule[];
   downloadDir?: string | null;
-  engineMode?: BrowserEngineMode;
-  agentEngine?: AgentBrowserEngine;
-  bloodRuntime?: BloodRuntimeConfig;
-  localChrome?: LocalChromeConfig;
   discardPolicy?: TabDiscardPolicy;
 }
 

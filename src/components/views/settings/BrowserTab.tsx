@@ -20,14 +20,13 @@ import {
 import { useMessages } from '../../../lib/i18n';
 import { settingsRuntimeMessages } from '../../../lib/i18n/messages/settingsRuntime';
 import { SegmentedIndicator } from '../../ui/SegmentedIndicator';
-import { BrowserEngineCard } from './BrowserEngineCard';
 import './browser-settings.css';
 
 const DEFAULT_DISCARD_POLICY = {
-  maxLiveUserTabs: 2,
+  maxLiveUserTabs: 1,
   maxLiveAgentTabs: 2,
   agentDiscardIdleSecs: 15,
-  userDiscardIdleSecs: 45,
+  userDiscardIdleSecs: 25,
   blockMediaInAgentTabs: true,
   blockTrackersInHumanTabs: true,
 };
@@ -233,7 +232,6 @@ export const BrowserTab: React.FC = () => {
   const evalDomains = policy.jsEvalAllowedDomains ?? [];
   const discardPolicy = policy.discardPolicy ?? DEFAULT_DISCARD_POLICY;
   const blockTrackersInHumanTabs = discardPolicy.blockTrackersInHumanTabs ?? true;
-  const blockMediaInAgentTabs = discardPolicy.blockMediaInAgentTabs ?? true;
 
   return (
     <div className="browser-settings-tab" data-testid="settings-browser-tab">
@@ -254,15 +252,12 @@ export const BrowserTab: React.FC = () => {
         </div>
       )}
 
-      {/* 0. Pluggable Browser Engine */}
-      <BrowserEngineCard />
-
-      {/* 1. Navigation & behavior */}
-      <section className="settings-group" aria-labelledby="settings-browser-behavior-title">
-        <h2 id="settings-browser-behavior-title" className="settings-group__title">
-          {t('browserBehaviorTitle')}
+      {/* 1. General */}
+      <section className="settings-group" aria-labelledby="settings-browser-general-title">
+        <h2 id="settings-browser-general-title" className="settings-group__title">
+          {t('browserGeneralTitle')}
         </h2>
-        <div className="ui-card">
+        <div className="ui-card" data-testid="browser-general-card">
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
               <h3 className="settings-row__title">{t('browserOpenLinksTitle')}</h3>
@@ -341,87 +336,30 @@ export const BrowserTab: React.FC = () => {
 
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
-              <h3 className="settings-row__title">{t('browserAgentMediaBlockTitle')}</h3>
-              <p>{t('browserAgentMediaBlockDesc')}</p>
+              <h3 className="settings-row__title">{t('browserClearDataTitle')}</h3>
+              <p>{t('browserClearDataDesc')}</p>
             </div>
             <div className="settings-row__control">
               <button
                 type="button"
-                role="switch"
-                aria-checked={blockMediaInAgentTabs}
-                aria-label={t('browserAgentMediaBlockTitle')}
-                className="ui-switch"
-                data-testid="browser-setting-agent-media-switch"
-                disabled={loading || saving}
-                onClick={() =>
-                  void applyPatch({
-                    discardPolicy: {
-                      blockMediaInAgentTabs: !blockMediaInAgentTabs,
-                    },
-                  })
-                }
+                className="secondary-button browser-settings__action-btn"
+                data-testid="browser-clear-session-btn"
+                disabled={clearingSession}
+                onClick={() => void handleClearSessionData()}
               >
-                <span aria-hidden="true" className="ui-switch__knob" />
-              </button>
-            </div>
-          </div>
-
-          <div className="ui-card__row settings-row">
-            <div className="settings-row__copy">
-              <h3 className="settings-row__title">{t('browserAutoLoopbackTitle')}</h3>
-              <p>{t('browserAutoLoopbackDesc')}</p>
-            </div>
-            <div className="settings-row__control">
-              <button
-                type="button"
-                role="switch"
-                aria-checked={policy.autoAllowDiscoveredLoopback}
-                aria-label={t('browserAutoLoopbackTitle')}
-                className="ui-switch"
-                disabled={loading || saving}
-                onClick={() =>
-                  void applyPatch({
-                    autoAllowDiscoveredLoopback: !policy.autoAllowDiscoveredLoopback,
-                  })
-                }
-              >
-                <span aria-hidden="true" className="ui-switch__knob" />
-              </button>
-            </div>
-          </div>
-
-          <div className="ui-card__row settings-row">
-            <div className="settings-row__copy">
-              <h3 className="settings-row__title">{t('browserCrossOriginTitle')}</h3>
-              <p>{t('browserCrossOriginDesc')}</p>
-            </div>
-            <div className="settings-row__control">
-              <button
-                type="button"
-                role="switch"
-                aria-checked={policy.allowCrossOriginIframes}
-                aria-label={t('browserCrossOriginTitle')}
-                className="ui-switch"
-                disabled={loading || saving}
-                onClick={() =>
-                  void applyPatch({
-                    allowCrossOriginIframes: !policy.allowCrossOriginIframes,
-                  })
-                }
-              >
-                <span aria-hidden="true" className="ui-switch__knob" />
+                {clearingSession ? t('browserClearingData') : t('browserClearDataButton')}
               </button>
             </div>
           </div>
         </div>
       </section>
 
-      {/* 2. Agent JavaScript execution */}
-      <section className="settings-group" aria-labelledby="settings-browser-jseval-title">
-        <h2 id="settings-browser-jseval-title" className="settings-group__title">
-          {t('browserJsEvalTitle')}
+      {/* 2. Agent permissions */}
+      <section className="settings-group" aria-labelledby="settings-browser-permissions-title">
+        <h2 id="settings-browser-permissions-title" className="settings-group__title">
+          {t('browserPermissionsTitle')}
         </h2>
-        <div className="ui-card">
+        <div className="ui-card" data-testid="browser-permissions-card">
           <div className="ui-card__row settings-row">
             <div className="settings-row__copy">
               <h3 className="settings-row__title">{t('browserJsEvalPolicyTitle')}</h3>
@@ -472,15 +410,7 @@ export const BrowserTab: React.FC = () => {
               </div>
             </div>
           )}
-        </div>
-      </section>
 
-      {/* 3. Domain rules */}
-      <section className="settings-group" aria-labelledby="settings-browser-domains-title">
-        <h2 id="settings-browser-domains-title" className="settings-group__title">
-          {t('browserDomainsTitle')}
-        </h2>
-        <div className="ui-card">
           <div className="ui-card__row settings-row settings-row--stacked">
             <div className="settings-row__copy">
               <h3 className="settings-row__title">{t('browserAddDomainTitle')}</h3>
@@ -564,12 +494,63 @@ export const BrowserTab: React.FC = () => {
         </div>
       </section>
 
-      {/* 4. Download guardrails */}
-      <section className="settings-group" aria-labelledby="settings-browser-downloads-title">
-        <h2 id="settings-browser-downloads-title" className="settings-group__title">
-          {t('browserDownloadsTitle')}
-        </h2>
-        <div className="ui-card">
+      {/* 3. Collapsed advanced security options */}
+      <details className="browser-settings__advanced-section" data-testid="browser-advanced-settings">
+        <summary className="browser-settings__advanced-trigger">
+          <span>{t('browserAdvancedTitle')}</span>
+          <span className="browser-settings__advanced-hint">{t('browserAdvancedHint')}</span>
+        </summary>
+        <div className="ui-card browser-settings__advanced-card">
+          <div className="ui-card__row settings-row">
+            <div className="settings-row__copy">
+              <h3 className="settings-row__title">{t('browserAutoLoopbackTitle')}</h3>
+              <p>{t('browserAutoLoopbackDesc')}</p>
+            </div>
+            <div className="settings-row__control">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={policy.autoAllowDiscoveredLoopback}
+                aria-label={t('browserAutoLoopbackTitle')}
+                className="ui-switch"
+                data-testid="browser-setting-auto-loopback-switch"
+                disabled={loading || saving}
+                onClick={() =>
+                  void applyPatch({
+                    autoAllowDiscoveredLoopback: !policy.autoAllowDiscoveredLoopback,
+                  })
+                }
+              >
+                <span aria-hidden="true" className="ui-switch__knob" />
+              </button>
+            </div>
+          </div>
+
+          <div className="ui-card__row settings-row">
+            <div className="settings-row__copy">
+              <h3 className="settings-row__title">{t('browserCrossOriginTitle')}</h3>
+              <p>{t('browserCrossOriginDesc')}</p>
+            </div>
+            <div className="settings-row__control">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={policy.allowCrossOriginIframes}
+                aria-label={t('browserCrossOriginTitle')}
+                className="ui-switch"
+                data-testid="browser-setting-cross-origin-switch"
+                disabled={loading || saving}
+                onClick={() =>
+                  void applyPatch({
+                    allowCrossOriginIframes: !policy.allowCrossOriginIframes,
+                  })
+                }
+              >
+                <span aria-hidden="true" className="ui-switch__knob" />
+              </button>
+            </div>
+          </div>
+
           <div className="ui-card__row settings-row settings-row--stacked">
             <div className="settings-row__copy">
               <h3 className="settings-row__title">{t('browserDownloadRulesTitle')}</h3>
@@ -646,33 +627,7 @@ export const BrowserTab: React.FC = () => {
             })
           )}
         </div>
-      </section>
-
-      {/* 5. Session data */}
-      <section className="settings-group" aria-labelledby="settings-browser-data-title">
-        <h2 id="settings-browser-data-title" className="settings-group__title">
-          {t('browserDataTitle')}
-        </h2>
-        <div className="ui-card">
-          <div className="ui-card__row settings-row">
-            <div className="settings-row__copy">
-              <h3 className="settings-row__title">{t('browserClearDataTitle')}</h3>
-              <p>{t('browserClearDataDesc')}</p>
-            </div>
-            <div className="settings-row__control">
-              <button
-                type="button"
-                className="secondary-button browser-settings__action-btn"
-                data-testid="browser-clear-session-btn"
-                disabled={clearingSession}
-                onClick={() => void handleClearSessionData()}
-              >
-                {clearingSession ? t('browserClearingData') : t('browserClearDataButton')}
-              </button>
-            </div>
-          </div>
-        </div>
-      </section>
+      </details>
     </div>
   );
 };

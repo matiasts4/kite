@@ -145,6 +145,9 @@ export function useBrowserResizeSync({
       const detail = (event as CustomEvent<{ dragging?: boolean }>).detail;
       draggingNow = Boolean(detail?.dragging);
       dragSyncedThisFrame = false;
+      if (typeof document !== 'undefined' && document.body) {
+        document.body.classList.toggle('kite-browser-resizing', draggingNow);
+      }
       session.setLiveDragging(draggingNow);
       cancelPostDragSettle();
       if (!draggingNow) {
@@ -246,6 +249,9 @@ export function useBrowserResizeSync({
         window.clearTimeout(windowResizeSettleTimer);
       }
       if (draggingNow) {
+        if (typeof document !== 'undefined' && document.body) {
+          document.body.classList.remove('kite-browser-resizing');
+        }
         session.setLiveDragging(false);
       }
       observer.disconnect();

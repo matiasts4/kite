@@ -59,6 +59,7 @@ export interface BrowserSurfaceApi {
   resizeBounds?(input: {
     target: BrowserTargetRef;
     bounds: BrowserBoundsInput;
+    dragging?: boolean;
   }): Promise<{ ok: boolean }>;
   close(input: { target: BrowserTargetRef }): Promise<{ closed: boolean }>;
 }
@@ -675,6 +676,7 @@ export class BrowserSurfaceSession {
           await this.api.resizeBounds({
             target: request.target,
             bounds: request.bounds,
+            dragging: this.liveDragging,
           });
           if (
             !this.disposed &&
@@ -803,7 +805,7 @@ export class BrowserSurfaceSession {
     }
     if (this.liveDragging && typeof this.api.resizeBounds === 'function') {
       this.lastAppliedPresentation = request;
-      void this.api.resizeBounds({ target: request.target, bounds: request.bounds }).then(
+      void this.api.resizeBounds({ target: request.target, bounds: request.bounds, dragging: true }).then(
         (res) => { if (!res?.ok && this.lastAppliedPresentation === request) this.lastAppliedPresentation = null; },
         () => { if (this.lastAppliedPresentation === request) this.lastAppliedPresentation = null; }
       );

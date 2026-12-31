@@ -124,6 +124,25 @@ html[data-window-state='minimized'] .workspace-shell > .app-browser-sidebar,
   backdrop-filter: none !important;
 }
 
+/* Isolate parent shell panes during live browser splitter drag so the divider bar stays
+   locked at 60/120 FPS without stalling on chat reflows or backdrop-filter recomposites. */
+body.kite-browser-resizing .main-pane,
+body.kite-browser-resizing .sidebar,
+body.kite-browser-resizing .app-browser-sidebar {
+  transition: none !important;
+}
+
+body.kite-browser-resizing .main-pane__layer--visible {
+  pointer-events: none !important;
+  contain: layout style paint !important;
+}
+
+body.kite-browser-resizing .glass-overlay,
+body.kite-browser-resizing .chat-composer {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
 .app-browser-sidebar__inner {
   display: flex;
   flex-direction: column;

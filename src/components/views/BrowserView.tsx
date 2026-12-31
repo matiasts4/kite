@@ -36,9 +36,7 @@ import { BrowserCostStrip } from './browser/BrowserCostStrip';
 import { BrowserNavigationError } from './browser/BrowserNavigationError';
 import { BrowserServersPopover } from './browser/BrowserServersPopover';
 import { BrowserStartScreen } from './browser/BrowserStartScreen';
-import { BrowserDisabledScreen } from './browser/BrowserDisabledScreen';
 import { BrowserFreezeUnderlay } from './browser/BrowserFreezeUnderlay';
-import { useBrowserEngineMode } from './browser/useBrowserEngineMode';
 import { BrowserFindBar } from './browser/BrowserFindBar';
 import { BrowserToolbar } from './browser/BrowserToolbar';
 import { BrowserInspectorDrawer } from './browser/BrowserInspectorDrawer';
@@ -150,7 +148,6 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
   navigationNonce,
 }) => {
   const { t } = useMessages(browserMarketplacePanelsMessages);
-  const { engineMode, switchingEngine, switchEngine } = useBrowserEngineMode();
   const session = useMemo(
     () => getBrowserSurfaceSession(workspaceId, scopeKey),
     [workspaceId, scopeKey]
@@ -853,7 +850,14 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
       <div
         className={`browser-pane-content${isAgentControlled ? ' browser-pane-content--agent-controlled' : ''}`}
       >
-        <div className="browser-runtime">
+        <div
+          className="browser-runtime"
+          style={
+            phase === 'ready' && !hasNavError && view?.pageBgColor
+              ? ({ '--browser-page-bg': view.pageBgColor } as React.CSSProperties)
+              : undefined
+          }
+        >
           <BrowserFreezeUnderlay
             visible={
               canRenderFreezeBackdrop ||
@@ -887,7 +891,7 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
             className="browser-runtime__anchor"
             ref={anchorRef}
             data-browser-native-stage={
-              engineMode !== 'disabled' && phase === 'ready' && !hasNavError ? 'true' : undefined
+              phase === 'ready' && !hasNavError ? 'true' : undefined
             }
           >
             {showDevicePreview && localFittedBounds !== null && (
@@ -921,16 +925,8 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
             )}
           </div>
 
-          {/* Disabled Engine Screen (0 RAM) */}
-          {engineMode === 'disabled' && (
-            <BrowserDisabledScreen
-              busy={switchingEngine}
-              onSelectEngine={(mode) => void switchEngine(mode)}
-            />
-          )}
-
           {/* Initial Blank Start Screen */}
-          {engineMode !== 'disabled' && phase === 'blank' && (
+          {phase === 'blank' && (
             <BrowserStartScreen
               scopeKey={scopeKey}
               startInput={startInput}

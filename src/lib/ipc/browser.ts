@@ -1,14 +1,8 @@
 import type {
-  AgentBrowserEngine,
-  BloodRuntimeConfig,
-  BloodTransportMode,
   BrowserActuationPolicy,
   BrowserApprovalDecision,
   BrowserCostSummaryView,
-  BrowserEngineMode,
-  BrowserEngineStatus,
   BrowserSurfaceView,
-  LocalChromeConfig,
   PendingBrowserApproval,
   TabDiscardPolicy,
 } from '../../types';
@@ -147,12 +141,14 @@ export async function updateBrowserSurfacePresentation(
 export async function resizeBrowserSurfaceBounds(
   surfaceId: string,
   descriptorId: string,
-  bounds: BrowserBoundsInput
+  bounds: BrowserBoundsInput,
+  dragging = false
 ): Promise<{ ok: boolean }> {
   return invokeCommand<{ ok: boolean }>('resize_browser_surface_bounds', {
     supportedSchemaVersion: 1,
     target: { surfaceId, descriptorId },
     bounds,
+    dragging,
   });
 }
 
@@ -591,198 +587,4 @@ export async function resolveBrowserProfile(params: {
 
 export async function removeBrowserProfile(profileId: string): Promise<boolean> {
   return invokeFlatCommand<boolean>('remove_browser_profile', { profileId });
-}
-
-export async function getBrowserEngineStatus(): Promise<{
-  ok: boolean;
-  status?: BrowserEngineStatus;
-  error?: string;
-}> {
-  return invokeCommand('get_browser_engine_status');
-}
-
-export async function setBrowserEngineMode(params: {
-  engineMode?: BrowserEngineMode;
-  agentEngine?: AgentBrowserEngine;
-  bloodTransport?: BloodTransportMode;
-  externalCdpUrl?: string | null;
-  binaryPath?: string | null;
-  wslDistro?: string | null;
-  bloodRuntime?: Partial<BloodRuntimeConfig>;
-  localChrome?: Partial<LocalChromeConfig>;
-}): Promise<{
-  ok: boolean;
-  policy?: BrowserActuationPolicy;
-  status?: BrowserEngineStatus;
-  closedWebview2Surfaces?: number;
-  error?: string;
-}> {
-  return invokeCommand('set_browser_engine_mode', params as Record<string, unknown>);
-}
-
-export async function installBloodBrowserRuntime(params?: {
-  transport?: BloodTransportMode;
-  version?: string;
-}): Promise<{
-  ok: boolean;
-  version?: string;
-  asset?: string;
-  sha256?: string;
-  binaryPath?: string;
-  status?: BrowserEngineStatus;
-  error?: string;
-}> {
-  return invokeCommand('install_blood_browser_runtime', (params ?? {}) as Record<string, unknown>);
-}
-
-export async function startBloodBrowserRuntime(): Promise<{
-  ok: boolean;
-  transport?: BloodTransportMode;
-  baseUrl?: string;
-  status?: BrowserEngineStatus;
-  error?: string;
-}> {
-  return invokeCommand('start_blood_browser_runtime');
-}
-
-export async function stopBloodBrowserRuntime(): Promise<{
-  ok: boolean;
-  status?: BrowserEngineStatus;
-  error?: string;
-}> {
-  return invokeCommand('stop_blood_browser_runtime');
-}
-
-export interface BloodBrowserFrameDto {
-  ok: boolean;
-  surfaceId: string;
-  dataBase64?: string;
-  mimeType?: string;
-  width?: number;
-  height?: number;
-  deviceScaleFactor?: number;
-  streamed?: boolean;
-  skipped?: boolean;
-  engine?: string;
-}
-
-export type BloodBrowserInputPayload =
-  | {
-      kind: 'mouse';
-      eventType: 'mousePressed' | 'mouseReleased' | 'mouseMoved' | 'mouseWheel';
-      x: number;
-      y: number;
-      button?: 'left' | 'right' | 'middle' | 'none';
-      clickCount?: number;
-      modifiers?: number;
-      deltaX?: number;
-      deltaY?: number;
-      skipCapture?: boolean;
-    }
-  | {
-      kind: 'key';
-      eventType: 'keyDown' | 'keyUp' | 'char';
-      key: string;
-      code?: string;
-      text?: string;
-      modifiers?: number;
-      skipCapture?: boolean;
-    }
-  | { kind: 'text'; text: string; skipCapture?: boolean }
-  | { kind: 'resize'; width: number; height: number; deviceScaleFactor?: number }
-  | { kind: 'watch'; width?: number; height?: number; deviceScaleFactor?: number }
-  | { kind: 'unwatch' }
-  | { kind: 'refresh' };
-
-export async function dispatchBloodBrowserInput(
-  surfaceId: string,
-  input: BloodBrowserInputPayload
-): Promise<BloodBrowserFrameDto> {
-  return invokeCommand<BloodBrowserFrameDto>('dispatch_blood_browser_input', {
-    surfaceId,
-    ...input,
-  });
-}
-
-export async function captureBloodBrowserFrame(
-  surfaceId: string,
-  format: 'png' | 'jpeg' = 'png',
-  quality = 85
-): Promise<BloodBrowserFrameDto> {
-  return invokeCommand<BloodBrowserFrameDto>('capture_blood_browser_frame', {
-    surfaceId,
-    format,
-    quality,
-  });
-}
-
-export interface LocalChromeProfileDto {
-  directory: string;
-  displayName: string;
-  accountHint?: string | null;
-  isDefault: boolean;
-}
-
-export interface LocalChromeInstallationDto {
-  kind: 'chrome' | 'edge' | 'brave' | 'chromium' | string;
-  browserName: string;
-  userDataDir: string;
-  executablePath?: string | null;
-  activePort?: {
-    port: number;
-    wsPath: string;
-    wsUrl: string;
-    httpBaseUrl: string;
-  } | null;
-  profiles: LocalChromeProfileDto[];
-}
-
-export interface LocalChromeAttachStatusDto {
-  connected: boolean;
-  endpoint?: string | null;
-  browserWsUrl?: string | null;
-  browserVersion?: string | null;
-  browserName?: string | null;
-  profileDirectory?: string | null;
-  kiteOwnedTabCount: number;
-  lastError?: string | null;
-}
-
-export async function discoverLocalChromeProfiles(params?: {
-  userDataDir?: string | null;
-}): Promise<{
-  ok: boolean;
-  status?: LocalChromeAttachStatusDto;
-  installations?: LocalChromeInstallationDto[];
-  error?: string;
-}> {
-  return invokeCommand('discover_local_chrome_profiles', (params ?? {}) as Record<string, unknown>);
-}
-
-export async function connectLocalChromeBrowser(params?: {
-  browserKind?: string | null;
-  executablePath?: string | null;
-  profileDirectory?: string | null;
-  userDataDir?: string | null;
-  cdpPort?: number | null;
-  launchIfNeeded?: boolean;
-}): Promise<{
-  ok: boolean;
-  chromeStatus?: LocalChromeAttachStatusDto;
-  engineStatus?: BrowserEngineStatus;
-  installations?: LocalChromeInstallationDto[];
-  error?: string;
-}> {
-  return invokeCommand('connect_local_chrome_browser', (params ?? {}) as Record<string, unknown>);
-}
-
-export async function disconnectLocalChromeBrowser(params?: {
-  closeOwnedTabs?: boolean;
-}): Promise<{
-  ok: boolean;
-  chromeStatus?: LocalChromeAttachStatusDto;
-  engineStatus?: BrowserEngineStatus;
-  error?: string;
-}> {
-  return invokeCommand('disconnect_local_chrome_browser', (params ?? {}) as Record<string, unknown>);
 }

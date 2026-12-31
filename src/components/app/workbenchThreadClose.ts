@@ -38,7 +38,7 @@ export interface ClosedWorkbenchBrowserResult {
 
 /**
  * Detects whether a workbench close action removed the last remaining `browser` tab
- * in the current layout so native WebView2/Blood surfaces can be torn down immediately.
+ * in the current layout so native browser surfaces can be torn down immediately.
  */
 export function detectClosedWorkbenchBrowserTab(
   prevState: WorkbenchState,

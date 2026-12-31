@@ -53,6 +53,10 @@
   flex: auto;
 }
 
+.browser-runtime {
+  background: var(--browser-page-bg, transparent);
+}
+
 /* Toolbar */
 .app-browser-toolbar {
   height: 38px;

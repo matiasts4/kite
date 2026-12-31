@@ -373,7 +373,6 @@
           "src/components/ArgosStrip.tsx": 2841,
           "src/components/Sidebar.tsx": 1673,
           "src/components/app/useAppGlobalEvents.ts": 1362,
-          "src/components/argosFloat.css": 1024,
           "src/components/mods/DeclarativeModRenderer.tsx": 1074,
           "src/components/mods/apps/ScratchpadMod.tsx": 1017,
           "src/components/mods/show/ShowPanel.tsx": 1093,

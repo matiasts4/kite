@@ -1653,21 +1653,24 @@ fn settle_approval_ui_state(
         } else {
             "running"
         };
-        let payload = json!({
-            "kind": "approvalResolved",
-            "threadId": tid,
-            "requestId": effective_req_id,
-            "decision": decision,
-            "status": next_status,
-        });
-        if let Some(app) = crate::get_app_handle() {
-            use tauri::Emitter;
-            let _ = app.emit("chat-thread-event", payload);
-        } else {
-            crate::core_daemon::broadcast_daemon_ui_event("chat-thread-event", payload);
-        }
+        emit_approval_resolved_event(tid, &effective_req_id, decision, next_status);
     }
     (outcome, effective_req_id)
+}
+
+fn emit_approval_resolved_event(
+    thread_id: &str,
+    request_id: &str,
+    decision: &str,
+    status: &str,
+) {
+    super::settle::emit_chat_thread_event(json!({
+        "kind": "approvalResolved",
+        "threadId": thread_id,
+        "requestId": request_id,
+        "decision": decision,
+        "status": status,
+    }));
 }
 
 fn settle_user_input_ui_state(thread_id: &str, request_id: &str) {
@@ -1732,19 +1735,7 @@ fn settle_user_input_ui_state(thread_id: &str, request_id: &str) {
     } else {
         "running"
     };
-    let payload = json!({
-        "kind": "approvalResolved",
-        "threadId": tid,
-        "requestId": request_id,
-        "decision": "allowOnce",
-        "status": next_status,
-    });
-    if let Some(app) = crate::get_app_handle() {
-        use tauri::Emitter;
-        let _ = app.emit("chat-thread-event", payload);
-    } else {
-        crate::core_daemon::broadcast_daemon_ui_event("chat-thread-event", payload);
-    }
+    emit_approval_resolved_event(tid, request_id, "allowOnce", next_status);
 }
 
 pub(crate) fn drain_pending_approvals_on_stop(thread_id: &str) {

@@ -84,8 +84,9 @@ export function openRemoteThreadContextMenu(params: {
 }
 
 const REMOTE_ERROR_ACK_KEY = 'kite.remoteFailedAck.v1';
+const REMOTE_ERROR_ACK_MAX = 400;
 const remoteErrorAckCache = new Set<string>();
-const remoteErrorAckListeners = new Set<() => void>();
+const remoteErrorAckListenersByKey = new Map<string, Set<() => void>>();
 let remoteErrorAckLoaded = false;
 
 function ensureRemoteErrorAckLoaded(): void {
@@ -97,14 +98,13 @@ function ensureRemoteErrorAckLoaded(): void {
     if (!raw) return;
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed)) {
-      for (const entry of parsed) {
-        if (typeof entry === 'string' && entry.length > 0) {
-          remoteErrorAckCache.add(entry);
-        }
+      const valid = parsed.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0);
+      for (const entry of valid.slice(-REMOTE_ERROR_ACK_MAX)) {
+        remoteErrorAckCache.add(entry);
       }
     }
-  } catch {
-    // Ignore storage read failures in restricted contexts
+  } catch (err) {
+    console.warn('[RemoteThreadRosterRow] Failed to read acknowledged remote errors:', err);
   }
 }
 
@@ -122,9 +122,10 @@ export function acknowledgeRemoteThreadError(remoteKey: string, updatedAtUnixMs?
   const sig = remoteErrorSignature(remoteKey, updatedAtUnixMs);
   if (remoteErrorAckCache.has(sig)) return;
   remoteErrorAckCache.add(sig);
-  if (remoteErrorAckCache.size > 400) {
+  while (remoteErrorAckCache.size > REMOTE_ERROR_ACK_MAX) {
     const first = remoteErrorAckCache.values().next().value;
-    if (first !== undefined) remoteErrorAckCache.delete(first);
+    if (first === undefined) break;
+    remoteErrorAckCache.delete(first);
   }
   if (typeof window !== 'undefined') {
     try {
@@ -132,11 +133,14 @@ export function acknowledgeRemoteThreadError(remoteKey: string, updatedAtUnixMs?
         REMOTE_ERROR_ACK_KEY,
         JSON.stringify(Array.from(remoteErrorAckCache)),
       );
-    } catch {
-      // Ignore storage quota failures
+    } catch (err) {
+      console.warn('[RemoteThreadRosterRow] Failed to persist acknowledged remote errors:', err);
     }
   }
-  for (const listener of remoteErrorAckListeners) listener();
+  const listeners = remoteErrorAckListenersByKey.get(remoteKey);
+  if (listeners) {
+    for (const listener of listeners) listener();
+  }
 }
 
 export function clearRemoteErrorAckForTest(): void {
@@ -145,8 +149,8 @@ export function clearRemoteErrorAckForTest(): void {
   if (typeof window !== 'undefined') {
     try {
       window.localStorage?.removeItem(REMOTE_ERROR_ACK_KEY);
-    } catch {
-      // Ignore
+    } catch (err) {
+      console.warn('[RemoteThreadRosterRow] Failed to clear acknowledged remote errors:', err);
     }
   }
 }
@@ -180,11 +184,19 @@ export const RemoteThreadRosterRow: React.FC<RemoteThreadRosterRowProps> = React
   const [, setAckTick] = useState(0);
   useEffect(() => {
     const onAck = () => setAckTick((v) => v + 1);
-    remoteErrorAckListeners.add(onAck);
+    let listeners = remoteErrorAckListenersByKey.get(remoteKey);
+    if (!listeners) {
+      listeners = new Set();
+      remoteErrorAckListenersByKey.set(remoteKey, listeners);
+    }
+    listeners.add(onAck);
     return () => {
-      remoteErrorAckListeners.delete(onAck);
+      listeners.delete(onAck);
+      if (listeners.size === 0) {
+        remoteErrorAckListenersByKey.delete(remoteKey);
+      }
     };
-  }, []);
+  }, [remoteKey]);
   useEffect(() => {
     if (isSelected && summary.status === 'error') {
       acknowledgeRemoteThreadError(remoteKey, summary.updatedAtUnixMs);

@@ -30,7 +30,7 @@ const MAX_DOCKED_BODY_HEIGHT_PX = 420;
 export const ThreadTasksHudChip: React.FC<ThreadTasksHudChipProps> = ({
   threadId,
   taskList,
-  running: _running = false,
+  running = false,
   onOpenChange,
 }) => {
   const { t } = useMessages(chatViewCoreMessages);
@@ -186,8 +186,7 @@ export const ThreadTasksHudChip: React.FC<ThreadTasksHudChipProps> = ({
     total: progress.total,
   });
 
-  const progressPct =
-    progress.total > 0 ? Math.min(100, Math.round((doneCount / progress.total) * 100)) : 0;
+  const progressPct = Math.round(progress.ratio * 100);
 
   const popoverStyle = {
     '--thread-hud-popover-max-h': `${popoverMaxHeight}px`,
@@ -225,7 +224,7 @@ export const ThreadTasksHudChip: React.FC<ThreadTasksHudChipProps> = ({
             <AlertCircle size={13} strokeWidth={2} />
           ) : tone === 'done' ? (
             <CheckCircle2 size={13} strokeWidth={2} />
-          ) : tone === 'active' ? (
+          ) : tone === 'active' && running ? (
             <AgentStatusIndicator status="running" size={12} />
           ) : (
             <ListTodo size={13} strokeWidth={2} />

@@ -211,6 +211,13 @@ export interface RemoteThreadHostMeta {
   estopReason?: string | null;
 }
 
+export interface TurnFailure {
+  kind: 'usageLimit' | 'authRequired' | 'networkError' | 'cliUsageError' | 'processError';
+  message: string;
+  resetAtUnixMs?: number | null;
+  provider?: string;
+}
+
 export interface ExtendedChatThread extends Omit<ChatThread, 'provider'> {
   provider: ChatProvider;
   remoteHost?: RemoteThreadHostMeta | null;
@@ -233,12 +240,7 @@ export interface ExtendedChatThread extends Omit<ChatThread, 'provider'> {
   supportedEndpoint?: string | null;
   /** Set when the user stopped the turn. Cleared when the next turn starts. */
   stoppedByBuilder?: boolean;
-  turnFailure?: {
-    kind: 'usageLimit' | 'authRequired' | 'networkError' | 'cliUsageError' | 'processError';
-    message: string;
-    resetAtUnixMs?: number | null;
-    provider?: string;
-  } | null;
+  turnFailure?: TurnFailure | null;
   snoozedUntil?: number | null;
   isolatedCheckout?: boolean;
   providerCanRewind?: boolean;

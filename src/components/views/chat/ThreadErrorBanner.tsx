@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ChevronDown, CloudOff, KeyRound, RotateCcw, WifiOff, X } from 'lucide-react';
 import { openSettingsTab } from '../../../lib/settingsNav';
 import { toast } from '../../../lib/toast';
@@ -9,14 +9,10 @@ import {
   type ChatComposerToolsKey,
 } from '../../../lib/i18n/messages/chatComposerTools';
 import { isNetworkRelatedError, translateChatError } from './errorTranslator';
+import type { TurnFailure } from './types';
 import './styles/chat-error-card.css';
 
-export interface TurnFailureView {
-  kind: 'usageLimit' | 'authRequired' | 'networkError' | 'cliUsageError' | 'processError';
-  message: string;
-  resetAtUnixMs?: number | null;
-  provider?: string;
-}
+export type TurnFailureView = TurnFailure;
 
 /**
  * Failures that block the thread or offer direct recovery (quota exhausted,
@@ -174,14 +170,17 @@ export function ThreadErrorBanner({
   const reset = formatResetTime(failure.resetAtUnixMs, locale);
   const isEs = locale === 'es';
 
-  const translated = translateChatError({
-    rawMessage: failure.message,
-    kind: failure.kind,
-    provider: failure.provider,
-    locale,
-  });
-  const isNetwork =
-    failure.kind === 'networkError' || isNetworkRelatedError(failure.message, failure.kind);
+  const translated = useMemo(
+    () =>
+      translateChatError({
+        rawMessage: failure.message,
+        kind: failure.kind,
+        provider: failure.provider,
+        locale,
+      }),
+    [failure.message, failure.kind, failure.provider, locale],
+  );
+  const isNetwork = translated.tone === 'network';
 
   useEffect(() => {
     if (failure.kind !== 'usageLimit') return;

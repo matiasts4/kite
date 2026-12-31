@@ -349,7 +349,7 @@ pub(crate) fn build_thread_settled_event_payload(
     })
 }
 
-fn emit_thread_settled_event(payload: Value) {
+pub(crate) fn emit_chat_thread_event(payload: Value) {
     if let Some(app) = crate::get_app_handle() {
         use tauri::Emitter;
         let _ = app.emit("chat-thread-event", payload);
@@ -1120,7 +1120,7 @@ pub fn finish_run_with_options(
         if awaiting_async_children {
             settled_payload["awaitingChildren"] = json!(true);
         }
-        emit_thread_settled_event(settled_payload);
+        emit_chat_thread_event(settled_payload);
     }
     if was_compaction_run && !thread_id.is_empty() && !stopped && !waiting_for_permission {
         super::compaction_queue::spawn_post_compaction_handoff(thread_id.clone(), compaction_outcome.needs_auto_fallback, compaction_outcome.tokens_before_hint, claimed_compaction_queued_run.take(), compaction_handoff_guard);

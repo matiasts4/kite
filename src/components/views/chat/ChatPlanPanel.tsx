@@ -93,6 +93,15 @@ export const ChatPlanPanel: React.FC<ChatPlanPanelProps> = ({
   const [statusMessage, setStatusMessage] = useState('');
   const [showSubagentMenu, setShowSubagentMenu] = useState(false);
   const [delegatedTask, setDelegatedTask] = useState<{ slug: string; relativePath: string } | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const subagentWrapRef = useRef<HTMLDivElement | null>(null);
   const contentId = useId();
@@ -122,7 +131,11 @@ export const ChatPlanPanel: React.FC<ChatPlanPanelProps> = ({
       await navigator.clipboard.writeText(plan.markdown);
       setCopied(true);
       setStatusMessage(t('copied'));
-      setTimeout(() => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
         setCopied(false);
         setStatusMessage('');
       }, 1800);

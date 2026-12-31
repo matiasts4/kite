@@ -36,8 +36,7 @@ export const TaskListTimelineRow: React.FC<TaskListTimelineRowProps> = ({
   const { list } = entry;
   const progress = useMemo(() => summarizeTaskListProgress(list), [list]);
   const doneCount = progress.completed + progress.skipped;
-  const progressPct =
-    progress.total > 0 ? Math.min(100, Math.round((doneCount / progress.total) * 100)) : 0;
+  const progressPct = Math.round(progress.ratio * 100);
 
   const tone =
     progress.failed > 0

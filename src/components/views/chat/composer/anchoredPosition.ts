@@ -13,6 +13,8 @@ export function anchoredPopoverPositionStyle(
   width?: number
 ): CSSProperties {
   return {
+    position: 'fixed',
+    zIndex: 1000,
     left: `${coords.left}px`,
     ...(coords.bottom !== undefined
       ? { bottom: `${coords.bottom}px` }

@@ -9,6 +9,7 @@ import {
   type ChatComposerToolsKey,
 } from '../../../lib/i18n/messages/chatComposerTools';
 import { isNetworkRelatedError, translateChatError } from './errorTranslator';
+import './styles/chat-error-card.css';
 
 export interface TurnFailureView {
   kind: 'usageLimit' | 'authRequired' | 'networkError' | 'cliUsageError' | 'processError';

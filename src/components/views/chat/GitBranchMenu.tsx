@@ -36,6 +36,8 @@ export interface GitBranchMenuProps {
   onClearError?: () => void;
   /** Render the popover via document.body portal (default true). Set false for embedded previews. */
   portal?: boolean;
+  /** Auto-focus the search/create input when opened (default true). */
+  autoFocus?: boolean;
   /** Optional ARIA label override for the branch dialog. */
   dialogAriaLabel?: string;
   /** Optional external wrapper ref (e.g. useThreadBranches.branchDropdownRef). */
@@ -60,6 +62,7 @@ export const GitBranchMenu: React.FC<GitBranchMenuProps> = ({
   onCreateBranch,
   onClearError,
   portal = true,
+  autoFocus = true,
   dialogAriaLabel,
   containerRef,
   className = '',
@@ -163,22 +166,37 @@ export const GitBranchMenu: React.FC<GitBranchMenuProps> = ({
         setOpen(false);
       }
     };
+    const handleScroll = (event: Event) => {
+      if (menuRef.current && event.target instanceof Node && menuRef.current.contains(event.target)) {
+        return;
+      }
+      const trigger = triggerRef.current;
+      if (!trigger) return;
+      const rect = trigger.getBoundingClientRect();
+      if (rect.bottom < 0 || rect.top > window.innerHeight) {
+        setOpen(false);
+        return;
+      }
+      updatePosition();
+    };
     document.addEventListener('mousedown', handleOutside);
     document.addEventListener('keydown', handleKeyDown);
     if (portal) {
       window.addEventListener('resize', updatePosition);
+      window.addEventListener('scroll', handleScroll, true);
     }
     return () => {
       document.removeEventListener('mousedown', handleOutside);
       document.removeEventListener('keydown', handleKeyDown);
       if (portal) {
         window.removeEventListener('resize', updatePosition);
+        window.removeEventListener('scroll', handleScroll, true);
       }
     };
   }, [isOpen, isCreating, portal, setOpen, updatePosition, wrapRef]);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || !autoFocus) return;
     requestAnimationFrame(() => {
       if (isCreating) {
         createInputRef.current?.focus();
@@ -186,7 +204,7 @@ export const GitBranchMenu: React.FC<GitBranchMenuProps> = ({
         searchInputRef.current?.focus();
       }
     });
-  }, [isOpen, isCreating]);
+  }, [isOpen, isCreating, autoFocus]);
 
   const handleToggle = (event: React.MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();

@@ -1,6 +1,7 @@
 /* ==========================================================================
-   Kite Code — Unified Git Branch Selector (Header & Composer)
-   Bounded scrollable branch list (~6 visible rows), live filter, + New flow.
+   Kite Code — Unified Command-Palette Git Branch Selector (Header & Composer)
+   Self-contained fixed portal popover, flush integrated search header,
+   bounded scrollable branch list, and tactile + New inline creator.
    Adheres strictly to AGENTS.md §1 (4-tier radii) & §2 (26px/28px controls).
    ========================================================================== */
 
@@ -16,13 +17,20 @@
   align-items: center;
   gap: 6px;
   height: var(--vl-control-sm, 26px);
-  padding: 0 8px;
+  padding: 0 9px;
   border-radius: var(--control-radius, 8px);
   border: 1px solid var(--separator, var(--vl-stroke));
-  background: color-mix(in srgb, var(--surface-panel, var(--chip-fill)) 72%, transparent);
+  background:
+    linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--text-primary) 3%, transparent) 0%,
+      transparent 100%
+    ),
+    color-mix(in srgb, var(--glass-elevated-bg, var(--chip-fill)) 82%, transparent);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text-primary) 6%, transparent);
   color: var(--text-secondary);
   font-family: inherit;
-  font-size: var(--text-caption, 12px);
+  font-size: 12px;
   font-weight: var(--weight-medium, 500);
   line-height: 1;
   cursor: pointer;
@@ -42,6 +50,10 @@
   color: var(--text-primary);
 }
 
+.kite-branch-menu__trigger--open {
+  border-color: color-mix(in srgb, var(--accent) 44%, var(--control-stroke));
+}
+
 .kite-branch-menu__trigger:focus-visible {
   outline: 2px solid var(--vl-focus, var(--accent));
   outline-offset: -2px;
@@ -49,20 +61,23 @@
 
 .kite-branch-menu__trigger--composer {
   height: var(--control-row, 28px);
-  padding: 0 9px;
+  padding: 0 10px;
 }
 
 .kite-branch-menu__trigger-icon {
   flex: 0 0 auto;
-  color: var(--text-tertiary, var(--text-secondary));
+  color: var(--accent);
+  opacity: 0.85;
 }
 
 .kite-branch-menu__trigger-label {
   min-width: 0;
-  max-width: 148px;
+  max-width: 164px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-family: var(--font-mono, monospace);
+  font-size: 11.5px;
 }
 
 .kite-branch-menu__chevron {
@@ -76,20 +91,29 @@
   opacity: 1;
 }
 
+/* Self-contained Command-Palette Popover */
 .kite-branch-menu__popover {
-  width: 256px;
-  max-width: min(280px, calc(100vw - 24px));
-  padding: 6px;
+  width: 284px;
+  max-width: min(296px, calc(100vw - 24px));
+  padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 0;
   border-radius: var(--card-radius, 12px);
   border: 1px solid var(--control-stroke, var(--glass-border, var(--vl-stroke)));
-  background: var(--menu-plate, var(--composer, var(--pane)));
-  box-shadow: var(--vl-shadow-overlay, var(--shadow-overlay));
+  background: var(--glass-popover-bg, var(--menu-plate, var(--pane)));
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--text-primary) 8%, transparent),
+    var(--vl-shadow-overlay, 0 20px 48px -14px rgba(0, 0, 0, 0.72));
   color: var(--text-primary);
   box-sizing: border-box;
-  z-index: 80;
+  overflow: hidden;
+  z-index: 1000;
+}
+
+.kite-branch-menu__popover--portaled {
+  position: fixed;
+  z-index: 1000;
 }
 
 .kite-branch-menu__popover--inline {
@@ -98,11 +122,11 @@
 }
 
 .kite-branch-menu__popover--bottom {
-  top: calc(100% + 4px);
+  top: calc(100% + 6px);
 }
 
 .kite-branch-menu__popover--top {
-  bottom: calc(100% + 4px);
+  bottom: calc(100% + 6px);
 }
 
 .kite-branch-menu__header {
@@ -110,15 +134,16 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 2px 4px 0;
+  padding: 8px 10px 6px 12px;
+  background: color-mix(in srgb, var(--background) 30%, transparent);
 }
 
 .kite-branch-menu__heading {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: var(--text-meta, 11.5px);
-  font-weight: var(--weight-medium, 500);
+  font-size: 11.5px;
+  font-weight: var(--weight-semibold, 600);
   color: var(--text-secondary);
   line-height: 1.2;
 }
@@ -128,9 +153,9 @@
   align-items: center;
   justify-content: center;
   min-width: 18px;
-  height: 16px;
-  padding: 0 5px;
+  padding: 1px 5px;
   border-radius: var(--vl-radius-xs, 4px);
+  border: 1px solid var(--separator);
   background: var(--chip-fill);
   color: var(--text-tertiary, var(--text-secondary));
   font-family: var(--font-mono, monospace);
@@ -144,23 +169,24 @@
   gap: 4px;
   height: var(--vl-control-sm, 26px);
   padding: 0 8px;
-  border-radius: var(--control-radius, 8px);
-  border: 1px solid var(--vl-stroke, var(--block-stroke));
-  background: var(--chip-fill);
+  border-radius: var(--vl-radius-sm, 6px);
+  border: 1px solid var(--separator);
+  background: var(--glass-elevated-bg, var(--chip-fill));
   color: var(--text-primary);
   font-family: inherit;
-  font-size: var(--text-meta, 11.5px);
+  font-size: 11px;
   font-weight: var(--weight-medium, 500);
   cursor: pointer;
   white-space: nowrap;
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text-primary) 6%, transparent);
   transition:
-    background-color var(--duration-ink, 120ms) var(--ease-ink, ease),
-    border-color var(--duration-ink, 120ms) var(--ease-ink, ease);
+    background-color 120ms ease,
+    border-color 120ms ease;
 }
 
 .kite-branch-menu__new-btn:hover {
   background: var(--hover-fill);
-  border-color: var(--vl-stroke-strong, var(--control-stroke));
+  border-color: var(--control-stroke, var(--vl-stroke-strong));
 }
 
 .kite-branch-menu__new-btn:focus-visible,
@@ -172,34 +198,37 @@
 }
 
 .kite-branch-menu__error {
+  margin: 6px 8px 0;
   padding: 6px 8px;
   border-radius: var(--vl-radius-sm, 6px);
   border: 1px solid color-mix(in srgb, var(--status-failed) 34%, transparent);
   background: var(--danger-fill);
   color: var(--danger-ink, var(--status-failed));
-  font-size: var(--text-meta, 11.5px);
+  font-size: 11.5px;
   line-height: 1.35;
 }
 
+/* Flush command-palette search input (zero double-box clutter) */
 .kite-branch-menu__search {
   display: flex;
   align-items: center;
-  gap: 6px;
-  height: var(--control-row, 28px);
-  padding: 0 8px;
-  border-radius: var(--control-radius, 8px);
-  border: 1px solid var(--glass-border, var(--block-stroke));
-  background: var(--glass-field-bg, var(--block-fill));
+  gap: 8px;
+  height: var(--vl-control-md, 32px);
+  padding: 0 12px;
+  border-top: 1px solid var(--separator);
+  border-bottom: 1px solid var(--separator);
+  background: color-mix(in srgb, var(--background) 42%, transparent);
   box-sizing: border-box;
+  transition: background-color 120ms ease;
 }
 
 .kite-branch-menu__search:focus-within {
-  border-color: var(--vl-focus, var(--accent));
+  background: color-mix(in srgb, var(--accent) 5%, var(--background));
 }
 
 .kite-branch-menu__search-icon {
   flex: 0 0 auto;
-  color: var(--text-faint, var(--text-tertiary));
+  color: var(--text-tertiary);
 }
 
 .kite-branch-menu__search input {
@@ -210,7 +239,7 @@
   background: transparent;
   color: var(--text-primary);
   font-family: inherit;
-  font-size: var(--text-caption, 12px);
+  font-size: 12.5px;
   padding: 0;
 }
 
@@ -222,6 +251,7 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+  padding: 6px;
   max-height: 196px;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -233,21 +263,22 @@
   gap: 8px;
   width: 100%;
   min-height: var(--control-row, 28px);
-  padding: 0 8px;
-  border: 0;
+  padding: 0 9px;
+  border: 1px solid transparent;
   border-radius: var(--control-radius, 8px);
   background: transparent;
   color: var(--text-secondary);
   font-family: inherit;
-  font-size: var(--text-caption, 12px);
+  font-size: 12px;
   font-weight: var(--weight-medium, 500);
   text-align: left;
   cursor: pointer;
   flex-shrink: 0;
   box-sizing: border-box;
   transition:
-    background-color var(--duration-ink, 120ms) var(--ease-ink, ease),
-    color var(--duration-ink, 120ms) var(--ease-ink, ease);
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
 }
 
 .kite-branch-menu__item:hover {
@@ -256,8 +287,15 @@
 }
 
 .kite-branch-menu__item--selected {
-  background: var(--selected-fill);
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
   color: var(--text-primary);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.kite-branch-menu__item--selected .kite-branch-menu__item-icon {
+  color: var(--accent);
+  opacity: 1;
 }
 
 .kite-branch-menu__item--create {
@@ -266,7 +304,7 @@
 
 .kite-branch-menu__item-icon {
   flex: 0 0 auto;
-  opacity: 0.72;
+  opacity: 0.68;
 }
 
 .kite-branch-menu__item-name {
@@ -285,9 +323,9 @@
 }
 
 .kite-branch-menu__state {
-  padding: 12px 8px;
+  padding: 14px 8px;
   text-align: center;
-  font-size: var(--text-caption, 12px);
+  font-size: 12px;
   color: var(--text-tertiary);
 }
 
@@ -300,24 +338,26 @@
   height: var(--control-row, 28px);
   padding: 0 10px;
   border-radius: var(--control-radius, 8px);
-  border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 34%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
   color: var(--accent);
   font-family: inherit;
-  font-size: var(--text-caption, 12px);
+  font-size: 12px;
   font-weight: var(--weight-medium, 500);
   cursor: pointer;
 }
 
 .kite-branch-menu__create-quick:hover {
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
 }
 
 .kite-branch-menu__create-box {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 2px 0;
+  padding: 10px;
+  border-top: 1px solid var(--separator);
+  background: color-mix(in srgb, var(--background) 34%, transparent);
 }
 
 .kite-branch-menu__create-input {
@@ -325,11 +365,11 @@
   height: var(--vl-control-md, 32px);
   padding: 0 10px;
   border-radius: var(--control-radius, 8px);
-  border: 1px solid var(--vl-stroke-strong, var(--block-stroke));
-  background: var(--glass-field-bg, var(--block-fill));
+  border: 1px solid var(--control-stroke, var(--vl-stroke));
+  background: var(--glass-field-bg, var(--pane));
   color: var(--text-primary);
   font-family: var(--font-mono, monospace);
-  font-size: var(--text-caption, 12px);
+  font-size: 12px;
   box-sizing: border-box;
   outline: none;
 }
@@ -352,11 +392,11 @@
   height: var(--vl-control-sm, 26px);
   padding: 0 10px;
   border-radius: var(--control-radius, 8px);
-  border: 1px solid var(--vl-stroke, var(--block-stroke));
+  border: 1px solid var(--separator);
   background: transparent;
   color: var(--text-secondary);
   font-family: inherit;
-  font-size: var(--text-meta, 11.5px);
+  font-size: 11.5px;
   font-weight: var(--weight-medium, 500);
   cursor: pointer;
 }
@@ -368,17 +408,18 @@
 
 .kite-branch-menu__btn--primary {
   border-color: transparent;
-  background: var(--accent);
-  color: var(--on-accent);
+  background: var(--text-primary);
+  color: var(--background, var(--pane));
   font-weight: var(--weight-semibold, 600);
 }
 
 .kite-branch-menu__btn--primary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 88%, var(--text-primary));
-  color: var(--on-accent);
+  background: var(--text-primary);
+  color: var(--background, var(--pane));
+  opacity: 0.88;
 }
 
 .kite-branch-menu__btn:disabled {
-  opacity: 0.45;
+  opacity: 0.42;
   cursor: not-allowed;
 }

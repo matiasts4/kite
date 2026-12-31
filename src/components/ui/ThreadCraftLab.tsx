@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
-  AlertCircle, Bell, Check, ChevronRight, Copy,
-  GitBranch, LayoutGrid, Pencil, Pin, Terminal,
+  AlertCircle, Check, ChevronRight, Copy,
+  GitBranch, Pencil, Pin, Terminal,
 } from 'lucide-react';
 import '../views/chat/styles/chat-core.css';
 import '../views/chat/composer/composer.css';
@@ -15,6 +15,7 @@ import { ChatPlanPanel, type PlanStatus } from '../views/chat/ChatPlanPanel';
 import { ChatErrorCard } from '../views/chat/ChatErrorCard';
 import { ThreadErrorBanner } from '../views/chat/ThreadErrorBanner';
 import { QueuedRunsControl } from '../views/chat/QueuedRunsControl';
+import { ArgosMarkProposals } from './ArgosMarkProposals';
 import {
   buildLabBackgroundTasks, buildLabPlan, buildLabTaskList,
   LAB_APPROVALS, LAB_ASSISTANT_ITEM, LAB_BRANCHES, LAB_ERRORS,
@@ -108,7 +109,6 @@ export const ThreadCraftLab: React.FC = () => {
   const [errorReceipt, setErrorReceipt] = useState<string | null>(null);
   const [codeCopied, setCodeCopied] = useState(false);
   const [queuedRuns, setQueuedRuns] = useState(LAB_QUEUED_RUNS);
-  const [argosActive, setArgosActive] = useState(false);
 
   const labTasks = useMemo(() => buildLabTaskList(taskMode), [taskMode]);
   const bgTasks = useMemo(() => buildLabBackgroundTasks(bgMode), [bgMode]);
@@ -138,7 +138,7 @@ export const ThreadCraftLab: React.FC = () => {
         id="lab-hover"
         num="01"
         title="Prompt & Message Hover Actions"
-        description="Replaces the bulky 240px frosted slab with a razor-compact 26px icon-first rail."
+        description="Ultra-compact ~26px micro icon rail (~68px wide) with 11px icons and trim rewind popover."
         controls={
           <div className="craft-lab__seg">
             <button type="button" className={`craft-lab__seg-btn${forceHover ? ' craft-lab__seg-btn--active' : ''}`} onClick={() => setForceHover(true)}>Always visible</button>
@@ -157,7 +157,7 @@ export const ThreadCraftLab: React.FC = () => {
           </div>
         }
         afterTitle="After — Live ChatItemRow"
-        afterNote="~84px icon rail · tooltips + rewind menu"
+        afterNote="Compact 11px icon rail + slim rewind menu"
         afterStageClassName={forceHover ? 'craft-lab__force-hover' : undefined}
         after={
           <>
@@ -179,7 +179,7 @@ export const ThreadCraftLab: React.FC = () => {
         id="lab-branches"
         num="02"
         title="Unified Git Branch Selector"
-        description="Command-palette branch menu shared by header and composer: anchored fixed portal, flush integrated search, bounded scroll, and + New flow."
+        description="Command-palette branch menu shared by header and composer: neutral monochrome selection (zero blue washes), flush search, bounded scroll, and + New flow."
         controls={<span className="craft-lab__receipt">Current: {currentBranch} ({branches.length} branches)</span>}
         beforeNote="Duplicated unbounded composer dropdown without + New"
         before={
@@ -241,7 +241,7 @@ export const ThreadCraftLab: React.FC = () => {
         id="lab-tasks"
         num="03"
         title="Thread Tasks & Execution Timeline"
-        description="Live SVG progress dial, segmented step meter, connected vertical timeline spine, and elevated active-step spotlight plate."
+        description="Calm typographic timeline: zero pulsing dot effects, zero noisy badges or active card boxes, and optically matched Check & Failed icons."
         controls={
           <div className="craft-lab__seg">
             {(['active', 'done', 'failed'] as const).map((m) => (
@@ -276,8 +276,8 @@ export const ThreadCraftLab: React.FC = () => {
       <CompareSection
         id="lab-bgtasks"
         num="04"
-        title="Background Process Instrument Bar"
-        description="Flush composer-docked runner strip with live 3-bar activity equalizer, inline command name, elapsed clock, and fixed console popover."
+        title="Background Process Whisper Tab"
+        description="Sleeker, smaller inline status tab hugging the top-left of the composer with a calm 5px dot, active process name, elapsed clock, and compact console popover."
         controls={
           <div className="craft-lab__seg">
             <button type="button" className={`craft-lab__seg-btn${bgMode === 'single' ? ' craft-lab__seg-btn--active' : ''}`} onClick={() => setBgMode('single')}>1 running</button>
@@ -310,7 +310,7 @@ export const ThreadCraftLab: React.FC = () => {
         id="lab-approval"
         num="05"
         title="Approval / Permissions Console"
-        description="Two-layer machined chassis with calibrated top telemetry hairline, deep obsidian shell frame, and physical high-contrast split actuator."
+        description="Two-layer machined chassis with calibrated top hairline, deep obsidian shell frame, and compact 26px split Allow / Deny controls + trim scope menu."
         controls={
           <div className="craft-lab__controls">
             <div className="craft-lab__seg">
@@ -364,7 +364,7 @@ export const ThreadCraftLab: React.FC = () => {
         id="lab-questions"
         num="06"
         title="Agent Questions Decision Deck"
-        description="Command-palette prompt with top continuous progress rail, 15px editorial question header, 3D mechanical keycaps, and inline custom bar."
+        description="Compact command-palette prompt with top progress rail, 13px heading, slim mechanical keycaps, and trim inline custom answer bar."
         controls={
           <button type="button" className="craft-lab__nav-pill" onClick={() => { setQuestionKey((k) => k + 1); setQuestionReceipt(null); }}>
             Reset 3-step flow
@@ -522,7 +522,7 @@ export const ThreadCraftLab: React.FC = () => {
         id="lab-mini"
         num="10"
         title="Unified Sibling Mini-Actions"
-        description="Consistent 26px surgical micro-action buttons across markdown code block copy headers and queued prompt rows."
+        description="Trim micro-action scale across markdown code block copy headers and queued prompt row buttons."
         beforeNote="Unstyled bare text Copy button in code bar"
         before={
           <div className="craft-lab__codeblock-demo">
@@ -533,8 +533,8 @@ export const ThreadCraftLab: React.FC = () => {
             <pre>{`notifyThreadsChanged();\nsetThreadsMap((prev) => ({ ...prev, [id]: updated }));`}</pre>
           </div>
         }
-        afterTitle="After — Unified 26px Micro-Actions"
-        afterNote="Code block copy + live QueuedRunsControl"
+        afterTitle="After — Compact Micro-Actions"
+        afterNote="Code block copy + compact QueuedRunsControl"
         after={
           <>
             <div className="craft-lab__codeblock-demo">
@@ -548,7 +548,7 @@ export const ThreadCraftLab: React.FC = () => {
                     window.setTimeout(() => setCodeCopied(false), 1500);
                   }}
                 >
-                  {codeCopied ? <Check size={12} /> : <Copy size={12} />}
+                  {codeCopied ? <Check size={11} /> : <Copy size={11} />}
                   <span>{codeCopied ? 'Copied' : 'Copy'}</span>
                 </button>
               </div>
@@ -566,76 +566,20 @@ export const ThreadCraftLab: React.FC = () => {
         }
       />
 
-      <CompareSection
-        id="lab-argos"
-        num="11"
-        title="Argos Collapsed StatusBar Mark"
-        description="Replaces the glossy 3D blue ball with a crisp geometric Kite-diamond aperture reticle that sits quietly in the 26px StatusBar and rotates into an illuminated accent lock when active."
-        controls={
-          <div className="craft-lab__seg">
-            <button type="button" className={`craft-lab__seg-btn${!argosActive ? ' craft-lab__seg-btn--active' : ''}`} onClick={() => setArgosActive(false)}>Idle</button>
-            <button type="button" className={`craft-lab__seg-btn${argosActive ? ' craft-lab__seg-btn--active' : ''}`} onClick={() => setArgosActive(true)}>Active</button>
-          </div>
-        }
-        beforeNote="Glossy radial blue ball + white specular dot"
-        before={
-          <div className="craft-lab__argos-stack">
-            <div className="legacy-statusbar-strip">
-              <span>matias · kite</span>
-              <div className="legacy-statusbar-icons">
-                <LayoutGrid size={11} />
-                <span>42%</span>
-                <span className="legacy-blue-orb" />
-                <Bell size={12} />
-              </div>
-            </div>
-            <div className="craft-lab__argos-loupe">
-              <span className="craft-lab__pane-note">2× detail</span>
-              <span className="craft-lab__argos-zoom">
-                <span className="craft-lab__argos-zoom-inner"><span className="legacy-blue-orb" /></span>
-              </span>
+      <section id="lab-argos" className="craft-lab__section">
+        <div className="craft-lab__section-head">
+          <div className="craft-lab__section-title-row">
+            <span className="craft-lab__index">11</span>
+            <div>
+              <h2 className="craft-lab__section-title">Argos Collapsed StatusBar Mark — 6 Proposals (A–F)</h2>
+              <p className="craft-lab__section-desc">
+                Compare six distinct mark directions side by side in Idle and Active states inside a real 26px StatusBar plus 2× loupes. Pick a letter (or combine traits) to wire into StatusBar.
+              </p>
             </div>
           </div>
-        }
-        afterTitle="After — Live Kite-Diamond Reticle"
-        afterNote="Click reticle to toggle active rotation"
-        after={
-          <div className="craft-lab__argos-stack">
-            <div className="legacy-statusbar-strip">
-              <span>matias · kite</span>
-              <div className="legacy-statusbar-icons">
-                <LayoutGrid size={11} />
-                <span>42%</span>
-                <button
-                  type="button"
-                  className={`kite-statusbar-btn kite-statusbar-operator-btn zed-toggle-button${
-                    argosActive ? ' kite-statusbar-btn--active zed-toggle-button--active' : ''
-                  }`}
-                  aria-pressed={argosActive}
-                  onClick={() => setArgosActive((v) => !v)}
-                  title="Toggle Argos Assistant"
-                >
-                  <span className="zed-mini-orb" data-active={argosActive ? 'true' : 'false'} aria-hidden="true" />
-                </button>
-                <Bell size={12} />
-              </div>
-            </div>
-            <div className="craft-lab__argos-loupe">
-              <span className="craft-lab__pane-note">2× detail ({argosActive ? 'active 135°' : 'idle 45°'})</span>
-              <button
-                type="button"
-                className="craft-lab__argos-zoom craft-lab__argos-zoom--btn"
-                aria-label="Toggle Argos active preview"
-                onClick={() => setArgosActive((v) => !v)}
-              >
-                <span className="craft-lab__argos-zoom-inner">
-                  <span className="zed-mini-orb" data-active={argosActive ? 'true' : 'false'} aria-hidden="true" />
-                </span>
-              </button>
-            </div>
-          </div>
-        }
-      />
+        </div>
+        <ArgosMarkProposals />
+      </section>
     </div>
   );
 };

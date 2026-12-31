@@ -48,7 +48,7 @@ let state: Omit<Studio3DMetricsSnapshot, 'jsHeapMb'> = {
   pausedCanvases: 0,
   isPaused: false,
   webglAvailable: null,
-  qualityMode: 'auto',
+  qualityMode: 'off',
 };
 
 let cachedSnapshot: Studio3DMetricsSnapshot = buildSnapshot();

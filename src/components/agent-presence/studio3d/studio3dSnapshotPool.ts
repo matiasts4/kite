@@ -1,6 +1,7 @@
 import type * as THREE_NS from 'three';
 import { buildFaceAndAccessories } from './studioFaceAndAccessories';
 import { disposeCachedStudioEnvMap, getOrCreateStudioEnvMap } from './studioMaterials';
+import { isStudio3DEnabled, subscribeStudio3DPrefs } from './studio3dPrefs';
 import { isWebGLSupported } from './studio3dRenderer';
 import {
   assembleBotRig,
@@ -95,7 +96,7 @@ export function ensureStudio3DSnapshotCacheHydrated(): Promise<void> {
  * so opening Bot Studio or Appearance renders 3D previews immediately with zero cold stall.
  */
 export function prewarmStudio3DEngine(): void {
-  if (prewarmScheduled || !isWebGLSupported()) return;
+  if (prewarmScheduled || !isStudio3DEnabled() || !isWebGLSupported()) return;
   prewarmScheduled = true;
   const run = () => {
     void ensureStudio3DSnapshotCacheHydrated();
@@ -225,6 +226,16 @@ export function disposeSnapshotPool(): void {
   poolPedestalCamera = null;
   poolCanvas = null;
   downsampleCanvas = null;
+}
+
+let poolPrefsUnsubscribed = false;
+if (typeof window !== 'undefined' && !poolPrefsUnsubscribed) {
+  poolPrefsUnsubscribed = true;
+  subscribeStudio3DPrefs(() => {
+    if (!isStudio3DEnabled()) {
+      disposeSnapshotPool();
+    }
+  });
 }
 
 function ensurePool(THREE: ThreeModule): {
@@ -500,7 +511,7 @@ export function requestStudio3DSnapshot(
   emotion: StudioBotEmotion = 'neutral',
   options?: SnapshotRequestOptions
 ): Promise<string | null> {
-  if (options?.signal?.aborted) {
+  if (!isStudio3DEnabled() || options?.signal?.aborted) {
     return Promise.resolve(null);
   }
   const bucket = resolveSnapshotBucket(size);

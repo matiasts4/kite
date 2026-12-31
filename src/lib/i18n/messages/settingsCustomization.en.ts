@@ -177,6 +177,7 @@ export const settingsCustomizationEn = {
     studio3dQualityTitle: '3D rendering quality & power',
     studio3dQualityDesc: 'Controls live 3D frame rate cap and supersampling across New Thread, Appearance, and Studio (strict <= 2 WebGL contexts).',
     studio3dQualityAria: '3D rendering quality preset',
+    studio3dQualityOff: 'Off (2D)',
     studio3dQualityAuto: 'Auto (60 fps)',
     studio3dQualityBalanced: 'Balanced (45 fps)',
     studio3dQualityEco: 'Eco (30 fps)',

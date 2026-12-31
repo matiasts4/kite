@@ -19,6 +19,7 @@ import { PixelFxAuraSprite, PixelFxSprite } from './pixelfx/PixelFxSprite';
 import { usePackPixelPreset } from './ui/PackCharacterAvatar';
 import { useCharacterPackRegistryVersion } from '../lib/pack/characterPackRegistry';
 import { isStudio3DCharacterPack } from '../lib/pack/studio3dCharacterPacks';
+import { useStudio3DPrefs } from './agent-presence/studio3d/studio3dPrefs';
 import { Studio3DPackActor } from './ui/Studio3DPackActor';
 
 export interface ArgosEmblemOrbProps {
@@ -98,7 +99,10 @@ export const ArgosEmblemOrb: React.FC<ArgosEmblemOrbProps> = ({
   thumbnail = false,
   castTrigger = 0,
 }) => {
-  const [pixelPreset] = usePackPixelPreset();
+  const [rawPixelPreset] = usePackPixelPreset();
+  const studio3dEnabled = useStudio3DPrefs().qualityMode !== 'off';
+  const pixelPreset =
+    !studio3dEnabled && isStudio3DCharacterPack(rawPixelPreset) ? 'pack' : rawPixelPreset;
   const [pixelFxBudget] = usePixelFxBudget();
   useCharacterPackRegistryVersion();
   const tone = resolveEmblemTone(state);
@@ -114,7 +118,10 @@ export const ArgosEmblemOrb: React.FC<ArgosEmblemOrbProps> = ({
     ? getBakedCharacterAura(bakedPreset, 'coordinator', auraPhase)
     : null;
   const effectiveTone = customAura?.accent || tone;
-  const effectiveBudget = thumbnail ? 'reduced' : toPixelFxSpriteBudgetMode(pixelFxBudget);
+  const isIdleEmblem =
+    state === 'idle' || state === 'connected' || state === 'muted';
+  const effectiveBudget =
+    thumbnail || isIdleEmblem ? 'reduced' : toPixelFxSpriteBudgetMode(pixelFxBudget);
   const { casting, castKey, powerEntry, castPower } = useCharacterPowerCast(
     !thumbnail ? bakedPreset : null,
     'coordinator',

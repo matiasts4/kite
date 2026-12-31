@@ -615,8 +615,10 @@ html[data-theme='light'] .kite-hc__sculpture-aura {
   }
 }
 
-/* Pause decorative motion when window is minimized */
-html[data-window-state='minimized'] .theme-hero-figure * {
+/* Pause decorative motion when window is minimized or blurred/occluded */
+html[data-window-state='minimized'] .theme-hero-figure *,
+html[data-window-state='blurred'] .theme-hero-figure *,
+html[data-window-state='blurred'] .theme-hero-figure__halo {
   animation-play-state: paused !important;
 }
 

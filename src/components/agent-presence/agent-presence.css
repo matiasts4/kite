@@ -768,7 +768,7 @@
   white-space: nowrap;
 }
 
-/* Motion Safety Gates */
+/* Motion Safety Gates (pause ambient idle loops when minimized OR blurred/occluded) */
 html[data-window-state='minimized'] .agent-avatar,
 html[data-window-state='minimized'] .agent-avatar *,
 html[data-window-state='minimized'] .ap-wrap *,
@@ -781,7 +781,14 @@ html[data-window-state='minimized'] .ap-orbit-ribbon,
 html[data-window-state='minimized'] .ap-orbit-spin,
 html[data-window-state='minimized'] .ap-spark,
 html[data-window-state='minimized'] .ap-aura__radar-sweep,
-html[data-window-state='minimized'] .ap-visor-scan {
+html[data-window-state='minimized'] .ap-visor-scan,
+html[data-window-state='blurred'] .agent-avatar,
+html[data-window-state='blurred'] .agent-avatar *,
+html[data-window-state='blurred'] .ap-wrap *,
+html[data-window-state='blurred'] .ap-body,
+html[data-window-state='blurred'] .ap-eye-blink,
+html[data-window-state='blurred'] .ap-ambient-bloom,
+html[data-window-state='blurred'] .studio3d-bot__live-wrap--parked {
   animation-play-state: paused !important;
 }
 

@@ -318,9 +318,11 @@
   }
 }
 
-/* Global battery / window-minimized / reduced-motion pauses (0 GPU wakeups) */
+/* Global battery / window-minimized / blurred / reduced-motion pauses (0 GPU wakeups) */
 html[data-window-state='minimized'] .kite-pxfx__strip,
 html[data-window-state='minimized'] .kite-pxstage__actor,
+html[data-window-state='blurred'] .kite-pxfx__strip,
+html[data-window-state='blurred'] .kite-pxstage__actor,
 html[data-motion='reduce'] .kite-pxfx__strip,
 html[data-motion='reduce'] .kite-pxstage__actor {
   animation: none !important;

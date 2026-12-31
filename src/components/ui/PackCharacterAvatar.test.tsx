@@ -11,6 +11,10 @@ import {
   writeStoredPixelFxBudget,
 } from '../../lib/pixelfx/pixelFxPrefs';
 import {
+  resetStudio3DPrefsForTests,
+  setStudio3DQualityMode,
+} from '../agent-presence/studio3d/studio3dPrefs';
+import {
   BUILT_IN_CANINE_ARCHETYPE_META,
   clearInstalledCharacterPacksForTest,
   registerInstalledCharacterPackRuntime,
@@ -78,10 +82,11 @@ describe('PackCharacterAvatar & PackPoseFigure', () => {
   afterEach(() => {
     window.localStorage.removeItem(PACK_PIXEL_PRESET_STORAGE_KEY);
     window.localStorage.removeItem(PIXELFX_BUDGET_STORAGE_KEY);
+    resetStudio3DPrefsForTests();
     clearInstalledCharacterPacksForTest();
   });
 
-  it('defaults to Studio 3D CLOVER-POD bots with zero extra WebGL contexts, and preserves Pack V4, installed Marketplace packs, and SVG fallback', async () => {
+  it('defaults to 2D Pack V4 with zero WebGL, supports opt-in Studio 3D, installed Marketplace packs, and SVG fallback', async () => {
     await ensureAllPixelPacksLoaded();
     const { rerender } = render(
       <PackCharacterAvatar
@@ -98,12 +103,33 @@ describe('PackCharacterAvatar & PackPoseFigure', () => {
     expect(defaultAvatar).toHaveAttribute('data-pack-pixel-archetype', 'sentinel');
     expect(defaultAvatar).toHaveAttribute('data-pack-state', 'working');
     expect(defaultAvatar).toHaveAttribute('data-pack-pixel-state', 'working');
-    expect(defaultAvatar).toHaveAttribute('data-pack-render', 'studio3d');
-    expect(defaultAvatar).toHaveAttribute('data-pack-preset', 'studio3d');
-    expect(defaultAvatar).toHaveAttribute('data-pack-engine', 'studio3d');
-    expect(defaultAvatar.querySelector('[data-testid="studio3d-pack-actor-sentinel"]')).not.toBeNull();
+    expect(defaultAvatar).toHaveAttribute('data-pack-render', 'pixel');
+    expect(defaultAvatar).toHaveAttribute('data-pack-preset', 'pack');
+    expect(defaultAvatar).toHaveAttribute('data-pack-engine', 'v2-sculpted');
     expect(defaultAvatar.querySelector('canvas')).toBeNull();
     expect(screen.getByTestId('pack-archetype-pill')).toHaveTextContent('Sentinel');
+
+    // Opt-in Studio 3D preset activates cleanly when 3D quality is enabled
+    act(() => {
+      setStudio3DQualityMode('auto');
+    });
+    rerender(
+      <PackCharacterAvatar
+        name="reviewer"
+        role="Security Reviewer"
+        state="working"
+        size="md"
+        pixelPreset="studio3d"
+        showArchetypePill
+        showStateDot
+      />,
+    );
+    const studioAvatar = screen.getByTestId('pack-character-avatar');
+    expect(studioAvatar).toHaveAttribute('data-pack-render', 'studio3d');
+    expect(studioAvatar).toHaveAttribute('data-pack-preset', 'studio3d');
+    expect(studioAvatar).toHaveAttribute('data-pack-engine', 'studio3d');
+    expect(studioAvatar.querySelector('[data-testid="studio3d-pack-actor-sentinel"]')).not.toBeNull();
+    expect(studioAvatar.querySelector('canvas')).toBeNull();
 
     // Explicit Pixel pack preset remains fully supported
     rerender(
@@ -162,10 +188,23 @@ describe('PackCharacterAvatar & PackPoseFigure', () => {
     }
   });
 
-  it('renders Studio 3D default PackPoseFigure (snapshot mode) and preserves Pack V2 PixelFX, budget prefs, and alternate presets', async () => {
+  it('defaults PackPoseFigure to 2D Pack V2 PixelFX and supports opt-in Studio 3D, budget prefs, and alternate presets', async () => {
     await ensureAllPixelPacksLoaded();
     const { rerender } = render(
       <PackPoseFigure name="tracker" state="working" animated size="sm" showCaption />,
+    );
+    const defaultFig = screen.getByTestId('pack-pose-figure');
+    expect(defaultFig).toHaveAttribute('data-pack-render', 'pixel');
+    expect(defaultFig).toHaveAttribute('data-pack-preset', 'pack');
+    expect(defaultFig).toHaveAttribute('data-pack-engine', 'v2-sculpted');
+    expect(defaultFig.querySelector('canvas')).toBeNull();
+
+    // Opt-in Studio 3D renders cleanly in snapshot mode when enabled
+    act(() => {
+      setStudio3DQualityMode('auto');
+    });
+    rerender(
+      <PackPoseFigure name="tracker" state="working" animated pixelPreset="studio3d" size="sm" showCaption />,
     );
     const studioFig = screen.getByTestId('pack-pose-figure');
     expect(studioFig).toHaveAttribute('data-pack-render', 'studio3d');
@@ -388,8 +427,11 @@ describe('PackCharacterAvatar & PackPoseFigure', () => {
     );
   });
 
-  it('uses smooth Studio 3D GPU choreography (zero steps(2, end) / zero retro pedestal) and shows tactile power ring + pill on click', () => {
-    render(<PackPoseFigure name="tracker" state="working" animated size="stage" />);
+  it('uses smooth Studio 3D GPU choreography when opted in (zero steps(2, end) / zero retro pedestal) and shows tactile power ring + pill on click', () => {
+    act(() => {
+      setStudio3DQualityMode('auto');
+    });
+    render(<PackPoseFigure name="tracker" state="working" animated pixelPreset="studio3d" size="stage" />);
     const fig = screen.getByTestId('pack-pose-figure');
     expect(fig).toHaveAttribute('data-pack-render', 'studio3d');
     expect(fig.querySelector('.pack-pose-stage__pedestal')).toBeNull();
@@ -403,8 +445,18 @@ describe('PackCharacterAvatar & PackPoseFigure', () => {
     expect(screen.getByTestId('pack-pose-power-pill')).toHaveTextContent('Vector Dash');
   });
 
-  it('enables live 3D hero by default in ThemeHeroFigure, differentiates all Appearance states, and avoids remounting stage on click', () => {
+  it('defaults ThemeHeroFigure to 2D with zero WebGL and supports opt-in live 3D hero without remounting stage on click', () => {
     const { container, rerender } = render(
+      <ThemeHeroFigure character="argos-hound-profile" figure="argos-presence" status="idle" variant="hero" />
+    );
+    expect(container.querySelector('canvas')).toBeNull();
+    expect(screen.queryByTestId('studio3d-pack-actor-coordinator')).toBeNull();
+
+    act(() => {
+      window.localStorage.setItem(PACK_PIXEL_PRESET_STORAGE_KEY, 'studio3d');
+      setStudio3DQualityMode('auto');
+    });
+    rerender(
       <ThemeHeroFigure character="argos-hound-profile" figure="argos-presence" status="idle" variant="hero" />
     );
     const stageBefore = container.querySelector('.theme-hero-figure__stage');

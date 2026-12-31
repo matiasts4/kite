@@ -71,11 +71,16 @@ export const StudioBot3DCanvas: React.FC<StudioBot3DCanvasProps> = ({
   onReady,
   className = '',
 }) => {
-  const webglSupported = useMemo(() => isWebGLSupported(), []);
   const prefs = useStudio3DPrefs();
   const qualityProfile = getStudio3DQualityProfile(prefs.qualityMode);
-  const qualityAllowsLive = livePriority === 'studio' || qualityProfile.allowLiveHero;
-  const wantsLive = mode === 'live' && webglSupported && qualityAllowsLive;
+  const engineEnabled = qualityProfile.allow3D;
+  const webglSupported = useMemo(
+    () => (engineEnabled ? isWebGLSupported() : false),
+    [engineEnabled]
+  );
+  const qualityAllowsLive =
+    engineEnabled && (livePriority === 'studio' || qualityProfile.allowLiveHero);
+  const wantsLive = engineEnabled && mode === 'live' && webglSupported && qualityAllowsLive;
 
   const effectiveEmotion = resolveEffectiveEmotion(emotion, state, mood);
   const configKey = useMemo(() => serializeStudioBot3DConfig(config), [config]);
@@ -112,8 +117,9 @@ export const StudioBot3DCanvas: React.FC<StudioBot3DCanvasProps> = ({
   const onReadyRef = useRef(onReady);
   onReadyRef.current = onReady;
 
-  const shouldRunLive = wantsLive && !liveUnavailable && leaseGranted;
-  const needsSnapshot = mode === 'snapshot' || (mode === 'live' && !shouldRunLive);
+  const shouldRunLive = engineEnabled && wantsLive && !liveUnavailable && leaseGranted;
+  const needsSnapshot =
+    engineEnabled && (mode === 'snapshot' || (mode === 'live' && !shouldRunLive));
 
   // Register visibility-gated priority WebGL lease when live mode is requested
   useEffect(() => {
@@ -362,6 +368,18 @@ export const StudioBot3DCanvas: React.FC<StudioBot3DCanvasProps> = ({
       <span
         className={`studio3d-bot__fallback ${className}`.trim()}
         data-studio3d-render="fallback"
+        data-studio3d-material={config.material}
+      >
+        {fallback}
+      </span>
+    );
+  }
+
+  if (!engineEnabled) {
+    return (
+      <span
+        className={`studio3d-bot__fallback ${className}`.trim()}
+        data-studio3d-render="disabled"
         data-studio3d-material={config.material}
       >
         {fallback}

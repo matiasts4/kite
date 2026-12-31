@@ -51,6 +51,7 @@ import {
   isStudio3DCharacterPack,
 } from '../../lib/pack/studio3dCharacterPacks';
 import { Studio3DPackActor } from './Studio3DPackActor';
+import { useStudio3DPrefs } from '../agent-presence/studio3d/studio3dPrefs';
 import type { StudioBotActionRequest } from '../agent-presence/studio3d/StudioBot3DCanvas';
 import type { Studio3DLivePriority } from '../agent-presence/studio3d/studio3dLiveBudget';
 import type {
@@ -153,8 +154,11 @@ const PackCharacterAvatarBase: React.FC<PackCharacterAvatarProps> = ({
   className = '',
 }) => {
   const [storedPreset] = usePackPixelPreset();
+  const studio3dEnabled = useStudio3DPrefs().qualityMode !== 'off';
   useCharacterPackRegistryVersion();
-  const resolvedPreset = normalizePackPixelPreset(pixelPreset ?? storedPreset);
+  const rawPreset = normalizePackPixelPreset(pixelPreset ?? storedPreset);
+  const resolvedPreset: PackPixelPreset =
+    !studio3dEnabled && isStudio3DCharacterPack(rawPreset) ? 'pack' : rawPreset;
   usePixelPackReady(resolvedPreset);
   const input = { name, role, systemRole, typeName, isCoordinator };
   const meta = resolvePackCharacter(input);
@@ -371,9 +375,12 @@ const PackPoseFigureBase: React.FC<PackPoseFigureProps> = ({
   className = '',
 }) => {
   const [storedPreset] = usePackPixelPreset();
+  const studio3dEnabled = useStudio3DPrefs().qualityMode !== 'off';
   const [pixelFxBudget] = usePixelFxBudget();
   useCharacterPackRegistryVersion();
-  const resolvedPreset = normalizePackPixelPreset(pixelPreset ?? storedPreset);
+  const rawPreset = normalizePackPixelPreset(pixelPreset ?? storedPreset);
+  const resolvedPreset: PackPixelPreset =
+    !studio3dEnabled && isStudio3DCharacterPack(rawPreset) ? 'pack' : rawPreset;
   const isStudio3D = isStudio3DCharacterPack(resolvedPreset);
   const packReady = usePixelPackReady(resolvedPreset);
   const effectivePreset: PackPixelPreset =

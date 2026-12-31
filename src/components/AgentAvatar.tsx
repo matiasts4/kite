@@ -59,6 +59,7 @@ import {
 } from './agent-presence/AvatarAuraOverlay';
 import { CompanionPresenceSvg } from './agent-presence/CompanionPresenceSvg';
 import { StudioBot3DCanvas } from './agent-presence/studio3d/StudioBot3DCanvas';
+import { useStudio3DPrefs } from './agent-presence/studio3d/studio3dPrefs';
 import {
   PixelCharacterV2Sprite,
   isBakedPixelCharacterPreset,
@@ -204,8 +205,9 @@ export const AgentAvatar: React.FC<AgentAvatarProps> = ({
       ? avatar.character
       : null;
 
+  const studio3dEnabled = useStudio3DPrefs().qualityMode !== 'off';
   const activeStudio3D =
-    !activeCharacter && avatar.kind === 'studio3d' && avatar.studio3d
+    studio3dEnabled && !activeCharacter && avatar.kind === 'studio3d' && avatar.studio3d
       ? avatar.studio3d
       : null;
 

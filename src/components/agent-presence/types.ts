@@ -596,8 +596,6 @@ export function deriveAvatarChoice(
     eyes: fallbackEyes,
     aura: 'none',
     accessory: 'none',
-    kind: 'studio3d',
-    studio3d: deriveStudioBot3DConfig(id),
   };
 }
 

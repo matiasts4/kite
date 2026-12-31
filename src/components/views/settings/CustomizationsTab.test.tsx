@@ -657,7 +657,7 @@ describe('CustomizationsTab UI overhaul', () => {
     window.localStorage.removeItem('kite:pack-pixel-preset');
   });
 
-  it('defaults Appearance character picker to Studio 3D, surfaces installed Studio 3D collections, and keeps Pixel packs selectable', async () => {
+  it('defaults Appearance character picker to 2D Pack, surfaces installed Studio 3D collections, and keeps Pixel packs selectable', async () => {
     const user = userEvent.setup();
     window.localStorage.removeItem('kite:pack-pixel-preset');
     clearInstalledStudio3DPacksForTests();
@@ -678,8 +678,12 @@ describe('CustomizationsTab UI overhaul', () => {
 
     const studioBtn = screen.getByTestId('customizations-pixel-preset-studio3d');
     const packBtn = screen.getByTestId('customizations-pixel-preset-pack');
+    expect(packBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(studioBtn).toHaveAttribute('aria-pressed', 'false');
+
+    // Selecting Studio 3D switches to the 3D pack cleanly
+    await user.click(studioBtn);
     expect(studioBtn).toHaveAttribute('aria-pressed', 'true');
-    expect(packBtn).toHaveAttribute('aria-pressed', 'false');
     expect(screen.getByText(/1 · Argos Prime/i)).toBeInTheDocument();
 
     // Installing a Studio 3D collection surfaces it immediately in Appearance
@@ -722,9 +726,10 @@ describe('CustomizationsTab UI overhaul', () => {
       />
     );
 
-    // Studio 3D mode shows 3D quality + Live Perf HUD controls instead of inapplicable PixelFX budget
+    // Select Studio 3D pack to surface 3D quality (default Off 2D) + Live Perf HUD controls
+    await user.click(screen.getByTestId('customizations-pixel-preset-studio3d'));
     expect(screen.queryByTestId('customizations-pixelfx-budget-toggle')).toBeNull();
-    expect(screen.getByTestId('customizations-studio3d-quality-auto')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('customizations-studio3d-quality-off')).toHaveAttribute('aria-pressed', 'true');
     await user.click(screen.getByTestId('customizations-studio3d-quality-balanced'));
     expect(getStudio3DPrefs().qualityMode).toBe('balanced');
 

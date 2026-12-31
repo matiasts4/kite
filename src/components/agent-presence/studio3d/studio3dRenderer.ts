@@ -112,8 +112,9 @@ function isWindowMinimizedOrReducedMotion(): {
     return { minimized: false, reducedMotion: true };
   }
   const root = document.documentElement;
+  const winState = root.getAttribute('data-window-state');
   const minimized =
-    document.hidden || root.getAttribute('data-window-state') === 'minimized';
+    document.hidden || winState === 'minimized' || winState === 'blurred';
   const reducedAttr = root.getAttribute('data-motion') === 'reduce';
   const reducedMedia =
     typeof window.matchMedia === 'function' &&

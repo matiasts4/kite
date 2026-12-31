@@ -999,12 +999,12 @@ describe('MarketplaceView', () => {
       expect(readStoredPackPixelPreset()).toBe('anime-legends');
     });
 
-    // Uninstall reverts active preset cleanly back to default 'studio3d'
+    // Uninstall reverts active preset cleanly back to default 'pack'
     const uninstallBtn = await within(animeTile).findByTestId('marketplace-char-uninstall-anime-legends');
     await user.click(uninstallBtn);
     await waitFor(() => {
       expect(charIpcMocks.uninstallCharacterPack).toHaveBeenCalledWith('anime-legends', 'anime-legends');
-      expect(readStoredPackPixelPreset()).toBe('studio3d');
+      expect(readStoredPackPixelPreset()).toBe('pack');
     });
     clearInstalledStudio3DPacksForTests();
   });

@@ -139,7 +139,9 @@ describe('AgentAvatarCustomizer (Unified 2-Column Avatar Studio)', () => {
     expect(screen.getByRole('button', { name: 'Done' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Core/i })).not.toBeInTheDocument();
 
-    // Auto-generated null avatars open in 3D Studio mode with ZERO inline consumption telemetry bar or Pin HUD button
+    // Auto-generated null avatars open in 2D Shapes mode by default; switching to 3D Studio still works cleanly
+    expect(screen.getByTestId('agent-avatar-shapes-shell')).toHaveClass('bot-studio');
+    fireEvent.click(screen.getByTestId('agent-avatar-mode-studio3d'));
     expect(screen.getByTestId('agent-avatar-studio3d')).toHaveClass('bot-studio');
     expect(screen.getByTestId('bot-studio-stage')).toBeInTheDocument();
     expect(screen.queryByTestId('bot-studio-telemetry')).not.toBeInTheDocument();
@@ -193,6 +195,8 @@ describe('AgentAvatarCustomizer (Unified 2-Column Avatar Studio)', () => {
         onResetAvatar={onResetAvatar}
       />
     );
+
+    fireEvent.click(screen.getByTestId('agent-avatar-mode-studio3d'));
 
     // Default active tab is Material with all 8 finishes and interactive HSV color wheel (no native OS color input)
     expect(screen.getByTestId('bot-studio-tab-material')).toBeInTheDocument();
@@ -548,6 +552,7 @@ describe('AgentAvatarCustomizer (Unified 2-Column Avatar Studio)', () => {
 
     expect(screen.getByText('Apariencia')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Listo' })).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('agent-avatar-mode-studio3d'));
     expect(screen.getByRole('tab', { name: 'Accesorios' })).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId('agent-avatar-mode-character'));

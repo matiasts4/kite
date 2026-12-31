@@ -34,6 +34,7 @@ const PIXELFX_BUDGET_LABEL_KEYS: Record<PixelFxBudget, SettingsCustomizationMess
 };
 
 const STUDIO3D_QUALITY_LABEL_KEYS: Record<Studio3DQualityMode, SettingsCustomizationMessageKey> = {
+  off: 'studio3dQualityOff',
   auto: 'studio3dQualityAuto',
   balanced: 'studio3dQualityBalanced',
   eco: 'studio3dQualityEco',

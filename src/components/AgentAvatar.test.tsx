@@ -244,24 +244,22 @@ describe('AgentAvatar (Reactive Living Companion)', () => {
     expect(directSvg).toHaveClass('agent-avatar', 'agent-avatar--running');
     expect(directSvg?.querySelector('circle[data-avatar-badge="true"]')).toBeInTheDocument();
 
-    // Auto-generated null avatars default to studio3d (snapshot for compact sizes, live for hero)
-    const { container: compact3d } = render(
-      <AgentAvatar id="auto-3d-compact" size={28} state="running" label="Auto bot" />
+    // Auto-generated null avatars default to crisp 2D companion SVG (0 WebGL / 0 Three.js on boot)
+    const { container: compactDefault } = render(
+      <AgentAvatar id="auto-2d-compact" size={28} state="running" label="Auto bot" />
     );
-    const studioEl = compact3d.querySelector('.agent-avatar--studio3d');
-    expect(studioEl).toBeInTheDocument();
-    expect(studioEl).toHaveAttribute('data-kind', 'studio3d');
-    expect(studioEl).toHaveAttribute('data-studio3d-mode', 'snapshot');
-    expect(studioEl).toHaveAttribute('role', 'img');
-    expect(studioEl).toHaveAttribute('aria-label', 'Auto bot');
-    expect(compact3d.querySelector('[data-avatar-badge="true"]')).toBeInTheDocument();
+    const defaultEl = compactDefault.querySelector('svg.agent-avatar');
+    expect(defaultEl).toBeInTheDocument();
+    expect(defaultEl).toHaveAttribute('data-kind', 'companion');
+    expect(defaultEl).toHaveAttribute('role', 'img');
+    expect(defaultEl).toHaveAttribute('aria-label', 'Auto bot');
+    expect(compactDefault.querySelector('[data-avatar-badge="true"]')).toBeInTheDocument();
 
-    const { container: hero3d } = render(
-      <AgentAvatar id="auto-3d-hero" variant="hero" size={120} />
+    const { container: heroDefault } = render(
+      <AgentAvatar id="auto-2d-hero" variant="hero" size={120} />
     );
-    const heroStudioEl = hero3d.querySelector('.agent-avatar--studio3d');
-    expect(heroStudioEl).toHaveAttribute('data-kind', 'studio3d');
-    expect(heroStudioEl).toHaveAttribute('data-studio3d-mode', 'live');
+    expect(heroDefault.querySelector('svg.agent-avatar')).toHaveAttribute('data-kind', 'companion');
+    expect(heroDefault.querySelector('canvas')).toBeNull();
   });
 
   it('tracks viewport-wide pointer gaze CSS vars, tilt, and poke reactions when interactive', () => {

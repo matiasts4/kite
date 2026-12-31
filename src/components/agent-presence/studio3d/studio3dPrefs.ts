@@ -1,11 +1,12 @@
 import { useSyncExternalStore } from 'react';
 
-export type Studio3DQualityMode = 'auto' | 'balanced' | 'eco';
+export type Studio3DQualityMode = 'off' | 'eco' | 'balanced' | 'auto';
 
 export const STUDIO3D_QUALITY_MODES: readonly Studio3DQualityMode[] = [
-  'auto',
-  'balanced',
+  'off',
   'eco',
+  'balanced',
+  'auto',
 ];
 
 export interface Studio3DQualityProfile {
@@ -14,17 +15,27 @@ export interface Studio3DQualityProfile {
   readonly minDpr: number;
   readonly maxDpr: number;
   readonly allowLiveHero: boolean;
+  readonly allow3D: boolean;
 }
 
 export const STUDIO3D_QUALITY_PROFILES: Readonly<
   Record<Studio3DQualityMode, Studio3DQualityProfile>
 > = {
+  off: {
+    mode: 'off',
+    targetFps: 0,
+    minDpr: 1.0,
+    maxDpr: 1.0,
+    allowLiveHero: false,
+    allow3D: false,
+  },
   auto: {
     mode: 'auto',
     targetFps: 60,
     minDpr: 1.5,
     maxDpr: 2.0,
     allowLiveHero: true,
+    allow3D: true,
   },
   balanced: {
     mode: 'balanced',
@@ -32,6 +43,7 @@ export const STUDIO3D_QUALITY_PROFILES: Readonly<
     minDpr: 1.25,
     maxDpr: 1.5,
     allowLiveHero: true,
+    allow3D: true,
   },
   eco: {
     mode: 'eco',
@@ -39,6 +51,7 @@ export const STUDIO3D_QUALITY_PROFILES: Readonly<
     minDpr: 1.0,
     maxDpr: 1.25,
     allowLiveHero: false,
+    allow3D: true,
   },
 };
 
@@ -51,7 +64,7 @@ export const STUDIO3D_PREFS_STORAGE_KEY = 'kite:studio3d-prefs';
 export const STUDIO3D_PREFS_CHANGE_EVENT = 'kite:studio3d-prefs-changed';
 
 const DEFAULT_PREFS: Studio3DPrefsState = {
-  qualityMode: 'auto',
+  qualityMode: 'off',
   perfHudVisible: false,
 };
 
@@ -60,7 +73,7 @@ let initialized = false;
 let cachedPrefs: Studio3DPrefsState = DEFAULT_PREFS;
 
 function isValidQualityMode(raw: unknown): raw is Studio3DQualityMode {
-  return raw === 'auto' || raw === 'balanced' || raw === 'eco';
+  return raw === 'off' || raw === 'auto' || raw === 'balanced' || raw === 'eco';
 }
 
 function readPrefsFromStorage(): Studio3DPrefsState {
@@ -138,7 +151,13 @@ export function getStudio3DPrefs(): Studio3DPrefsState {
 export function getStudio3DQualityProfile(
   mode: Studio3DQualityMode = getStudio3DPrefs().qualityMode
 ): Studio3DQualityProfile {
-  return STUDIO3D_QUALITY_PROFILES[mode] ?? STUDIO3D_QUALITY_PROFILES.auto;
+  return STUDIO3D_QUALITY_PROFILES[mode] ?? STUDIO3D_QUALITY_PROFILES.off;
+}
+
+export function isStudio3DEnabled(
+  mode: Studio3DQualityMode = getStudio3DPrefs().qualityMode
+): boolean {
+  return getStudio3DQualityProfile(mode).allow3D;
 }
 
 export function setStudio3DQualityMode(qualityMode: Studio3DQualityMode): void {

@@ -144,16 +144,15 @@ describe('ArgosOrb — rAF Pause/Resume & Compositor Invariants', () => {
     expect(rafCallbacks.size).toBe(0);
   });
 
-  it('renders default Studio 3D argos-emblem with zero live WebGL contexts while still honoring reduced motion', () => {
+  it('renders default 2D Pack argos-emblem with zero live WebGL contexts while still honoring reduced motion', () => {
     document.documentElement.setAttribute('data-motion', 'reduce');
     const { container } = render(<ArgosOrb state="listening" size={72} level={0.3} />);
     expect(container.querySelector('canvas')).toBeNull();
     const emblem = container.querySelector('.argos-emblem');
     expect(emblem).not.toBeNull();
-    expect(emblem).toHaveAttribute('data-pack-render', 'studio3d');
-    expect(emblem).toHaveAttribute('data-pack-preset', 'studio3d');
-    expect(emblem).toHaveAttribute('data-pack-engine', 'studio3d');
-    expect(container.querySelector('[data-testid="studio3d-pack-actor-coordinator"]')).not.toBeNull();
+    expect(emblem).toHaveAttribute('data-pack-render', 'pixel');
+    expect(emblem).toHaveAttribute('data-pack-preset', 'pack');
+    expect(emblem).toHaveAttribute('data-pack-engine', 'v2-sculpted');
     expect(mockRender).not.toHaveBeenCalled();
     expect(rafCallbacks.size).toBe(0);
   });

@@ -711,7 +711,11 @@ html[data-window-state='minimized'] .pack-pose-stage__sprite-wrap--studio3d-aler
 html[data-window-state='minimized'] .pack-avatar--studio3d .pack-avatar__studio3d,
 html[data-window-state='minimized'] .pack-pedestal__glow--pulse,
 html[data-window-state='minimized'] .pack-pixel__eyes--blink,
-html[data-window-state='minimized'] .pack-pixel__badge--pulse {
+html[data-window-state='minimized'] .pack-pixel__badge--pulse,
+html[data-window-state='blurred'] .pack-pose-stage__sprite-wrap--studio3d-idle,
+html[data-window-state='blurred'] .pack-avatar--studio3d .pack-avatar__studio3d,
+html[data-window-state='blurred'] .pack-pedestal__glow--pulse,
+html[data-window-state='blurred'] .pack-pixel__eyes--blink {
   animation-play-state: paused !important;
 }
 

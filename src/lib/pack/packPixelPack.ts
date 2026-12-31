@@ -160,7 +160,7 @@ export interface PackPedestalPalette {
   readonly shadow: string;
 }
 
-export const DEFAULT_PACK_PIXEL_PRESET: PackPixelPreset = 'studio3d';
+export const DEFAULT_PACK_PIXEL_PRESET: PackPixelPreset = 'pack';
 export const PACK_PIXEL_PRESET_STORAGE_KEY = 'kite:pack-pixel-preset';
 export const PACK_PIXEL_PRESET_CHANGE_EVENT = 'kite:pack-pixel-preset-changed';
 

@@ -179,6 +179,7 @@ export const settingsCustomizationEs: { readonly [K in keyof typeof settingsCust
     studio3dQualityTitle: 'Calidad y consumo del motor 3D',
     studio3dQualityDesc: 'Controla el límite de FPS y el supermuestreo en Nuevo Thread, Apariencia y Estudio (máximo <= 2 contextos WebGL).',
     studio3dQualityAria: 'Nivel de calidad 3D',
+    studio3dQualityOff: 'Desactivado (2D)',
     studio3dQualityAuto: 'Auto (60 fps)',
     studio3dQualityBalanced: 'Balanceado (45 fps)',
     studio3dQualityEco: 'Eco (30 fps)',

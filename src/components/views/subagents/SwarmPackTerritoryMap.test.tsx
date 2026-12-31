@@ -463,7 +463,7 @@ describe('SwarmPackTerritoryMap', () => {
 
     expect(map.querySelector('canvas')).toBeNull();
     expect(map.querySelector('.swarm-territory__wolf-wrap--flip-x')).toBeNull();
-    expect(map).toHaveAttribute('data-pixel-preset', 'studio3d');
+    expect(map).toHaveAttribute('data-pixel-preset', 'pack');
 
     const coordFig = screen
       .getByTestId('swarm-territory-member-coordinator')
@@ -478,10 +478,10 @@ describe('SwarmPackTerritoryMap', () => {
       .getByTestId('swarm-territory-member-sentinel')
       .querySelector('[data-testid="pack-pose-figure"]');
 
-    expect(coordFig).toHaveAttribute('data-pack-render', 'studio3d');
+    expect(coordFig).toHaveAttribute('data-pack-render', 'pixel');
     expect(coordFig).toHaveAttribute('data-pack-pixel-archetype', 'coordinator');
     expect(coordFig).toHaveAttribute('data-pack-pixel-state', 'needs_you');
-    expect(trackerFig).toHaveAttribute('data-pack-render', 'studio3d');
+    expect(trackerFig).toHaveAttribute('data-pack-render', 'pixel');
     expect(trackerFig).toHaveAttribute('data-pack-pixel-state', 'working');
     expect(hunterFig).toHaveAttribute('data-pack-pixel-state', 'done');
     expect(sentinelFig).toHaveAttribute('data-pack-pixel-state', 'issue');
@@ -489,7 +489,6 @@ describe('SwarmPackTerritoryMap', () => {
     // Compact SelectMenu switches cleanly to installed Studio 3D packs and opens Marketplace
     const presetPicker = screen.getByTestId('swarm-territory-preset-picker');
     const trigger = within(presetPicker).getByRole('combobox');
-    expect(trigger).toHaveTextContent('Studio 3D');
     fireEvent.click(trigger);
     fireEvent.click(await screen.findByRole('option', { name: /Plush Crew/i }));
     expect(map).toHaveAttribute('data-pixel-preset', 'studio3d-plush');
@@ -501,21 +500,14 @@ describe('SwarmPackTerritoryMap', () => {
     expect(openMktSpy).toHaveBeenCalledTimes(1);
     window.removeEventListener(OPEN_MARKETPLACE_EVENT, openMktSpy);
 
-    // Mentions Constellation uses Studio 3D portraits by default
+    // Mentions Constellation uses 2D Pixel sprites when 3D is off (and Studio 3D when opted in)
     fireEvent.click(screen.getByTestId('swarm-graph-view-mentions'));
     const topologySvg = screen.getByTestId('swarm-topology-svg');
-    const studioImages = Array.from(topologySvg.querySelectorAll('image'));
-    expect(studioImages.length).toBeGreaterThanOrEqual(4);
-    for (const img of studioImages) {
-      expect(img).toHaveAttribute('data-pack-render', 'studio3d');
-      expect((img.getAttribute('href') ?? '').startsWith('data:image/')).toBe(true);
-    }
-
-    // Switching back to Pixel pack ('pack') preserves cached SVG Pixel Pack sprites cleanly
     act(() => {
       writeStoredPackPixelPreset('pack');
     });
     const pixelImages = Array.from(topologySvg.querySelectorAll('image'));
+    expect(pixelImages.length).toBeGreaterThanOrEqual(4);
     for (const img of pixelImages) {
       expect(img).toHaveAttribute('data-pack-render', 'pixel');
       const href = img.getAttribute('href') ?? '';

@@ -12,6 +12,7 @@ import { getStudio3DMetrics, subscribeStudio3DMetrics } from './studio3dTelemetr
 import './studio3d-perf-hud.css';
 
 const QUALITY_SHORT_LABELS: Readonly<Record<Studio3DQualityMode, string>> = {
+  off: '2D',
   auto: '60fps',
   balanced: '45fps',
   eco: 'Eco',

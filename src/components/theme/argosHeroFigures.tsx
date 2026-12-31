@@ -3,16 +3,15 @@ import type { HeroCharacterId } from '../../lib/themeCustomizations';
 import type { PackPixelState } from '../../lib/packCharacters';
 import type { PackPixelArchetype } from '../../lib/pack/packPixelPack';
 import { PackCharacterAvatar, PackPoseFigure, usePackPixelPreset } from '../ui/PackCharacterAvatar';
-import { isBakedPixelCharacterPreset } from '../pixelfx/PixelFxCharacterStage';
 import { useCharacterPackRegistryVersion } from '../../lib/pack/characterPackRegistry';
 import { isStudio3DCharacterPack } from '../../lib/pack/studio3dCharacterPacks';
+import { useStudio3DPrefs } from '../agent-presence/studio3d/studio3dPrefs';
 import type { Studio3DLivePriority } from '../agent-presence/studio3d/studio3dLiveBudget';
 import type {
   StudioBotAction,
   StudioBotActivityState,
   StudioBotEmotion,
 } from '../agent-presence/studio3d/types';
-import { usePixelFxBudget } from '../../lib/pixelfx/pixelFxPrefs';
 import { useMessages } from '../../lib/i18n';
 import { rightDockChromeMessages } from '../../lib/i18n/messages/rightDockChrome';
 import type {
@@ -327,8 +326,10 @@ export const ArgosHeroSvg: React.FC<ArgosHeroSvgProps> = ({
   variant = 'hero',
 }) => {
   const { t } = useMessages(rightDockChromeMessages);
-  const [pixelPreset] = usePackPixelPreset();
-  const [pixelFxBudget] = usePixelFxBudget();
+  const [rawPixelPreset] = usePackPixelPreset();
+  const studio3dEnabled = useStudio3DPrefs().qualityMode !== 'off';
+  const pixelPreset =
+    !studio3dEnabled && isStudio3DCharacterPack(rawPixelPreset) ? 'pack' : rawPixelPreset;
   useCharacterPackRegistryVersion();
   const flags = deriveExpressionFlags(status, voiceState, reaction, mood);
   const spec = ARGOS_FIGURE_SPECS[character] ?? ARGOS_FIGURE_SPECS['argos-hound-profile'];
@@ -353,18 +354,17 @@ export const ArgosHeroSvg: React.FC<ArgosHeroSvgProps> = ({
         : 136;
   const isStudio3D = isStudio3DCharacterPack(pixelPreset);
   const renderAttr = isStudio3D ? 'studio3d' : 'pixel';
-  const hasPackV2PixelFx =
-    !isStudio3D && isBakedPixelCharacterPreset(pixelPreset) && pixelFxBudget !== 'off';
   const shouldAnimate =
     variant === 'hero' &&
     (isStudio3D ||
-      hasPackV2PixelFx ||
       flags.isListening ||
       flags.isSpeaking ||
       flags.isThinking ||
       flags.isWriting ||
       flags.isNeedsYou ||
-      flags.isError);
+      flags.isError ||
+      flags.isExcited ||
+      flags.isGreeting);
   const showSvgOptics = variant !== 'miniature';
 
   const clickActionCycle: readonly StudioBotAction[] = ['hop', 'wave', 'spin', 'celebrate'];

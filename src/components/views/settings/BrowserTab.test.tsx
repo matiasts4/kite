@@ -64,6 +64,14 @@ describe('Settings BrowserTab', () => {
         allowCrossOriginIframes: false,
         downloadRules: [],
         downloadDir: null,
+        discardPolicy: {
+          maxLiveUserTabs: 2,
+          maxLiveAgentTabs: 2,
+          agentDiscardIdleSecs: 15,
+          userDiscardIdleSecs: 45,
+          blockMediaInAgentTabs: true,
+          blockTrackersInHumanTabs: true,
+        },
       },
     });
     ipcMocks.updateBrowserPolicy.mockImplementation(async (patch) => ({
@@ -80,6 +88,14 @@ describe('Settings BrowserTab', () => {
           ? [{ pattern: patch.addDownloadAllowRule, decision: 'allow' }]
           : [],
         downloadDir: null,
+        discardPolicy: {
+          maxLiveUserTabs: 2,
+          maxLiveAgentTabs: 2,
+          agentDiscardIdleSecs: 15,
+          userDiscardIdleSecs: 45,
+          blockMediaInAgentTabs: patch.discardPolicy?.blockMediaInAgentTabs ?? true,
+          blockTrackersInHumanTabs: patch.discardPolicy?.blockTrackersInHumanTabs ?? true,
+        },
       },
     }));
     ipcMocks.clearBrowserSessionData.mockResolvedValue({
@@ -152,6 +168,25 @@ describe('Settings BrowserTab', () => {
     fireEvent.click(linksSwitch);
     expect(linksSwitch).toHaveAttribute('aria-checked', 'false');
 
+    // Toggle default-on ad/tracker blocking & hidden agent media blocking
+    const trackersSwitch = screen.getByTestId('browser-setting-block-trackers-switch');
+    expect(trackersSwitch).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(trackersSwitch);
+    await waitFor(() => {
+      expect(ipcMocks.updateBrowserPolicy).toHaveBeenCalledWith({
+        discardPolicy: { blockTrackersInHumanTabs: false },
+      });
+    });
+
+    const agentMediaSwitch = screen.getByTestId('browser-setting-agent-media-switch');
+    expect(agentMediaSwitch).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(agentMediaSwitch);
+    await waitFor(() => {
+      expect(ipcMocks.updateBrowserPolicy).toHaveBeenCalledWith({
+        discardPolicy: { blockMediaInAgentTabs: false },
+      });
+    });
+
     // Change default HTML file open action
     expect(screen.getByTestId('browser-html-target-preview')).toHaveAttribute('aria-pressed', 'true');
     fireEvent.click(screen.getByTestId('browser-html-target-browser'));
@@ -202,7 +237,7 @@ describe('Settings BrowserTab', () => {
     const { container, unmount } = render(<BrowserTab />);
 
     const switches = container.querySelectorAll('button[role="switch"].ui-switch');
-    expect(switches).toHaveLength(3);
+    expect(switches).toHaveLength(6);
     switches.forEach((sw) => {
       expect(sw.querySelector('.ui-switch__knob')).not.toBeNull();
     });

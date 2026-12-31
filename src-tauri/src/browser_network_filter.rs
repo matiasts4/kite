@@ -245,17 +245,19 @@ mod tests {
             resolve_surface_filter_profile(true, &policy),
             NetworkFilterProfile::AgentHidden
         );
+        // Trackers/ads are blocked by default even in human watched tabs (video/DRM remain unblocked).
+        assert_eq!(
+            resolve_surface_filter_profile(false, &policy),
+            NetworkFilterProfile::HumanWatchedTrackersOnly
+        );
+
+        policy.block_trackers_in_human_tabs = false;
         assert_eq!(
             resolve_surface_filter_profile(false, &policy),
             NetworkFilterProfile::HumanUnblocked
         );
 
         policy.block_trackers_in_human_tabs = true;
-        assert_eq!(
-            resolve_surface_filter_profile(false, &policy),
-            NetworkFilterProfile::HumanWatchedTrackersOnly
-        );
-
         policy.block_media_in_agent_tabs = false;
         assert_eq!(
             resolve_surface_filter_profile(true, &policy),

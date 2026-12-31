@@ -4,6 +4,14 @@ import { describe, expect, it, vi } from 'vitest';
 import type { BrowserSurfaceView } from '../../../types';
 import { BrowserToolbar, type BrowserToolbarProps } from './BrowserToolbar';
 
+const externalLinkMocks = vi.hoisted(() => ({
+  openExternalLink: vi.fn(),
+}));
+
+vi.mock('../../../lib/terminalLinkNav', () => ({
+  openExternalLink: externalLinkMocks.openExternalLink,
+}));
+
 function makeView(overrides: Partial<BrowserSurfaceView> = {}): BrowserSurfaceView {
   return {
     schemaVersion: 1,
@@ -153,5 +161,15 @@ describe('BrowserToolbar live agent status pill and instant takeover transitions
     expect(screen.getByTestId('browser-takeover-control-pill')).toHaveTextContent(
       "You're in control · Sign-in required on github.com"
     );
+  });
+
+  it('opens the current URL in the system browser via the direct toolbar button', () => {
+    externalLinkMocks.openExternalLink.mockClear();
+    render(<BrowserToolbar {...makeProps()} />);
+
+    const openExtBtn = screen.getByTestId('browser-open-external-btn');
+    expect(openExtBtn).not.toBeDisabled();
+    fireEvent.click(openExtBtn);
+    expect(externalLinkMocks.openExternalLink).toHaveBeenCalledWith('http://localhost:3000/dashboard');
   });
 });

@@ -37,6 +37,7 @@ export const BrowserApprovalBanner: React.FC<BrowserApprovalBannerProps> = ({
   return (
     <div
       className="browser-approval-banner"
+      data-browser-overlay="true"
       data-testid="browser-approval-banner"
       role="alert"
     >

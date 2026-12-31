@@ -58,6 +58,7 @@ export const BrowserServersPopover: React.FC<BrowserServersPopoverProps> = ({
       className="browser-servers-popover"
       role="dialog"
       aria-label={t('browserLocalServers')}
+      data-browser-overlay="true"
       data-testid="browser-servers-popover"
     >
       <div className="browser-servers-popover__header">

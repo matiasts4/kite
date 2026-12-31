@@ -158,7 +158,7 @@ pub struct TabDiscardPolicy {
     pub user_discard_idle_secs: u64,
     #[serde(default = "default_true")]
     pub block_media_in_agent_tabs: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub block_trackers_in_human_tabs: bool,
 }
 
@@ -170,7 +170,7 @@ impl Default for TabDiscardPolicy {
             agent_discard_idle_secs: default_agent_discard_idle_secs(),
             user_discard_idle_secs: default_user_discard_idle_secs(),
             block_media_in_agent_tabs: true,
-            block_trackers_in_human_tabs: false,
+            block_trackers_in_human_tabs: true,
         }
     }
 }
@@ -326,6 +326,7 @@ mod tests {
         assert_eq!(parsed.agent_engine, AgentBrowserEngine::BuiltInIsolated);
         assert_eq!(parsed.discard_policy.max_live_user_tabs, 3);
         assert_eq!(parsed.discard_policy.max_live_agent_tabs, 2);
+        assert!(parsed.discard_policy.block_trackers_in_human_tabs);
 
         for raw in [
             r#"{ "engineMode": "blood", "agentEngine": "blood" }"#,

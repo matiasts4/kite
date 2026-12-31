@@ -123,6 +123,7 @@ import { openSubagentInRightDock } from './lib/subagentNav';
 import { THREAD_GRID_CHANGED_EVENT, requestThreadSplit, type ThreadGridChangedDetail } from './lib/threadSplitNav';
 import { readCachedSavedGrid } from './components/views/chat/hooks/useChatGridPersistence';
 import { useBrowserOverlayOcclusion } from './lib/browserOcclusion';
+import { useAutoBrowserOverlayCutouts } from './lib/browserAutoOverlayCutouts';
 import { useMessages } from './lib/i18n';
 import { appShellMessages } from './lib/i18n/messages/appShell';
 import { remoteWorkspaceMessages } from './lib/i18n/messages/remoteWorkspace';
@@ -761,6 +762,7 @@ export const App: React.FC = () => {
     settingsOpen ||
     isCommandPaletteOpen;
   useBrowserOverlayOcclusion(appOverlaysOpen, 'app-overlays');
+  useAutoBrowserOverlayCutouts();
 
   useAppShortcuts({
     platform: appPlatform,

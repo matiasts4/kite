@@ -26,16 +26,17 @@ pub fn active_engine_mode() -> BrowserEngineMode {
         .unwrap_or_default()
 }
 
-/// Returns the persisted AI agent browser engine (`built_in_isolated` default, or `local_chrome`).
+/// Returns the active AI agent browser engine.
+///
+/// Unified Kite Browser always uses the single shared-environment built-in WebView2 runtime
+/// (`BuiltInIsolated`), honoring only explicit `KITE_AGENT_BROWSER_ENGINE` dev overrides.
 pub fn active_agent_engine() -> AgentBrowserEngine {
     if let Ok(raw) = std::env::var("KITE_AGENT_BROWSER_ENGINE") {
         if let Some(engine) = AgentBrowserEngine::parse_lossy(&raw) {
             return engine;
         }
     }
-    crate::browser_policy::load_policy_from_disk()
-        .map(|p| p.agent_engine)
-        .unwrap_or_default()
+    AgentBrowserEngine::BuiltInIsolated
 }
 
 /// Returns the persisted Blood Browser runtime configuration.

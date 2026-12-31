@@ -343,7 +343,7 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
     }
   });
 
-  it('defers outward expansion by 2 paint-commit frames, streams continuously on drag, shrinks immediately, and clamps reversals', async () => {
+  it('defers outward expansion by 1 paint-commit frame, streams continuously on drag, shrinks immediately, and clamps reversals', async () => {
     const { BrowserSurfaceSession } = await import('./browserSurfaceSession');
     const { boundsExpandOutward, intersectBoundsInward, measureBrowserAnchor, DEFAULT_BROWSER_VIEWPORT } =
       await import('./browserGeometry');
@@ -438,27 +438,24 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
 
       session.setLiveDragging(true);
 
-      // 1. Expanding left waits 2 paint frames before moving child HWND outward (0 sync calls, 0 after rAF 1, pushed on rAF 2).
+      // 1. Expanding left waits 1 paint frame before moving child HWND outward (0 sync calls, pushed on rAF 1).
       currentBounds = { x: 760, y: 100, width: 606, height: 700 };
       session.refreshPresentation();
       // Same-frame ResizeObserver duplicate coalesces without accelerating or duplicating.
       session.refreshPresentation();
       expect(resizeBounds).not.toHaveBeenCalled();
 
-      // Frame 1: parent commits x=760 -> still waiting for DWM swap; user keeps dragging to x=720.
-      flushNextFrame();
-      expect(resizeBounds).not.toHaveBeenCalled();
-      currentBounds = { x: 720, y: 100, width: 646, height: 700 };
-      session.refreshPresentation();
-
-      // Frame 2: x=760 matures and pushes cleanly once parent divider is painted.
+      // Frame 1: x=760 matures and pushes cleanly once parent divider paints; user keeps dragging to x=720.
       flushNextFrame();
       expect(resizeBounds).toHaveBeenCalledTimes(1);
       expect(resizeBounds).toHaveBeenLastCalledWith(
         expect.objectContaining({ bounds: expect.objectContaining({ x: 760, width: 606 }) })
       );
+      currentBounds = { x: 720, y: 100, width: 646, height: 700 };
+      session.refreshPresentation();
+      expect(resizeBounds).toHaveBeenCalledTimes(1);
 
-      // Frame 3: x=720 matures and flushes smoothly without ever freezing during continuous drag.
+      // Frame 2: x=720 matures and flushes smoothly without ever freezing during continuous drag.
       flushNextFrame();
       expect(resizeBounds).toHaveBeenCalledTimes(2);
       expect(resizeBounds).toHaveBeenLastCalledWith(
@@ -488,11 +485,10 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
         expect.objectContaining({ bounds: expect.objectContaining({ x: 820, width: 546 }) })
       );
       flushNextFrame();
-      flushNextFrame();
       // Stale x=700 must never fire after reversal.
       expect(resizeBounds).toHaveBeenCalledTimes(1);
 
-      // 4. Simultaneous vertical shrink + horizontal expand shrinks vertically immediately and defers horizontal expand by 2 frames.
+      // 4. Simultaneous vertical shrink + horizontal expand shrinks vertically immediately and defers horizontal expand by 1 frame.
       resizeBounds.mockClear();
       currentBounds = { x: 760, y: 120, width: 606, height: 680 };
       session.refreshPresentation();
@@ -500,8 +496,6 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
       expect(resizeBounds).toHaveBeenLastCalledWith(
         expect.objectContaining({ bounds: expect.objectContaining({ x: 820, y: 120, width: 546, height: 680 }) })
       );
-      flushNextFrame();
-      expect(resizeBounds).toHaveBeenCalledTimes(1);
       flushNextFrame();
       expect(resizeBounds).toHaveBeenCalledTimes(2);
       expect(resizeBounds).toHaveBeenLastCalledWith(
@@ -514,7 +508,6 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
       session.refreshPresentation();
       await session.setOccluded(true);
       flushNextFrame();
-      flushNextFrame();
       expect(resizeBounds).not.toHaveBeenCalled();
     } finally {
       globalThis.requestAnimationFrame = prevRaf;
@@ -522,7 +515,7 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
     }
   });
 
-  it('prevents same-frame rAF clobbering/decrement and enforces the 28ms paint-commit floor on 120Hz displays', async () => {
+  it('prevents same-frame rAF clobbering/decrement and flushes outward expand in 1 frame on 60Hz and 120Hz displays', async () => {
     const { BrowserSurfaceSession } = await import('./browserSurfaceSession');
     const prevRaf = globalThis.requestAnimationFrame;
     const prevCancelRaf = globalThis.cancelAnimationFrame;
@@ -584,47 +577,33 @@ describe('BrowserSurfaceSession fast-path resizeBounds & custom viewport geometr
       clockMs = 1017.2;
       currentBounds = { x: 720, y: 100, width: 646, height: 700 };
       session.refreshPresentation();
-      // Now expandRafId runs in the SAME Frame 1 with rafTime=1016.7 <= 1017.2.
+      // Now expandRafId runs in Frame 1 with rafTime=1016.7:
+      // - x=760 (enqueued at 1001ms) matures cleanly after 1 full frame;
+      // - x=720 (enqueued at 1017.2ms >= 1016.7) is protected by the same-frame guard and stays queued.
       runRafAt(1016.7);
-      expect(resizeBounds).not.toHaveBeenCalled();
-
-      // Frame 2 (vsync 1033.4): x=760 (not clobbered!) matures at 32.4ms; x=720 must NOT fire yet (only 16.2ms elapsed).
-      clockMs = 1033.6;
-      runRafAt(1033.4);
       expect(resizeBounds).toHaveBeenCalledTimes(1);
       expect(resizeBounds).toHaveBeenLastCalledWith(
         expect.objectContaining({ bounds: expect.objectContaining({ x: 760, width: 606 }) })
       );
 
-      // Frame 3 (vsync 1050.1): x=720 now matures after 2 full future frames & 32.9ms.
-      clockMs = 1050.3;
-      runRafAt(1050.1);
+      // Frame 2 (vsync 1033.4): x=720 matures after 1 full future frame without being clobbered.
+      clockMs = 1033.6;
+      runRafAt(1033.4);
       expect(resizeBounds).toHaveBeenCalledTimes(2);
       expect(resizeBounds).toHaveBeenLastCalledWith(
         expect.objectContaining({ bounds: expect.objectContaining({ x: 720, width: 646 }) })
       );
 
       // Case B: High-refresh-rate 120Hz monitor (8.33ms per frame).
-      // 2 rAFs is only 16.7ms — must wait until >= 28ms (Frame 4 at 33.3ms) so HWND never overshoots parent DWM paint.
+      // Flushes on Frame 1 (1 rAF, 0ms extra floor) for crisp zero-trailing drag response.
       resizeBounds.mockClear();
       clockMs = 2000.5;
       currentBounds = { x: 680, y: 100, width: 686, height: 700 };
       session.refreshPresentation();
+      expect(resizeBounds).not.toHaveBeenCalled();
 
-      // Frame 1 (8.33ms), Frame 2 (16.67ms), Frame 3 (25.00ms): still below 28ms paint-commit floor.
       clockMs = 2008.5;
       runRafAt(2008.33);
-      expect(resizeBounds).not.toHaveBeenCalled();
-      clockMs = 2016.8;
-      runRafAt(2016.67);
-      expect(resizeBounds).not.toHaveBeenCalled();
-      clockMs = 2025.2;
-      runRafAt(2025.0);
-      expect(resizeBounds).not.toHaveBeenCalled();
-
-      // Frame 4 (33.33ms >= 28ms): flushes smoothly.
-      clockMs = 2033.5;
-      runRafAt(2033.33);
       expect(resizeBounds).toHaveBeenCalledTimes(1);
       expect(resizeBounds).toHaveBeenLastCalledWith(
         expect.objectContaining({ bounds: expect.objectContaining({ x: 680, width: 686 }) })

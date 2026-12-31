@@ -640,7 +640,7 @@ fn main() {
             },
         )
         .setup(move |app| {
-            let _ = APP_HANDLE.set(app.handle().clone()); crate::browser_discard::sanitize_env_for_isolated_browser_surfaces();
+            let _ = APP_HANDLE.set(app.handle().clone());
             chat::runtime::context_pipeline::start_idle_compaction_watcher(); chat::runtime::auto_archive::start_auto_archive_watcher();
             log_trace(&format!(
                 "Setup hook running (setup_start: {}ms)",

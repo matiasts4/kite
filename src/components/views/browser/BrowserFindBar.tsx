@@ -48,6 +48,7 @@ export const BrowserFindBar: React.FC<BrowserFindBarProps> = ({
       className="browser-find-bar"
       role="search"
       aria-label={t('browserFindAria')}
+      data-browser-overlay="true"
       data-testid="browser-find-bar"
     >
       <div className="browser-find-bar__input-wrap">

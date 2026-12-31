@@ -680,11 +680,6 @@ fn label_for(surface_id: &str) -> String {
     format!("b{}", surface_id.replace('-', ""))
 }
 
-fn read_bounds(bounds: Option<&Value>) -> Result<(f64, f64, f64, f64), String> {
-    let (x, y, width, height, _) = read_bounds_with_zoom(bounds)?;
-    Ok((x, y, width, height))
-}
-
 fn required_str<'a>(source: &'a Value, key: &str) -> Result<&'a str, String> {
     source
         .get(key)
@@ -2389,17 +2384,23 @@ fn open_webview_devtools(webview: &tauri::Webview) {
 
 #[cfg(windows)]
 fn clear_webview_profile_data(webview: &tauri::Webview) {
-    use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2Profile2, ICoreWebView2_13};
+    use webview2_com::Microsoft::Web::WebView2::Win32 as wv2;
     use webview2_com::ClearBrowsingDataCompletedHandler;
     use windows::core::Interface;
 
     let _ = webview.with_webview(move |platform_wv| {
         if let Ok(core) = unsafe { platform_wv.controller().CoreWebView2() } {
-            if let Ok(core13) = core.cast::<ICoreWebView2_13>() {
+            if let Ok(core13) = core.cast::<wv2::ICoreWebView2_13>() {
                 if let Ok(profile) = unsafe { core13.Profile() } {
-                    if let Ok(profile2) = profile.cast::<ICoreWebView2Profile2>() {
+                    if let Ok(profile2) = profile.cast::<wv2::ICoreWebView2Profile2>() {
+                        // Clear external cookies/cache/history without wiping Kite UI localStorage/IndexedDB.
+                        let kinds = wv2::COREWEBVIEW2_BROWSING_DATA_KINDS_COOKIES
+                            | wv2::COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE
+                            | wv2::COREWEBVIEW2_BROWSING_DATA_KINDS_DOWNLOAD_HISTORY
+                            | wv2::COREWEBVIEW2_BROWSING_DATA_KINDS_GENERAL_AUTOFILL
+                            | wv2::COREWEBVIEW2_BROWSING_DATA_KINDS_BROWSING_HISTORY;
                         let handler = ClearBrowsingDataCompletedHandler::create(Box::new(|_| Ok(())));
-                        let _ = unsafe { profile2.ClearBrowsingDataAll(&handler) };
+                        let _ = unsafe { profile2.ClearBrowsingData(kinds, &handler) };
                     }
                 }
             }
@@ -3068,18 +3069,16 @@ async fn mount_browser_with_url(
     // An event whose URL matches an adjacent entry moves this stack. Command
     // back/forward moves the stack first, then navigates to that entry, so the
     // following event does not push a duplicate.
-    let build_child = |isolated_env: bool| {
+    // Share Kite's single WebView2 environment (zero duplicate Chromium browser/GPU/utility
+    // processes, saving ~500 MB WS active RAM) while preserving per-tab site-isolated renderers,
+    // TrySuspend + Low memory level, default-on tracker blocking, and true tab discarding.
+    let build_child = || {
         let label = placement.label.clone();
         let sid_for_load = placement.surface_id.clone();
         let mut b = tauri::webview::WebviewBuilder::new(
             placement.label.clone(),
             tauri::WebviewUrl::External(url.clone()),
         );
-        if isolated_env {
-            b = b
-                .data_directory(crate::browser_discard::isolated_browser_data_dir(app))
-                .additional_browser_args(crate::browser_discard::ISOLATED_BROWSER_WEBVIEW_ARGS);
-        }
         b = b
             .on_navigation(move |url| {
                 if !child_navigation_allowed(url.as_str()) {
@@ -3111,11 +3110,7 @@ async fn mount_browser_with_url(
     let pos = tauri::LogicalPosition::new(x, y);
     let size = tauri::LogicalSize::new(width, height);
     window
-        .add_child(build_child(true), pos, size)
-        .or_else(|isolated_err| {
-            log_trace(&format!("browser isolated env fallback ({}): {isolated_err}", placement.label));
-            window.add_child(build_child(false), pos, size)
-        })
+        .add_child(build_child(), pos, size)
         .map(|webview| {
             let scale = refresh_main_window_scale_factor(Some(app));
             let cdp_inflight = {
@@ -3133,6 +3128,12 @@ async fn mount_browser_with_url(
             configure_child_webview_native(app, &placement.surface_id, &webview);
             let is_actively_visible =
                 placement.visible && !is_browser_globally_occluded() && !has_nav_error;
+            let is_agent_hidden = !is_actively_visible && placement.owner_thread_id.is_some();
+            crate::browser_network_filter::sync_surface_filter_for_visibility(
+                app,
+                &placement.surface_id,
+                is_agent_hidden,
+            );
             if !is_actively_visible && cdp_inflight == 0 {
                 set_webview_controller_visible(&webview, false, true);
             }

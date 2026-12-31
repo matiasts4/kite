@@ -17,10 +17,10 @@ interface DeferredOutwardExpand<T extends ExpandPipelineItem> {
   framesRemaining: number;
 }
 
-// Wait at least 2 distinct future rAFs AND >= 28ms before outward HWND expansion so
-// parent Chromium DWM paints first across 60Hz-240Hz monitors (0-frame lag on shrink).
-export const OUTWARD_EXPAND_PAINT_FRAMES = 2;
-export const OUTWARD_EXPAND_MIN_PAINT_MS = 28;
+// Wait 1 future rAF after DOM layout commits before outward HWND expansion so parent
+// Chromium DWM paints first without perceptible trailing lag during live pane resize.
+export const OUTWARD_EXPAND_PAINT_FRAMES = 1;
+export const OUTWARD_EXPAND_MIN_PAINT_MS = 0;
 const SAME_FRAME_COALESCE_WINDOW_MS = 3;
 const MAX_DEFERRED_EXPAND_QUEUE = 12;
 

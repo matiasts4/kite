@@ -145,8 +145,7 @@
 }
 
 .browser-settings__live-row {
-  padding-top: 8px;
-  padding-bottom: 8px;
+  padding: 10px 14px;
 }
 
 .browser-settings__live-status {

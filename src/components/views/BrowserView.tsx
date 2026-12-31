@@ -37,7 +37,6 @@ import { BrowserNavigationError } from './browser/BrowserNavigationError';
 import { BrowserServersPopover } from './browser/BrowserServersPopover';
 import { BrowserStartScreen } from './browser/BrowserStartScreen';
 import { BrowserDisabledScreen } from './browser/BrowserDisabledScreen';
-import { BloodCanvasViewport } from './browser/BloodCanvasViewport';
 import { BrowserFreezeUnderlay } from './browser/BrowserFreezeUnderlay';
 import { useBrowserEngineMode } from './browser/useBrowserEngineMode';
 import { BrowserFindBar } from './browser/BrowserFindBar';
@@ -857,9 +856,8 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
         <div className="browser-runtime">
           <BrowserFreezeUnderlay
             visible={
-              (canRenderFreezeBackdrop ||
-                Boolean(view?.discardThumbnailDataUrl && (view?.discarded || view?.loading))) &&
-              view?.engine !== 'blood'
+              canRenderFreezeBackdrop ||
+              Boolean(view?.discardThumbnailDataUrl && (view?.discarded || view?.loading))
             }
             src={freezeFrameSrc || (view?.discardThumbnailDataUrl ?? null)}
             occluded={effectiveOccluded}
@@ -884,15 +882,14 @@ export const BrowserView: React.FC<BrowserViewProps> = ({
             />
           )}
 
-          {/* Native WebView2 Mounting Anchor or Interactive Blood Canvas Viewport */}
-          <div className="browser-runtime__anchor" ref={anchorRef}>
-            {engineMode !== 'disabled' && phase === 'ready' && view?.engine === 'blood' && (
-              <BloodCanvasViewport
-                surfaceId={view.surfaceId}
-                url={view.displayUrl}
-                onOpenInWebView2={(targetUrl) => void session.detachToBlank().then(() => session.openAddress(targetUrl))}
-              />
-            )}
+          {/* Native WebView2 Mounting Anchor */}
+          <div
+            className="browser-runtime__anchor"
+            ref={anchorRef}
+            data-browser-native-stage={
+              engineMode !== 'disabled' && phase === 'ready' && !hasNavError ? 'true' : undefined
+            }
+          >
             {showDevicePreview && localFittedBounds !== null && (
               <>
                 <div

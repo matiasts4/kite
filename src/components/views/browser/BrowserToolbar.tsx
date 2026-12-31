@@ -9,6 +9,7 @@ import {
   ArrowRightIcon,
   CameraIcon,
   CodeIcon,
+  ExternalLinkIcon,
   HandIcon,
   PlayIcon,
   QuoteIcon,
@@ -355,6 +356,24 @@ export const BrowserToolbar: React.FC<BrowserToolbarProps> = ({
         type="button"
       >
         <CodeIcon size={12} />
+      </button>
+
+      {/* Open Current URL in System Browser */}
+      <button
+        aria-label={t('browserOverflowOpenExternal')}
+        className="browser-toolbar-action browser-toolbar-action--secondary"
+        data-testid="browser-open-external-btn"
+        disabled={busy || !Boolean(view?.displayUrl || addressInput)}
+        onClick={() => {
+          const currentUrl = view?.displayUrl || addressInput;
+          if (currentUrl) {
+            openExternalLink(currentUrl);
+          }
+        }}
+        title={t('browserOverflowOpenExternal')}
+        type="button"
+      >
+        <ExternalLinkIcon size={12} />
       </button>
 
       {/* Compact Responsive Viewport Popover */}

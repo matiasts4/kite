@@ -109,26 +109,33 @@ export const settingsRuntimeMessages = defineMessages({
     remotePublicUrlPlaceholder: 'https://tunnel.kitecode.dev',
     remoteTsAdvancedTitle: 'Advanced: Tailscale (optional private VPN)',
     remoteTsAdvancedExpandHint: 'Expand to configure Serve, Funnel, or Tailscale status checks.',
-    browserEngineGroupTitle: 'Browser mode',
+    browserEngineGroupTitle: 'Kite Browser',
+    browserEngineMasterTitle: 'Enable Kite Browser',
     browserEngineModeTitle: 'How pages open',
     browserEngineModeDescBuiltin:
-      'Fast built-in browser inside Kite. Inactive tabs sleep automatically to save memory.',
+      "Fast built-in browser sharing Kite's engine with zero duplicate processes. Inactive tabs sleep automatically to save memory.",
     browserEngineModeDescExternal:
       'Use Chrome, Brave, or Edge installed on your computer with zero extra browser RAM inside Kite.',
     browserEngineModeDescOff:
-      'Close all browser tabs and reclaim 100% of browser memory.',
+      'Browser turned off. No tabs or extra browser memory in use.',
     browserEngineOptionBuiltin: 'Built-in',
     browserEngineOptionExternal: 'Your browser',
     browserEngineOptionOff: 'Off',
     browserEngineStatusOffTitle: 'Browser off · 0 RAM',
-    browserEngineStatusOffDetail: 'No embedded browser tabs or processes are running.',
-    browserEngineStatusBuiltinIdleTitle: 'Built-in · Ready',
-    browserEngineStatusBuiltinActiveTitle: 'Built-in · Active',
+    browserEngineStatusOffDetail: 'No browser tabs or background pages are running.',
+    browserEngineStatusBuiltinIdleTitle: 'Ready · 0 extra RAM',
+    browserEngineStatusBuiltinActiveTitle: 'Active',
     browserEngineStatusBuiltinDetailIdle:
-      'Starts on demand and frees memory when tabs are closed.',
+      'Opens on demand and frees memory when tabs close.',
     browserEngineStatusBuiltinDetailActiveOne: '1 active tab',
     browserEngineStatusBuiltinDetailActiveMany: '{count} active tabs',
     browserEngineStatusBuiltinDetailDiscarded: ' · {count} sleeping',
+    browserBlockTrackersTitle: 'Block ads and trackers',
+    browserBlockTrackersDesc:
+      'Blocks ad and telemetry requests by default to speed up pages and cut memory use without breaking video or local apps.',
+    browserAgentMediaBlockTitle: 'Save resources on hidden agent tabs',
+    browserAgentMediaBlockDesc:
+      'Skips heavy images, video, and fonts while an agent works in the background; restores full media the moment you view the tab.',
     browserEngineStatusExternalConnectedTitle: 'Connected to {browser}',
     browserEngineStatusExternalConnectedDetail:
       'Agents open tabs directly in {browser} with zero extra RAM inside Kite.',
@@ -273,26 +280,33 @@ export const settingsRuntimeMessages = defineMessages({
     remotePublicUrlPlaceholder: 'https://tunnel.kitecode.dev',
     remoteTsAdvancedTitle: 'Avanzado: Tailscale (VPN privada opcional)',
     remoteTsAdvancedExpandHint: 'Despliega para configurar Serve, Funnel o verificar Tailscale.',
-    browserEngineGroupTitle: 'Modo del navegador',
+    browserEngineGroupTitle: 'Navegador de Kite',
+    browserEngineMasterTitle: 'Activar navegador de Kite',
     browserEngineModeTitle: 'Cómo abrir páginas',
     browserEngineModeDescBuiltin:
-      'Navegador rápido integrado en Kite. Duerme las pestañas inactivas automáticamente para ahorrar memoria.',
+      'Navegador integrado rápido que comparte el motor de Kite sin duplicar procesos. Las pestañas inactivas se suspenden automáticamente.',
     browserEngineModeDescExternal:
       'Usa Chrome, Brave o Edge instalado en tu equipo sin sumar memoria de otro navegador dentro de Kite.',
     browserEngineModeDescOff:
-      'Cierra todas las pestañas y libera el 100% de la memoria del navegador.',
+      'Navegador apagado. No hay pestañas ni memoria extra en uso.',
     browserEngineOptionBuiltin: 'Integrado',
     browserEngineOptionExternal: 'Tu navegador',
     browserEngineOptionOff: 'Apagado',
     browserEngineStatusOffTitle: 'Navegador apagado · 0 RAM',
-    browserEngineStatusOffDetail: 'No hay pestañas ni procesos del navegador activos.',
-    browserEngineStatusBuiltinIdleTitle: 'Integrado · Listo',
-    browserEngineStatusBuiltinActiveTitle: 'Integrado · Activo',
+    browserEngineStatusOffDetail: 'No hay pestañas ni páginas en segundo plano activas.',
+    browserEngineStatusBuiltinIdleTitle: 'Listo · 0 RAM extra',
+    browserEngineStatusBuiltinActiveTitle: 'Activo',
     browserEngineStatusBuiltinDetailIdle:
-      'Se inicia solo cuando lo usas y libera memoria al cerrar pestañas.',
+      'Se abre bajo demanda y libera memoria al cerrar pestañas.',
     browserEngineStatusBuiltinDetailActiveOne: '1 pestaña activa',
     browserEngineStatusBuiltinDetailActiveMany: '{count} pestañas activas',
     browserEngineStatusBuiltinDetailDiscarded: ' · {count} en reposo',
+    browserBlockTrackersTitle: 'Bloquear anuncios y rastreadores',
+    browserBlockTrackersDesc:
+      'Bloquea publicidad y telemetría por defecto para acelerar páginas y reducir RAM sin afectar videos ni apps locales.',
+    browserAgentMediaBlockTitle: 'Ahorrar recursos en pestañas ocultas de agentes',
+    browserAgentMediaBlockDesc:
+      'Omite imágenes pesadas, video y fuentes mientras un agente trabaja en segundo plano; restaura todo al abrir la pestaña.',
     browserEngineStatusExternalConnectedTitle: 'Conectado a {browser}',
     browserEngineStatusExternalConnectedDetail:
       'Los agentes abrirán sus pestañas en {browser} sin usar memoria extra dentro de Kite.',

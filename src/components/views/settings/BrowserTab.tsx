@@ -23,6 +23,15 @@ import { SegmentedIndicator } from '../../ui/SegmentedIndicator';
 import { BrowserEngineCard } from './BrowserEngineCard';
 import './browser-settings.css';
 
+const DEFAULT_DISCARD_POLICY = {
+  maxLiveUserTabs: 2,
+  maxLiveAgentTabs: 2,
+  agentDiscardIdleSecs: 15,
+  userDiscardIdleSecs: 45,
+  blockMediaInAgentTabs: true,
+  blockTrackersInHumanTabs: true,
+};
+
 const DEFAULT_POLICY: BrowserActuationPolicy = {
   rules: [],
   autoAllowDiscoveredLoopback: true,
@@ -31,7 +40,19 @@ const DEFAULT_POLICY: BrowserActuationPolicy = {
   allowCrossOriginIframes: false,
   downloadRules: [],
   downloadDir: null,
+  discardPolicy: DEFAULT_DISCARD_POLICY,
 };
+
+function mergeBrowserPolicy(incoming?: Partial<BrowserActuationPolicy> | null): BrowserActuationPolicy {
+  return {
+    ...DEFAULT_POLICY,
+    ...(incoming ?? {}),
+    discardPolicy: {
+      ...DEFAULT_DISCARD_POLICY,
+      ...(incoming?.discardPolicy ?? {}),
+    },
+  };
+}
 
 let cachedBrowserPolicy: BrowserActuationPolicy | null = null;
 let prewarmBrowserPolicyPromise: Promise<void> | null = null;
@@ -46,7 +67,7 @@ export function prewarmBrowserPolicyCache(): void {
   prewarmBrowserPolicyPromise = getBrowserPolicy()
     .then((res) => {
       if (res?.policy) {
-        cachedBrowserPolicy = { ...DEFAULT_POLICY, ...res.policy };
+        cachedBrowserPolicy = mergeBrowserPolicy(res.policy);
       }
     })
     .catch((err) => {
@@ -117,7 +138,7 @@ export const BrowserTab: React.FC = () => {
       }
       const res = await getBrowserPolicy();
       if (res?.policy) {
-        const next = { ...DEFAULT_POLICY, ...res.policy };
+        const next = mergeBrowserPolicy(res.policy);
         if (mutationEpochRef.current === loadEpoch) {
           cachedBrowserPolicy = next;
           setPolicy(next);
@@ -143,7 +164,7 @@ export const BrowserTab: React.FC = () => {
     try {
       const res = await updateBrowserPolicy(patch);
       if (res?.policy) {
-        const next = { ...DEFAULT_POLICY, ...res.policy };
+        const next = mergeBrowserPolicy(res.policy);
         cachedBrowserPolicy = next;
         setPolicy(next);
       }
@@ -210,6 +231,9 @@ export const BrowserTab: React.FC = () => {
   const domainRules = policy.rules ?? [];
   const downloadRules = policy.downloadRules ?? [];
   const evalDomains = policy.jsEvalAllowedDomains ?? [];
+  const discardPolicy = policy.discardPolicy ?? DEFAULT_DISCARD_POLICY;
+  const blockTrackersInHumanTabs = discardPolicy.blockTrackersInHumanTabs ?? true;
+  const blockMediaInAgentTabs = discardPolicy.blockMediaInAgentTabs ?? true;
 
   return (
     <div className="browser-settings-tab" data-testid="settings-browser-tab">
@@ -285,6 +309,60 @@ export const BrowserTab: React.FC = () => {
                   </button>
                 ))}
               </fieldset>
+            </div>
+          </div>
+
+          <div className="ui-card__row settings-row">
+            <div className="settings-row__copy">
+              <h3 className="settings-row__title">{t('browserBlockTrackersTitle')}</h3>
+              <p>{t('browserBlockTrackersDesc')}</p>
+            </div>
+            <div className="settings-row__control">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={blockTrackersInHumanTabs}
+                aria-label={t('browserBlockTrackersTitle')}
+                className="ui-switch"
+                data-testid="browser-setting-block-trackers-switch"
+                disabled={loading || saving}
+                onClick={() =>
+                  void applyPatch({
+                    discardPolicy: {
+                      blockTrackersInHumanTabs: !blockTrackersInHumanTabs,
+                    },
+                  })
+                }
+              >
+                <span aria-hidden="true" className="ui-switch__knob" />
+              </button>
+            </div>
+          </div>
+
+          <div className="ui-card__row settings-row">
+            <div className="settings-row__copy">
+              <h3 className="settings-row__title">{t('browserAgentMediaBlockTitle')}</h3>
+              <p>{t('browserAgentMediaBlockDesc')}</p>
+            </div>
+            <div className="settings-row__control">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={blockMediaInAgentTabs}
+                aria-label={t('browserAgentMediaBlockTitle')}
+                className="ui-switch"
+                data-testid="browser-setting-agent-media-switch"
+                disabled={loading || saving}
+                onClick={() =>
+                  void applyPatch({
+                    discardPolicy: {
+                      blockMediaInAgentTabs: !blockMediaInAgentTabs,
+                    },
+                  })
+                }
+              >
+                <span aria-hidden="true" className="ui-switch__knob" />
+              </button>
             </div>
           </div>
 

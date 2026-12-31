@@ -8,7 +8,10 @@ use serde_json::Value;
 use crate::error::{CtxError, Result};
 
 /// Current framed RPC protocol version.
-pub const DAEMON_PROTOCOL_VERSION: u32 = 1;
+///
+/// Bumped to `2` for Verification Plane RPCs (`broker_run_check`, `governor_stats`,
+/// `warm_runner_stats`, `cargo_batch_stats`) so clients automatically cycle stale v1 daemons.
+pub const DAEMON_PROTOCOL_VERSION: u32 = 2;
 
 /// Maximum allowed serialized frame payload size (16 MiB).
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;

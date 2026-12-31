@@ -649,44 +649,14 @@ pub fn canonical_args_sha256(args: &serde_json::Value) -> String {
     sha256_hex(&canonical_json_string(args))
 }
 
-/// Resolve the canonical main repository root for `cwd` using `git rev-parse --git-common-dir`.
+/// Resolve the canonical main repository root for `cwd` in pure Rust (`0` `git.exe` spawns).
 ///
 /// For both the main repository and any linked worktree (e.g. `.kite/worktrees/*`),
-/// `--git-common-dir` points to the shared `.git` directory whose parent is the
-/// canonical workspace root. Falls back to `cwd` (or its parent if `cwd` is a file)
+/// follows `.git` (`gitdir:` + `commondir`) to the shared `.git` directory whose parent
+/// is the canonical workspace root. Falls back to `cwd` (or its parent if `cwd` is a file)
 /// outside git repositories.
 pub fn canonical_git_workspace_root(cwd: &Path) -> PathBuf {
-    let work_dir = if cwd.is_file() {
-        cwd.parent().unwrap_or(cwd)
-    } else {
-        cwd
-    };
-    if let Some(common_bytes) = run_git_bounded(
-        work_dir,
-        &["rev-parse", "--git-common-dir"],
-        DEFAULT_GIT_FINGERPRINT_TIMEOUT_MS,
-    ) {
-        let raw = String::from_utf8_lossy(&common_bytes).trim().to_string();
-        if !raw.is_empty() {
-            let raw_path = PathBuf::from(&raw);
-            let abs_common = if raw_path.is_absolute() {
-                raw_path
-            } else {
-                work_dir.join(raw_path)
-            };
-            let norm_common = PathBuf::from(canonical_workspace_root(&abs_common));
-            let is_dot_git = norm_common
-                .file_name()
-                .and_then(|n| n.to_str())
-                .map(|n| n.eq_ignore_ascii_case(".git"))
-                .unwrap_or(false);
-            if is_dot_git {
-                return norm_common.parent().unwrap_or(&norm_common).to_path_buf();
-            }
-            return norm_common;
-        }
-    }
-    PathBuf::from(canonical_workspace_root(work_dir))
+    crate::hermetic_v2::resolve_git_common_root_fast(cwd)
 }
 
 fn strip_toplevel_prefix(norm_cwd: &str, norm_top: &str) -> Option<String> {
@@ -723,7 +693,7 @@ fn strip_toplevel_prefix(norm_cwd: &str, norm_top: &str) -> Option<String> {
 
 /// Normalize `cwd` relative to its git worktree/repository toplevel so equivalent
 /// subdirectories across main and linked worktrees produce identical cache keys
-/// (e.g. `"."` for repo root, `"src-tauri"` for `<wt>/src-tauri`).
+/// (e.g. `"."` for repo root, `"src-tauri"` for `<wt>/src-tauri`) with zero `git.exe` spawns.
 pub fn normalize_cwd_relative_to_worktree(cwd: &Path) -> String {
     let work_dir = if cwd.is_file() {
         cwd.parent().unwrap_or(cwd)
@@ -731,18 +701,10 @@ pub fn normalize_cwd_relative_to_worktree(cwd: &Path) -> String {
         cwd
     };
     let norm_cwd = canonical_workspace_root(work_dir);
-    let Some(toplevel_bytes) = run_git_bounded(
-        work_dir,
-        &["rev-parse", "--show-toplevel"],
-        DEFAULT_GIT_FINGERPRINT_TIMEOUT_MS,
-    ) else {
+    let Some(toplevel) = crate::hermetic_v2::resolve_git_toplevel_fast(work_dir) else {
         return norm_cwd;
     };
-    let toplevel_raw = String::from_utf8_lossy(&toplevel_bytes).trim().to_string();
-    if toplevel_raw.is_empty() {
-        return norm_cwd;
-    }
-    let norm_top = canonical_workspace_root(Path::new(&toplevel_raw));
+    let norm_top = canonical_workspace_root(&toplevel);
     strip_toplevel_prefix(&norm_cwd, &norm_top).unwrap_or(norm_cwd)
 }
 

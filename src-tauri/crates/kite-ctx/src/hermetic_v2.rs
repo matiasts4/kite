@@ -378,12 +378,12 @@ pub fn select_reaching_tests(
     }
 }
 
-/// Pure-Rust zero-spawn `.git` worktree/repo root resolver.
+/// Pure-Rust zero-spawn `.git` toplevel resolver (`None` outside any git repository).
 ///
-/// Walks upward from `cwd` looking for either a `.git` directory (main checkout)
-/// or a `.git` pointer file (linked worktree / `kite-space` slot), avoiding the
-/// `~95 ms` Windows NTFS `git rev-parse --show-toplevel` subprocess tax.
-pub fn resolve_eval_root_fast(cwd: &Path) -> PathBuf {
+/// Walks upward from `cwd` looking for a `.git` directory (main checkout) or `.git`
+/// pointer file (linked worktree / submodule / `kite-space` slot), eliminating the
+/// `~70-95 ms` Windows NTFS `git rev-parse --show-toplevel` spawn tax.
+pub fn resolve_git_toplevel_fast(cwd: &Path) -> Option<PathBuf> {
     let work_dir = if cwd.is_file() {
         cwd.parent().unwrap_or(cwd)
     } else {
@@ -395,16 +395,83 @@ pub fn resolve_eval_root_fast(cwd: &Path) -> PathBuf {
         .or_else(|| work_dir.exists().then(|| work_dir.to_path_buf()))
         .unwrap_or_else(|| work_dir.to_path_buf());
     let mut cur = start.as_path();
-    let found = loop {
+    loop {
         if cur.join(".git").exists() {
-            break cur.to_path_buf();
+            return Some(PathBuf::from(crate::shared_ctx::canonical_workspace_root(cur)));
         }
         match cur.parent() {
             Some(p) if p != cur => cur = p,
-            _ => break start.clone(),
+            _ => return None,
         }
+    }
+}
+
+/// Pure-Rust zero-spawn `.git` worktree/repo root resolver.
+///
+/// Falls back to normalized `cwd` outside git repositories.
+pub fn resolve_eval_root_fast(cwd: &Path) -> PathBuf {
+    let work_dir = if cwd.is_file() {
+        cwd.parent().unwrap_or(cwd)
+    } else {
+        cwd
     };
-    PathBuf::from(crate::shared_ctx::canonical_workspace_root(&found))
+    resolve_git_toplevel_fast(work_dir)
+        .unwrap_or_else(|| PathBuf::from(crate::shared_ctx::canonical_workspace_root(work_dir)))
+}
+
+/// Pure-Rust zero-spawn canonical main repository root resolver matching
+/// `git rev-parse --git-common-dir` semantics across main checkouts, linked worktrees
+/// (`.git` `gitdir:` + `commondir`), submodules, and non-git directories.
+pub fn resolve_git_common_root_fast(cwd: &Path) -> PathBuf {
+    let work_dir = if cwd.is_file() {
+        cwd.parent().unwrap_or(cwd)
+    } else {
+        cwd
+    };
+    let Some(top) = resolve_git_toplevel_fast(work_dir) else {
+        return PathBuf::from(crate::shared_ctx::canonical_workspace_root(work_dir));
+    };
+    let dot_git = top.join(".git");
+    if dot_git.is_dir() {
+        return top;
+    }
+    if dot_git.is_file() {
+        if let Ok(raw) = std::fs::read_to_string(&dot_git) {
+            if let Some(gitdir_raw) = raw
+                .lines()
+                .find_map(|l| l.trim().strip_prefix("gitdir:"))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let parsed = PathBuf::from(gitdir_raw);
+                let gitdir_abs = if parsed.is_absolute() {
+                    parsed
+                } else {
+                    top.join(parsed)
+                };
+                let common_abs = std::fs::read_to_string(gitdir_abs.join("commondir"))
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .map(|rel| {
+                        let p = PathBuf::from(rel);
+                        if p.is_absolute() { p } else { gitdir_abs.join(p) }
+                    })
+                    .unwrap_or(gitdir_abs);
+                let norm_common = PathBuf::from(crate::shared_ctx::canonical_workspace_root(&common_abs));
+                let is_dot_git = norm_common
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| n.eq_ignore_ascii_case(".git"))
+                    .unwrap_or(false);
+                if is_dot_git {
+                    return norm_common.parent().unwrap_or(&norm_common).to_path_buf();
+                }
+                return norm_common;
+            }
+        }
+    }
+    top
 }
 
 #[cfg(test)]
@@ -434,7 +501,11 @@ mod tests {
             PathBuf::from(crate::shared_ctx::canonical_workspace_root(&main_repo))
         );
 
-        // Linked worktree / kite-space slot with `.git` file pointer
+        // Linked worktree / kite-space slot with `.git` file pointer + commondir
+        let wt_meta = main_repo.join(".git/worktrees/slot-1");
+        std::fs::create_dir_all(&wt_meta).unwrap();
+        std::fs::write(wt_meta.join("commondir"), "../..\n").unwrap();
+
         let slot = tmp.path().join("slot-1");
         std::fs::create_dir_all(slot.join("packages/ui")).unwrap();
         std::fs::write(slot.join(".git"), "gitdir: ../main/.git/worktrees/slot-1\n").unwrap();
@@ -442,6 +513,28 @@ mod tests {
         assert_eq!(
             resolved_slot,
             PathBuf::from(crate::shared_ctx::canonical_workspace_root(&slot))
+        );
+        // Common root for both main repo and linked worktree resolves to `main_repo` with 0 git spawns.
+        assert_eq!(
+            resolve_git_common_root_fast(&main_repo.join("src/nested")),
+            PathBuf::from(crate::shared_ctx::canonical_workspace_root(&main_repo))
+        );
+        assert_eq!(
+            resolve_git_common_root_fast(&slot.join("packages/ui")),
+            PathBuf::from(crate::shared_ctx::canonical_workspace_root(&main_repo))
+        );
+        // Relative worktree normalization matches `packages/ui` across slots.
+        assert_eq!(
+            crate::shared_ctx::normalize_cwd_relative_to_worktree(&slot.join("packages/ui")),
+            "packages/ui"
+        );
+        // Non-git directory returns None for toplevel and falls back to self for common root.
+        let non_git = tmp.path().join("plain-dir");
+        std::fs::create_dir_all(&non_git).unwrap();
+        assert_eq!(resolve_git_toplevel_fast(&non_git), None);
+        assert_eq!(
+            resolve_git_common_root_fast(&non_git),
+            PathBuf::from(crate::shared_ctx::canonical_workspace_root(&non_git))
         );
     }
 

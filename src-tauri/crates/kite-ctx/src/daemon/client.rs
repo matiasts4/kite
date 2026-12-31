@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use crate::daemon::lifecycle;
 use crate::daemon::protocol::{
     read_json_frame, write_json_frame, DaemonRequest, DaemonResponse, DaemonStatusSnapshot,
+    DAEMON_PROTOCOL_VERSION,
 };
 use crate::daemon::transport;
 use crate::error::{CtxError, Result};
@@ -102,8 +103,16 @@ pub fn try_call_default(method: &str, params: Value, auto_start: bool) -> Option
     try_call_default_with_timeout(method, params, auto_start, Duration::from_secs(5))
 }
 
+fn response_matches_current_protocol(resp: &DaemonResponse) -> bool {
+    resp.engine_version == env!("CARGO_PKG_VERSION")
+        && resp.protocol_version == DAEMON_PROTOCOL_VERSION
+}
+
 /// Fail-open call against the resolved default daemon endpoint with a custom RPC timeout.
 ///
+/// When `auto_start` is `true`, tries a single-RTT `call_if_running` first; if the daemon is
+/// offline or responds with a mismatched engine/protocol version, cycles the daemon via
+/// `ensure_daemon_running` and retries once.
 /// When `auto_start` is `false`, uses non-waiting `call_if_running` so callers fall back
 /// immediately in `< 1 ms` when `kite-ctxd` is not running.
 pub fn try_call_default_with_timeout(
@@ -117,6 +126,11 @@ pub fn try_call_default_with_timeout(
     }
     let endpoint = lifecycle::resolve_endpoint();
     if auto_start {
+        if let Ok(resp) = call_if_running(&endpoint, method, params.clone(), timeout) {
+            if response_matches_current_protocol(&resp) {
+                return Some(resp);
+            }
+        }
         lifecycle::ensure_daemon_running(&endpoint, None, Duration::from_secs(2)).ok()?;
         call(&endpoint, method, params, timeout).ok()
     } else {

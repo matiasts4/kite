@@ -303,3 +303,34 @@ fn resolve_daemon_launch_target_finds_installed_cli_and_never_respawns_gui() {
     );
     assert_eq!(found_sibling, Some((sibling_ctx, false)));
 }
+
+#[test]
+fn protocol_version_v2_rejects_stale_v1_daemon_snapshot() {
+    use super::protocol::{DaemonStatusSnapshot, DAEMON_PROTOCOL_VERSION};
+
+    assert_eq!(DAEMON_PROTOCOL_VERSION, 2);
+    let current = DaemonStatusSnapshot {
+        pid: 1234,
+        engine_version: env!("CARGO_PKG_VERSION").to_string(),
+        protocol_version: DAEMON_PROTOCOL_VERSION,
+        uptime_secs: 5,
+        requests_served: 1,
+        watched_roots: 0,
+        cached_files: 0,
+        cached_trees: 0,
+        content_bytes: 0,
+        endpoint: "test".to_string(),
+    };
+    assert!(super::lifecycle::status_matches_current(&current));
+
+    let mut stale_v1 = current.clone();
+    stale_v1.protocol_version = 1;
+    assert!(
+        !super::lifecycle::status_matches_current(&stale_v1),
+        "stale v1 daemon must trigger auto-restart even when CARGO_PKG_VERSION matches"
+    );
+
+    let mut stale_ver = current;
+    stale_ver.engine_version = "0.0.1-old".to_string();
+    assert!(!super::lifecycle::status_matches_current(&stale_ver));
+}

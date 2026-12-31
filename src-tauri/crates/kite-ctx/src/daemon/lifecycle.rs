@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::daemon::client;
-use crate::daemon::protocol::DaemonStatusSnapshot;
+use crate::daemon::protocol::{DaemonStatusSnapshot, DAEMON_PROTOCOL_VERSION};
 use crate::daemon::transport::DaemonEndpoint;
 use crate::error::{CtxError, Result};
 
@@ -378,20 +378,26 @@ pub fn spawn_detached_daemon(exe_path: &Path, endpoint: &str) -> Result<()> {
     }
 }
 
-/// Ensure a healthy daemon matching this binary's `CARGO_PKG_VERSION` is listening.
+/// Returns `true` only when a running daemon matches both this binary's `CARGO_PKG_VERSION`
+/// and `DAEMON_PROTOCOL_VERSION`, ensuring stale daemons from older builds are cycled cleanly.
+pub(crate) fn status_matches_current(status: &DaemonStatusSnapshot) -> bool {
+    status.engine_version == env!("CARGO_PKG_VERSION")
+        && status.protocol_version == DAEMON_PROTOCOL_VERSION
+}
+
+/// Ensure a healthy daemon matching this binary's `CARGO_PKG_VERSION` and
+/// `DAEMON_PROTOCOL_VERSION` is listening.
 pub fn ensure_daemon_running(
     endpoint: &str,
     exe_override: Option<&Path>,
     wait_timeout: Duration,
 ) -> Result<DaemonStatusSnapshot> {
-    let expected_version = env!("CARGO_PKG_VERSION");
-
-    // Fast path: already running with matching version (non-waiting probe avoids cold sleep).
+    // Fast path: already running with matching version + protocol (non-waiting probe avoids cold sleep).
     if let Ok(status) = client::status_if_running(endpoint, Duration::from_millis(500)) {
-        if status.engine_version == expected_version {
+        if status_matches_current(&status) {
             return Ok(status);
         }
-        // Version mismatch: request clean shutdown and wait briefly for release.
+        // Engine or protocol mismatch: request clean shutdown and wait briefly for release.
         let _ = client::shutdown(endpoint, Duration::from_secs(2));
         let stop_deadline = Instant::now() + Duration::from_millis(1500);
         while Instant::now() < stop_deadline {
@@ -408,7 +414,7 @@ pub fn ensure_daemon_running(
 
     while Instant::now() < deadline {
         if let Ok(status) = client::status_if_running(endpoint, Duration::from_millis(500)) {
-            if status.engine_version == expected_version {
+            if status_matches_current(&status) {
                 return Ok(status);
             }
         }
@@ -417,7 +423,7 @@ pub fn ensure_daemon_running(
             if let Some(_lock) = DaemonLockGuard::try_acquire(&lock_path)? {
                 // Double-check after acquiring lock to prevent duplicate launch races.
                 if let Ok(status) = client::status_if_running(endpoint, Duration::from_millis(500)) {
-                    if status.engine_version == expected_version {
+                    if status_matches_current(&status) {
                         return Ok(status);
                     }
                 }

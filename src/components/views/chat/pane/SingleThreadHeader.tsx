@@ -343,8 +343,8 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
               void loadBranches();
             }}
             onClearError={() => setBranchError(null)}
-            onSelectBranch={(branch) => handleSwitchBranch(branch)}
-            onCreateBranch={(name) => handleCreateBranch(name)}
+            onSelectBranch={handleSwitchBranch}
+            onCreateBranch={handleCreateBranch}
           />
         )}
 

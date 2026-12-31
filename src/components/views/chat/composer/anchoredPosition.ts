@@ -8,6 +8,62 @@ export interface PopoverCoords {
   origin: 'top' | 'bottom';
 }
 
+export function popoverCoordsEqual(a: PopoverCoords | null, b: PopoverCoords | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.left === b.left &&
+    a.top === b.top &&
+    a.bottom === b.bottom &&
+    a.maxHeight === b.maxHeight &&
+    a.origin === b.origin
+  );
+}
+
+/**
+ * Coalesces capture-phase scroll and window resize events onto a single animation frame
+ * so portaled popovers stay anchored without per-scroll layout thrashing.
+ */
+export function bindAnchoredPopoverScroll(
+  getTriggerEl: () => HTMLElement | null,
+  getPopoverEl: () => HTMLElement | null,
+  onReposition: () => void,
+  onExitViewport: () => void
+): () => void {
+  let rafId: number | null = null;
+  const scheduleReposition = () => {
+    if (rafId !== null) return;
+    rafId = window.requestAnimationFrame(() => {
+      rafId = null;
+      const trigger = getTriggerEl();
+      if (!trigger) return;
+      const rect = trigger.getBoundingClientRect();
+      if (rect.bottom < 0 || rect.top > window.innerHeight) {
+        onExitViewport();
+        return;
+      }
+      onReposition();
+    });
+  };
+  const handleScroll = (event: Event) => {
+    const popover = getPopoverEl();
+    if (popover && event.target instanceof Node && popover.contains(event.target)) {
+      return;
+    }
+    scheduleReposition();
+  };
+  window.addEventListener('resize', scheduleReposition);
+  window.addEventListener('scroll', handleScroll, true);
+  return () => {
+    if (rafId !== null) {
+      window.cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    window.removeEventListener('resize', scheduleReposition);
+    window.removeEventListener('scroll', handleScroll, true);
+  };
+}
+
 export function anchoredPopoverPositionStyle(
   coords: PopoverCoords,
   width?: number

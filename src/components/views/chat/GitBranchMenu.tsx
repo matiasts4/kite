@@ -9,7 +9,9 @@ import {
 } from './ChatIcons';
 import {
   anchoredPopoverPositionStyle,
+  bindAnchoredPopoverScroll,
   getAnchoredPopoverCoords,
+  popoverCoordsEqual,
   type PopoverCoords,
 } from './composer/anchoredPosition';
 import { composerMenuStyle } from './composer/composerMenu';
@@ -31,8 +33,8 @@ export interface GitBranchMenuProps {
   onOpenChange?: (open: boolean) => void;
   /** Optional callback fired right before opening (e.g. to refresh branches or close sibling menus). */
   onWillOpen?: () => void;
-  onSelectBranch: (branch: string) => void | Promise<void>;
-  onCreateBranch?: (branchName: string) => void | Promise<void>;
+  onSelectBranch: (branch: string) => boolean | void | Promise<boolean | void>;
+  onCreateBranch?: (branchName: string) => boolean | void | Promise<boolean | void>;
   onClearError?: () => void;
   /** Render the popover via document.body portal (default true). Set false for embedded previews. */
   portal?: boolean;
@@ -124,15 +126,14 @@ export const GitBranchMenu: React.FC<GitBranchMenuProps> = ({
 
   const updatePosition = useCallback(() => {
     if (!portal || !triggerRef.current) return;
-    setCoords(
-      getAnchoredPopoverCoords(
-        triggerRef.current,
-        MENU_WIDTH,
-        MENU_ESTIMATED_HEIGHT,
-        6,
-        placement,
-      ),
+    const next = getAnchoredPopoverCoords(
+      triggerRef.current,
+      MENU_WIDTH,
+      MENU_ESTIMATED_HEIGHT,
+      6,
+      placement,
     );
+    setCoords((prev) => (popoverCoordsEqual(prev, next) ? prev : next));
   }, [placement, portal]);
 
   useLayoutEffect(() => {
@@ -166,44 +167,33 @@ export const GitBranchMenu: React.FC<GitBranchMenuProps> = ({
         setOpen(false);
       }
     };
-    const handleScroll = (event: Event) => {
-      if (menuRef.current && event.target instanceof Node && menuRef.current.contains(event.target)) {
-        return;
-      }
-      const trigger = triggerRef.current;
-      if (!trigger) return;
-      const rect = trigger.getBoundingClientRect();
-      if (rect.bottom < 0 || rect.top > window.innerHeight) {
-        setOpen(false);
-        return;
-      }
-      updatePosition();
-    };
     document.addEventListener('mousedown', handleOutside);
     document.addEventListener('keydown', handleKeyDown);
-    if (portal) {
-      window.addEventListener('resize', updatePosition);
-      window.addEventListener('scroll', handleScroll, true);
-    }
+    const unbindScroll = portal
+      ? bindAnchoredPopoverScroll(
+          () => triggerRef.current,
+          () => menuRef.current,
+          updatePosition,
+          () => setOpen(false),
+        )
+      : null;
     return () => {
       document.removeEventListener('mousedown', handleOutside);
       document.removeEventListener('keydown', handleKeyDown);
-      if (portal) {
-        window.removeEventListener('resize', updatePosition);
-        window.removeEventListener('scroll', handleScroll, true);
-      }
+      unbindScroll?.();
     };
   }, [isOpen, isCreating, portal, setOpen, updatePosition, wrapRef]);
 
   useEffect(() => {
     if (!isOpen || !autoFocus) return;
-    requestAnimationFrame(() => {
+    const rafId = window.requestAnimationFrame(() => {
       if (isCreating) {
         createInputRef.current?.focus();
       } else {
         searchInputRef.current?.focus();
       }
     });
+    return () => window.cancelAnimationFrame(rafId);
   }, [isOpen, isCreating, autoFocus]);
 
   const handleToggle = (event: React.MouseEvent<HTMLButtonElement>) => {
@@ -223,8 +213,8 @@ export const GitBranchMenu: React.FC<GitBranchMenuProps> = ({
   const handleSelect = async (branch: string) => {
     setLocalError(null);
     try {
-      await onSelectBranch(branch);
-      setOpen(false);
+      const ok = await onSelectBranch(branch);
+      if (ok !== false) setOpen(false);
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : String(err));
     }
@@ -235,10 +225,12 @@ export const GitBranchMenu: React.FC<GitBranchMenuProps> = ({
     if (!trimmed || !onCreateBranch) return;
     setLocalError(null);
     try {
-      await onCreateBranch(trimmed);
-      setIsCreating(false);
-      setNewBranchName('');
-      setOpen(false);
+      const ok = await onCreateBranch(trimmed);
+      if (ok !== false) {
+        setIsCreating(false);
+        setNewBranchName('');
+        setOpen(false);
+      }
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : String(err));
     }

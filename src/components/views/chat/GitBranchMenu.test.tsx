@@ -79,4 +79,33 @@ describe('GitBranchMenu', () => {
       'Cannot checkout: working tree has uncommitted changes',
     );
   });
+
+  it('keeps portaled popover open when interacting inside and when branch switch returns false', async () => {
+    const onSelectBranch = vi.fn().mockResolvedValue(false);
+    render(
+      <GitBranchMenu
+        currentBranch="main"
+        branches={['main', 'feat/branch-guard']}
+        portal={true}
+        onSelectBranch={onSelectBranch}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('git-branch-menu-trigger'));
+    const popover = screen.getByTestId('git-branch-menu-popover');
+    expect(popover).toBeInTheDocument();
+
+    // Pointer mousedown inside the portaled popover must not close it prematurely
+    const search = screen.getByPlaceholderText(/filter branches/i);
+    fireEvent.mouseDown(search);
+    fireEvent.change(search, { target: { value: 'branch-guard' } });
+    expect(screen.getByTestId('git-branch-menu-popover')).toBeInTheDocument();
+
+    // Returning false from onSelectBranch keeps the menu open so any error banner remains visible
+    fireEvent.click(screen.getByRole('option', { name: 'feat/branch-guard' }));
+    await waitFor(() => {
+      expect(onSelectBranch).toHaveBeenCalledWith('feat/branch-guard');
+    });
+    expect(screen.getByTestId('git-branch-menu-popover')).toBeInTheDocument();
+  });
 });

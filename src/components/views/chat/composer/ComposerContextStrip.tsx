@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useCallback, useLayoutEffect, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useLayoutEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { useIsPresent } from 'motion/react';
 import { composerMenuStyle } from './composerMenu';
@@ -27,8 +27,8 @@ export interface ComposerContextStripProps {
   unregisteredWorkingDir?: UnregisteredWorkingDir | null;
   workspaces?: Array<{ id: string; name: string }>;
   envMode?: 'local' | 'worktree';
-  onSelectBranch?: (branch: string) => void;
-  onCreateBranch?: (branch: string) => void;
+  onSelectBranch?: (branch: string) => boolean | void | Promise<boolean | void>;
+  onCreateBranch?: (branch: string) => boolean | void | Promise<boolean | void>;
   onSelectWorkspace?: (wsId: string | null) => void;
   onAddFolderAsProject?: (folderPath: string) => void | Promise<void>;
   onSelectEnvMode?: (mode: 'local' | 'worktree') => void;
@@ -131,14 +131,6 @@ export const ComposerContextStrip: React.FC<ComposerContextStripProps> = ({
       window.removeEventListener('resize', updatePositions);
     };
   }, [isEnvOpen, updatePositions]);
-
-  const effectiveBranches = useMemo<string[]>(() => {
-    const list: string[] = [...branches];
-    if (currentBranch && !list.includes(currentBranch)) {
-      list.unshift(currentBranch);
-    }
-    return list.length > 0 ? Array.from(new Set(list)) : [currentBranch || 'main'];
-  }, [branches, currentBranch]);
 
   return (
     <ComposerSurface.ContextStrip className={className}>
@@ -296,7 +288,7 @@ export const ComposerContextStrip: React.FC<ComposerContextStripProps> = ({
       {/* Right: Unified Git Branch Selector */}
       <GitBranchMenu
         currentBranch={currentBranch || 'main'}
-        branches={effectiveBranches}
+        branches={branches}
         placement="top"
         triggerVariant="composer"
         dialogAriaLabel={t('selectGitBranchAria')}

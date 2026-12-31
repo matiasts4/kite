@@ -147,8 +147,8 @@ export interface ChatComposerProps {
   unregisteredWorkingDir?: UnregisteredWorkingDir | null;
   workspaces?: Array<{ id: string; name: string }>;
   branches?: string[];
-  onSwitchBranch?: (branch: string) => void;
-  onCreateBranch?: (branch: string) => void;
+  onSwitchBranch?: (branch: string) => boolean | void | Promise<boolean | void>;
+  onCreateBranch?: (branch: string) => boolean | void | Promise<boolean | void>;
   onSelectWorkspace?: (wsId: string | null) => void;
   onAddFolderAsProject?: (folderPath: string) => void | Promise<void>;
   declaration: DriverDeclaration;

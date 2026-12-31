@@ -29,8 +29,8 @@ export interface UseThreadBranchesResult {
   branchDropdownRef: RefObject<HTMLDivElement>;
   filteredBranches: string[];
   loadBranches: () => Promise<void>;
-  handleSwitchBranch: (b: string) => Promise<void>;
-  handleCreateBranch: (branchName?: string) => Promise<void>;
+  handleSwitchBranch: (b: string) => Promise<boolean>;
+  handleCreateBranch: (branchName?: string) => Promise<boolean>;
 }
 
 interface CachedWorkspaceBranchSnapshot {
@@ -146,8 +146,8 @@ export function useThreadBranches({ workspaceId }: UseThreadBranchesOptions): Us
     }
   }, [workspaceId]);
 
-  const handleSwitchBranch = useCallback(async (b: string) => {
-    if (!workspaceId) return;
+  const handleSwitchBranch = useCallback(async (b: string): Promise<boolean> => {
+    if (!workspaceId) return false;
     setBranchError(null);
     try {
       const res = await switchWorkspaceBranch(workspaceId, b);
@@ -158,14 +158,16 @@ export function useThreadBranches({ workspaceId }: UseThreadBranchesOptions): Us
         ...(res?.branches ? { branches: res.branches } : {}),
       });
       setBranchDropdownOpen(false);
+      return true;
     } catch (err: any) {
       setBranchError(err?.message || `Failed to switch to ${b}`);
+      return false;
     }
   }, [workspaceId]);
 
-  const handleCreateBranch = useCallback(async (branchName?: string) => {
+  const handleCreateBranch = useCallback(async (branchName?: string): Promise<boolean> => {
     const name = (typeof branchName === 'string' && branchName.trim()) ? branchName.trim() : newBranchInput.trim();
-    if (!workspaceId || !name) return;
+    if (!workspaceId || !name) return false;
     setBranchError(null);
     try {
       const res = await createWorkspaceBranch(workspaceId, name);
@@ -178,8 +180,10 @@ export function useThreadBranches({ workspaceId }: UseThreadBranchesOptions): Us
       setNewBranchInput('');
       setIsCreatingBranch(false);
       setBranchDropdownOpen(false);
+      return true;
     } catch (err: any) {
       setBranchError(err?.message || `Failed to create ${name}`);
+      return false;
     }
   }, [workspaceId, newBranchInput]);
 
@@ -189,17 +193,8 @@ export function useThreadBranches({ workspaceId }: UseThreadBranchesOptions): Us
     return branches.filter((b) => b.toLowerCase().includes(q));
   }, [branches, branchSearch]);
 
-  useEffect(() => {
-    if (!branchDropdownOpen) return;
-    const handleGlobalClick = (e: MouseEvent) => {
-      const target = e.target as Node;
-      if (branchDropdownRef.current && !branchDropdownRef.current.contains(target)) {
-        setBranchDropdownOpen(false);
-      }
-    };
-    window.addEventListener('mousedown', handleGlobalClick);
-    return () => window.removeEventListener('mousedown', handleGlobalClick);
-  }, [branchDropdownOpen]);
+  // Outside-click dismissal is owned by GitBranchMenu so portaled popovers in document.body
+  // are never closed prematurely before clicks inside the search input or branch rows resolve.
 
   return useMemo(
     () => ({

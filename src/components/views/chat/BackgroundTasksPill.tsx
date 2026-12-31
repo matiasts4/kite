@@ -30,7 +30,9 @@ import {
 import { LiveElapsedClock } from './LiveElapsedClock';
 import {
   anchoredPopoverPositionStyle,
+  bindAnchoredPopoverScroll,
   getAnchoredPopoverCoords,
+  popoverCoordsEqual,
   type PopoverCoords,
 } from './composer/anchoredPosition';
 import { composerMenuStyle } from './composer/composerMenu';
@@ -178,32 +180,23 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
       window.removeEventListener(BACKGROUND_TASKS_UPDATED_EVENT, onWindowEvent);
       unlistenTauri?.();
     };
-  }, [threadId, isSkipThread, refreshTasks]);
+  }, [threadId, isSkipThread, isPreviewMode, refreshTasks]);
 
   const normalizedThreadKey = normalizeThreadKey(threadId);
   const visibleTasks = useMemo(() => {
-    if (isPreviewMode) {
-      return snapshot.tasks
-        .filter((task) => isActiveStatus(task.status))
-        .slice()
-        .sort((a, b) => {
-          const diff = STATUS_WEIGHT[a.status] - STATUS_WEIGHT[b.status];
-          return diff !== 0 ? diff : (b.updatedAtUnixMs || b.startedAtUnixMs) - (a.updatedAtUnixMs || a.startedAtUnixMs);
-        });
-    }
-    if (isSkipThread || !normalizedThreadKey) return [];
-    return snapshot.tasks
-      .filter(
-        (task) =>
-          String((task as { targetKind?: string }).targetKind ?? '').toLowerCase() !== 'subagent' &&
-          isActiveStatus(task.status) &&
-          normalizeThreadKey(task.ownerThreadId) === normalizedThreadKey,
-      )
-      .slice()
-      .sort((a, b) => {
-        const diff = STATUS_WEIGHT[a.status] - STATUS_WEIGHT[b.status];
-        return diff !== 0 ? diff : (b.updatedAtUnixMs || b.startedAtUnixMs) - (a.updatedAtUnixMs || a.startedAtUnixMs);
-      });
+    if (!isPreviewMode && (isSkipThread || !normalizedThreadKey)) return [];
+    const filtered = isPreviewMode
+      ? snapshot.tasks.filter((task) => isActiveStatus(task.status))
+      : snapshot.tasks.filter(
+          (task) =>
+            String((task as { targetKind?: string }).targetKind ?? '').toLowerCase() !== 'subagent' &&
+            isActiveStatus(task.status) &&
+            normalizeThreadKey(task.ownerThreadId) === normalizedThreadKey,
+        );
+    return filtered.slice().sort((a, b) => {
+      const diff = STATUS_WEIGHT[a.status] - STATUS_WEIGHT[b.status];
+      return diff !== 0 ? diff : (b.updatedAtUnixMs || b.startedAtUnixMs) - (a.updatedAtUnixMs || a.startedAtUnixMs);
+    });
   }, [isPreviewMode, isSkipThread, normalizedThreadKey, snapshot.tasks]);
 
   const stoppableTasks = useMemo(
@@ -228,18 +221,19 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
   );
 
   useEffect(() => {
-    if (!hasExpandedRunningPreview || isSkipThread) return;
+    if (isPreviewMode || !hasExpandedRunningPreview || isSkipThread) return;
     const timer = window.setInterval(() => {
       void refreshTasks();
     }, 2000);
     return () => {
       window.clearInterval(timer);
     };
-  }, [hasExpandedRunningPreview, isSkipThread, refreshTasks]);
+  }, [isPreviewMode, hasExpandedRunningPreview, isSkipThread, refreshTasks]);
 
   const updatePosition = useCallback(() => {
     if (!triggerRef.current) return;
-    setCoords(getAnchoredPopoverCoords(triggerRef.current, POPOVER_WIDTH, POPOVER_HEIGHT, 8, 'top'));
+    const next = getAnchoredPopoverCoords(triggerRef.current, POPOVER_WIDTH, POPOVER_HEIGHT, 8, 'top');
+    setCoords((prev) => (popoverCoordsEqual(prev, next) ? prev : next));
   }, []);
 
   useLayoutEffect(() => {
@@ -264,30 +258,20 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setOpen(false);
     };
-    const handleScroll = (event: Event) => {
-      if (popoverRef.current && event.target instanceof Node && popoverRef.current.contains(event.target)) {
-        return;
-      }
-      const trigger = triggerRef.current;
-      if (!trigger) return;
-      const rect = trigger.getBoundingClientRect();
-      if (rect.bottom < 0 || rect.top > window.innerHeight) {
-        setOpen(false);
-        return;
-      }
-      updatePosition();
-    };
     document.addEventListener('pointerdown', handleOutsidePointer);
     document.addEventListener('mousedown', handleOutsidePointer);
     document.addEventListener('keydown', handleKeyDown);
-    window.addEventListener('resize', updatePosition);
-    window.addEventListener('scroll', handleScroll, true);
+    const unbindScroll = bindAnchoredPopoverScroll(
+      () => triggerRef.current,
+      () => popoverRef.current,
+      updatePosition,
+      () => setOpen(false),
+    );
     return () => {
       document.removeEventListener('pointerdown', handleOutsidePointer);
       document.removeEventListener('mousedown', handleOutsidePointer);
       document.removeEventListener('keydown', handleKeyDown);
-      window.removeEventListener('resize', updatePosition);
-      window.removeEventListener('scroll', handleScroll, true);
+      unbindScroll();
     };
   }, [open, updatePosition]);
 
@@ -314,7 +298,16 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
   };
 
   const handleStopTask = async (task: BackgroundTaskItem) => {
-    if (pendingById[task.id] || task.targetKind === 'provider_task' || !normalizedThreadKey) return;
+    if (pendingById[task.id] || task.targetKind === 'provider_task') return;
+    if (isPreviewMode) {
+      setSnapshot((prev) =>
+        normalizeBackgroundTasksSnapshot({
+          tasks: prev.tasks.filter((item) => item.id !== task.id),
+        }),
+      );
+      return;
+    }
+    if (!normalizedThreadKey) return;
     setActionError(null);
     setPendingById((prev) => ({ ...prev, [task.id]: 'stopping' }));
     try {
@@ -337,7 +330,14 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
   };
 
   const handleUnwatchTask = async (task: BackgroundTaskItem) => {
-    if (pendingById[task.id] || !normalizedThreadKey) return;
+    if (pendingById[task.id]) return;
+    if (isPreviewMode) {
+      setSnapshot((prev) =>
+        normalizeBackgroundTasksSnapshot({ tasks: prev.tasks.filter((i) => i.id !== task.id) }),
+      );
+      return;
+    }
+    if (!normalizedThreadKey) return;
     setActionError(null);
     setPendingById((prev) => ({ ...prev, [task.id]: 'unwatching' }));
     try {
@@ -358,7 +358,17 @@ export const BackgroundTasksPill: React.FC<BackgroundTasksPillProps> = ({
   };
 
   const handleStopAllActive = async () => {
-    if (stoppingAll || stoppableTasks.length < 2 || !normalizedThreadKey) return;
+    if (stoppingAll || stoppableTasks.length < 2) return;
+    if (isPreviewMode) {
+      const stopIds = new Set(stoppableTasks.map((tItem) => tItem.id));
+      setSnapshot((prev) =>
+        normalizeBackgroundTasksSnapshot({
+          tasks: prev.tasks.filter((item) => !stopIds.has(item.id)),
+        }),
+      );
+      return;
+    }
+    if (!normalizedThreadKey) return;
     setActionError(null);
     setStoppingAll(true);
     setPendingById((prev) => {

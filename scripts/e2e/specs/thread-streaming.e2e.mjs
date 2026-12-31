@@ -104,7 +104,7 @@ export async function run(ctx) {
     .isVisible()
     .catch(() => false);
   const runningHeaderVisible = await page
-    .locator('.chat-thread-header__status--running')
+    .locator('.chat-thread-header[data-thread-status="running"]')
     .isVisible()
     .catch(() => false);
   if (!interruptVisible && !runningHeaderVisible) {
@@ -187,7 +187,7 @@ export async function run(ctx) {
       const doneText = Array.from(document.querySelectorAll('.chat-turn--assistant')).some((el) =>
         (el.textContent || '').includes('STREAM_OMEGA_DONE'),
       );
-      const idleHeader = Boolean(document.querySelector('.chat-thread-header__status--idle'));
+      const idleHeader = Boolean(document.querySelector('.chat-thread-header[data-thread-status="idle"]'));
       const sendRestored = Boolean(
         document.querySelector('.chat-surface--thread button.kite-composer-action-btn--send'),
       );
@@ -298,7 +298,7 @@ export async function run(ctx) {
     () =>
       Array.from(document.querySelectorAll('.chat-turn--assistant')).some((el) =>
         (el.textContent || '').includes('FOLLOWUP_DONE'),
-      ) && Boolean(document.querySelector('.chat-thread-header__status--idle')),
+      ) && Boolean(document.querySelector('.chat-thread-header[data-thread-status="idle"]')),
     null,
     { timeout: 15_000 },
   );
@@ -459,7 +459,7 @@ export async function run(ctx) {
     () =>
       Array.from(document.querySelectorAll('.chat-turn--assistant')).some((el) =>
         (el.textContent || '').includes('SWITCH_B_OK'),
-      ) && Boolean(document.querySelector('.chat-thread-header__status--idle')),
+      ) && Boolean(document.querySelector('.chat-thread-header[data-thread-status="idle"]')),
     null,
     { timeout: 15_000 },
   );
@@ -479,7 +479,7 @@ export async function run(ctx) {
           (el.textContent || '').includes('SWITCH_A_MID') &&
           (el.textContent || '').includes('SWITCH_A_COMPLETE'),
       );
-      const idleHeader = Boolean(document.querySelector('.chat-thread-header__status--idle'));
+      const idleHeader = Boolean(document.querySelector('.chat-thread-header[data-thread-status="idle"]'));
       return text && idleHeader;
     },
     null,

@@ -11,6 +11,8 @@
 :root[data-window-throttled="true"] .pack-pixel__badge--pulse,
 :root[data-window-throttled="true"] .kite-voice-transcript-card__shimmer,
 :root[data-window-throttled="true"] .chat-working-live,
+:root[data-window-throttled="true"] .chat-working-shimmer__window,
+:root[data-window-throttled="true"] .chat-working-shimmer__glint,
 :root[data-window-throttled="true"] .chat-activity-shine,
 :root[data-window-throttled="true"] .live-tool-shine,
 :root[data-window-throttled="true"] .ap-ambient-bloom,

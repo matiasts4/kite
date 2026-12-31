@@ -1,5 +1,4 @@
 import { memo, useEffect, useMemo, useState } from 'react';
-import { AgentStatusIndicator } from '../../ui/AgentStatusIndicator';
 import { useMessages } from '../../../lib/i18n/react';
 import { chatComposerToolsMessages } from '../../../lib/i18n/messages/chatComposerTools';
 import {
@@ -40,8 +39,12 @@ export function WorkingStatus({ line, stage = null }: { line: string; stage?: st
     : null;
   return (
     <span className="chat-working-caption">
-      <AgentStatusIndicator status="running" size={13} className="chat-working-indicator" />
-      <span className="chat-working-live">{word}</span>
+      <span className="chat-working-live chat-working-shimmer">
+        {word}
+        <span className="chat-working-shimmer__window" aria-hidden="true">
+          <span className="chat-working-shimmer__glint" data-text={word} />
+        </span>
+      </span>
       {clock ? <span className="chat-working-caption__clock"> · {clock}</span> : null}
       {localizedStage ? (
         <span key={localizedStage} className="chat-working-caption__stage" title={localizedStage}>

@@ -123,5 +123,40 @@ describe('SingleThreadHeader — Center Workbench sub-bar deduplication', () => 
     // Redundant top model pill is removed from SingleThreadHeader
     expect(screen.queryByText('Gemini 3.1 Pro')).toBeNull();
     expect(document.querySelector('.chat-thread-header__model')).toBeNull();
+    // Redundant top-right status circle beside Port to node is removed; status lives on data-thread-status
+    expect(document.querySelector('.chat-thread-header__status')).toBeNull();
+    expect(screen.getByRole('toolbar')).toHaveAttribute('data-thread-status', 'idle');
+  });
+
+  it('exposes data-thread-status="running" without rendering a redundant header status indicator while running', () => {
+    render(
+      <div className="app-frame">
+        <SingleThreadHeader
+          thread={makeThread({ status: 'running' })}
+          effectiveWorkspaceName="kite"
+          workspaces={[{ id: 'ws-1', name: 'kite' }]}
+          currentWorkspaceId="ws-1"
+          onSelectWorkspace={vi.fn()}
+          branchState={makeBranchState()}
+          editingTitleId={null}
+          titleInput=""
+          onStartRename={vi.fn()}
+          onSaveRename={vi.fn()}
+          onChangeTitleInput={vi.fn()}
+          onCancelRename={vi.fn()}
+          providerMeta={{ engineId: 'antigravity', label: 'Antigravity' }}
+          currentModelName="Gemini 3.1 Pro"
+          running={true}
+          isMulti={false}
+          onSplit={vi.fn()}
+          onClosePane={vi.fn()}
+        />
+      </div>
+    );
+
+    const header = screen.getByRole('toolbar');
+    expect(header).toHaveAttribute('data-thread-status', 'running');
+    expect(document.querySelector('.chat-thread-header__status')).toBeNull();
+    expect(document.querySelector('[data-testid="agent-status-indicator"]')).toBeNull();
   });
 });

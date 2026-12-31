@@ -124,7 +124,7 @@ export async function run(ctx) {
     () =>
       Array.from(document.querySelectorAll('.chat-turn--assistant')).some((el) =>
         (el.textContent || '').includes('PERF_A_DONE'),
-      ) && Boolean(document.querySelector('.chat-thread-header__status--idle')),
+      ) && Boolean(document.querySelector('.chat-thread-header[data-thread-status="idle"]')),
     null,
     { timeout: 15_000 },
   );
@@ -138,7 +138,7 @@ export async function run(ctx) {
     () =>
       Array.from(document.querySelectorAll('.chat-turn--assistant')).some((el) =>
         (el.textContent || '').includes('PERF_B_DONE'),
-      ) && Boolean(document.querySelector('.chat-thread-header__status--idle')),
+      ) && Boolean(document.querySelector('.chat-thread-header[data-thread-status="idle"]')),
     null,
     { timeout: 15_000 },
   );

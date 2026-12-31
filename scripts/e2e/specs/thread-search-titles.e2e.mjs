@@ -154,7 +154,7 @@ export async function run(ctx) {
     () =>
       Array.from(document.querySelectorAll('.chat-turn--assistant')).some((el) =>
         (el.textContent || '').includes('PKCE_SENTINEL_TOKEN'),
-      ) && Boolean(document.querySelector('.chat-thread-header__status--idle')),
+      ) && Boolean(document.querySelector('.chat-thread-header[data-thread-status="idle"]')),
     null,
     { timeout: 15_000 },
   );

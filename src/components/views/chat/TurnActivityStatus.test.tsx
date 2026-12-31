@@ -48,9 +48,10 @@ describe('TurnActivityStatus', () => {
     expect(container.querySelector('.chat-turn-activity__thinking')).toBeNull();
     expect(container.querySelector('.chat-working-caption__stage')).toBeNull();
     expect(container.querySelector('.chat-working-row__dots')).toBeNull();
-    const runningIndicator = container.querySelector('[data-testid="agent-status-indicator"][data-status="running"]');
-    expect(runningIndicator).not.toBeNull();
-    expect(container.querySelector('.chat-working-live')?.textContent).toBe('Working…');
+    expect(container.querySelector('[data-testid="agent-status-indicator"]')).toBeNull();
+    const liveWord = container.querySelector('.chat-working-live');
+    expect(liveWord?.textContent).toBe('Working…');
+    expect(liveWord).toHaveClass('chat-working-shimmer');
     expect(container.querySelector('.chat-working-caption__clock')).toBeNull();
 
     const tool: ChatItem = {
@@ -80,9 +81,13 @@ describe('TurnActivityStatus', () => {
         items={[{ kind: 'user', createdAtUnixMs: started }]}
       />,
     );
-    expect(container.querySelector('.chat-working-live')?.textContent).toBe('Working');
+    const liveWord = container.querySelector('.chat-working-live');
+    expect(liveWord?.textContent).toBe('Working');
+    expect(liveWord).toHaveClass('chat-working-shimmer');
     expect(container.querySelector('.chat-working-caption__clock')?.textContent ?? '').toMatch(/^ · \d+m \d+s$/);
     expect(container.querySelector('.chat-working-caption__clock.chat-working-live')).toBeNull();
+    expect(container.querySelector('.chat-working-caption__clock.chat-working-shimmer')).toBeNull();
+    expect(container.querySelector('.chat-working-caption__stage.chat-working-shimmer')).toBeNull();
   });
 
   it('keeps approval waiting distinct from Thinking and Working', () => {

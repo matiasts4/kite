@@ -23,7 +23,6 @@ import {
 } from '../ChatIcons';
 import { GitBranchMenu } from '../GitBranchMenu';
 import { isEphemeralDraftId } from '../ephemeralDraft';
-import { AgentStatusIndicator } from '../../../ui/AgentStatusIndicator';
 import { resolveDockScopeKey, useDockScopeState } from '../../../dock/dockScopeStore';
 import { useThreadViewAnchor } from '../../../../lib/workbench';
 import { useEffectiveLayoutStructure } from '../../../../lib/templates/useSurfaceSlot';
@@ -217,6 +216,13 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
       : dockScopeState.visible);
   const DockToggleIcon = resolvedDockPosition === 'bottom' ? PanelBottom : PanelRight;
   const platform = getPlatform();
+  const threadStatus = running
+    ? 'running'
+    : thread.status === 'waiting'
+      ? 'waiting'
+      : thread.status === 'error'
+        ? 'error'
+        : 'idle';
 
   return (
     <header
@@ -224,6 +230,7 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
       className="chat-thread-header"
       role="toolbar"
       aria-label={t('threadHeaderAria')}
+      data-thread-status={threadStatus}
       data-top-right-chrome={showRightDockToggle && !isWorkbenchSubBar ? 'true' : undefined}
       data-top-left-chrome={isTopLeftPane && !isWorkbenchSubBar ? 'true' : undefined}
       data-workbench-subbar={isWorkbenchSubBar ? 'true' : undefined}
@@ -451,22 +458,6 @@ export const SingleThreadHeader: React.FC<SingleThreadHeaderProps> = React.memo(
       {/* Trailing controls */}
       <div className="chat-thread-header__trailing" data-no-drag data-tauri-drag-region="false">
         {usageCard}
-
-        {/* Status indicator (single counter lives at the bottom of the transcript) */}
-        <span
-          className={`chat-thread-header__status chat-thread-header__status--${
-            running
-              ? 'running'
-              : thread.status === 'waiting'
-              ? 'waiting'
-              : thread.status === 'error'
-              ? 'error'
-              : 'idle'
-          }`}
-          role="status"
-        >
-          {running ? <AgentStatusIndicator status="running" size={12} /> : <i />}
-        </span>
 
         {/* Remote Host & Sync Pill + Pull Back (for threads running on a paired Remote Node) */}
         {thread.remoteHost ? (

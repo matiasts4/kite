@@ -368,7 +368,7 @@ export async function run(ctx) {
       const dock = document.querySelector('.app-browser-sidebar__page');
       if (!dock) return false;
       const dockText = dock.textContent || '';
-      const idleHeader = Boolean(document.querySelector('.chat-thread-header__status--idle'));
+      const idleHeader = Boolean(document.querySelector('.chat-thread-header[data-thread-status="idle"]'));
       return (
         idleHeader &&
         dockText.includes('E2E Release Swarm') &&
@@ -503,7 +503,7 @@ export async function run(ctx) {
       const parentDone = Array.from(document.querySelectorAll('.chat-turn--assistant')).some((el) =>
         (el.textContent || '').includes('Observed child crash exit cleanly.'),
       );
-      const idleHeader = Boolean(document.querySelector('.chat-thread-header__status--idle'));
+      const idleHeader = Boolean(document.querySelector('.chat-thread-header[data-thread-status="idle"]'));
       return hasRole && hasDisclosure && parentDone && idleHeader;
     },
     null,

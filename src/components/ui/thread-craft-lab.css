@@ -601,7 +601,17 @@
 }
 
 .craft-lab__hover-pad {
-  padding-bottom: 28px;
+  padding-bottom: 34px;
+}
+
+.craft-lab__force-hover {
+  padding-bottom: 42px;
+}
+
+.craft-lab__branch-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
 }
 
 .craft-lab__branch-row {
@@ -613,6 +623,66 @@
 
 .craft-lab__branch-label {
   margin-bottom: 6px;
+}
+
+.craft-lab__branch-inline-preview {
+  position: relative;
+  min-height: 316px;
+}
+
+.craft-lab__branch-inline-preview .kite-branch-menu__trigger {
+  display: none;
+}
+
+.craft-lab__branch-inline-preview .kite-branch-menu__popover--inline {
+  position: relative;
+  top: 0;
+  left: 0;
+}
+
+.craft-lab__bg-stage .bg-tasks-strip {
+  padding: 0;
+  margin-bottom: 6px;
+}
+
+.craft-lab__argos-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.craft-lab__argos-loupe {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--separator);
+  background: color-mix(in srgb, var(--background) 42%, var(--pane));
+}
+
+.craft-lab__argos-zoom {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--control-radius, 8px);
+  border: 1px solid var(--separator);
+  background: var(--pane);
+}
+
+.craft-lab__argos-zoom-inner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transform: scale(2);
+  transform-origin: center;
+}
+
+.craft-lab__argos-zoom--btn {
+  cursor: pointer;
+  color: var(--text-secondary);
 }
 
 .craft-lab__row-between {
